@@ -1935,7 +1935,7 @@ type ComputedDocumentState struct {
 	Warnings           []string           `json:"warnings"`
 }
 
-// ComputerPermissionAction One step the owner takes on their own Mac. prompt raises the macOS prompt, open_settings opens the System Settings pane, and relaunch restarts the Linger desktop app so a new grant takes effect.
+// ComputerPermissionAction One step the owner takes on their own Mac. prompt raises the macOS prompt, open_settings opens the System Settings pane, and relaunch restarts the Linger desktop app or CuaDriver service so a new grant takes effect.
 type ComputerPermissionAction struct {
 	Action ComputerPermissionActionAction `json:"action"`
 
