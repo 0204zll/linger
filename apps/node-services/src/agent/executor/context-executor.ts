@@ -3,6 +3,7 @@ import {
   isLocalComputerOfflineError,
   LocalComputerModelError,
   LocalModelUnavailableError,
+  LocalRuntimeAuthenticationRequiredError,
 } from "../runner-gateway/local-computer-management.js";
 import { LOCAL_COMPUTER_IDLE_TIMEOUT_MS } from "../runner-gateway/local-computer-management.js";
 import {
@@ -1994,7 +1995,8 @@ export class ContextExecutor<TRuntimeSettings> {
     } catch (error) {
       const modelFailure =
         (error instanceof LocalComputerModelError ||
-          error instanceof LocalModelUnavailableError) &&
+          error instanceof LocalModelUnavailableError ||
+          error instanceof LocalRuntimeAuthenticationRequiredError) &&
         !signal.aborted &&
         !this.#stopped
           ? error.failure
