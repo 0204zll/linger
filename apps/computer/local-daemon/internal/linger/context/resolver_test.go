@@ -40,6 +40,7 @@ func TestExecutionResolverUsesOnlyLocalPathsAndEnvironment(t *testing.T) {
 			"codex": {
 				Type: "codex", ExecutablePath: "/local/bin/codex", Environment: map[string]string{"PATH": "/local/bin"},
 				ContextWindows: map[string]int{"gpt-5": 272000, "local-small": 64896},
+				DefaultModel:   "gpt-5",
 			},
 		},
 		WorkspaceGrants: map[string]WorkspaceGrant{
@@ -74,7 +75,7 @@ func TestExecutionResolverUsesOnlyLocalPathsAndEnvironment(t *testing.T) {
 		t.Fatalf("resolver accepted remote execution authority: %+v", spec)
 	}
 	if spec.Prompt != "Review this" || spec.ResumeSessionID != "thread-1" || spec.ThinkingLevel != "xhigh" ||
-		spec.ContextWindow != 272000 || spec.ExecutionRunRef != "run-123" ||
+		spec.ContextWindow != 272000 || spec.DefaultModel != "gpt-5" || spec.ExecutionRunRef != "run-123" ||
 		spec.SystemPrompt != "Base\n\nDeveloper\n\n"+trustedHostServiceInstructions+"\n\n"+boundServiceInstructions(nil) ||
 		string(spec.MCPRelays) == "" {
 		t.Fatalf("semantic request was not preserved: %+v", spec)

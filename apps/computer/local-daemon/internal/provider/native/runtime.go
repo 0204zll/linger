@@ -100,6 +100,7 @@ type Profile struct {
 type RunSpec struct {
 	Dir                   string
 	Model                 string
+	DefaultModel          string
 	Budget                time.Duration
 	ResumeID              string
 	AssignSessionID       string

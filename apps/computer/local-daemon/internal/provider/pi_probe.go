@@ -2,9 +2,7 @@ package provider
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
@@ -93,18 +91,10 @@ func checkPiModelAuthentication(ctx context.Context, executable string, prepared
 		failure.Message = "Pi authentication check was canceled"
 		return failure
 	}
-	var status struct {
-		Status string `json:"status"`
-	}
-	if json.Unmarshal([]byte(strings.TrimSpace(stdout)), &status) != nil {
-		return failure
-	}
-	switch status.Status {
-	case "ready":
-		if runErr == nil {
-			return runtimeProbeOutcome{Status: "ready", catalog: &catalog}
-		}
-	case "not_ready", "invalid":
+	switch native.ClassifyPiAuthCheck(stdout, runErr).Status {
+	case native.PiAuthReady:
+		return runtimeProbeOutcome{Status: "ready", catalog: &catalog}
+	case native.PiAuthCredentialsMissing:
 		return required
 	}
 	return failure

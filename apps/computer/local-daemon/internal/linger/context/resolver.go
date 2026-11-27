@@ -297,7 +297,8 @@ func (r ExecutionResolver) Resolve(ctx context.Context, command protocol.Command
 	spec := provider.OperationSpec{
 		OperationKind: request.Kind, Provider: command.RuntimeType,
 		ExecutablePath: installation.ExecutablePath, WorkingDirectory: workingDirectory,
-		Model: request.Runtime.Model, Prompt: request.Input.Text,
+		Model: request.Runtime.Model, DefaultModel: installation.DefaultModel,
+		Prompt:            request.Input.Text,
 		ExecutionRunRef:   strings.TrimSpace(request.RunContext.ExecutionRunRef),
 		ResumeAfterYield:  request.RunContext.ResumeAfterYield,
 		HumanInteractions: request.RunContext.HumanInteractions,

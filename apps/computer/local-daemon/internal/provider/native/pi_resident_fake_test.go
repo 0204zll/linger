@@ -56,6 +56,11 @@ func (f *piResidentFakeState) log(line string) {
 }
 
 func piResidentFake(args []string) int {
+	// An auth check arrives through the same binary, so route it before the
+	// resident protocol parses flags.
+	if len(args) >= 5 && args[0] == "auth" && args[1] == "check" && args[2] == "--model" && args[4] == "--json" {
+		return piAuthCheckFake(args)
+	}
 	f := &piResidentFakeState{piFakeProcess: &piFakeProcess{}}
 	for i := 0; i+1 < len(args); i++ {
 		switch args[i] {

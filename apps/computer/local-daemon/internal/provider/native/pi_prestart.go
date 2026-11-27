@@ -72,8 +72,7 @@ func (p *piRuntime) prestart(ctx context.Context, root string, plan piLaunchPlan
 			return nil, err
 		}
 	}
-
-	proc, err := p.launchProcess(plan, lock)
+	proc, err := p.launchProcess(ctx, plan, lock)
 	if err != nil {
 		return nil, err
 	}
