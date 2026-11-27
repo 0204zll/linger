@@ -12,6 +12,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   ensureLocalAccount,
   localIdentityProof,
+  localSessionProof,
   preProvisionLocalAccount,
 } from "./account.js";
 import type { Instance } from "./instance.js";
@@ -630,4 +631,27 @@ it("preProvisionLocalAccount swallows non-abort owner failures and propagates ab
   await expect(
     preProvisionLocalAccount(f.instance, controller.signal, owner),
   ).rejects.toBe(abortError);
+});
+
+it("computes the localSessionProof vector matching TeamHub", () => {
+  const key = Uint8Array.from({ length: 32 }, (_, i) => i);
+  const nonce = "A".repeat(43);
+  const timestamp = 1700000000;
+  const origin = "http://localhost:3000";
+  // TeamHub's localidentity_test.go asserts the same vector.
+  const want = "LmNSpGCat3lst1DZM0RLuGzYzU-FzqRoVKwGq2LjGB4";
+  expect(
+    localSessionProof(key, nonce, timestamp, origin).toString("base64url"),
+  ).toBe(want);
+  expect(
+    localSessionProof(key, nonce, timestamp + 1, origin).toString("base64url"),
+  ).not.toBe(want);
+  expect(
+    localSessionProof(key, nonce, timestamp, "http://localhost:3001").toString(
+      "base64url",
+    ),
+  ).not.toBe(want);
+  expect(localIdentityProof(key, nonce, origin).toString("base64url")).not.toBe(
+    want,
+  );
 });
