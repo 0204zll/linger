@@ -91,16 +91,21 @@ Run the pinned script without cloning the repository:
 
 ```sh
 # global
-curl -fsSL https://cdn.jsdelivr.net/npm/@simplexai/localmodels@0.1.0-dev.62/stack.sh | sh -s -- --region global --help
+curl -fsSL https://cdn.jsdelivr.net/npm/@simplexai/localmodels@0.1.0-dev.64/stack.sh | sh -s -- --region global --help
 # cn
-curl -fsSL https://d2ikbbcl3j6jz9.cloudfront.net/cli/localmodels/0.1.0.dev62/stack.sh | sh -s -- --region cn --help
+curl -fsSL https://d2ikbbcl3j6jz9.cloudfront.net/cli/localmodels/0.1.0.dev64/stack.sh | sh -s -- --region cn --help
 ```
 
 ```powershell
-irm https://cdn.jsdelivr.net/npm/@simplexai/localmodels@0.1.0-dev.62/stack.ps1 -OutFile stack.ps1
+irm https://cdn.jsdelivr.net/npm/@simplexai/localmodels@0.1.0-dev.64/stack.ps1 -OutFile stack.ps1
 powershell -ExecutionPolicy Bypass -File .\stack.ps1 -Region global --help
-# cn script URL: https://d2ikbbcl3j6jz9.cloudfront.net/cli/localmodels/0.1.0.dev62/stack.ps1
+# cn script URL: https://d2ikbbcl3j6jz9.cloudfront.net/cli/localmodels/0.1.0.dev64/stack.ps1
 ```
+
+The cn script comes from the release CDN, where the release job uploads it and reads it back by
+SHA256; it is byte-identical to the npm copy. npmmirror serves only tarballs of this package: its
+`/files/` paths answer 403 because the package is not on cnpm's unpkg allowlist. With `--region cn`
+the script then downloads the kit from npmmirror.
 
 Source, templates and tests live in `localmodels/` and `scripts/installs/` of llm-inference-lab.
 Each localmodels release publishes the platform kits, patched Bifrost packages and the platform-independent
