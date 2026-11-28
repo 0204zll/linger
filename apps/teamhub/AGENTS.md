@@ -14,7 +14,8 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   (default GOMAXPROCS); CI does not run this suite.
 - `make -C apps/teamhub test-integration-process` and
   `make -C apps/teamhub test-integration-migrations`: run the build-tagged
-  process and fresh-install migration suites.
+  process and fresh-install migration suites. CI runs neither suite; its
+  `check (teamhub-migrations)` job runs only `TestFreshPostgresMigration`.
 - `make -C apps/teamhub generate`: regenerate OpenAPI and sqlc outputs after source changes.
 
 ## Structure
@@ -300,6 +301,14 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   The check compares Git trees, not deployment or Goose database state. If a
   deployment has already applied a branch's version, provide a new forward
   repair rather than editing its recorded history.
+- The `check (teamhub-migrations)` CI job applies every migration to an empty
+  PostgreSQL service container. It runs `TestFreshPostgresMigration` through
+  `scripts/with-test-database.sh` with a caller-managed `TEST_DATABASE_URL`.
+  It runs when `migrations/`, the migration runner, its test harness,
+  `with-test-database.sh`, or `go.mod` change; `scripts/check-plan.mjs` holds
+  the paths. Run the same test locally before pushing a migration:
+  `./scripts/with-test-database.sh go test -tags=integration_migration_history ./tests/integration -count=1 -run '^TestFreshPostgresMigration$'`
+  from `apps/teamhub`.
 - Do not add an empty-database goose UpTo/DownTo integration test for every
   migration. Prove current behavior on the template clone. Fresh-install
   tests use `//go:build integration_migration_history` and stay off the

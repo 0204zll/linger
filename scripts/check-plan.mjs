@@ -185,6 +185,25 @@ export const TARGETS = [
     local: false,
     paths: COMPUTER_GO_PATHS,
   },
+  {
+    // CI-only job with no Make target: applies every TeamHub migration to an
+    // empty PostgreSQL. The paths are the migrations and what applies them.
+    target: "teamhub-fresh-migration",
+    lane: "fast",
+    ci: "teamhub-migrations",
+    local: false,
+    paths: [
+      "apps/teamhub/migrations/",
+      "apps/teamhub/internal/platform/migrations/",
+      "apps/teamhub/tests/integration/fresh_postgres_migration_test.go",
+      "apps/teamhub/tests/integration/database_migration_history_helpers_test.go",
+      "apps/teamhub/tests/integration/database_test.go",
+      "apps/teamhub/tests/testsupport/database/",
+      "apps/teamhub/scripts/with-test-database.sh",
+      "apps/teamhub/go.mod",
+      "apps/teamhub/go.sum",
+    ],
+  },
 ];
 
 export const CI_KEYS = TARGETS.filter((entry) => entry.ci).map(

@@ -76,6 +76,15 @@ describe("CI outputs", () => {
       "Makefile",
       ".github/workflows/ci.yml",
     ],
+    "teamhub-migrations": [
+      "apps/teamhub/migrations/00898_voice_settings.sql",
+      "apps/teamhub/internal/platform/migrations/migrations.go",
+      "apps/teamhub/tests/integration/fresh_postgres_migration_test.go",
+      "apps/teamhub/tests/testsupport/database/control.go",
+      "apps/teamhub/scripts/with-test-database.sh",
+      "apps/teamhub/go.mod",
+      ".github/workflows/ci.yml",
+    ],
   };
   const nodeEverything = [
     "package.json",
@@ -102,7 +111,7 @@ describe("CI outputs", () => {
 
   it("lists the CI output keys", () => {
     expect([...CI_KEYS].sort()).toEqual(
-      [...nodeKeys, "teamhub", "computer-go"].sort(),
+      [...nodeKeys, "teamhub", "computer-go", "teamhub-migrations"].sort(),
     );
   });
 
@@ -125,6 +134,12 @@ describe("CI outputs", () => {
     expect(Object.values(ci(["README.md"]))).toEqual(
       CI_KEYS.map(() => "false"),
     );
+  });
+
+  it("skips the fresh migration job for other TeamHub changes", () => {
+    const outputs = ci(["apps/teamhub/internal/app/app.go"]);
+    expect(outputs.teamhub).toBe("true");
+    expect(outputs["teamhub-migrations"]).toBe("false");
   });
 
   it("keeps a nested package.json out of the everything set", () => {

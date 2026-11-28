@@ -10,7 +10,8 @@ name: CI
 # and in `make check`. Only jobs that use BASE check out full history. CI runs
 # the computer daemon's Go unit tests, and on Windows builds every daemon
 # package and tests only its Windows launcher, CLI, config, local-model and
-# process packages; the rest of check-computer (TS and process
+# process packages; a TeamHub migration change applies every migration to an
+# empty PostgreSQL; the rest of check-computer (TS and process
 # tests) and the heavier suites (node-services, voice-runtime, integration,
 # containers and E2E) stay local: run `make check BASE=<target-ref>` and the
 # targets in the Makefile before you open a pull request.
@@ -51,6 +52,7 @@ jobs:
       contracts: ${{ steps.filter.outputs.contracts }}
       teamhub: ${{ steps.filter.outputs.teamhub }}
       computer-go: ${{ steps.filter.outputs.computer-go }}
+      teamhub-migrations: ${{ steps.filter.outputs.teamhub-migrations }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -279,6 +281,74 @@ jobs:
           (cd apps/computer/local-daemon && go test ./internal/provider -count=1 -v \
             -run '^(TestNativeCodexAuthenticationWithoutAuthFile|TestNativeClaudeAuthenticationDoesNotCallModel|TestNativeClaudeFirstRunResume)$')
           pnpm --filter @linger/computer exec vitest run --config vitest.config.ts tests/codex-native-compat.test.ts
+
+  # The migration history gate compares only file bytes, so a migration that
+  # cannot apply (for example a foreign key to a missing table) needs a real
+  # database. This applies every TeamHub migration to an empty PostgreSQL.
+  teamhub_migrations:
+    name: check (teamhub-migrations)
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) && (needs.changes.result != 'success' || needs.changes.outputs['teamhub-migrations'] == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      # The image deployments/compose/docker-compose.test.yml pins; keep them equal.
+      postgres:
+        image: pgvector/pgvector:0.8.6-pg17-bookworm@sha256:cf134a767f474095eeba57e0117be8e568e011a63f33fbf252f14c9b760f8e6f
+        env:
+          POSTGRES_DB: teamhub_test_control
+          POSTGRES_USER: teamhub
+          POSTGRES_PASSWORD: teamhub
+        ports:
+          - 5432:5432
+        # TCP readiness: the image's first-time init server listens only on
+        # its Unix socket, so this passes once the real server is up.
+        options: >-
+          --tmpfs /var/lib/postgresql/data
+          --health-cmd "pg_isready -h 127.0.0.1 -U teamhub -d teamhub_test_control"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      TEST_DATABASE_URL: postgres://teamhub:teamhub@127.0.0.1:5432/teamhub_test_control?sslmode=disable
+      TEAMHUB_ALLOW_EXTERNAL_TEST_DATABASE: "1"
+      TEAMHUB_TEST_RUN_TOKEN: ci-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Fail when the path filter failed
+        if: needs.changes.result != 'success'
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+        run: |
+          echo "::error::The changes job did not succeed ($CHANGES_RESULT); no check can be skipped."
+          exit 1
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          node: false
+          install: false
+      # Restore only, from the entries the teamhub check saves on main.
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/teamhub/go.sum', 'apps/computer/local-daemon/go.sum', 'contracts/generated/go/go.sum') }}
+          restore-keys: gomod-${{ runner.os }}-${{ runner.arch }}-
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/go-build
+          key: go-teamhub-${{ runner.os }}-${{ github.sha }}
+          restore-keys: go-teamhub-${{ runner.os }}-
+      # with-test-database.sh's caller-managed mode requires the sentinel row
+      # that binds the control database to this run's token.
+      - name: Bind the control database to this run
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$POSTGRES_CONTAINER" psql -U teamhub -d teamhub_test_control -v ON_ERROR_STOP=1 \
+            -c 'create table teamhub_test_sentinel(run_token text primary key)' \
+            -c "insert into teamhub_test_sentinel(run_token) values ('$TEAMHUB_TEST_RUN_TOKEN')"
+      - name: Apply every migration to an empty database
+        working-directory: apps/teamhub
+        run: ./scripts/with-test-database.sh go test -tags=integration_migration_history ./tests/integration -count=1 -timeout 15m -run '^TestFreshPostgresMigration$'
 
   # The daemon ships on Windows, and its Windows-only files build and run only
   # there. The same paths as check (computer-go) select it.
