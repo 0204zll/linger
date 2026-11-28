@@ -181,7 +181,7 @@ describe("VoiceLocalModelsSection", () => {
     );
   });
 
-  it("keeps a removed model deleting until the Computer reports it gone", async () => {
+  it("keeps a removed model deleting until the Computer reports it gone, even within the same observed second", async () => {
     const { runtime, state } = setup(senseVoice({ state: "idle" }));
     const row = (await screen.findByText("SenseVoice Small (INT8)")).closest(
       "[data-speech-model]",
@@ -203,7 +203,9 @@ describe("VoiceLocalModelsSection", () => {
     );
     expect(within(row).getByText("Deleting…")).toBeInTheDocument();
 
-    state.view = speechView(senseVoice(), "2026-11-28T10:00:03Z");
+    // The Computer's report keeps the request's observed_at (whole seconds);
+    // the model's state change still ends the wait.
+    state.view = speechView(senseVoice(), "2026-11-28T10:00:00Z");
     expect(
       await within(row).findByText("Not downloaded", undefined, {
         timeout: 4000,

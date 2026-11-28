@@ -72,23 +72,42 @@ export interface VoiceLocalModelsSectionProps {
 const activeDownloadPollMs = 1_500;
 
 /**
- * A library action TeamHub accepted, with the observed_at of the snapshot shown
- * when it was requested. Until the Computer reports a newer snapshot, the list
- * cannot show the action's effect, so the row keeps the action's pending state
- * and the list polls instead of waiting for a realtime hint, which a hidden or
- * reconnecting page never receives.
+ * A library action TeamHub accepted, with the snapshot shown when it was
+ * requested. Until the Computer reports a newer snapshot or the model's state
+ * moves, the list cannot show the action's effect, so the row keeps the
+ * action's pending state and the list polls instead of waiting for a realtime
+ * hint, which a hidden or reconnecting page never receives. The state check
+ * covers a report that lands within the same observed_at second.
  */
 interface AcceptedSpeechAction {
   action: TeamHubLocalSpeechActionRequest["action"];
   modelId: string;
-  requestedFromObservedAt: string | undefined;
+  requestedFrom: RequestedSpeechSnapshot;
+}
+
+interface RequestedSpeechSnapshot {
+  modelState: TeamHubLocalSpeechModel["state"] | undefined;
+  observedAt: string | undefined;
+}
+
+function requestedSpeechSnapshot(
+  view: TeamHubLocalSpeechView | undefined,
+  modelId: string | undefined,
+): RequestedSpeechSnapshot {
+  return {
+    modelState: view?.models.find((model) => model.id === modelId)?.state,
+    observedAt: view?.observed_at,
+  };
 }
 
 function unreportedSpeechAction(
   accepted: AcceptedSpeechAction | null,
   view: TeamHubLocalSpeechView | undefined,
 ) {
-  return accepted && view?.observed_at === accepted.requestedFromObservedAt
+  if (!accepted) return undefined;
+  const now = requestedSpeechSnapshot(view, accepted.modelId);
+  return now.observedAt === accepted.requestedFrom.observedAt &&
+    now.modelState === accepted.requestedFrom.modelState
     ? accepted
     : undefined;
 }
@@ -169,14 +188,14 @@ export function VoiceLocalModelsSection({
           modelId: request.model_id,
         });
       }
-      return { requestedFromObservedAt: view?.observed_at };
+      return { requestedFrom: requestedSpeechSnapshot(view, request.model_id) };
     },
     onSuccess: (_accepted, request, context) => {
       if (request.model_id) {
         setAcceptedAction({
           action: request.action,
           modelId: request.model_id,
-          requestedFromObservedAt: context.requestedFromObservedAt,
+          requestedFrom: context.requestedFrom,
         });
       }
     },
