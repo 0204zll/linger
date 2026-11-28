@@ -68,6 +68,7 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   sizeGb: "{gb} GB",
   downloadProgressLabel: "{name} download progress",
   downloadStepVerify: "Verifying…",
+  downloadStarting: "Starting download…",
   downloadProgressStats: "{percent}% · {done} / {total}",
   downloadProgressStatsWithSpeed: "{percent}% · {done} / {total} · {speed}/s",
 
@@ -77,6 +78,7 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   statusLoading: "Loading…",
   statusInUse: "In use",
   statusFailed: "Failed",
+  statusLoadFailed: "Failed to load",
   endingCancel: "Cancelling…",
   endingRemove: "Deleting…",
 
@@ -87,6 +89,12 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   actionRetry: "Retry",
   actionRefresh: "Refresh",
   actionSwitchToCloud: "Switch to Cloud",
+  actionUseInstead: "Use {name} instead",
+
+  runtimeFailedTitle: "{name} failed to load",
+  runtimeFailedTitleUnnamed: "The speech model failed to load",
+  runtimeFailedBody:
+    "Voice input on this computer will not work until the model loads. Try again, use another speech model or cloud speech, or save diagnostics for support.",
 
   deleteDialogTitle: "Delete speech model?",
   deleteDialogBody:
@@ -170,12 +178,13 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
     "Follows your system setting unless you pick one. Saved only in this browser.",
   inputSystemDefault: "System default",
   inputGrantAccess: "Grant microphone access",
-  inputTest: "Test",
+  inputTest: "Test level",
   inputStopTest: "Stop test",
   inputActiveSessionHint:
     "Microphone is currently in use by an active recording or Voice Mode session.",
   inputLevelLabel: "Microphone input level",
-  inputTestingHint: "Speak to test your microphone.",
+  inputTestingHint:
+    "Speak to check the input level. This tests the microphone only, not speech recognition.",
   inputTestTimedOut: "Microphone test stopped automatically after 60 seconds.",
   inputNoDevices: "No microphone found.",
 

@@ -184,6 +184,9 @@ type SpeechLibrary struct {
 	sidecarKeyFile    string
 	lastEffectiveDev  string
 	lastFallbackRsn   string
+	// transcribeFailing is true from a sidecar transcription failure until
+	// the next success.
+	transcribeFailing bool
 }
 
 // NewSpeech returns a SpeechLibrary. Close stops supervision goroutines.
@@ -542,6 +545,29 @@ func (s *SpeechLibrary) Transcribe(ctx context.Context, req SpeechTranscribeRequ
 			Message: "audio_wav_base64 is invalid",
 		}
 	}
+	result, err := s.transcribeOnSidecar(ctx, audioBytes, req)
+	if err != nil {
+		if speechFailureChangesRuntime(err) && s.setTranscribeFailing(true) {
+			s.refreshInBackground()
+		}
+		return SpeechTranscribeResult{}, err
+	}
+
+	s.mu.Lock()
+	changed := (result.EffectiveDevice != "" && result.EffectiveDevice != s.lastEffectiveDev) ||
+		result.FallbackReason != s.lastFallbackRsn
+	if result.EffectiveDevice != "" {
+		s.lastEffectiveDev = result.EffectiveDevice
+	}
+	s.lastFallbackRsn = result.FallbackReason
+	s.mu.Unlock()
+	if recovered := s.setTranscribeFailing(false); changed || recovered {
+		s.refreshInBackground()
+	}
+	return result, nil
+}
+
+func (s *SpeechLibrary) transcribeOnSidecar(ctx context.Context, audioBytes []byte, req SpeechTranscribeRequest) (SpeechTranscribeResult, error) {
 	baseURL, keyFile, err := s.ensureSidecar(ctx, false)
 	if err != nil {
 		return SpeechTranscribeResult{}, err
@@ -555,25 +581,45 @@ func (s *SpeechLibrary) Transcribe(ctx context.Context, req SpeechTranscribeRequ
 		}
 		result, err = s.postTranscription(ctx, baseURL, keyFile, audioBytes, req)
 	}
-	if err != nil {
-		return SpeechTranscribeResult{}, err
-	}
+	return result, err
+}
 
+// setTranscribeFailing records whether sidecar transcription is failing and
+// reports whether that changed. Transcribe publishes a fresh snapshot on each
+// change, so Settings shows the runtime's error state within seconds of the
+// first failure instead of the standby it last reported, and shows the
+// recovery after the next success, without one publish per failed request.
+func (s *SpeechLibrary) setTranscribeFailing(failing bool) bool {
 	s.mu.Lock()
-	changed := (result.EffectiveDevice != "" && result.EffectiveDevice != s.lastEffectiveDev) ||
-		result.FallbackReason != s.lastFallbackRsn
-	if result.EffectiveDevice != "" {
-		s.lastEffectiveDev = result.EffectiveDevice
+	defer s.mu.Unlock()
+	changed := s.transcribeFailing != failing
+	s.transcribeFailing = failing
+	return changed
+}
+
+func (s *SpeechLibrary) refreshInBackground() {
+	if !s.track(1) {
+		return
 	}
-	s.lastFallbackRsn = result.FallbackReason
-	s.mu.Unlock()
-	if changed && s.track(1) {
-		go func() {
-			defer s.wg.Done()
-			s.Refresh(s.ctx)
-		}()
+	go func() {
+		defer s.wg.Done()
+		s.Refresh(s.ctx)
+	}()
+}
+
+// speechFailureChangesRuntime reports whether a transcription failure came
+// from the sidecar or its model (a start failure or a 5xx answer), which moves
+// the runtime state the snapshot reports. Bad input, an unreadable key, or a
+// caller deadline does not.
+func speechFailureChangesRuntime(err error) bool {
+	var speechErr *SpeechTranscribeError
+	if !errors.As(err, &speechErr) {
+		return false
 	}
-	return result, nil
+	if speechErr.Code == "SIDECAR_START_FAILED" {
+		return true
+	}
+	return strings.HasPrefix(speechErr.Code, "SIDECAR_HTTP_5")
 }
 
 func (s *SpeechLibrary) ensureSidecar(ctx context.Context, forceRestart bool) (baseURL, keyFile string, err error) {
@@ -838,6 +884,10 @@ type speechStatusDoc struct {
 		KeepLoadedSeconds    int64   `json:"keep_loaded_seconds"`
 		IdleRemainingSeconds *int64  `json:"idle_remaining_seconds"`
 		ActiveSessions       uint64  `json:"active_sessions"`
+		Error                *struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
 	} `json:"runtime"`
 	Models []struct {
 		ID                string   `json:"id"`
@@ -1008,7 +1058,55 @@ func mapSpeechStatus(raw string, now time.Time) (snap wire.LocalSpeechSnapshot, 
 		}
 		snap.Models = append(snap.Models, wm)
 	}
+	attachSpeechRuntimeError(&snap, doc)
 	return snap, baseURL, keyFile, nil
+}
+
+// speechRuntimeErrorCode labels the runtime failure copied onto a model row.
+const speechRuntimeErrorCode = "RUNTIME_ERROR"
+
+// attachSpeechRuntimeError copies a runtime in state error onto the model it
+// was serving (the active model, else the configured one), so every client
+// reading the snapshot can say which model failed and why. The model's state
+// is left alone: its files are still installed, and TeamHub keeps routing
+// local speech to it so the failure surfaces at the next use instead of
+// silently switching providers.
+func attachSpeechRuntimeError(snap *wire.LocalSpeechSnapshot, doc speechStatusDoc) {
+	if snap.Runtime == nil || snap.Runtime.State != "error" {
+		return
+	}
+	target := snap.Runtime.ActiveModel
+	if target == "" && snap.Config != nil {
+		target = snap.Config.ModelID
+	}
+	if target == "" {
+		return
+	}
+	failure := wire.LocalSpeechError{
+		Code:    speechRuntimeErrorCode,
+		Message: "the speech runtime could not load this model",
+	}
+	if rt := doc.Runtime; rt != nil && rt.Error != nil {
+		if code := clip(strings.TrimSpace(rt.Error.Code), 128); code != "" {
+			failure.Code = code
+		}
+		if message := clip(strings.TrimSpace(rt.Error.Message), 4000); message != "" {
+			failure.Message = message
+		}
+	}
+	for i := range snap.Models {
+		model := &snap.Models[i]
+		if model.ID != target {
+			continue
+		}
+		// A row the kit failed for its own reason (a download, missing files)
+		// keeps that error. The kit marks an active model in a failed runtime
+		// with a bare RUNTIME_ERROR; the runtime's detail replaces it.
+		if model.Error == nil || model.Error.Code == speechRuntimeErrorCode {
+			model.Error = &failure
+		}
+		return
+	}
 }
 
 // speechEventLine is one localmodels.speech-event/v1 document. An error event

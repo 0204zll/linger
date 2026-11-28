@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { useT } from "@/i18n/use-translation";
+import { cn } from "@/lib/cn";
 
 import { settingsMessages } from "./settings.messages";
 
@@ -23,7 +24,11 @@ function desktopDiagnostics(): DesktopDiagnostics | undefined {
  * Runs the tray's Save Diagnostics… from Settings. The desktop app writes the
  * zip and shows it in its folder; the page only reports a failure.
  */
-export function SaveDiagnosticsButton() {
+export function SaveDiagnosticsButton({
+  className = "mt-3",
+}: {
+  className?: string;
+} = {}) {
   const t = useT();
   const [api] = useState(desktopDiagnostics);
   const [saving, setSaving] = useState(false);
@@ -40,7 +45,7 @@ export function SaveDiagnosticsButton() {
   };
 
   return (
-    <div className="mt-3 flex flex-col items-start gap-1">
+    <div className={cn("flex flex-col items-start gap-1", className)}>
       <Button loading={saving} onClick={save} size="compact" tone="ghost">
         {t(settingsMessages.saveDiagnostics)}
       </Button>

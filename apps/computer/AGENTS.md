@@ -29,7 +29,12 @@
   reporting sanitized `runner.local_speech` snapshots (never sending `base_url`
   or `key_file` over the wire), handling `execute:local_speech_action`, and
   relaying `execute:local_asr_transcribe` to the local loopback speech sidecar.
-  If the installed `localmodels` build does not yet support `speech`, it
+  A runtime in state `error` has its detail (the kit's `runtime.error`, else a
+  generic `RUNTIME_ERROR`) copied onto the active or configured model's
+  `error` without changing that model's state, and the first sidecar
+  transcription failure of a streak (start failure or 5xx) and the next
+  success each publish a fresh snapshot, so Settings shows the failure within
+  seconds. If the installed `localmodels` build does not yet support `speech`, it
   reports `available: false` (`SPEECH_UNSUPPORTED`) without affecting LLM
   `local_models`.
 

@@ -1,6 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
-  act,
   cleanup,
   fireEvent,
   render,
@@ -72,9 +71,12 @@ function speechView(
   };
 }
 
-function setup(model = senseVoice()) {
+function setup(
+  model = senseVoice(),
+  view: TeamHubLocalSpeechView = speechView(model, "2026-11-28T10:00:00Z"),
+) {
   const runtime = createTestTeamHubRuntime();
-  const state = { view: speechView(model, "2026-11-28T10:00:00Z") };
+  const state = { view };
   runtime.server
     .on("GET", voicePolicyPath, () => ({
       active_speech_provider: "local" as const,
@@ -161,24 +163,160 @@ describe("VoiceLocalModelsSection", () => {
     expect(within(row).getByRole("button", { name: "Use" })).toBeEnabled();
   });
 
-  it("stops following the download once a newer snapshot reports the model absent", async () => {
+  it("keeps an accepted download pending while newer snapshots still report the model absent", async () => {
     const { runtime, state } = setup();
     const row = await requestDownload(runtime);
     expect(within(row).getByText("Downloading…")).toBeInTheDocument();
 
+    // The Computer reports again before its download job has started.
     state.view = speechView(senseVoice(), "2026-11-28T10:00:05Z");
-    expect(
-      await within(row).findByText("Not downloaded", undefined, {
-        timeout: 4000,
-      }),
-    ).toBeInTheDocument();
-    const reads = runtime.server.requestsTo("GET", localSpeechPath).length;
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 2_000));
-    });
-    expect(runtime.server.requestsTo("GET", localSpeechPath)).toHaveLength(
-      reads,
+    await waitFor(() =>
+      expect(
+        runtime.server.requestsTo("GET", localSpeechPath).length,
+      ).toBeGreaterThanOrEqual(3),
     );
+    expect(within(row).getByText("Downloading…")).toBeInTheDocument();
+    expect(within(row).queryByText("Not downloaded")).not.toBeInTheDocument();
+
+    // The job then fails before writing a byte: the wait ends on the failure.
+    state.view = speechView(
+      senseVoice({
+        error: { code: "DOWNLOAD_FAILED", message: "network unreachable" },
+        state: "failed",
+      }),
+      "2026-11-28T10:00:09Z",
+    );
+    expect(
+      await within(row).findByText("Failed", undefined, { timeout: 4000 }),
+    ).toBeInTheDocument();
+    expect(within(row).getByRole("alert")).toHaveTextContent(
+      "network unreachable",
+    );
+  });
+
+  it("says the download is starting until the first bytes arrive", async () => {
+    setup(
+      senseVoice({
+        download: {
+          bytes_per_second: 0,
+          done_bytes: 0,
+          step: "download",
+          total_bytes: 237_431_441,
+        },
+        state: "downloading",
+      }),
+    );
+    const row = (await screen.findByText("SenseVoice Small (INT8)")).closest(
+      "[data-speech-model]",
+    ) as HTMLElement;
+    expect(within(row).getByText("Starting download…")).toBeInTheDocument();
+    expect(within(row).queryByText(/0%/)).not.toBeInTheDocument();
+  });
+
+  it("keeps showing Verifying when the kit restarts its byte count to hash a file", async () => {
+    const { state } = setup(
+      senseVoice({
+        download: {
+          bytes_per_second: 0,
+          done_bytes: 237_431_441,
+          step: "verify",
+          total_bytes: 237_431_441,
+        },
+        state: "downloading",
+      }),
+    );
+    const row = (await screen.findByText("SenseVoice Small (INT8)")).closest(
+      "[data-speech-model]",
+    ) as HTMLElement;
+    expect(within(row).getByText("Verifying…")).toBeInTheDocument();
+    expect(within(row).getByRole("progressbar")).toHaveAttribute(
+      "aria-valuenow",
+      "100",
+    );
+
+    state.view = speechView(
+      senseVoice({
+        download: {
+          bytes_per_second: 0,
+          done_bytes: 8_388_608,
+          step: "download",
+          total_bytes: 237_431_441,
+        },
+        state: "downloading",
+      }),
+      "2026-11-28T10:00:03Z",
+    );
+    await waitFor(() =>
+      expect(
+        within(row).getByRole("progressbar").firstElementChild,
+      ).toHaveAttribute("data-download-step", "verify"),
+    );
+    expect(within(row).getByText("Verifying…")).toBeInTheDocument();
+    expect(within(row).queryByText(/4%/)).not.toBeInTheDocument();
+  });
+
+  it("shows a runtime that cannot load the selected model as an error with next steps", async () => {
+    const detail =
+      "sensevoice-small worker crashed 2 times in a row with exit status 3221225477";
+    const whisper = senseVoice({
+      id: "whisper-large-v3-turbo",
+      name: "Whisper Large v3 Turbo",
+      quality_rating: "high-multilingual",
+      state: "idle",
+    });
+    const failing = senseVoice({
+      error: { code: "RUNTIME_ERROR", message: detail },
+      state: "idle",
+    });
+    const { runtime } = setup(failing, {
+      ...speechView(failing, "2026-11-28T10:00:00Z"),
+      config: {
+        keep_loaded_seconds: 900,
+        language: "auto",
+        model_id: "sensevoice-small",
+        use_gpu: true,
+      },
+      models: [failing, whisper],
+      runtime: {
+        active_sessions: 0,
+        effective_device: "cpu",
+        keep_loaded_seconds: 900,
+        ram_used_bytes: 0,
+        requested_device: "gpu",
+        running: true,
+        state: "error",
+        vram_used_bytes: 0,
+      },
+    });
+
+    const alert = await screen.findByText(
+      "SenseVoice Small (INT8) failed to load",
+    );
+    const card = alert.closest("[data-speech-runtime-error]") as HTMLElement;
+    expect(card).toHaveTextContent(detail);
+    expect(screen.getByText("Runtime error")).toBeInTheDocument();
+
+    const row = screen
+      .getAllByText("SenseVoice Small (INT8)")
+      .map((node) => node.closest("[data-speech-model]"))
+      .find(Boolean) as HTMLElement;
+    expect(within(row).getByText("Failed to load")).toBeInTheDocument();
+    expect(within(row).queryByText("In use")).not.toBeInTheDocument();
+
+    expect(
+      within(card).getByRole("button", {
+        name: "Use Whisper Large v3 Turbo instead",
+      }),
+    ).toBeEnabled();
+    fireEvent.click(within(card).getByRole("button", { name: "Try again" }));
+    await waitFor(() =>
+      expect(
+        runtime.server.requestsTo("POST", localSpeechActionPath),
+      ).toHaveLength(1),
+    );
+    expect(
+      await runtime.server.requestsTo("POST", localSpeechActionPath)[0]!.json(),
+    ).toMatchObject({ action: "load", model_id: "sensevoice-small" });
   });
 
   it("keeps a removed model deleting until the Computer reports it gone, even within the same observed second", async () => {

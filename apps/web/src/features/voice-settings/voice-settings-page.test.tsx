@@ -530,10 +530,15 @@ describe("VoiceSettingsPage", () => {
     expect(fixture.settingsUpdates).toEqual([]);
 
     // Click Test -> opens getUserMedia, drives level meter, stops cleanly on unmount.
-    fireEvent.click(screen.getByRole("button", { name: "Test" }));
+    // The test measures the input level only, and says so, so a passing level
+    // never reads as working speech recognition.
+    fireEvent.click(screen.getByRole("button", { name: "Test level" }));
     await waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(1));
     expect(
       await screen.findByRole("button", { name: "Stop test" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/tests the microphone only, not speech recognition/u),
     ).toBeInTheDocument();
 
     act(() => {
@@ -564,7 +569,7 @@ describe("VoiceSettingsPage", () => {
     renderVoicePage(fixture, { voiceControl: activeRecordingControl });
     await screen.findByText("Whisper Large v3 Turbo (Q5_0)");
 
-    expect(screen.getByRole("button", { name: "Test" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Test level" })).toBeDisabled();
     expect(
       screen.getByText(/Microphone is currently in use/u),
     ).toBeInTheDocument();

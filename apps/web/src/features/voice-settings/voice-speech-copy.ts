@@ -139,6 +139,10 @@ export function formatSpeechDownloadStats(
   if (download.step === "verify") {
     return t(m.downloadStepVerify);
   }
+  // Until the first bytes arrive the kit is still resolving the source.
+  if (download.done_bytes === 0) {
+    return t(m.downloadStarting);
+  }
   const percent = formatSpeechDownloadPercent(download);
   const done = formatSpeechSize(download.done_bytes, t);
   const total = formatSpeechSize(download.total_bytes, t);

@@ -132,7 +132,15 @@ build:assets` to check the initial JS budget.
   cloud setup, browser-local microphone selection (`localStorage` only) with
   clash-safe live level testing (`use-microphone-test.ts`), and dictation
   `Stop after silence` timers (applied to Pocket Notes and Voice Mode
-  dictation only, never Live Voice or Meeting Recording). Every local speech
+  dictation only, never Live Voice or Meeting Recording). A runtime in
+  state `error` shows a danger card naming the model and the Computer's
+  detail, with Try again (a `load` action), Use another downloaded model,
+  Switch to Cloud and Save diagnostics, and that model's row reads Failed to
+  load instead of In use. The microphone test is labelled as an input level
+  check only. An accepted download stays Downloading until its model leaves
+  the state it was requested from (or 60 seconds pass), reads Starting
+  download until the first bytes arrive, and never shows progress running
+  backwards: bytes that restart after Verifying keep showing Verifying. Every local speech
   entry (the Models `Voice` tab, the local tab and Advanced section of
   Settings › Voice, and local quick setup in the voice key dialog) shows only
   when the Voice media policy reports `local_speech_enabled: true`; otherwise

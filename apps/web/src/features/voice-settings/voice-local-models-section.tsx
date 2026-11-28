@@ -8,7 +8,7 @@ import {
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 
 import { Button } from "@/components/ui/button";
@@ -17,6 +17,7 @@ import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { StatusPill } from "@/components/ui/status-pill";
+import { SaveDiagnosticsButton } from "@/features/settings/save-diagnostics-button";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
@@ -70,6 +71,9 @@ export interface VoiceLocalModelsSectionProps {
 }
 
 const activeDownloadPollMs = 1_500;
+// A Computer that accepted an action but never reports its effect stops
+// holding the row's pending state after this long.
+const unreportedActionLimitMs = 60_000;
 
 /**
  * A library action TeamHub accepted, with the snapshot shown when it was
@@ -77,7 +81,10 @@ const activeDownloadPollMs = 1_500;
  * moves, the list cannot show the action's effect, so the row keeps the
  * action's pending state and the list polls instead of waiting for a realtime
  * hint, which a hidden or reconnecting page never receives. The state check
- * covers a report that lands within the same observed_at second.
+ * covers a report that lands within the same observed_at second. A download
+ * waits for the model itself to move: the Computer may report snapshots
+ * before its download job starts, and those must not flip the row back to
+ * Not downloaded.
  */
 interface AcceptedSpeechAction {
   action: TeamHubLocalSpeechActionRequest["action"];
@@ -86,6 +93,7 @@ interface AcceptedSpeechAction {
 }
 
 interface RequestedSpeechSnapshot {
+  modelError: string | undefined;
   modelState: TeamHubLocalSpeechModel["state"] | undefined;
   observedAt: string | undefined;
 }
@@ -94,8 +102,10 @@ function requestedSpeechSnapshot(
   view: TeamHubLocalSpeechView | undefined,
   modelId: string | undefined,
 ): RequestedSpeechSnapshot {
+  const model = view?.models.find((item) => item.id === modelId);
   return {
-    modelState: view?.models.find((model) => model.id === modelId)?.state,
+    modelError: model?.error?.message,
+    modelState: model?.state,
     observedAt: view?.observed_at,
   };
 }
@@ -106,8 +116,11 @@ function unreportedSpeechAction(
 ) {
   if (!accepted) return undefined;
   const now = requestedSpeechSnapshot(view, accepted.modelId);
-  return now.observedAt === accepted.requestedFrom.observedAt &&
-    now.modelState === accepted.requestedFrom.modelState
+  const unmoved =
+    now.modelState === accepted.requestedFrom.modelState &&
+    now.modelError === accepted.requestedFrom.modelError;
+  if (accepted.action === "download") return unmoved ? accepted : undefined;
+  return unmoved && now.observedAt === accepted.requestedFrom.observedAt
     ? accepted
     : undefined;
 }
@@ -164,6 +177,15 @@ export function VoiceLocalModelsSection({
 
   const view = speechQuery.data;
   const unreportedAction = unreportedSpeechAction(acceptedAction, view);
+
+  useEffect(() => {
+    if (!acceptedAction) return;
+    const timer = setTimeout(
+      () => setAcceptedAction(null),
+      unreportedActionLimitMs,
+    );
+    return () => clearTimeout(timer);
+  }, [acceptedAction]);
   const resolvedComputerName =
     computerName ?? view?.computer.display_name ?? "";
   const isOffline =
@@ -279,6 +301,10 @@ export function VoiceLocalModelsSection({
     useModelMutation.mutate(model);
   }
 
+  function handleRetryLoad(model: TeamHubLocalSpeechModel) {
+    actionMutation.mutate({ action: "load", model_id: model.id });
+  }
+
   function handleConfirmDelete() {
     if (!deleteTarget) return;
     const target = deleteTarget;
@@ -296,6 +322,22 @@ export function VoiceLocalModelsSection({
   const selectedForLocal =
     settings.speech_provider !== "cloud" &&
     (!settings.local_computer_id || settings.local_computer_id === computerId);
+
+  // The runtime reports error when the selected model's engine could not
+  // start or keeps crashing. The Computer copies the detail onto that model.
+  const runtimeFailed = Boolean(view?.available && runtime?.state === "error");
+  const failedModelId = runtimeFailed
+    ? (runtime?.active_model ??
+      view?.config?.model_id ??
+      settings.local_model_id ??
+      undefined)
+    : undefined;
+  const failedModel = view?.models.find((model) => model.id === failedModelId);
+  const alternativeModel = runtimeFailed
+    ? view?.models.find(
+        (model) => model.id !== failedModelId && model.state === "idle",
+      )
+    : undefined;
 
   const compactHeader = compact ? (
     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -510,6 +552,22 @@ export function VoiceLocalModelsSection({
         <FormFeedback tone="danger">{actionError}</FormFeedback>
       ) : null}
 
+      {runtimeFailed ? (
+        <RuntimeFailureCard
+          alternative={canAct ? alternativeModel : undefined}
+          canAct={canAct}
+          model={failedModel}
+          onRetry={failedModel ? () => handleRetryLoad(failedModel) : undefined}
+          onSwitchToCloud={onSwitchToCloud}
+          onUse={handleUse}
+          retrying={
+            (pendingByModel?.action === "load" ||
+              unreportedAction?.action === "load") &&
+            failedModel !== undefined
+          }
+        />
+      ) : null}
+
       <div className="space-y-2.5">
         {models.map((model) => {
           const isSelected =
@@ -531,6 +589,7 @@ export function VoiceLocalModelsSection({
               canAct={canAct}
               isSelected={isSelected}
               key={model.id}
+              loadFailed={runtimeFailed && model.id === failedModelId}
               model={model}
               onCancel={() => handleCancel(model)}
               onDelete={() => setDeleteTarget(model)}
@@ -587,6 +646,9 @@ function RuntimeDevicePill({
   runtime: TeamHubLocalSpeechRuntime;
 }) {
   const t = useT();
+  if (runtime.state === "error") {
+    return <StatusPill tone="danger">{t(m.runtimeError)}</StatusPill>;
+  }
   if (runtime.effective_device) {
     const gpu = isGpuDevice(runtime.effective_device);
     return (
@@ -617,15 +679,13 @@ function RuntimeDevicePill({
       </StatusPill>
     );
   }
-  if (runtime.state === "error") {
-    return <StatusPill tone="danger">{t(m.runtimeError)}</StatusPill>;
-  }
   return <StatusPill>{t(m.runtimeStandby)}</StatusPill>;
 }
 
 function SpeechModelRow({
   canAct,
   isSelected,
+  loadFailed = false,
   model,
   onCancel,
   onDelete,
@@ -636,6 +696,8 @@ function SpeechModelRow({
 }: {
   canAct: boolean;
   isSelected: boolean;
+  /** The runtime could not load this model; it is not in use. */
+  loadFailed?: boolean;
   model: TeamHubLocalSpeechModel;
   onCancel: () => void;
   onDelete: () => void;
@@ -645,18 +707,35 @@ function SpeechModelRow({
   runtime?: TeamHubLocalSpeechRuntime;
 }) {
   const t = useT();
+  const [steady, setSteady] = useState<SteadyDownload | null>(null);
+  const nextSteady = steadyDownload(steady, model);
+  if (nextSteady !== steady) setSteady(nextSteady);
+  const download: TeamHubLocalSpeechModel["download"] =
+    model.download && nextSteady
+      ? {
+          ...model.download,
+          done_bytes: nextSteady.doneBytes,
+          step: nextSteady.verifying ? "verify" : "download",
+        }
+      : model.download;
+
   const isDownloading =
     model.state === "downloading" || pendingAction === "download";
-  const isLoading = model.state === "loading";
-  const isLoaded = model.state === "loaded";
+  const isLoading = model.state === "loading" && !loadFailed;
+  const isLoaded = model.state === "loaded" && !loadFailed;
   const isIdle = model.state === "idle";
   const isFailed = model.state === "failed" && pendingAction !== "download";
   const isAbsent = model.state === "absent" && pendingAction !== "download";
-  const isInUse = isLoaded || (isSelected && (isIdle || isLoading));
+  const isLoadFailed = loadFailed && !isDownloading && !isAbsent;
+  const isInUse =
+    !isLoadFailed && (isLoaded || (isSelected && (isIdle || isLoading)));
+  const isVerifying = download?.step === "verify";
 
   const needsDisclosure = requiresLicenseDisclosure(model);
   const licenseName = formatLicenseDisplayName(model.license);
-  const progressPercent = formatSpeechDownloadPercent(model.download);
+  const progressPercent = isVerifying
+    ? 100
+    : formatSpeechDownloadPercent(download);
   const sizeLabel = formatSpeechSize(model.disk_size_bytes, t);
   const qualityLabel = speechModelQualityLabel(model, t);
 
@@ -673,7 +752,7 @@ function SpeechModelRow({
     ? "bg-app-success"
     : isDownloading || isLoading
       ? "bg-app-info"
-      : isFailed
+      : isFailed || isLoadFailed
         ? "bg-app-danger"
         : isIdle
           ? "bg-muted-foreground/60"
@@ -685,22 +764,24 @@ function SpeechModelRow({
       : pendingAction === "remove"
         ? t(m.endingRemove)
         : isDownloading
-          ? model.download
-            ? formatSpeechDownloadStats(model.download, t)
+          ? download
+            ? formatSpeechDownloadStats(download, t)
             : t(m.statusDownloading)
           : isLoading
             ? t(m.statusLoading)
-            : isInUse
-              ? t(m.statusInUse)
-              : isIdle
-                ? t(m.statusDownloaded)
-                : isFailed
-                  ? t(m.statusFailed)
-                  : t(m.statusNotDownloaded);
+            : isLoadFailed
+              ? t(m.statusLoadFailed)
+              : isInUse
+                ? t(m.statusInUse)
+                : isIdle
+                  ? t(m.statusDownloaded)
+                  : isFailed
+                    ? t(m.statusFailed)
+                    : t(m.statusNotDownloaded);
 
   const cardClasses = cn(
     "rounded-xl border transition-colors",
-    isFailed
+    isFailed || isLoadFailed
       ? "border-[var(--app-status-danger-border)] bg-card"
       : isInUse
         ? "border-border-hover bg-muted/35"
@@ -748,7 +829,7 @@ function SpeechModelRow({
                 <span
                   className={cn(
                     isInUse && "font-medium text-app-success",
-                    isFailed && "text-app-danger",
+                    (isFailed || isLoadFailed) && "text-app-danger",
                     (isDownloading || isLoading) && "town-shimmer-text",
                   )}
                 >
@@ -795,7 +876,7 @@ function SpeechModelRow({
             </Button>
           ) : null}
 
-          {isIdle && !isInUse ? (
+          {isIdle && !isInUse && !isLoadFailed ? (
             <>
               <Button
                 disabled={!canAct || pendingAction !== undefined}
@@ -845,6 +926,20 @@ function SpeechModelRow({
             </>
           ) : null}
 
+          {isLoadFailed ? (
+            <Button
+              aria-label={`${t(m.actionDelete)} ${model.name}`}
+              data-voice-risk="never"
+              disabled={!canAct || pendingAction !== undefined}
+              onClick={onDelete}
+              size="compact"
+              tone="ghost"
+            >
+              <Icon icon={Delete02Icon} size={14} />
+              {t(m.actionDelete)}
+            </Button>
+          ) : null}
+
           {isFailed ? (
             <Button
               disabled={!canAct || pendingAction !== undefined}
@@ -869,7 +964,11 @@ function SpeechModelRow({
             role="progressbar"
           >
             <div
-              className="h-full rounded-full bg-app-info transition-[width] duration-200"
+              className={cn(
+                "h-full rounded-full bg-app-info transition-[width] duration-200",
+                isVerifying && "animate-pulse",
+              )}
+              data-download-step={download?.step}
               style={{ width: `${progressPercent}%` }}
             />
           </div>
@@ -900,6 +999,108 @@ function SpeechModelRow({
           </div>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * What a downloading row last showed, so progress never runs backwards: the
+ * kit restarts a file's byte count when it starts hashing it, and some kits
+ * report those bytes as download progress.
+ */
+interface SteadyDownload {
+  doneBytes: number;
+  verifying: boolean;
+}
+
+function steadyDownload(
+  previous: SteadyDownload | null,
+  model: TeamHubLocalSpeechModel,
+): SteadyDownload | null {
+  const download = model.download;
+  if (model.state !== "downloading" || !download) return null;
+  const doneBytes = Math.max(previous?.doneBytes ?? 0, download.done_bytes);
+  const verifying =
+    download.step === "verify" ||
+    Boolean(previous?.verifying && download.done_bytes < previous.doneBytes);
+  if (
+    previous &&
+    previous.doneBytes === doneBytes &&
+    previous.verifying === verifying
+  ) {
+    return previous;
+  }
+  return { doneBytes, verifying };
+}
+
+function RuntimeFailureCard({
+  alternative,
+  canAct,
+  model,
+  onRetry,
+  onSwitchToCloud,
+  onUse,
+  retrying,
+}: {
+  alternative?: TeamHubLocalSpeechModel;
+  canAct: boolean;
+  model?: TeamHubLocalSpeechModel;
+  onRetry?: () => void;
+  onSwitchToCloud?: () => void;
+  onUse: (model: TeamHubLocalSpeechModel) => void;
+  retrying: boolean;
+}) {
+  const t = useT();
+  const detail = model?.error?.message;
+  return (
+    <div
+      className="rounded-xl border border-[var(--app-status-danger-border)] bg-card p-4"
+      data-speech-runtime-error=""
+      role="alert"
+    >
+      <p className="text-sm font-medium text-app-danger">
+        {model
+          ? t(m.runtimeFailedTitle, { name: model.name })
+          : t(m.runtimeFailedTitleUnnamed)}
+      </p>
+      <p className="mt-1 text-xs text-muted-foreground">
+        {t(m.runtimeFailedBody)}
+      </p>
+      {detail ? (
+        <p className="mt-2 font-mono text-[11px] break-words whitespace-pre-wrap text-muted-foreground">
+          {detail}
+        </p>
+      ) : null}
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        {onRetry ? (
+          <Button
+            disabled={!canAct || retrying}
+            loading={retrying}
+            onClick={onRetry}
+            size="compact"
+            tone="primary"
+          >
+            {retrying ? null : <Icon icon={RefreshIcon} size={14} />}
+            {t(commonMessages.tryAgain)}
+          </Button>
+        ) : null}
+        {alternative ? (
+          <Button
+            disabled={retrying}
+            onClick={() => onUse(alternative)}
+            size="compact"
+            tone="secondary"
+          >
+            {t(m.actionUseInstead, { name: alternative.name })}
+          </Button>
+        ) : null}
+        {onSwitchToCloud ? (
+          <Button onClick={onSwitchToCloud} size="compact" tone="secondary">
+            {t(m.actionSwitchToCloud)}
+          </Button>
+        ) : null}
+        <SaveDiagnosticsButton className="" />
+      </div>
     </div>
   );
 }
