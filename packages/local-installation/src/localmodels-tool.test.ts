@@ -2860,10 +2860,7 @@ test.skipIf(!existsSync(pinnedDistributionFile))(
 import json, os, platform, shutil, sys
 from pathlib import Path
 from localmodels import gateway_bifrost, harness, hosts
-try:
-    from localmodels.harness_core import fetch_artifact
-except ImportError:
-    fetch_artifact = harness._fetch
+from localmodels.harness_core import fetch_artifact
 
 tools_dir = Path(os.path.expanduser(hosts.tools_dir()))
 artifact = json.loads(os.environ["CONTRACT_ARTIFACT_JSON"])
@@ -2962,10 +2959,7 @@ print(json.dumps({
 import json, os
 from pathlib import Path
 from localmodels import harness, hosts
-try:
-    from localmodels.harness_core import fetch_artifact
-except ImportError:
-    fetch_artifact = harness._fetch
+from localmodels.harness_core import fetch_artifact
 
 tools_dir = Path(os.path.expanduser(hosts.tools_dir()))
 artifact = json.loads(os.environ["CONTRACT_ARTIFACT_JSON"])
