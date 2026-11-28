@@ -62,6 +62,19 @@ describe("Voice Mode turn delivery", () => {
     });
   });
 
+  it("holds the speech-loading state until the Runtime reports the model ready", async () => {
+    const f = setup();
+    await f.controller.start();
+    f.receive({ kind: "loading", loading: true });
+    expect(f.controller.getState()).toMatchObject({
+      status: "listening",
+      speechLoading: true,
+      text: "",
+    });
+    f.receive({ kind: "loading", loading: false });
+    expect(f.controller.getState().speechLoading).toBe(false);
+  });
+
   it("does not reconnect for a plain error carrying disconnect text", async () => {
     const f = setup();
     await f.controller.start();

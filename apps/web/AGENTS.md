@@ -197,8 +197,15 @@ build:assets` to check the initial JS budget.
   microphone, and the controls (mute, reply sound, conversation, hang up). It
   says Waking up until the call listens and, in Live, until the runtime's
   `linger.voice_provider_ready` attribute says the live model is connected
-  (a runtime without it counts as connected); meanwhile Another Me rests grey
-  and breathes, with every control already in place, then it leans in once.
+  (a runtime without it counts as connected), and in dictation while the
+  runtime's `linger.voice_asr_loading` attribute says a local speech model is
+  still loading (the bar then says Loading speech model); meanwhile Another
+  Me rests grey and breathes, with every control already in place, then it
+  leans in once. A Runtime failure code starting `local_asr_` reads, with the
+  next steps, as a local speech model that failed to load for the Runtime's
+  `local_asr_model_` family, as an offline Computer for
+  `local_asr_local_computer_offline`, and otherwise as local speech
+  recognition that is not responding.
   In the Room the Human's live words fade in phrase by phrase as in the
   window, and leave the moment the turn shows in the outbox. Both Meeting and
   Voice Mode stay in the page in browsers: neither opens browser picture-in-picture,

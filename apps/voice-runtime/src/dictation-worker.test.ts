@@ -99,7 +99,11 @@ class Source implements ASRStream {
   }
 }
 
-async function harness(finalAck?: Promise<void>, startSpeaking = true) {
+async function harness(
+  finalAck?: Promise<void>,
+  startSpeaking = true,
+  engine?: { engineLoading(): boolean; engineSettled(): Promise<void> },
+) {
   const sources: Source[] = [];
   const provider = {
     open: vi.fn(async () => {
@@ -107,6 +111,7 @@ async function harness(finalAck?: Promise<void>, startSpeaking = true) {
       sources.push(source);
       return source;
     }),
+    ...engine,
   };
   const observations: Array<{
     kind: string;
@@ -237,6 +242,39 @@ describe("dictation worker boundary", () => {
         dictationCommitTopic,
       ),
     ).toBeUndefined();
+  });
+
+  it("tells the client while the speech model loads and the moment it is ready", async () => {
+    let loading = true;
+    let loaded!: () => void;
+    const settled = new Promise<void>((resolve) => {
+      loaded = () => {
+        loading = false;
+        resolve();
+      };
+    });
+    const test = await harness(undefined, true, {
+      engineLoading: () => loading,
+      engineSettled: () => settled,
+    });
+    try {
+      expect(test.attributes).toHaveBeenCalledWith(
+        expect.objectContaining({
+          "linger.voice_ready_generation": "1",
+          "linger.voice_asr_loading": "1",
+        }),
+      );
+      test.attributes.mockClear();
+      loaded();
+      await vi.waitFor(() =>
+        expect(test.attributes).toHaveBeenCalledWith(
+          expect.objectContaining({ "linger.voice_asr_loading": "" }),
+        ),
+      );
+    } finally {
+      test.stop();
+      await test.shutdown();
+    }
   });
 
   it("deduplicates manual sends on one live provider connection", async () => {

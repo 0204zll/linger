@@ -318,6 +318,7 @@ function MiniWindow({
   const waking =
     state.status === "connecting" ||
     state.status === "idle" ||
+    Boolean(state.speechLoading) ||
     Boolean(session.live?.waking);
   const listening = Boolean(state.microphoneActive) && !muted && !waking;
   // Another Me leans in once each time the call wakes up.

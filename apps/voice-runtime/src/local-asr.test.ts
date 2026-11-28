@@ -4,11 +4,13 @@ import type { ASREvent } from "./asr.js";
 import { DictationASRStream } from "./dictation-asr.js";
 import {
   encodePcm16Wav,
+  isLocalModelFailure,
   LocalASRProvider,
   RmsSpeechActivityDetector,
   type LocalASRTranscribeInput,
 } from "./local-asr.js";
 import { voiceSpeechFromMetadata } from "./livekit-worker.js";
+import { VoiceFailure } from "./voice-failure.js";
 import type {
   SpeechActivity,
   SpeechActivityDetector,
@@ -388,6 +390,205 @@ describe("LocalASRProvider", () => {
       "direct text",
     );
   });
+
+  it("warms the model once, reports it loading until then, and fails every stream when it cannot load", async () => {
+    let finishLoad: (error?: Error) => void = () => undefined;
+    const calls: LocalASRTranscribeInput[] = [];
+    const transcribe = vi.fn((input: LocalASRTranscribeInput) => {
+      calls.push(input);
+      return new Promise<{ text: string }>((resolve, reject) => {
+        finishLoad = (error) => (error ? reject(error) : resolve({ text: "" }));
+      });
+    });
+    const provider = new LocalASRProvider({
+      mode: "chat_dictation",
+      modelId: "sensevoice-small",
+      transcribe,
+      warmUp: true,
+      createVad: async () => new ScriptedVad(),
+    });
+    expect(provider.engineLoading()).toBe(false);
+    const stream = await provider.open(new AbortController().signal);
+    expect(provider.engineLoading()).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.modelId).toBe("sensevoice-small");
+    await provider.open(new AbortController().signal).then((s) => s.close());
+    expect(calls).toHaveLength(1);
+
+    const reading = (async () => {
+      for await (const _event of stream.events()) {
+        // drain
+      }
+    })();
+    finishLoad(
+      new VoiceFailure(
+        "local_asr_model_sidecar_http_500",
+        "sensevoice-small worker exited with status 3221225477",
+        { recoverable: true },
+      ),
+    );
+    await provider.engineSettled();
+    expect(provider.engineLoading()).toBe(false);
+    await expect(reading).rejects.toMatchObject({
+      code: "local_asr_model_sidecar_http_500",
+      recoverable: false,
+    });
+    await expect(
+      provider.open(new AbortController().signal),
+    ).rejects.toMatchObject({ code: "local_asr_model_sidecar_http_500" });
+    await stream.close();
+  });
+
+  it("warms again on the next open after an offline Computer, without failing the stream", async () => {
+    let calls = 0;
+    const transcribe = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1)
+        throw new VoiceFailure(
+          "local_asr_local_computer_offline",
+          "Computer offline",
+          { recoverable: true },
+        );
+      return { text: "" };
+    });
+    const provider = new LocalASRProvider({
+      mode: "chat_dictation",
+      transcribe,
+      warmUp: true,
+      createVad: async () => new ScriptedVad(),
+    });
+    const first = await provider.open(new AbortController().signal);
+    await provider.engineSettled();
+    expect(provider.engineLoading()).toBe(false);
+    await expect(first.sendPCM(makePcm(100, 0))).resolves.toBeUndefined();
+    const second = await provider.open(new AbortController().signal);
+    await provider.engineSettled();
+    expect(calls).toBe(2);
+    await first.close();
+    await second.close();
+  });
+
+  it("fails the stream after repeated partial failures instead of waiting for the segment to end", async () => {
+    const transcribe = vi.fn(async (input: LocalASRTranscribeInput) => {
+      if (input.partial)
+        throw new VoiceFailure(
+          "local_asr_model_sidecar_http_500",
+          "worker exited",
+          {
+            recoverable: true,
+          },
+        );
+      return { text: "never reached" };
+    });
+    const provider = new LocalASRProvider({
+      mode: "chat_dictation",
+      transcribe,
+      partialIntervalMs: 100,
+      maxSegmentMs: 22_000,
+      createVad: async () => new ScriptedVad(),
+    });
+    const stream = await provider.open(new AbortController().signal);
+    const reading = (async () => {
+      for await (const _event of stream.events()) {
+        // drain
+      }
+    })();
+    const sending = (async () => {
+      for (let i = 0; i < 40; i += 1) {
+        await sendChunked(stream, makePcm(100, 8_000));
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    })().catch(() => undefined);
+    await expect(reading).rejects.toMatchObject({
+      code: "local_asr_model_sidecar_http_500",
+    });
+    await sending;
+    expect(
+      transcribe.mock.calls.filter(([input]) => !input.partial),
+    ).toHaveLength(0);
+    await stream.close();
+  });
+
+  it("marks every failure from the local speech path with the local code prefix", async () => {
+    const relayFetch = vi.fn(async () =>
+      Response.json(
+        { error: { code: "SIDECAR_HTTP_500", message: "worker exited" } },
+        { status: 503 },
+      ),
+    );
+    const provider = new LocalASRProvider({
+      mode: "hardware_control",
+      relay: {
+        url: "http://127.0.0.1:4319",
+        token: "internal-tok",
+        tenantId: "tenant-1",
+        ownerActorId: "actor-1",
+        computerId: "computer-1",
+      },
+      fetchImpl: relayFetch,
+      createVad: async () => new RmsSpeechActivityDetector(),
+    });
+    const stream = await provider.open(new AbortController().signal);
+    const reading = (async () => {
+      for await (const _event of stream.events()) {
+        // drain
+      }
+    })();
+    await sendChunked(stream, makePcm(500, 8_000));
+    await stream.finish().catch(() => undefined);
+    await expect(reading).rejects.toMatchObject({
+      code: "local_asr_model_sidecar_http_500",
+      recoverable: true,
+    });
+    await stream.close();
+  });
+
+  it.each([
+    ["SIDECAR_HTTP_500", 503, "local_asr_model_sidecar_http_500", true],
+    ["TOOL_NOT_INSTALLED", 502, "local_asr_model_tool_not_installed", true],
+    ["LOCAL_COMPUTER_OFFLINE", 503, "local_asr_local_computer_offline", false],
+    ["LOCAL_ASR_TIMEOUT", 504, "local_asr_timeout", false],
+    [undefined, 502, "local_asr_http_502", false],
+  ] as const)(
+    "decides once whether the Computer's %s is a model failure",
+    async (computerCode, status, code, modelFailure) => {
+      const provider = new LocalASRProvider({
+        mode: "chat_dictation",
+        relay: {
+          url: "http://127.0.0.1:4319",
+          token: "internal-tok",
+          tenantId: "tenant-1",
+          ownerActorId: "actor-1",
+          computerId: "computer-1",
+        },
+        fetchImpl: async () =>
+          Response.json(
+            computerCode
+              ? { error: { code: computerCode, message: "failed" } }
+              : {},
+            { status },
+          ),
+        warmUp: true,
+        createVad: async () => new ScriptedVad(),
+      });
+      const stream = await provider.open(new AbortController().signal);
+      await provider.engineSettled();
+      const failure = await provider
+        .open(new AbortController().signal)
+        .then(async (next) => {
+          await next.close();
+          return undefined;
+        })
+        .catch((error: unknown) => error);
+      if (modelFailure) {
+        expect(failure).toMatchObject({ code });
+        expect(isLocalModelFailure(failure)).toBe(true);
+      } else {
+        expect(failure).toBeUndefined();
+      }
+      await stream.close();
+    },
+  );
 
   it("parses speech dispatch metadata safely and remains backward compatible when absent", () => {
     expect(

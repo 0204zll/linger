@@ -67,6 +67,7 @@ export default defineAgent({
         keepLoadedSeconds: speech.keepLoadedSeconds,
         relay,
         directUrl: config.localAsrUrl,
+        warmUp: true,
       });
       flushTimeoutMs = localAsrFlushTimeoutMs;
     } else {

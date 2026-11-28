@@ -1847,7 +1847,8 @@
     "statusPaused": "麦克风已关闭 · 草稿已保留",
     "statusFlushing": "正在完成这条消息，你可以继续说话",
     "statusSending": "正在发送消息，你可以继续说话",
-    "statusListening": "正在聆听 · 说完后自动发送"
+    "statusListening": "正在聆听 · 说完后自动发送",
+    "statusLoadingSpeech": "正在加载语音模型… 请继续说话，模型就绪后会显示文字"
   },
   "agentRuntime": {
     "title": "Runtime 设置",
@@ -3608,6 +3609,9 @@
     "dictationNotConfirmed": "服务器没有确认仅用于对话的语音连接。",
     "connectionLost": "语音连接已断开。未发送的文字已保留。",
     "runtimeStopped": "语音 Runtime 在就绪前停止了。请检查配置的 ASR 服务商，然后再试一次。",
+    "localModelFailed": "这台电脑上的语音模型加载失败。请重试，或在“设置 › 语音”中选择其他语音模型或云端语音。如果仍然失败，请在设置中保存诊断信息。",
+    "localSpeechUnavailable": "这台电脑上的语音识别没有响应。请重试；如果仍然失败，请在“设置 › 语音”中切换到云端语音。",
+    "localComputerOffline": "这台电脑已离线，无法使用本机语音识别。请重新连接，或在“设置 › 语音”中切换到云端语音。",
     "runtimeKeyRejected": "Soniox 拒绝了这个 API 密钥。请在“设置 › API 密钥”中更换，然后再试一次。",
     "runtimeKeyNotPermitted": "这个 Soniox API 密钥不能用于实时转写。请在“设置 › API 密钥”中换一个有此权限的密钥，然后再试一次。",
     "runtimeBalanceExhausted": "Soniox 余额或用量上限已用完。请在 Soniox Console 充值，然后再试一次。",
@@ -3646,6 +3650,7 @@
     "dragHint": "拖动悬浮窗口来移动它或调整大小。",
     "statusWakingUp": "正在唤醒",
     "statusListening": "正在听",
+    "statusLoadingSpeech": "正在加载语音模型",
     "statusMicOff": "麦克风已关",
     "statusSending": "正在发送…",
     "statusPaused": "已暂停",

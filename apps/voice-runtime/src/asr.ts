@@ -84,4 +84,11 @@ export interface ASRStream {
 
 export interface ASRProvider {
   open(signal: AbortSignal): Promise<ASRStream>;
+  /**
+   * True while an engine that keeps loading after open() resolved (a local
+   * speech model) is not ready to transcribe yet. Absent: always ready.
+   */
+  engineLoading?(): boolean;
+  /** Settles when the current engine load ends, whether it loaded or failed. */
+  engineSettled?(): Promise<void>;
 }

@@ -39,9 +39,14 @@ import { voiceSessionMessages as m } from "./voice-session.messages";
 /**
  * The person's next step for the Runtime's failure code. A Runtime that
  * predates the code, or a code without a step of its own, keeps the generic
- * message.
+ * message. The Runtime prefixes every on-device speech failure with
+ * local_asr_, and a failure of the model or its engine with local_asr_model_.
  */
 function runtimeFailureMessage(code: string | undefined) {
+  if (code === "local_asr_local_computer_offline")
+    return m.localComputerOffline;
+  if (code?.startsWith("local_asr_model_")) return m.localModelFailed;
+  if (code?.startsWith("local_asr_")) return m.localSpeechUnavailable;
   if (code === "asr_auth_rejected") return m.runtimeKeyRejected;
   if (code === "asr_permission_denied") return m.runtimeKeyNotPermitted;
   if (code === "asr_balance_exhausted") return m.runtimeBalanceExhausted;
@@ -86,6 +91,15 @@ export async function openVoiceMode(input: {
   let expectedTrackSid: string | undefined;
   let inputStartedOffsetMs: number | undefined;
   const feedAbort = new AbortController();
+  // The Runtime sets linger.voice_asr_loading while a local speech model is
+  // still loading; a Runtime without the attribute is always ready.
+  let speechLoading = false;
+  const reportSpeechLoading = (attributes: Record<string, string>) => {
+    const loading = attributes["linger.voice_asr_loading"] === "1";
+    if (loading === speechLoading || closed || stopping) return;
+    speechLoading = loading;
+    input.receive({ kind: "loading", loading });
+  };
   const cutAudio = () => {
     meter?.();
     meter = undefined;
@@ -178,6 +192,7 @@ export async function openVoiceMode(input: {
             if (readyForCurrentTrack || failureForCurrentGeneration)
               runtimeIdentity = participant.identity;
             if (participant.identity !== runtimeIdentity) return;
+            reportSpeechLoading(currentAttributes);
             if (!closed && !stopping && failureForCurrentGeneration) {
               readinessFailure = new Error(
                 translate(
@@ -307,8 +322,10 @@ export async function openVoiceMode(input: {
               String(credential.generation) &&
             participant.attributes["linger.voice_ready_track"] ===
               publication.trackSid
-          )
+          ) {
             runtimeIdentity = participant.identity;
+            reportSpeechLoading(participant.attributes);
+          }
         // TeamHub verifies the active publisher, microphone track, generation
         // and fresh trusted-agent readiness. The Runtime may be hidden from
         // browser participants, so its local visibility cannot gate readiness.

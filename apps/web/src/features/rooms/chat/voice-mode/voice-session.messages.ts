@@ -17,6 +17,12 @@ export const voiceSessionMessages = defineMessages("voiceSession", {
   connectionLost: "Voice connection was lost. Your unsent text is kept.",
   runtimeStopped:
     "Voice Runtime stopped before readiness. Check the configured ASR provider and try again.",
+  localModelFailed:
+    "The speech model on this computer failed to load. Try again, or choose another speech model or cloud speech in Settings › Voice. If it keeps failing, save diagnostics from Settings.",
+  localSpeechUnavailable:
+    "Speech recognition on this computer is not responding. Try again; if it keeps failing, switch to cloud speech in Settings › Voice.",
+  localComputerOffline:
+    "This computer is offline, so on-device speech recognition is unavailable. Reconnect it, or switch to cloud speech in Settings › Voice.",
   runtimeKeyRejected:
     "Soniox rejected the API key. Replace it in Settings › API keys, then try again.",
   runtimeKeyNotPermitted:

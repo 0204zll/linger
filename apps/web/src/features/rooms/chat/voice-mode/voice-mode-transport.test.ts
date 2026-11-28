@@ -36,6 +36,7 @@ const media = vi.hoisted(() => ({
   // Absent models a Runtime that predates the failure code attribute.
   failureCode: undefined as string | undefined,
   hiddenRuntime: false,
+  asrLoading: "",
   attributes: undefined as undefined | ((...args: unknown[]) => void),
 }));
 vi.mock("livekit-client", () => ({
@@ -55,6 +56,7 @@ vi.mock("livekit-client", () => ({
       attributes: {
         "linger.voice_ready_generation": "2",
         "linger.voice_ready_track": "fixture-track",
+        "linger.voice_asr_loading": media.asrLoading,
       },
     };
     remoteParticipants = new Map(
@@ -228,6 +230,7 @@ beforeEach(() => {
   media.failBeforeReady = false;
   media.failureCode = undefined;
   media.hiddenRuntime = false;
+  media.asrLoading = "";
   vi.stubGlobal("AudioContext", undefined);
 });
 afterEach(() => {
@@ -428,6 +431,17 @@ describe("Voice Mode transport boundaries", () => {
     ["network_tls", "Cannot reach the voice service"],
     ["asr_connect_timeout", "Cannot reach the voice service"],
     ["asr_provider_503", "Voice Runtime stopped before readiness"],
+    [
+      "local_asr_model_sidecar_http_500",
+      "The speech model on this computer failed to load.",
+    ],
+    [
+      "local_asr_model_tool_not_installed",
+      "The speech model on this computer failed",
+    ],
+    ["local_asr_timeout", "is not responding"],
+    ["local_asr_http_502", "is not responding"],
+    ["local_asr_local_computer_offline", "This computer is offline"],
     ["", "Voice Runtime stopped before readiness"],
   ])(
     "explains the Runtime failure code %j to the person",
@@ -443,6 +457,33 @@ describe("Voice Mode transport boundaries", () => {
       await expect(openVoiceMode(f.options)).rejects.toThrow(message);
     },
   );
+  it("reports while the Runtime's speech model loads and when it is ready", async () => {
+    media.asrLoading = "1";
+    const f = fixture();
+    const connection = await openVoiceMode(f.options);
+    expect(f.options.receive).toHaveBeenCalledWith({
+      kind: "loading",
+      loading: true,
+    });
+    media.attributes?.(
+      { "linger.voice_asr_loading": "" },
+      {
+        identity: "trusted-runtime",
+        isAgent: true,
+        attributes: {
+          "linger.voice_ready_generation": "2",
+          "linger.voice_ready_track": "fixture-track",
+          "linger.voice_asr_loading": "1",
+        },
+      },
+    );
+    expect(f.options.receive).toHaveBeenLastCalledWith({
+      kind: "loading",
+      loading: false,
+    });
+    await connection.close();
+  });
+
   it("starts the transcript feed when Runtime speech arrives before readiness projection", async () => {
     const f = fixture();
     f.routes.getVoiceSession.mockReturnValue({

@@ -8,6 +8,7 @@ import { recordingMessages } from "@/features/rooms/voice-control/recording.mess
 import { voiceSessionMessages as m } from "./voice-session.messages";
 
 export type VoiceModeEvent =
+  | { kind: "loading"; loading: boolean }
   | { kind: "partial"; text: string; endOffsetMs: number }
   | { kind: "speech" | "turn"; id: string; text: string; endOffsetMs: number };
 
@@ -22,6 +23,8 @@ export interface VoiceModeState {
   sending: boolean;
   flushing: boolean;
   microphoneActive?: boolean;
+  /** The speech model is still loading; words are kept until it is ready. */
+  speechLoading?: boolean;
   error?: string;
   canRetry?: boolean;
 }
@@ -140,6 +143,7 @@ export class VoiceModeController {
     this.publish({
       status: "connecting",
       microphoneActive: false,
+      speechLoading: false,
       error: undefined,
     });
     const operation = (async () => {
@@ -242,6 +246,10 @@ export class VoiceModeController {
   }
 
   private receive(event: VoiceModeEvent) {
+    if (event.kind === "loading") {
+      this.publish({ speechLoading: event.loading });
+      return;
+    }
     if (event.kind === "partial") {
       if (
         event.endOffsetMs > this.finalizedThrough &&

@@ -21,6 +21,38 @@ const DEFAULT_RECORDING_SILENCE_END_MS = 1_500;
 const RMS_WINDOW_SAMPLES = 512;
 const RMS_SPEECH_ONSET_DB = -40;
 const RMS_SPEECH_HOLD_DB = -46;
+const WARM_UP_SAMPLES = SAMPLE_RATE / 2;
+// A partial that fails this many times in a row means the engine is broken,
+// not busy; the stream fails instead of waiting for the segment's final.
+const MAXIMUM_CONSECUTIVE_PARTIAL_FAILURES = 2;
+// Every failure from the local speech path carries this code prefix, so the
+// worker and clients can tell a local model failure from a cloud one.
+export const LOCAL_ASR_FAILURE_PREFIX = "local_asr_";
+// A failure of the model or its engine, which every retry answers the same
+// way, carries this longer prefix. The Runtime decides the category once,
+// here, and clients word a failure from its prefix alone.
+export const LOCAL_ASR_MODEL_FAILURE_PREFIX = "local_asr_model_";
+// Computer codes on the transcribe path for a missing or broken localmodels
+// tool or speech support. Besides these, every sidecar_ code (the sidecar
+// cannot start, or it answers with an error) is a model failure.
+const localModelFailureCodes = new Set([
+  "local_speech_unsupported",
+  "local_voice_asr_unsupported",
+  "speech_unsupported",
+  "tool_not_installed",
+]);
+
+/**
+ * Whether a local speech failure comes from the model or its engine, which
+ * a retry does not fix, as opposed to an offline Computer, a timeout or the
+ * relay, which recover on their own.
+ */
+export function isLocalModelFailure(error: unknown): error is VoiceFailure {
+  return (
+    error instanceof VoiceFailure &&
+    error.code.startsWith(LOCAL_ASR_MODEL_FAILURE_PREFIX)
+  );
+}
 
 export interface LocalASRRelayTarget {
   readonly url: string;
@@ -65,6 +97,12 @@ export interface LocalASRProviderOptions {
   readonly maxSegmentMs?: number;
   readonly preRollMs?: number;
   readonly progressIntervalMs?: number;
+  /**
+   * Transcribe half a second of silence when the first stream opens, so the
+   * model loads before the first words arrive, engineLoading() reports the
+   * load, and a model that cannot load fails every stream at once.
+   */
+  readonly warmUp?: boolean;
 }
 
 /** Encodes mono 16-bit signed little-endian PCM into a standard RIFF/WAVE buffer. */
@@ -141,6 +179,10 @@ export class RmsSpeechActivityDetector implements SpeechActivityDetector {
  */
 export class LocalASRProvider implements ASRProvider {
   private readonly transcribeFn: LocalASRTranscribeFn;
+  private warmup?: Promise<void>;
+  private loading = false;
+  private loadFailure?: VoiceFailure;
+  private warmupAttempt = 0;
 
   constructor(private readonly options: LocalASRProviderOptions) {
     if (options.transcribe) {
@@ -165,13 +207,78 @@ export class LocalASRProvider implements ASRProvider {
   /** Resolves promptly without waiting for a cold local speech model load. */
   async open(signal: AbortSignal): Promise<ASRStream> {
     signal.throwIfAborted();
+    if (this.loadFailure) throw this.loadFailure;
+    const warmup = this.warmUp(signal);
     const vad = await openVad(this.options.createVad);
     if (signal.aborted) {
       vad.close();
       signal.throwIfAborted();
     }
-    return new LocalASRStream(this.options, this.transcribeFn, vad, signal);
+    return new LocalASRStream(
+      this.options,
+      this.transcribeFn,
+      vad,
+      signal,
+      warmup,
+    );
   }
+
+  engineLoading(): boolean {
+    return this.loading;
+  }
+
+  engineSettled(): Promise<void> {
+    return (this.warmup ?? Promise.resolve()).catch(() => undefined);
+  }
+
+  private warmUp(signal: AbortSignal): Promise<void> {
+    if (!this.options.warmUp) return Promise.resolve();
+    if (this.warmup) return this.warmup;
+    this.loading = true;
+    const attempt = (this.warmupAttempt += 1);
+    const warmup = this.loadModel(signal).finally(() => {
+      if (this.warmupAttempt === attempt) this.loading = false;
+    });
+    this.warmup = warmup;
+    warmup.catch(() => undefined);
+    return warmup;
+  }
+
+  private async loadModel(signal: AbortSignal): Promise<void> {
+    try {
+      await this.transcribeFn({
+        wav: encodePcm16Wav(new Int16Array(WARM_UP_SAMPLES)),
+        modelId: this.options.modelId,
+        language: this.options.language,
+        useGpu: this.options.useGpu,
+        keepLoadedSeconds: this.options.keepLoadedSeconds,
+        partial: true,
+        signal,
+      });
+    } catch (error) {
+      // An abandoned consumer, an offline Computer or a timeout says nothing
+      // about the model: streams carry on, and the next open loads again.
+      if (signal.aborted || !isLocalModelFailure(error)) {
+        this.warmup = undefined;
+        return;
+      }
+      // A model that cannot load does not recover by retrying the stream:
+      // the sidecar already retried, and it now answers every request with
+      // the same failure.
+      this.loadFailure = new VoiceFailure(error.code, error.message, {
+        cause: error,
+      });
+      throw this.loadFailure;
+    }
+  }
+}
+
+function localCode(code: string | undefined, status: number): string {
+  if (!code) return `${LOCAL_ASR_FAILURE_PREFIX}http_${status}`;
+  if (code.startsWith(LOCAL_ASR_FAILURE_PREFIX)) return code;
+  return code.startsWith("sidecar_") || localModelFailureCodes.has(code)
+    ? `${LOCAL_ASR_MODEL_FAILURE_PREFIX}${code}`
+    : `${LOCAL_ASR_FAILURE_PREFIX}${code}`;
 }
 
 class LocalASRStream implements ASRStream {
@@ -203,6 +310,7 @@ class LocalASRStream implements ASRStream {
   private lastPartialSample = 0;
   private lastPartialEndMs?: number;
   private partialToken = 0;
+  private partialFailures = 0;
   private partialInFlight?: Promise<void>;
 
   private maxFinalEndMs = 0;
@@ -218,7 +326,9 @@ class LocalASRStream implements ASRStream {
     private readonly transcribeFn: LocalASRTranscribeFn,
     private readonly vad: SpeechActivityDetector,
     private readonly callerSignal: AbortSignal,
+    warmup: Promise<void> = Promise.resolve(),
   ) {
+    warmup.catch((error: unknown) => this.failWith(error));
     const defaultSilenceMs =
       options.mode === "chat_dictation"
         ? DEFAULT_DICTATION_SILENCE_END_MS
@@ -474,6 +584,7 @@ class LocalASRStream implements ASRStream {
           partial: true,
           signal: this.controller.signal,
         });
+        this.partialFailures = 0;
         if (
           this.closed ||
           this.finishing ||
@@ -493,8 +604,16 @@ class LocalASRStream implements ASRStream {
           committedThroughMs: segStartMs,
           text,
         });
-      } catch {
-        // Partial failures are non-fatal; final transcription still runs on segment close.
+      } catch (error) {
+        // One failed partial is not fatal: the segment's final still runs.
+        // Repeated model failures mean the engine is down, and waiting for
+        // the final would keep the person talking into nothing for up to a
+        // whole segment. An offline Computer or a timeout may recover.
+        if (this.controller.signal.aborted || !isLocalModelFailure(error))
+          return;
+        this.partialFailures += 1;
+        if (this.partialFailures >= MAXIMUM_CONSECUTIVE_PARTIAL_FAILURES)
+          this.failWith(error);
       } finally {
         if (this.partialToken === token) {
           this.partialInFlight = undefined;
@@ -617,6 +736,12 @@ class LocalASRStream implements ASRStream {
     }).catch(() => undefined);
   }
 
+  private failWith(error: unknown): void {
+    if (this.closed || this.failure) return;
+    this.failure = error;
+    this.queue.fail(error);
+  }
+
   private enqueueSerial(operation: () => Promise<void>): Promise<void> {
     const task = this.serialOps
       .then(async () => {
@@ -736,7 +861,7 @@ function createRelayTranscribe(
     if (!response.ok) {
       const detail = await readErrorCode(response);
       throw new VoiceFailure(
-        detail.code ?? `local_asr_http_${response.status}`,
+        localCode(detail.code, response.status),
         detail.message ??
           `Local ASR relay request failed with HTTP ${response.status}`,
         { recoverable: response.status >= 500 || response.status === 429 },
@@ -788,7 +913,7 @@ function createDirectTranscribe(
     if (!response.ok) {
       const detail = await readErrorCode(response);
       throw new VoiceFailure(
-        detail.code ?? `local_asr_http_${response.status}`,
+        localCode(detail.code, response.status),
         detail.message ??
           `Local ASR sidecar request failed with HTTP ${response.status}`,
         { recoverable: response.status >= 500 || response.status === 429 },

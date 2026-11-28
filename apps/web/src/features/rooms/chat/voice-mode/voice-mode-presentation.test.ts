@@ -10,6 +10,10 @@ describe("Voice Mode visible status", () => {
     [{ status: "connecting" }, "Connecting microphone…"],
     [{ status: "listening" }, "Listening · Sends when you finish speaking"],
     [
+      { status: "listening", speechLoading: true },
+      "Loading speech model… Keep speaking; your words appear once it is ready",
+    ],
+    [
       { status: "listening", flushing: true },
       "Finishing this message… You can keep speaking",
     ],
@@ -47,6 +51,7 @@ describe("Voice Mode window status", () => {
     [{ status: "listening" }, { waking: true }, "Waking up"],
     [{ status: "listening" }, { waking: false }, "Listening"],
     [{ status: "listening" }, {}, "Listening"],
+    [{ status: "listening", speechLoading: true }, {}, "Loading speech model"],
     [{ status: "listening" }, { muted: true }, "Mic off"],
     [{ status: "listening", sending: true }, {}, "Sending…"],
     [{ status: "closing" }, {}, "Finishing…"],

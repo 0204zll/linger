@@ -21,6 +21,7 @@ export const voiceWindowMessages = defineMessages("voiceWindow", {
   // The call's state, short enough for the window's one line.
   statusWakingUp: "Waking up",
   statusListening: "Listening",
+  statusLoadingSpeech: "Loading speech model",
   statusMicOff: "Mic off",
   statusSending: "Sending…",
   statusPaused: "Paused",

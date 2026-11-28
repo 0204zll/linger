@@ -21,6 +21,7 @@ import type { ASRProvider, ASRStream } from "./asr.js";
 import { DictationASRStream } from "./dictation-asr.js";
 import { asError } from "@linger/service-kit";
 import { VoiceFailure } from "./voice-failure.js";
+import { isLocalModelFailure } from "./local-asr.js";
 
 const defaultAsrFlushTimeoutMs = 5_000;
 export const localAsrFlushTimeoutMs = 20_000;
@@ -28,6 +29,7 @@ const teamHubCallbackBudgetMs = 8_000;
 export const teamHubCallbackRetryDelaysMs = [
   100, 250, 500, 1_000, 2_000, 4_000,
 ] as const;
+const maximumLocalAsrFailures = 3;
 const trackConsumerRetryDelaysMs = [
   250, 500, 1_000, 2_000, 4_000, 8_000,
 ] as const;
@@ -185,6 +187,7 @@ export class VoiceTrackWorker {
                     );
                   },
                   retryDelaysMs: trackConsumerRetryDelaysMs,
+                  giveUp: giveUpOnLocalAsrFailure,
                   wait: (delayMs) =>
                     waitForAbortableDelay(delayMs, controller.signal),
                 }),
@@ -340,7 +343,7 @@ export class VoiceTrackWorker {
           5_000,
           "Voice input readiness timed out",
         );
-        readinessTimer = setInterval(() => {
+        const refreshReadiness = () => {
           if (controller.signal.aborted || readinessUpdate) return;
           readinessUpdate = withTimeout(
             renewReadiness(),
@@ -356,7 +359,15 @@ export class VoiceTrackWorker {
             .finally(() => {
               readinessUpdate = undefined;
             });
-        }, 2_000);
+        };
+        readinessTimer = setInterval(refreshReadiness, 2_000);
+        // Say at once that a loading speech model became ready, instead of at
+        // the next renewal.
+        if (this.asr.engineLoading?.())
+          void this.asr.engineSettled?.().then(async () => {
+            await readinessUpdate;
+            refreshReadiness();
+          });
       }
       eventTask = this.forwardEvents(
         voiceSessionId,
@@ -539,6 +550,14 @@ export class VoiceTrackWorker {
         "linger.voice_purpose": this.dictation
           ? "chat_dictation"
           : "hardware_control",
+        // "1" while a speech engine that loads after open (local speech) is
+        // still loading its model, so the client can say so instead of
+        // Listening.
+        ...(this.asr.engineLoading
+          ? {
+              "linger.voice_asr_loading": this.asr.engineLoading() ? "1" : "",
+            }
+          : {}),
         ...(this.dictation && resetDictation
           ? {
               "linger.voice_dictation_failure": "",
@@ -936,14 +955,31 @@ export async function waitForAudioCompletionOrEventFailure(
   throw outcome.error;
 }
 
+/**
+ * A local speech model that failed to load stops the consumer at once, and
+ * any other model or engine failure after three in a row: the Computer
+ * answers the same way to every retry, and retrying for minutes only hides
+ * the failure from the person. An offline Computer or a timeout keeps the
+ * usual backoff, since it may come back.
+ */
+export function giveUpOnLocalAsrFailure(error: unknown, failures: number) {
+  return (
+    isLocalModelFailure(error) &&
+    (!error.recoverable || failures >= maximumLocalAsrFailures)
+  );
+}
+
 export async function retryVoiceTrackConsumer({
   consume,
+  giveUp,
   isStopped,
   onFailure,
   retryDelaysMs,
   wait,
 }: {
   consume: () => Promise<void>;
+  /** Ends the retries with this failure, given how many happened in a row. */
+  giveUp?: (error: unknown, failures: number) => boolean;
   isStopped: () => boolean;
   onFailure: (error: unknown, retryInMs: number) => void;
   retryDelaysMs: readonly number[];
@@ -961,6 +997,7 @@ export async function retryVoiceTrackConsumer({
         throw error;
       }
       if (Date.now() - startedAt >= 60_000) attempt = 0;
+      if (giveUp?.(error, attempt + 1)) throw error;
       const retryInMs =
         retryDelaysMs[Math.min(attempt, retryDelaysMs.length - 1)] ?? 0;
       onFailure(error, retryInMs);

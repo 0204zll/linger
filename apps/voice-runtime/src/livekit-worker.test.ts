@@ -5,6 +5,7 @@ import type { ASREvent, ASRStream } from "./asr.js";
 import {
   claimVoiceMediaEpochWithRetry,
   eventId,
+  giveUpOnLocalAsrFailure,
   publisherAbsence,
   reportVoiceObservationWithRetry,
   retryVoiceTrackConsumer,
@@ -116,6 +117,72 @@ describe("VoiceTrackWorker identities", () => {
     expect(attempts).toHaveLength(3);
     expect(failures).toHaveLength(2);
     expect(waits).toEqual([250, 500]);
+  });
+
+  it("stops retrying a local speech model that cannot load within seconds, not minutes", async () => {
+    const loadFailure = new VoiceFailure(
+      "local_asr_model_sidecar_http_500",
+      "sensevoice-small worker exited with status 3221225477",
+    );
+    const flaky = new VoiceFailure(
+      "local_asr_model_sidecar_http_500",
+      "worker exited",
+      { recoverable: true },
+    );
+    for (const [failure, expectedAttempts] of [
+      [loadFailure, 1],
+      [flaky, 3],
+    ] as const) {
+      let attempts = 0;
+      const waits: number[] = [];
+      await expect(
+        retryVoiceTrackConsumer({
+          consume: async () => {
+            attempts += 1;
+            throw failure;
+          },
+          giveUp: giveUpOnLocalAsrFailure,
+          isStopped: () => false,
+          onFailure: () => undefined,
+          retryDelaysMs: [250, 500, 1_000, 2_000, 4_000, 8_000],
+          wait: async (delayMs) => {
+            waits.push(delayMs);
+          },
+        }),
+      ).rejects.toBe(failure);
+      expect(attempts).toBe(expectedAttempts);
+      expect(waits.reduce((sum, ms) => sum + ms, 0)).toBeLessThan(1_000);
+    }
+    // An offline Computer or a timeout may come back: keep backing off.
+    for (const code of [
+      "local_asr_local_computer_offline",
+      "local_asr_timeout",
+    ]) {
+      const offline = new VoiceFailure(code, "computer offline", {
+        recoverable: true,
+      });
+      expect(giveUpOnLocalAsrFailure(offline, 10)).toBe(false);
+      let attempts = 0;
+      await retryVoiceTrackConsumer({
+        consume: async () => {
+          attempts += 1;
+          if (attempts < 5) throw offline;
+        },
+        giveUp: giveUpOnLocalAsrFailure,
+        isStopped: () => false,
+        onFailure: () => undefined,
+        retryDelaysMs: [250, 500, 1_000, 2_000, 4_000, 8_000],
+        wait: async () => undefined,
+      });
+      expect(attempts).toBe(5);
+    }
+    // Cloud failures keep the existing outage retries.
+    expect(
+      giveUpOnLocalAsrFailure(
+        new VoiceFailure("asr_connect_timeout", "timed out"),
+        10,
+      ),
+    ).toBe(false);
   });
 
   it.each([false, true])(
