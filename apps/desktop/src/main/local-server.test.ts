@@ -3026,6 +3026,11 @@ describe("LocalServerModule", () => {
       ],
       ["DISK_INSUFFICIENT", "enough free disk space", "free memory"],
       [
+        "PORT_PROBE_FAILED",
+        "Couldn't check whether the local ports the local model needs are free. Wait a moment and try again.",
+        "free memory",
+      ],
+      [
         "GPU_CONFLICT",
         "Choose another AI runtime and try again.",
         "free memory",

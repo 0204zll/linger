@@ -5682,6 +5682,8 @@ export function formatInstallJobFailure(
         return `Couldn't reach the model download service to prepare the local model. Check your internet connection or proxy settings and try again, or choose another AI runtime.${suffix}`;
       case "DISK_INSUFFICIENT":
         return `This computer doesn't have enough free disk space for the local model. Free up disk space, or choose another AI runtime, and try again.${suffix}`;
+      case "PORT_PROBE_FAILED":
+        return `Couldn't check whether the local ports the local model needs are free. Wait a moment and try again.${suffix}`;
       case "GPU_CONFLICT":
       case "STACK_PLAN_FAILED":
         return `This computer can't run the local model right now. Choose another AI runtime and try again.${suffix}`;

@@ -392,7 +392,7 @@ describe("setup page Quick Install recommendation", () => {
     );
   });
 
-  it("holds local models without a plan for gateway-port-in-use and harness-unavailable and offers Check again", async () => {
+  it("holds local models without a plan for gateway-port-in-use, harness-unavailable and port-check-failed and offers Check again", async () => {
     for (const [code, expectWhy, expectSub] of [
       [
         "gateway-port-in-use",
@@ -403,6 +403,11 @@ describe("setup page Quick Install recommendation", () => {
         "harness-unavailable",
         "The Pi runtime required for local models isn't ready right now. Check your connection or permissions.",
         "On hold: prepare the Pi runtime, then Check again.",
+      ],
+      [
+        "port-check-failed",
+        "Couldn't check whether the ports local models need are free.",
+        "On hold: wait a moment, then Check again.",
       ],
     ] as const) {
       const blockedWithoutPlan: SetupLocalModelsCheck = {

@@ -110,6 +110,8 @@ export const setupMessages = defineMessages("setup", {
     "Couldn't check which apps are using the GPU. Close GPU apps.",
   reasonGatewayPortInUse:
     "Another program is using the local model gateway port.",
+  reasonPortCheckFailed:
+    "Couldn't check whether the ports local models need are free.",
   reasonHarnessUnavailable:
     "The Pi runtime required for local models isn't ready right now. Check your connection or permissions.",
   reasonFacts: "Linger couldn't read this computer's memory, disk or GPU.",
@@ -160,6 +162,7 @@ export const setupMessages = defineMessages("setup", {
   heldGpuOf: "On hold: GPU {gpu} has {free} free, needs {needed}",
   heldMemory: "On hold: {free} of memory free, needs {needed}",
   heldGatewayPort: "On hold: free the gateway port, then Check again.",
+  heldPortCheckFailed: "On hold: wait a moment, then Check again.",
   heldHarnessUnavailable: "On hold: prepare the Pi runtime, then Check again.",
   heldCudaDriver: "On hold: update your NVIDIA driver, then Check again.",
   heldClose: "On hold: close other programs, then Check again.",

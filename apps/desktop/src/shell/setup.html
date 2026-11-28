@@ -4674,6 +4674,8 @@
             return t("reasonGpuOwnership");
           case "gateway-port-in-use":
             return t("reasonGatewayPortInUse");
+          case "port-check-failed":
+            return t("reasonPortCheckFailed");
           case "harness-unavailable":
             return t("reasonHarnessUnavailable");
           case "facts-unavailable":
@@ -4735,6 +4737,7 @@
         "cuda-driver-version-unknown",
         "gateway-port-in-use",
         "harness-unavailable",
+        "port-check-failed",
       ]);
       const CUDA_DRIVER_CODES = new Set([
         "cuda-driver-update-required",
@@ -4769,6 +4772,10 @@
           )
         )
           return t("heldHarnessUnavailable");
+        if (
+          models.reasons?.some((reason) => reason.code === "port-check-failed")
+        )
+          return t("heldPortCheckFailed");
         if (cudaDriverHeld(models)) return t("heldCudaDriver");
         const gpu = models.reasons?.find(
           (reason) =>
