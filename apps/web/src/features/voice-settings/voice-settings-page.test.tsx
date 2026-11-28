@@ -350,6 +350,7 @@ describe("VoiceSettingsPage", () => {
         }),
         whisperModel({ active: false, state: "idle" }),
       ],
+      observed_at: "2026-11-26T13:20:05Z",
     });
     act(() => {
       fixture.runtime.events.emitSignal({
@@ -362,11 +363,12 @@ describe("VoiceSettingsPage", () => {
       });
     });
 
-    expect(
-      await within(senseRow).findByRole("progressbar", {
-        name: /SenseVoice Small \(INT8\) download progress/u,
-      }),
-    ).toHaveAttribute("aria-valuenow", "50");
+    const progress = await within(senseRow).findByRole("progressbar", {
+      name: /SenseVoice Small \(INT8\) download progress/u,
+    });
+    await waitFor(() =>
+      expect(progress).toHaveAttribute("aria-valuenow", "50"),
+    );
 
     fireEvent.click(within(senseRow).getByRole("button", { name: "Cancel" }));
     await waitFor(() =>

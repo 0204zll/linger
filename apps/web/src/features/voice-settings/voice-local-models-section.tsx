@@ -23,6 +23,7 @@ import type {
   TeamHubLocalSpeechActionRequest,
   TeamHubLocalSpeechModel,
   TeamHubLocalSpeechRuntime,
+  TeamHubLocalSpeechView,
   TeamHubVoiceSettings,
 } from "@/features/teamhub/teamhub-types";
 import { commonMessages } from "@/i18n/common.messages";
@@ -71,6 +72,28 @@ export interface VoiceLocalModelsSectionProps {
 const activeDownloadPollMs = 1_500;
 
 /**
+ * A library action TeamHub accepted, with the observed_at of the snapshot shown
+ * when it was requested. Until the Computer reports a newer snapshot, the list
+ * cannot show the action's effect, so the row keeps the action's pending state
+ * and the list polls instead of waiting for a realtime hint, which a hidden or
+ * reconnecting page never receives.
+ */
+interface AcceptedSpeechAction {
+  action: TeamHubLocalSpeechActionRequest["action"];
+  modelId: string;
+  requestedFromObservedAt: string | undefined;
+}
+
+function unreportedSpeechAction(
+  accepted: AcceptedSpeechAction | null,
+  view: TeamHubLocalSpeechView | undefined,
+) {
+  return accepted && view?.observed_at === accepted.requestedFromObservedAt
+    ? accepted
+    : undefined;
+}
+
+/**
  * Shared local speech model library mounted in both Settings → Voice and
  * Settings → Models → Voice. Reads and mutates the same TanStack Query cache
  * so download progress, active model, and GPU/CPU runtime state stay synced.
@@ -94,6 +117,8 @@ export function VoiceLocalModelsSection({
     action: TeamHubLocalSpeechActionRequest["action"] | "use";
     modelId: string;
   } | null>(null);
+  const [acceptedAction, setAcceptedAction] =
+    useState<AcceptedSpeechAction | null>(null);
 
   const settingsQuery = useQuery(voiceSettingsQueryOptions(client, tenantId));
   const settings: TeamHubVoiceSettings =
@@ -103,6 +128,9 @@ export function VoiceLocalModelsSection({
     ...localSpeechQueryOptions(client, tenantId, computerId ?? ""),
     enabled: Boolean(computerId),
     refetchInterval: (query) => {
+      if (unreportedSpeechAction(acceptedAction, query.state.data)) {
+        return activeDownloadPollMs;
+      }
       const models = query.state.data?.models;
       if (
         models?.some(
@@ -116,6 +144,7 @@ export function VoiceLocalModelsSection({
   });
 
   const view = speechQuery.data;
+  const unreportedAction = unreportedSpeechAction(acceptedAction, view);
   const resolvedComputerName =
     computerName ?? view?.computer.display_name ?? "";
   const isOffline =
@@ -138,6 +167,16 @@ export function VoiceLocalModelsSection({
         setPendingByModel({
           action: request.action,
           modelId: request.model_id,
+        });
+      }
+      return { requestedFromObservedAt: view?.observed_at };
+    },
+    onSuccess: (_accepted, request, context) => {
+      if (request.model_id) {
+        setAcceptedAction({
+          action: request.action,
+          modelId: request.model_id,
+          requestedFromObservedAt: context.requestedFromObservedAt,
         });
       }
     },
@@ -462,7 +501,12 @@ export function VoiceLocalModelsSection({
                 (model.state === "idle" ||
                   model.state === "loading" ||
                   model.state === "loaded")));
-          const isPending = pendingByModel?.modelId === model.id;
+          const pendingAction =
+            pendingByModel?.modelId === model.id
+              ? pendingByModel.action
+              : unreportedAction?.modelId === model.id
+                ? unreportedAction.action
+                : undefined;
           return (
             <SpeechModelRow
               canAct={canAct}
@@ -473,7 +517,7 @@ export function VoiceLocalModelsSection({
               onDelete={() => setDeleteTarget(model)}
               onDownload={() => handleDownload(model)}
               onUse={() => handleUse(model)}
-              pendingAction={isPending ? pendingByModel.action : undefined}
+              pendingAction={pendingAction}
               runtime={runtime}
             />
           );
@@ -587,7 +631,7 @@ function SpeechModelRow({
   const isLoading = model.state === "loading";
   const isLoaded = model.state === "loaded";
   const isIdle = model.state === "idle";
-  const isFailed = model.state === "failed";
+  const isFailed = model.state === "failed" && pendingAction !== "download";
   const isAbsent = model.state === "absent" && pendingAction !== "download";
   const isInUse = isLoaded || (isSelected && (isIdle || isLoading));
 
