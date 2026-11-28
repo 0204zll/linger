@@ -96,12 +96,14 @@ const snapshot = (toolVersion: string): LocalModelsSnapshot => ({
 const connect = async (
   registry?: TestLocalComputerRegistry,
   daemonVersion = "dev",
+  localSpeech = true,
 ) => {
   const computerRegistry = registry ?? createTestLocalComputerRegistry();
   computerRegistry.enroll({ ...target });
   const gateway = createTestRunnerGateway({
     heartbeatIntervalMs: 60_000,
     computerRegistry,
+    localSpeech,
   });
   const sent: AgentToDaemonEnvelope[] = [];
   const close = vi.fn();
@@ -489,6 +491,19 @@ describe("Runner Gateway local models", () => {
       ).toEqual(expected);
     },
   );
+
+  // A release build leaves local speech off, so even a Computer that
+  // understands it never reports speech status or takes a speech command.
+  it("welcomes no Computer with local_voice_asr while local speech is off", async () => {
+    const { sent } = await connect(undefined, "dev", false);
+    const welcome = sent.find((frame) => frame.type === "runner.welcome");
+    expect(welcome && "service_features" in welcome).toBe(true);
+    expect(
+      welcome && "service_features" in welcome
+        ? welcome.service_features
+        : undefined,
+    ).not.toContain("local_voice_asr");
+  });
 
   it("records each snapshot in TeamHub and drops a stale revision", async () => {
     const { computerRegistry, report } = await connect();

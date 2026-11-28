@@ -122,6 +122,9 @@ type App struct {
 	// voiceKeys resolves the Soniox and xAI keys at each use.
 	voiceKeys        *voicekey.Service
 	voiceLocalASRURL string
+	// voiceLocalSpeech is LINGER_LOCAL_SPEECH: off, transcription is cloud
+	// Soniox alone and the local speech routes answer unavailable.
+	voiceLocalSpeech bool
 	// webSearch runs the Agents' web searches with the saved keys.
 	webSearch *websearch.Service
 	// urlPreview reads sites' framing rules for the Web link preview panel.

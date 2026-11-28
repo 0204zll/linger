@@ -13,7 +13,10 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { TeamHubEventSync } from "@/features/rooms/event-sync";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
-import type { TeamHubLocalSpeechView } from "@/features/teamhub/teamhub-types";
+import type {
+  TeamHubLocalSpeechView,
+  TeamHubVoiceMediaPolicy,
+} from "@/features/teamhub/teamhub-types";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 
 import { ModelsPage } from "./local-models-page";
@@ -91,74 +94,91 @@ afterEach(() => {
   cleanup();
 });
 
-describe("ModelsPage Voice tab", () => {
-  it("keeps Voice orthogonal to Agent LLM ModelSourceMode, shows independent active dots, and syncs on local-speech hints", async () => {
-    const runtime = createTestTeamHubRuntime();
-    const view = labView();
-    const template = runtime.seed.localComputers[0]!;
-    runtime.seed.localComputers = [
-      {
-        ...template,
-        computer_id: computerId,
-        display_name: "Lab",
-        status: "online",
-      },
-    ];
+function renderModelsPage(
+  policy: Partial<TeamHubVoiceMediaPolicy>,
+  speechView: () => TeamHubLocalSpeechView = () => speechSnapshot(),
+) {
+  const runtime = createTestTeamHubRuntime();
+  let policyReads = 0;
+  const view = labView();
+  const template = runtime.seed.localComputers[0]!;
+  runtime.seed.localComputers = [
+    {
+      ...template,
+      computer_id: computerId,
+      display_name: "Lab",
+      status: "online",
+    },
+  ];
 
-    let speech = speechSnapshot();
-    runtime.server
-      .on("GET", modelSourcePath, () =>
-        Response.json({
-          computer_id: computerId,
-          online: true,
-          status: {
-            byok: { configured: true, key_saved: true },
-            mode: "byok",
-            runtime: "pi",
-          },
-          viewer_is_owner: true,
-        }),
-      )
-      .on("GET", localModelsPath, () => view)
-      .on("POST", localModelsPath, ({ params }) =>
-        Response.json(
-          { action: "refresh", computer_id: params.computerId },
-          { status: 202 },
-        ),
-      )
-      .on("GET", localSpeechPath, () => speech)
-      .on("GET", voicePolicyPath, () => ({
+  runtime.server
+    .on("GET", modelSourcePath, () =>
+      Response.json({
+        computer_id: computerId,
+        online: true,
+        status: {
+          byok: { configured: true, key_saved: true },
+          mode: "byok",
+          runtime: "pi",
+        },
+        viewer_is_owner: true,
+      }),
+    )
+    .on("GET", localModelsPath, () => view)
+    .on("POST", localModelsPath, ({ params }) =>
+      Response.json(
+        { action: "refresh", computer_id: params.computerId },
+        { status: 202 },
+      ),
+    )
+    .on("GET", localSpeechPath, () => speechView())
+    .on("GET", voicePolicyPath, () => {
+      policyReads += 1;
+      return {
         active_speech_provider: "local" as const,
         local_speech_available: true,
         local_speech_ready: true,
         voice_available: true,
         voice_media_supported: true,
-      }));
-
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
+        ...policy,
+      };
     });
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <TeamHubRuntimeProvider runtime={runtime}>
-          <TeamHubEventSync />
-          <MemoryRouter initialEntries={[`/t/${tenantId}/settings/models`]}>
-            <Suspense fallback={null}>
-              <Routes>
-                <Route
-                  element={<ModelsPage />}
-                  path="/t/:tenantId/settings/models"
-                />
-                <Route
-                  element={<div>Voice settings page</div>}
-                  path="/t/:tenantId/settings/voice"
-                />
-              </Routes>
-            </Suspense>
-          </MemoryRouter>
-        </TeamHubRuntimeProvider>
-      </QueryClientProvider>,
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+
+  render(
+    <QueryClientProvider client={queryClient}>
+      <TeamHubRuntimeProvider runtime={runtime}>
+        <TeamHubEventSync />
+        <MemoryRouter initialEntries={[`/t/${tenantId}/settings/models`]}>
+          <Suspense fallback={null}>
+            <Routes>
+              <Route
+                element={<ModelsPage />}
+                path="/t/:tenantId/settings/models"
+              />
+              <Route
+                element={<div>Voice settings page</div>}
+                path="/t/:tenantId/settings/voice"
+              />
+            </Routes>
+          </Suspense>
+        </MemoryRouter>
+      </TeamHubRuntimeProvider>
+    </QueryClientProvider>,
+  );
+
+  return { policyReads: () => policyReads, runtime };
+}
+
+describe("ModelsPage Voice tab", () => {
+  it("keeps Voice orthogonal to Agent LLM ModelSourceMode, shows independent active dots, and syncs on local-speech hints", async () => {
+    let speech = speechSnapshot();
+    const { runtime } = renderModelsPage(
+      { local_speech_enabled: true },
+      () => speech,
     );
 
     // Agent LLM source is BYOK (active), while Voice ALSO has its own green dot!
@@ -209,5 +229,21 @@ describe("ModelsPage Voice tab", () => {
         name: /SenseVoice Small \(INT8\) download progress/u,
       }),
     ).toHaveAttribute("aria-valuenow", "80");
+  });
+
+  it("offers no Voice tab when the deployment does not offer local speech", async () => {
+    const { policyReads } = renderModelsPage({
+      active_speech_provider: "cloud",
+      local_speech_available: false,
+      local_speech_enabled: false,
+      local_speech_ready: false,
+    });
+
+    expect(
+      await screen.findByRole("tab", { name: /BYOK/u, selected: true }),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(policyReads()).toBeGreaterThan(0));
+    await act(async () => {});
+    expect(screen.queryByRole("tab", { name: /Voice/u })).toBeNull();
   });
 });

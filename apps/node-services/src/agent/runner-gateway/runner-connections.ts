@@ -521,7 +521,8 @@ export class RunnerConnections {
               )
                 ? (["local_models_concurrency_probe"] as const)
                 : []),
-              ...(isComputerVersionAtLeast(
+              ...(this.context.options.localSpeech &&
+              isComputerVersionAtLeast(
                 connection.hello.daemon_version,
                 FIRST_LOCAL_VOICE_ASR_COMPUTER_VERSION,
               )

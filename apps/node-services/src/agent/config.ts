@@ -26,6 +26,12 @@ export interface AgentServiceConfig {
   readonly serviceToken: string;
   /** Authenticates TeamHub's calls to the Agent Service. */
   readonly inboundServiceToken: string;
+  /**
+   * LINGER_LOCAL_SPEECH: whether Computers are told they may run local speech.
+   * Off by default, so a release build never downloads or starts a speech
+   * model.
+   */
+  readonly localSpeech: boolean;
   /** Present when AGENT_RUNNER_PUBLIC_GATEWAY_URL turns the Runner Gateway on. */
   readonly runnerGateway?: {
     readonly configuration: RunnerGatewayConfiguration;
@@ -56,6 +62,7 @@ export function readAgentServiceConfig(
     teamHubBaseUrl: baseUrl,
     teamHubCliBaseUrl: environment.TEAMHUB_CLI_BASE_URL?.trim() || baseUrl,
     ...(webPublicOrigin ? { webPublicOrigin } : {}),
+    localSpeech: parseLocalSpeech(environment.LINGER_LOCAL_SPEECH),
     serviceToken: requiredSecret(
       serviceCredential("teamhub-internal", environment),
     ),
@@ -77,6 +84,18 @@ export function readAgentServiceConfig(
         }
       : {}),
   };
+}
+
+function parseLocalSpeech(value: string | undefined): boolean {
+  switch (value?.trim() ?? "") {
+    case "":
+    case "off":
+      return false;
+    case "on":
+      return true;
+    default:
+      throw new TypeError("LINGER_LOCAL_SPEECH must be on or off");
+  }
 }
 
 function requiredSecret(value: string | undefined): string {

@@ -21,7 +21,7 @@ func TestEvaluateSpeechResolution(t *testing.T) {
 	t.Run("auto prefers ready local model over cloud soniox", func(t *testing.T) {
 		res := evaluateSpeechResolution(defaultVoiceSettings(), []store.ListOwnedLocalSpeechComputersRow{
 			{ComputerID: "comp_1", Status: "online", LastSeenAt: fresh, SpeechSnapshot: readySnap},
-		}, "ten_1", "act_1", true, "", now)
+		}, "ten_1", "act_1", true, true, "", now)
 		if !res.LocalSpeechAvailable || !res.LocalSpeechReady || res.ActiveSpeechProvider != "local" {
 			t.Fatalf("unexpected resolution: %+v", res)
 		}
@@ -36,7 +36,7 @@ func TestEvaluateSpeechResolution(t *testing.T) {
 	t.Run("auto falls back to cloud when no local model downloaded", func(t *testing.T) {
 		res := evaluateSpeechResolution(defaultVoiceSettings(), []store.ListOwnedLocalSpeechComputersRow{
 			{ComputerID: "comp_1", Status: "online", LastSeenAt: fresh, SpeechSnapshot: absentSnap},
-		}, "ten_1", "act_1", true, "", now)
+		}, "ten_1", "act_1", true, true, "", now)
 		if !res.LocalSpeechAvailable || res.LocalSpeechReady || res.ActiveSpeechProvider != "cloud" {
 			t.Fatalf("unexpected resolution: %+v", res)
 		}
@@ -51,7 +51,7 @@ func TestEvaluateSpeechResolution(t *testing.T) {
 		res := evaluateSpeechResolution(settings, []store.ListOwnedLocalSpeechComputersRow{
 			{ComputerID: "comp_offline", Status: "online", LastSeenAt: stale, SpeechSnapshot: readySnap},
 			{ComputerID: "comp_unsup", Status: "online", LastSeenAt: fresh, SpeechSnapshot: unsupportedSnap},
-		}, "ten_1", "act_1", true, "", now)
+		}, "ten_1", "act_1", true, true, "", now)
 		if res.LocalSpeechAvailable || res.LocalSpeechReady || res.ActiveSpeechProvider != "none" || res.Dispatch != nil {
 			t.Fatalf("expected none, got %+v", res)
 		}
@@ -63,7 +63,7 @@ func TestEvaluateSpeechResolution(t *testing.T) {
 		settings.Language = "ja"
 		res := evaluateSpeechResolution(settings, []store.ListOwnedLocalSpeechComputersRow{
 			{ComputerID: "comp_1", Status: "online", LastSeenAt: fresh, SpeechSnapshot: readySnap},
-		}, "ten_1", "act_1", true, "", now)
+		}, "ten_1", "act_1", true, true, "", now)
 		if !res.LocalSpeechReady || res.ActiveSpeechProvider != "cloud" {
 			t.Fatalf("unexpected resolution: %+v", res)
 		}
@@ -75,12 +75,31 @@ func TestEvaluateSpeechResolution(t *testing.T) {
 	t.Run("headless local ASR URL satisfies local readiness without computer", func(t *testing.T) {
 		settings := defaultVoiceSettings()
 		settings.SpeechProvider = SpeechProviderLocal
-		res := evaluateSpeechResolution(settings, nil, "ten_1", "act_1", false, "http://speech:8080", now)
+		res := evaluateSpeechResolution(settings, nil, "ten_1", "act_1", false, true, "http://speech:8080", now)
 		if !res.LocalSpeechAvailable || !res.LocalSpeechReady || res.ActiveSpeechProvider != "local" {
 			t.Fatalf("unexpected headless resolution: %+v", res)
 		}
 		if res.Dispatch == nil || res.Dispatch.ComputerID != "" || res.Dispatch.ModelID != "default" {
 			t.Fatalf("unexpected headless dispatch: %+v", res.Dispatch)
+		}
+	})
+
+	t.Run("local speech off resolves a saved local choice to cloud and ignores Computers", func(t *testing.T) {
+		settings := defaultVoiceSettings()
+		settings.SpeechProvider = SpeechProviderLocal
+		computers := []store.ListOwnedLocalSpeechComputersRow{
+			{ComputerID: "comp_1", Status: "online", LastSeenAt: fresh, SpeechSnapshot: readySnap},
+		}
+		res := evaluateSpeechResolution(settings, computers, "ten_1", "act_1", true, false, "http://speech:8080", now)
+		if res.LocalSpeechAvailable || res.LocalSpeechReady || res.ActiveSpeechProvider != "cloud" {
+			t.Fatalf("unexpected resolution with local speech off: %+v", res)
+		}
+		if res.Dispatch == nil || res.Dispatch.Provider != "cloud" || res.Dispatch.ComputerID != "" {
+			t.Fatalf("expected cloud dispatch, got %+v", res.Dispatch)
+		}
+		res = evaluateSpeechResolution(defaultVoiceSettings(), computers, "ten_1", "act_1", false, false, "", now)
+		if res.ActiveSpeechProvider != "none" || res.Dispatch != nil {
+			t.Fatalf("expected no transcription without Soniox while local speech is off, got %+v", res)
 		}
 	})
 }

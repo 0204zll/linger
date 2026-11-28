@@ -38,6 +38,21 @@ describe("readAgentServiceConfig", () => {
     ).toBe("https://teamhub.example");
   });
 
+  it("keeps local speech off unless LINGER_LOCAL_SPEECH is on", () => {
+    expect(readAgentServiceConfig(seed).localSpeech).toBe(false);
+    expect(
+      readAgentServiceConfig({ ...seed, LINGER_LOCAL_SPEECH: "off" })
+        .localSpeech,
+    ).toBe(false);
+    expect(
+      readAgentServiceConfig({ ...seed, LINGER_LOCAL_SPEECH: " on " })
+        .localSpeech,
+    ).toBe(true);
+    expect(() =>
+      readAgentServiceConfig({ ...seed, LINGER_LOCAL_SPEECH: "true" }),
+    ).toThrow("LINGER_LOCAL_SPEECH must be on or off");
+  });
+
   it("requires the secret seed", () => {
     expect(() => readAgentServiceConfig({})).toThrow(
       "LINGER_SECRET_SEED must be set in .env",

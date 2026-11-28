@@ -83,12 +83,14 @@ const speechSnapshot = (revisionTag: string): LocalSpeechSnapshot => ({
 const connect = async (
   registry?: TestLocalComputerRegistry,
   daemonVersion = "0.68.0",
+  localSpeech = true,
 ) => {
   const computerRegistry = registry ?? createTestLocalComputerRegistry();
   computerRegistry.enroll({ ...target });
   const gateway = createTestRunnerGateway({
     heartbeatIntervalMs: 60_000,
     computerRegistry,
+    localSpeech,
   });
   const sent: AgentToDaemonEnvelope[] = [];
   const close = vi.fn();

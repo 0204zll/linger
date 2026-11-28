@@ -169,7 +169,8 @@ export function VoiceKeyDialog({
     !preferCloud &&
     providers.includes("soniox") &&
     policy?.voice_media_supported === false &&
-    policy?.local_speech_available === true;
+    policy.local_speech_enabled === true &&
+    policy.local_speech_available === true;
 
   const options: readonly DialogSelection[] = offerLocal
     ? ["local", ...providers]

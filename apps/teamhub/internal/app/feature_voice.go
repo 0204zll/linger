@@ -35,8 +35,8 @@ func (e voiceReconcileStatusError) Error() string {
 // the plane a test injects; without LINGER_SECRET_SEED or ffmpeg it runs
 // with voice off. Whether a provider can be used is decided at each
 // use from the configuration in effect then: an enrolled Computer with ready
-// local speech (or VOICE_LOCAL_ASR_URL) or a Soniox key (environment, else
-// saved in the product) enables transcription (Recording, dictation and Pocket
+// local speech (or VOICE_LOCAL_ASR_URL) while LINGER_LOCAL_SPEECH is on, or a
+// Soniox key (environment, else saved in the product) enables transcription (Recording, dictation and Pocket
 // Notes), with Soniox also backing archive recovery; xAI enables Live alone.
 // With voice media off voice stays off: the Voice Runtime callbacks answer not
 // found, the Voice media policy reports nothing available, and no voice
@@ -65,6 +65,7 @@ func (a *App) registerVoice(cfg config.Config, deps Deps, objects artifactstore.
 	// key service's Enabled drives the policy, saves and the key read.
 	a.voiceMedia = media
 	a.voiceLocalASRURL = cfg.Voice.LocalASRURL
+	a.voiceLocalSpeech = cfg.Voice.LocalSpeechEnabled
 	a.voiceKeys = voicekey.New(a.queries, checker, voicekey.Config{
 		Enabled: media != nil,
 		Environment: map[voicekey.Provider]string{

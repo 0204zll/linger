@@ -28,6 +28,7 @@ var teamhubEnvironment = []string{
 	"XAI_API_KEY",
 	"TEAMHUB_VOICE_MEDIA",
 	"TEAMHUB_VOICE_TOOLS_BIN",
+	"LINGER_LOCAL_SPEECH",
 	"LIVEKIT_URL",
 	"LIVEKIT_API_URL",
 	"LIVEKIT_API_KEY",
@@ -196,6 +197,34 @@ func TestLoadVoiceMediaSetting(t *testing.T) {
 		t.Setenv("TEAMHUB_VOICE_MEDIA", value)
 		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "TEAMHUB_VOICE_MEDIA") {
 			t.Fatalf("TEAMHUB_VOICE_MEDIA=%q error = %v", value, err)
+		}
+	}
+}
+
+// Local speech stays off unless the deployment opts in, so a release build
+// that sets nothing never shows or runs it.
+func TestLoadLocalSpeechSetting(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		set   bool
+		want  bool
+	}{{"", false, false}, {"on", true, true}, {"off", true, false}, {" on ", true, true}} {
+		clearTeamHubEnvironment(t)
+		t.Setenv("TEAMHUB_DATABASE_URL", "postgres://environment.example/teamhub")
+		if tc.set {
+			t.Setenv("LINGER_LOCAL_SPEECH", tc.value)
+		}
+		cfg, err := Load()
+		if err != nil || cfg.Voice.LocalSpeechEnabled != tc.want {
+			t.Fatalf("LINGER_LOCAL_SPEECH=%q (set %v): enabled=%v err=%v", tc.value, tc.set, cfg.Voice.LocalSpeechEnabled, err)
+		}
+	}
+	for _, value := range []string{"true", "ON", "1"} {
+		clearTeamHubEnvironment(t)
+		t.Setenv("TEAMHUB_DATABASE_URL", "postgres://environment.example/teamhub")
+		t.Setenv("LINGER_LOCAL_SPEECH", value)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "LINGER_LOCAL_SPEECH") {
+			t.Fatalf("LINGER_LOCAL_SPEECH=%q error = %v", value, err)
 		}
 	}
 }

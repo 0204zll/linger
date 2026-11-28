@@ -25,6 +25,9 @@ components:
             - VoiceMediaActiveSpeechProviderCloud
             - VoiceMediaActiveSpeechProviderNone
           description: Effective speech transcription backend resolved from voice settings, online local speech availability, and cloud Soniox configuration.
+        local_speech_enabled:
+          type: boolean
+          description: The deployment offers local speech (LINGER_LOCAL_SPEECH=on). Clients show local speech settings, the Models Voice tab, and local setup only when true; absent means off.
         local_speech_available:
           type: boolean
           description: At least one owned online Local Computer reports local speech support.

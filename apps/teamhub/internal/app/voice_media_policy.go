@@ -35,7 +35,7 @@ func (a *App) getVoiceMediaPolicy(c *gin.Context) {
 	sonioxConfigured := soniox.Source != voicekey.SourceNone
 	speech, err := a.voice.ResolveSpeechState(
 		c.Request.Context(), accountID, tenantID, policy.ActorID,
-		sonioxConfigured, a.voiceLocalASRURL, time.Now(),
+		sonioxConfigured, a.voiceLocalSpeech, a.voiceLocalASRURL, time.Now(),
 	)
 	if a.writeVoiceMediaError(c, "resolve local speech state", err) {
 		return
@@ -50,6 +50,7 @@ func (a *App) getVoiceMediaPolicy(c *gin.Context) {
 		}
 	}
 	transcription := available && activeProvider != httpapi.VoiceMediaActiveSpeechProviderNone
+	localSpeechEnabled := a.voiceLocalSpeech
 	localSpeechAvailable := available && speech.LocalSpeechAvailable
 	localSpeechReady := available && speech.LocalSpeechReady
 	live := available && xai.Source != voicekey.SourceNone
@@ -59,6 +60,7 @@ func (a *App) getVoiceMediaPolicy(c *gin.Context) {
 		LiveEnabled:          &live,
 		VoiceMediaSupported:  transcription,
 		ActiveSpeechProvider: &activeProvider,
+		LocalSpeechEnabled:   &localSpeechEnabled,
 		LocalSpeechAvailable: &localSpeechAvailable,
 		LocalSpeechReady:     &localSpeechReady,
 		VoiceAvailable:       &available,

@@ -442,6 +442,35 @@ describe("VoiceKeyDialog", () => {
     ).toHaveLength(1);
   });
 
+  it("offers only the cloud keys when the deployment does not offer local speech", () => {
+    renderWithRuntime(
+      createTestTeamHubRuntime(),
+      <MemoryRouter>
+        <VoiceKeyDialog
+          onClose={() => undefined}
+          onReady={() => undefined}
+          policy={{
+            ...noKeys,
+            active_speech_provider: "none",
+            local_speech_available: true,
+            local_speech_enabled: false,
+            local_speech_ready: false,
+          }}
+          providers={["xai", "soniox"]}
+          tenantId="tenant-1"
+        />
+      </MemoryRouter>,
+    );
+
+    expect(
+      screen.queryByRole("radio", { name: /On this computer/u }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("link", { name: "More voice settings" }),
+    ).toBeNull();
+    expect(screen.getAllByRole("radio")).toHaveLength(2);
+  });
+
   it("offers On this computer (Recommended) with FunASR license disclosure and 1-click Download & enable when local speech is available", async () => {
     const runtime = createTestTeamHubRuntime();
     const computerId = runtime.seed.localComputers[0]!.computer_id;
@@ -450,6 +479,7 @@ describe("VoiceKeyDialog", () => {
       active_speech_provider: "none",
       live_supported: false,
       local_speech_available: true,
+      local_speech_enabled: true,
       local_speech_ready: false,
       soniox_key: missing,
       voice_available: true,
@@ -615,6 +645,7 @@ describe("VoiceKeyDialog", () => {
       active_speech_provider: "none",
       live_supported: false,
       local_speech_available: true,
+      local_speech_enabled: true,
       local_speech_ready: false,
       soniox_key: missing,
       voice_available: true,

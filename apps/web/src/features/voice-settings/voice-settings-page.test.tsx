@@ -173,6 +173,7 @@ function setupFixture(options?: {
     policy: {
       active_speech_provider: "local",
       local_speech_available: true,
+      local_speech_enabled: true,
       local_speech_ready: true,
       soniox_key: { can_save: true, source: "none" },
       voice_available: true,
@@ -593,6 +594,55 @@ describe("VoiceSettingsPage", () => {
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Switch to Cloud" }));
     expect(await screen.findByText("Soniox Cloud")).toBeInTheDocument();
+  });
+
+  it("shows only the cloud parts, without reading Computers, when the deployment does not offer local speech", async () => {
+    const fixture = setupFixture({
+      policy: {
+        active_speech_provider: "cloud",
+        local_speech_available: false,
+        local_speech_enabled: false,
+        local_speech_ready: false,
+        soniox_key: { can_save: true, source: "stored" },
+      },
+      // A row saved while local speech was on still says local.
+      settings: { speech_provider: "local" },
+    });
+    let speechReads = 0;
+    fixture.runtime.server.on("GET", localSpeechPath, () => {
+      speechReads += 1;
+      return fixture.view;
+    });
+    renderVoicePage(fixture, {
+      initialEntry: `/t/${tenantId}/settings/voice?tab=local`,
+    });
+
+    expect(await screen.findByText("Soniox Cloud")).toBeInTheDocument();
+    expect(await screen.findByText("Using Cloud")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Set up cloud speech transcription and configure your microphone.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("The language you speak.")).toBeInTheDocument();
+    expect(
+      screen.getByRole("combobox", { name: "Stop after silence" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("tab", { name: /On this computer/u }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("switch", { name: "Use GPU" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("combobox", { name: "Keep model loaded" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Use On this computer" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("SenseVoice Small (INT8)")).toBeNull();
+    expect(speechReads).toBe(0);
   });
 
   it("prefers an online Computer consistently over an offline configured Computer unless explicitly picked", () => {

@@ -223,10 +223,12 @@ func (s *Service) UpdateVoiceSettings(ctx context.Context, accountID, tenantID s
 
 // ResolveSpeechState computes whether local speech is available/ready and which
 // transcription backend (local, cloud, or none) is active for the caller.
+// With localSpeech off no Computer is read and the answer is cloud Soniox or
+// none.
 func (s *Service) ResolveSpeechState(
 	ctx context.Context,
 	accountID, tenantID, actorID string,
-	sonioxConfigured bool,
+	sonioxConfigured, localSpeech bool,
 	localASRURL string,
 	now time.Time,
 ) (SpeechResolution, error) {
@@ -234,14 +236,17 @@ func (s *Service) ResolveSpeechState(
 	if err != nil {
 		return SpeechResolution{}, err
 	}
-	computers, err := s.queries.ListOwnedLocalSpeechComputers(ctx, store.ListOwnedLocalSpeechComputersParams{
-		TenantID:     tenantID,
-		OwnerActorID: actorID,
-	})
-	if err != nil {
-		return SpeechResolution{}, err
+	var computers []store.ListOwnedLocalSpeechComputersRow
+	if localSpeech {
+		computers, err = s.queries.ListOwnedLocalSpeechComputers(ctx, store.ListOwnedLocalSpeechComputersParams{
+			TenantID:     tenantID,
+			OwnerActorID: actorID,
+		})
+		if err != nil {
+			return SpeechResolution{}, err
+		}
 	}
-	return evaluateSpeechResolution(settings, computers, tenantID, actorID, sonioxConfigured, localASRURL, now), nil
+	return evaluateSpeechResolution(settings, computers, tenantID, actorID, sonioxConfigured, localSpeech, localASRURL, now), nil
 }
 
 // HasLocalSpeechEnabled reports whether any non-removed Computer has reported
@@ -278,10 +283,19 @@ func evaluateSpeechResolution(
 	settings Settings,
 	computers []store.ListOwnedLocalSpeechComputersRow,
 	tenantID, actorID string,
-	sonioxConfigured bool,
+	sonioxConfigured, localSpeech bool,
 	localASRURL string,
 	now time.Time,
 ) SpeechResolution {
+	if !localSpeech {
+		// A local choice saved while local speech was on falls back to cloud
+		// Soniox like auto, so it never leaves the caller without
+		// transcription.
+		computers, localASRURL = nil, ""
+		if settings.SpeechProvider == SpeechProviderLocal {
+			settings.SpeechProvider = SpeechProviderAuto
+		}
+	}
 	res := SpeechResolution{
 		Settings:             settings,
 		ActiveSpeechProvider: "none",

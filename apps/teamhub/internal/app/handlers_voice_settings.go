@@ -110,9 +110,11 @@ func (a *App) updateVoiceSettings(c *gin.Context) {
 	if a.writeVoiceMediaError(c, "update voice settings", err) {
 		return
 	}
-	if before.SpeechProvider != updated.SpeechProvider ||
+	// Only local speech starts workers on a settings change; with it off the
+	// workers follow the Soniox key alone.
+	if a.voiceLocalSpeech && (before.SpeechProvider != updated.SpeechProvider ||
 		updated.SpeechProvider == voice.SpeechProviderLocal ||
-		updated.SpeechProvider == voice.SpeechProviderAuto {
+		updated.SpeechProvider == voice.SpeechProviderAuto) {
 		a.awaitVoiceWorkers(c.Request.Context())
 	}
 	c.Header("Cache-Control", "no-store")

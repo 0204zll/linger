@@ -240,6 +240,33 @@ test("native env files omit launcher-only keys while child env retains its file"
   });
 });
 
+test("installed services keep local speech off unless the installer environment turns it on", async () => {
+  const f = await fixture();
+  const previous = process.env.LINGER_LOCAL_SPEECH;
+  try {
+    delete process.env.LINGER_LOCAL_SPEECH;
+    const off = await prepareNativeConfiguration(f.repo, {
+      home: f.home,
+      name: "local-speech-off",
+    });
+    expect(off.env.LINGER_LOCAL_SPEECH).toBe("off");
+    expect(
+      parseEnv(
+        await readFile(path.join(off.instance.root, "native.env"), "utf8"),
+      ).LINGER_LOCAL_SPEECH,
+    ).toBe("off");
+    process.env.LINGER_LOCAL_SPEECH = "on";
+    const on = await prepareNativeConfiguration(f.repo, {
+      home: f.home,
+      name: "local-speech-on",
+    });
+    expect(on.env.LINGER_LOCAL_SPEECH).toBe("on");
+  } finally {
+    if (previous === undefined) delete process.env.LINGER_LOCAL_SPEECH;
+    else process.env.LINGER_LOCAL_SPEECH = previous;
+  }
+});
+
 test("keys saved from the setup page and LiveKit reach the Native services", async () => {
   const f = await fixture();
   const keys = { SONIOX_API_KEY: "soniox-1", XAI_API_KEY: "xai-1" };

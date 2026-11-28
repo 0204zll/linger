@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/voicekey"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/voicemedia"
 	"github.com/simplexai-labs/linger/contracts-go/teamhubinternal"
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
@@ -187,5 +190,57 @@ func TestRecordAgentRuntimeLocalSpeechWakesVoiceWorkersOnlyOnTransitionToAvailab
 	case <-woke:
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected voice worker reconcile on false -> true transition")
+	}
+}
+
+// While LINGER_LOCAL_SPEECH is off no client reaches a Computer's speech
+// models, and the voice workers hear of no local ASR even with
+// VOICE_LOCAL_ASR_URL set.
+func TestLocalSpeechOffHidesLocalSpeech(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name        string
+		localSpeech bool
+		wantStatus  int
+		wantLocal   bool
+	}{
+		{"off", false, http.StatusServiceUnavailable, false},
+		{"on", true, http.StatusNoContent, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &App{
+				voiceMedia:       voicemedia.New(nil, nil, nil),
+				voiceKeys:        voicekey.New(nil, nil, voicekey.Config{Enabled: true, Environment: map[voicekey.Provider]string{voicekey.Soniox: "soniox-key"}}, nil),
+				voiceLocalASRURL: "http://speech.example:8080",
+				voiceLocalSpeech: tc.localSpeech,
+			}
+			engine := gin.New()
+			engine.Use(func(c *gin.Context) { c.Set("request_id", "request") })
+			engine.GET("/local-speech", a.requireLocalSpeech, func(c *gin.Context) { c.Status(http.StatusNoContent) })
+			engine.GET("/provider-keys", a.getVoiceProviderKeys)
+
+			response := httptest.NewRecorder()
+			engine.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/local-speech", nil))
+			if response.Code != tc.wantStatus {
+				t.Fatalf("local speech route status = %d, want %d: %s", response.Code, tc.wantStatus, response.Body)
+			}
+			if !tc.localSpeech && !strings.Contains(response.Body.String(), string(httpapi.LOCALSPEECHSERVICEUNAVAILABLE)) {
+				t.Fatalf("local speech route body = %s", response.Body)
+			}
+
+			response = httptest.NewRecorder()
+			engine.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/provider-keys", nil))
+			var keys teamhubinternal.VoiceRuntimeProviderKeys
+			if err := json.Unmarshal(response.Body.Bytes(), &keys); err != nil || response.Code != http.StatusOK {
+				t.Fatalf("provider keys = %d %s (%v)", response.Code, response.Body, err)
+			}
+			if keys.SonioxApiKey == nil || *keys.SonioxApiKey != "soniox-key" {
+				t.Fatalf("Soniox key = %v", keys.SonioxApiKey)
+			}
+			gotLocal := keys.LocalAsrEnabled != nil && *keys.LocalAsrEnabled
+			if gotLocal != tc.wantLocal || (keys.LocalAsrUrl != nil) != tc.wantLocal {
+				t.Fatalf("local ASR enabled = %v url = %v, want %v", keys.LocalAsrEnabled, keys.LocalAsrUrl, tc.wantLocal)
+			}
+		})
 	}
 }

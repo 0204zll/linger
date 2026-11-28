@@ -126,6 +126,11 @@ type VoiceConfig struct {
 	// off whatever keys exist; without LINGER_SECRET_SEED or ffmpeg the App
 	// runs with voice off too.
 	MediaEnabled bool
+	// LocalSpeechEnabled is LINGER_LOCAL_SPEECH: whether transcription may run
+	// on an owner's Computer (or VOICE_LOCAL_ASR_URL). Off, the default for
+	// release builds, transcription is cloud Soniox alone whatever a saved
+	// voice setting asks for, and the local speech routes answer unavailable.
+	LocalSpeechEnabled bool
 	// MediaToolsBin is TEAMHUB_VOICE_TOOLS_BIN: an optional pre-reserved
 	// absolute directory where ffmpeg and ffprobe appear asynchronously
 	// during native installation so TeamHub can enable voice media before
@@ -167,6 +172,9 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	if err := applyVoiceMedia(&cfg); err != nil {
+		return Config{}, err
+	}
+	if err := applyLocalSpeech(&cfg); err != nil {
 		return Config{}, err
 	}
 	if err := applyDerivedCredentials(&cfg); err != nil {
@@ -497,6 +505,19 @@ func applyVoiceMedia(cfg *Config) error {
 			return errors.New("TEAMHUB_VOICE_TOOLS_BIN must be an absolute path")
 		}
 		cfg.Voice.MediaToolsBin = value
+	}
+	return nil
+}
+
+// applyLocalSpeech reads LINGER_LOCAL_SPEECH; unset keeps local speech off.
+func applyLocalSpeech(cfg *Config) error {
+	switch strings.TrimSpace(os.Getenv("LINGER_LOCAL_SPEECH")) {
+	case "", "off":
+		cfg.Voice.LocalSpeechEnabled = false
+	case "on":
+		cfg.Voice.LocalSpeechEnabled = true
+	default:
+		return errors.New("LINGER_LOCAL_SPEECH must be on or off")
 	}
 	return nil
 }

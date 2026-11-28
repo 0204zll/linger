@@ -81,7 +81,9 @@ func voiceProviderKeyModel(status voicekey.Status) httpapi.VoiceProviderKeyStatu
 
 // getVoiceProviderKeys returns the effective voice provider keys and local ASR
 // enablement to Node Services; a provider without a key is absent, and all
-// voice capabilities are off while voice media is off.
+// voice capabilities are off while voice media is off. Local ASR stays off
+// while LINGER_LOCAL_SPEECH is off, so the ASR and recorder workers run on a
+// Soniox key alone.
 func (a *App) getVoiceProviderKeys(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	var keys teamhubinternal.VoiceRuntimeProviderKeys
@@ -96,7 +98,7 @@ func (a *App) getVoiceProviderKeys(c *gin.Context) {
 			*target = &key
 		}
 	}
-	if a.voiceMedia != nil && a.voiceKeys.Enabled() {
+	if a.voiceMedia != nil && a.voiceKeys.Enabled() && a.voiceLocalSpeech {
 		localEnabled := a.voiceLocalASRURL != ""
 		if !localEnabled && a.voice != nil {
 			enabled, err := a.voice.HasLocalSpeechEnabled(c.Request.Context())

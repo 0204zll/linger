@@ -201,6 +201,11 @@ export interface RunnerGatewayOptions {
   readonly localComputerReconnectWaitMs?: number;
   /** Issues the CLI credentials pushed to Computers. Required for Local Runs. */
   readonly agentCliCredentialIssuer?: AgentCliCredentialIssuer;
+  /**
+   * Welcomes Computers that understand it with `local_voice_asr`. Without it
+   * a Computer reports no speech status and refuses every speech command.
+   */
+  readonly localSpeech?: boolean;
 }
 
 export interface LocalAgentRunnerOptions {

@@ -102,7 +102,7 @@ func (a *App) resolveRoomSpeechState(ctx context.Context, accountID, roomID stri
 	if err != nil {
 		return voice.SpeechResolution{}, err
 	}
-	return a.voice.ResolveSpeechState(ctx, accountID, tenantID, actorID, sonioxConfigured, a.voiceLocalASRURL, time.Now())
+	return a.voice.ResolveSpeechState(ctx, accountID, tenantID, actorID, sonioxConfigured, a.voiceLocalSpeech, a.voiceLocalASRURL, time.Now())
 }
 
 func (a *App) commitVoiceDictationTurn(c *gin.Context) {

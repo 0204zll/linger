@@ -112,7 +112,8 @@ function describeSonioxSaveError(error: Error, t: Translate): string {
  * Top-level Settings → Voice page (`/t/:tenantId/settings/voice`).
  * Combines local/cloud speech model management, browser-local microphone
  * selection with live level testing, dictation silence auto-stop, and
- * local execution controls (GPU + keep-loaded TTL).
+ * local execution controls (GPU + keep-loaded TTL). Where the deployment does
+ * not offer local speech (`local_speech_enabled`), only the cloud parts show.
  */
 export function VoiceSettingsPage() {
   const t = useT();
@@ -123,11 +124,15 @@ export function VoiceSettingsPage() {
   const desktop = useDesktopComputer();
 
   const policy = useVoiceMediaPolicy(tenantId, true);
+  const localSpeech = policy?.local_speech_enabled === true;
   const settingsQuery = useQuery(voiceSettingsQueryOptions(client, tenantId));
   const settings: TeamHubVoiceSettings =
     settingsQuery.data ?? DEFAULT_VOICE_SETTINGS;
 
-  const computersQuery = useQuery(localComputersQueryOptions(client, tenantId));
+  const computersQuery = useQuery({
+    ...localComputersQueryOptions(client, tenantId),
+    enabled: localSpeech,
+  });
   const computers = useMemo(
     () => computersQuery.data?.items ?? [],
     [computersQuery.data?.items],
@@ -146,7 +151,9 @@ export function VoiceSettingsPage() {
             policy?.active_speech_provider === "cloud"
           ? "cloud"
           : "local";
-  const activeTab: SpeechTab = tabOverride ?? defaultTab;
+  const activeTab: SpeechTab = localSpeech
+    ? (tabOverride ?? defaultTab)
+    : "cloud";
 
   const [selectedComputerOverride, setSelectedComputerOverride] = useState<
     string | null
@@ -171,7 +178,7 @@ export function VoiceSettingsPage() {
   const computerId = resolvedComputer?.computer_id;
   const speechQuery = useQuery({
     ...localSpeechQueryOptions(client, tenantId, computerId ?? ""),
-    enabled: Boolean(computerId),
+    enabled: localSpeech && Boolean(computerId),
   });
 
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -254,7 +261,10 @@ export function VoiceSettingsPage() {
 
   return (
     <main className="mx-auto flex min-h-0 w-full max-w-(--app-settings-width) flex-col gap-8 pb-6">
-      <SettingsPageHeading description={t(m.description)} title={t(m.title)} />
+      <SettingsPageHeading
+        description={t(localSpeech ? m.description : m.descriptionCloud)}
+        title={t(m.title)}
+      />
 
       {saveError ? (
         <FormFeedback tone="danger">{saveError}</FormFeedback>
@@ -281,12 +291,14 @@ export function VoiceSettingsPage() {
           ) : null}
         </div>
 
-        <SpeechProviderTabs
-          cloudActive={cloudActive}
-          localActive={localActive}
-          onChange={changeTab}
-          value={activeTab}
-        />
+        {localSpeech ? (
+          <SpeechProviderTabs
+            cloudActive={cloudActive}
+            localActive={localActive}
+            onChange={changeTab}
+            value={activeTab}
+          />
+        ) : null}
 
         {activeTab === "local" ? (
           <VoiceLocalModelsSection
@@ -317,7 +329,11 @@ export function VoiceSettingsPage() {
                 {t(m.languageLabel)}
               </p>
               <p className="mt-0.5 text-xs text-muted-foreground">
-                {t(m.languageDescription)}
+                {t(
+                  localSpeech
+                    ? m.languageDescription
+                    : m.languageDescriptionCloud,
+                )}
               </p>
             </div>
             <div className="shrink-0 sm:w-48">
@@ -386,79 +402,81 @@ export function VoiceSettingsPage() {
         </div>
       </section>
 
-      {/* Section 3: Advanced */}
-      <section aria-labelledby="voice-advanced-heading" className="space-y-3">
-        <h2
-          className="text-base font-medium text-foreground"
-          id="voice-advanced-heading"
-        >
-          {t(m.advancedHeading)}
-        </h2>
-        <div className="divide-y divide-border rounded-xl border border-border bg-card">
-          <div className="px-5 py-4">
-            <label className="flex cursor-pointer items-center justify-between gap-4">
-              <span className="min-w-0 flex-1">
-                <span className="block text-sm font-medium text-foreground">
-                  {t(m.useGpuLabel)}
+      {/* Section 3: Advanced (local speech only) */}
+      {localSpeech ? (
+        <section aria-labelledby="voice-advanced-heading" className="space-y-3">
+          <h2
+            className="text-base font-medium text-foreground"
+            id="voice-advanced-heading"
+          >
+            {t(m.advancedHeading)}
+          </h2>
+          <div className="divide-y divide-border rounded-xl border border-border bg-card">
+            <div className="px-5 py-4">
+              <label className="flex cursor-pointer items-center justify-between gap-4">
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-medium text-foreground">
+                    {t(m.useGpuLabel)}
+                  </span>
+                  <span className="mt-0.5 block text-xs text-muted-foreground">
+                    {t(m.useGpuDescription)}
+                  </span>
                 </span>
-                <span className="mt-0.5 block text-xs text-muted-foreground">
-                  {t(m.useGpuDescription)}
-                </span>
-              </span>
-              <input
-                aria-label={t(m.useGpuLabel)}
-                checked={settings.use_gpu}
-                className="agent-connector-switch shrink-0"
-                disabled={settingsMutation.isPending}
-                onChange={(event) =>
-                  settingsMutation.mutate({
-                    forwardConfigure: true,
-                    patch: { use_gpu: event.target.checked },
-                  })
-                }
-                role="switch"
-                type="checkbox"
-              />
-            </label>
-            {noSupportedGpu ? (
-              <p className="mt-2 text-xs text-muted-foreground">
-                {t(m.useGpuNoGpuCaption)}
-              </p>
-            ) : null}
-          </div>
+                <input
+                  aria-label={t(m.useGpuLabel)}
+                  checked={settings.use_gpu}
+                  className="agent-connector-switch shrink-0"
+                  disabled={settingsMutation.isPending}
+                  onChange={(event) =>
+                    settingsMutation.mutate({
+                      forwardConfigure: true,
+                      patch: { use_gpu: event.target.checked },
+                    })
+                  }
+                  role="switch"
+                  type="checkbox"
+                />
+              </label>
+              {noSupportedGpu ? (
+                <p className="mt-2 text-xs text-muted-foreground">
+                  {t(m.useGpuNoGpuCaption)}
+                </p>
+              ) : null}
+            </div>
 
-          <div className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="min-w-0 flex-1">
-              <p className="text-sm font-medium text-foreground">
-                {t(m.keepLoadedLabel)}
-              </p>
-              <p className="mt-0.5 text-xs text-muted-foreground">
-                {t(m.keepLoadedDescription)}
-              </p>
-            </div>
-            <div className="shrink-0 sm:w-48">
-              <Select
-                aria-label={t(m.keepLoadedLabel)}
-                className="w-full"
-                disabled={settingsMutation.isPending}
-                onValueChange={(nextValue) =>
-                  settingsMutation.mutate({
-                    forwardConfigure: true,
-                    patch: { keep_loaded_seconds: Number(nextValue) },
-                  })
-                }
-                value={String(settings.keep_loaded_seconds)}
-              >
-                {keepLoadedList.map((option) => (
-                  <SelectItem key={option.value} value={String(option.value)}>
-                    {option.label}
-                  </SelectItem>
-                ))}
-              </Select>
+            <div className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium text-foreground">
+                  {t(m.keepLoadedLabel)}
+                </p>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {t(m.keepLoadedDescription)}
+                </p>
+              </div>
+              <div className="shrink-0 sm:w-48">
+                <Select
+                  aria-label={t(m.keepLoadedLabel)}
+                  className="w-full"
+                  disabled={settingsMutation.isPending}
+                  onValueChange={(nextValue) =>
+                    settingsMutation.mutate({
+                      forwardConfigure: true,
+                      patch: { keep_loaded_seconds: Number(nextValue) },
+                    })
+                  }
+                  value={String(settings.keep_loaded_seconds)}
+                >
+                  {keepLoadedList.map((option) => (
+                    <SelectItem key={option.value} value={String(option.value)}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </Select>
+              </div>
             </div>
           </div>
-        </div>
-      </section>
+        </section>
+      ) : null}
     </main>
   );
 }

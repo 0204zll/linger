@@ -71,7 +71,11 @@ Each instance directory holds `user.env` (0600), the only file a person edits:
 `compose.env` / `native.env` over a developer checkout's `.env` and under the
 installer's own values; other names are ignored with a warning, and the file
 is created from a template once; ordinary reads never rewrite it. The desktop source
-package's `.env` is not read. Voice keys are normally saved in the app
+package's `.env` is not read. The generated environment sets
+`LINGER_LOCAL_SPEECH` (local speech transcription) from the installer's own
+environment, else a developer checkout's `.env`, else `off`, so an installed
+Linger hides local speech although `scripts/local-defaults.env` turns it on
+for `pnpm dev`. Voice keys are normally saved in the app
 (TeamHub); a key in `user.env` overrides it. Whenever the distribution has
 voice tools for this computer, Native prepares them and runs LiveKit with
 the key pair and ports in the instance's `livekit.env`, with or without a

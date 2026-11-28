@@ -68,6 +68,16 @@ type storedLocalSpeechSnapshot struct {
 	Models      []httpapi.LocalSpeechModel                `json:"models"`
 }
 
+// requireLocalSpeech answers the public local speech routes unavailable while
+// LINGER_LOCAL_SPEECH is off, so no client can read, download or load a
+// speech model then.
+func (a *App) requireLocalSpeech(c *gin.Context) {
+	if !a.voiceLocalSpeech {
+		a.writeLocalSpeechError(c, httpapi.LOCALSPEECHSERVICEUNAVAILABLE)
+		c.Abort()
+	}
+}
+
 // getLocalComputerSpeech reads a Computer's last reported local speech snapshot
 // for any member of its Tenant.
 func (a *App) getLocalComputerSpeech(c *gin.Context) {

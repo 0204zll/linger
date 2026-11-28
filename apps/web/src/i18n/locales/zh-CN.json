@@ -3808,6 +3808,7 @@
   "voiceSettings": {
     "title": "语音",
     "description": "选择语音转写的运行位置、配置麦克风输入，并调整本地运行选项。",
+    "descriptionCloud": "设置云端语音转写并配置麦克风输入。",
     "speechModelHeading": "语音模型",
     "speechProviderTabs": "语音模型来源",
     "tabLocal": "本机运行",
@@ -3896,6 +3897,7 @@
     "errorSettingsSave": "无法保存语音设置，请重试。",
     "languageLabel": "语言",
     "languageDescription": "你说话时使用的语言，同时适用于本地和云端转写。",
+    "languageDescriptionCloud": "你说话时使用的语言。",
     "languageAuto": "自动检测",
     "languageZh": "中文",
     "languageEn": "英语",

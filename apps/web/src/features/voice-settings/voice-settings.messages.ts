@@ -4,6 +4,8 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   title: "Voice",
   description:
     "Choose where speech transcription runs, configure your microphone, and tune local performance.",
+  descriptionCloud:
+    "Set up cloud speech transcription and configure your microphone.",
   speechModelHeading: "Speech model",
   speechProviderTabs: "Speech model source",
   tabLocal: "On this computer",
@@ -135,6 +137,7 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   languageLabel: "Language",
   languageDescription:
     "The language you speak. Applies to both local and cloud transcription.",
+  languageDescriptionCloud: "The language you speak.",
   languageAuto: "Auto-detect",
   languageZh: "Chinese",
   languageEn: "English",

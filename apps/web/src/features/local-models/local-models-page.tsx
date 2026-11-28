@@ -830,7 +830,7 @@ function ComputerModels({
         <ModelSourceTabs
           active={status.mode}
           onChange={changeTab}
-          showVoiceTab
+          showVoiceTab={voicePolicy?.local_speech_enabled === true}
           value={shownTab}
           voiceActive={localSpeechActive}
           voiceLabel={t(voiceSettingsMessages.modelsTabVoice)}

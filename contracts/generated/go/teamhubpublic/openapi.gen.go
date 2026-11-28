@@ -10589,6 +10589,9 @@ type VoiceMediaPolicy struct {
 	// LocalSpeechAvailable At least one owned online Local Computer reports local speech support.
 	LocalSpeechAvailable *bool `json:"local_speech_available,omitempty"`
 
+	// LocalSpeechEnabled The deployment offers local speech (LINGER_LOCAL_SPEECH=on). Clients show local speech settings, the Models Voice tab, and local setup only when true; absent means off.
+	LocalSpeechEnabled *bool `json:"local_speech_enabled,omitempty"`
+
 	// LocalSpeechReady The selected or default owned online Local Computer has a downloaded local speech model ready for transcription.
 	LocalSpeechReady *bool                   `json:"local_speech_ready,omitempty"`
 	SonioxKey        *VoiceProviderKeyStatus `json:"soniox_key,omitempty"`

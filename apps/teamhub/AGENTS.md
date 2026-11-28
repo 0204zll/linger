@@ -407,7 +407,16 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   resolved `SpeechDispatchConfig` for a session so LiveKit dispatch metadata
   stays identical across reconnects and reconciles. `VoiceMediaPolicy` keeps
   `voice_media_supported` as the unified boolean while adding optional
-  `active_speech_provider`, `local_speech_available`, and `local_speech_ready`.
+  `active_speech_provider`, `local_speech_enabled`, `local_speech_available`,
+  and `local_speech_ready`.
+  `LINGER_LOCAL_SPEECH` (`on`/`off`, off by default; `scripts/local-defaults.env`
+  turns it on for `pnpm dev`) gates local speech: off, speech resolution reads
+  no Computer and ignores `VOICE_LOCAL_ASR_URL`, a saved `local` preference
+  resolves like `auto` (cloud Soniox when a key exists, else no
+  transcription), the provider-keys answer carries no local ASR, a settings
+  save does not wait on voice workers, the public local speech routes answer
+  `LOCAL_SPEECH_SERVICE_UNAVAILABLE`, and the policy reports
+  `local_speech_enabled: false` so clients hide every local speech entry.
 - Web search: `internal/websearch` runs Agent searches and page reads through
   Tavily, Brave, Firecrawl and You.com with deployment-wide keys in
   `web_search_keys` (sealed with `TEAMHUB_SECRET_ENCRYPTION_KEY`, read at each

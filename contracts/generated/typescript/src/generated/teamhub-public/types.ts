@@ -7084,6 +7084,8 @@ export interface components {
        * @enum {string}
        */
       active_speech_provider?: "local" | "cloud" | "none";
+      /** @description The deployment offers local speech (LINGER_LOCAL_SPEECH=on). Clients show local speech settings, the Models Voice tab, and local setup only when true; absent means off. */
+      local_speech_enabled?: boolean;
       /** @description At least one owned online Local Computer reports local speech support. */
       local_speech_available?: boolean;
       /** @description The selected or default owned online Local Computer has a downloaded local speech model ready for transcription. */

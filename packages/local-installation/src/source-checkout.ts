@@ -412,6 +412,13 @@ export async function prepareSourceConfiguration(
     const generated = {
       ...supplied,
       ...user,
+      // An installed Linger keeps local speech off, over the `pnpm dev`
+      // default in scripts/local-defaults.env, unless the installer runs with
+      // LINGER_LOCAL_SPEECH set or a developer checkout's .env sets it.
+      LINGER_LOCAL_SPEECH:
+        process.env.LINGER_LOCAL_SPEECH?.trim() ||
+        supplied.LINGER_LOCAL_SPEECH?.trim() ||
+        "off",
       LOCAL_ENV_FILE: envFile,
       COMPUTER_RELEASE_TARGETS: `${process.platform}-${process.arch}`,
       WEB_HTTP_PORT: String(ports.web),
