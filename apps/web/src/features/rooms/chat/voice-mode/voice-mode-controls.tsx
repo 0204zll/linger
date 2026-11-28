@@ -7,7 +7,7 @@ import {
   VolumeHighIcon,
   VolumeOffIcon,
 } from "@hugeicons/core-free-icons";
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Icon } from "@/components/ui/icon";
 import { Button } from "@/components/ui/button";
 import type {
@@ -24,6 +24,8 @@ import styles from "./voice-mode.module.css";
 import { voiceModeStatusLabel } from "./voice-mode-presentation";
 import { openVoicePip } from "./voice-pip";
 import { LazyVoiceKeyDialog } from "@/features/rooms/voice-control/lazy-voice-key-dialog";
+import { useOptionalTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
+import { resolveVoiceModePolicy, voiceModes } from "./voice-mode-policy-wait";
 import { useT } from "@/i18n/use-translation";
 import { voiceModeMessages } from "./voice-mode.messages";
 
@@ -40,16 +42,6 @@ export interface VoiceModeTarget {
 }
 
 const waveformDotCount = 160;
-const noVoiceModes: VoiceModeModes = { dictation: false, live: false };
-
-function voiceModes(policy: TeamHubVoiceMediaPolicy | undefined) {
-  return policy
-    ? {
-        dictation: policy.voice_media_supported === true,
-        live: policy.live_supported === true,
-      }
-    : noVoiceModes;
-}
 
 /**
  * The Room composer's view of the app-level Voice Mode session: it starts the
@@ -65,6 +57,7 @@ export function VoiceModeControls(props: {
   policy: TeamHubVoiceMediaPolicy | undefined;
 }) {
   const t = useT();
+  const runtime = useOptionalTeamHubRuntime();
   const voice = useOptionalVoiceModeSession();
   const { roomId, tenantId } = props.target;
   // xAI makes Voice Mode a Live conversation; with Soniox alone it dictates.
@@ -76,6 +69,15 @@ export function VoiceModeControls(props: {
   const offered = supported || policy?.voice_available === true;
   const [keyDialogOpen, setKeyDialogOpen] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [waitingForLocal, setWaitingForLocal] = useState(false);
+  // A click waiting for local speech belongs to this Room's empty composer:
+  // leaving the Room, typing, or disabling the composer abandons it, so a late
+  // answer never opens the microphone where the Human no longer is.
+  const waiting = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => waiting.current?.abort(), [roomId]);
+  useEffect(() => {
+    if (!props.empty || props.disabled) waiting.current?.abort();
+  }, [props.empty, props.disabled]);
   const [startError, setStartError] = useState<string>();
   // Once Voice Mode is offered, its code loads in the background.
   const prepare = voice?.prepare;
@@ -88,12 +90,54 @@ export function VoiceModeControls(props: {
   const elsewhere = session && !here ? session : undefined;
   const entered = Boolean(here?.entered);
   const closing = Boolean(here?.closing);
+  // The policy this composer read may predate the Computer reporting local
+  // speech (right after Linger starts), so a click without a mode reads it
+  // again, and waits for a saved local choice, before asking for a key.
+  const resolve = () => {
+    if (!runtime) {
+      setKeyDialogOpen(true);
+      return;
+    }
+    waiting.current?.abort();
+    const wait = new AbortController();
+    waiting.current = wait;
+    setStarting(true);
+    setStartError(undefined);
+    void resolveVoiceModePolicy({
+      client: runtime.client,
+      tenantId,
+      signal: wait.signal,
+      onWaitingForLocalSpeech: () => setWaitingForLocal(true),
+    })
+      .then((fresh) => {
+        if (wait.signal.aborted) return;
+        const next = voiceModes(fresh);
+        setStarting(false);
+        if (next.dictation || next.live) begin(next);
+        else setKeyDialogOpen(true);
+      })
+      .catch(() => {
+        if (wait.signal.aborted) return;
+        setStarting(false);
+        setKeyDialogOpen(true);
+      })
+      .finally(() => {
+        if (waiting.current !== wait) return;
+        waiting.current = undefined;
+        setStarting(false);
+        setWaitingForLocal(false);
+      });
+  };
   const enter = (next = modes) => {
     if (!voice || props.disabled || session || starting) return;
     if (!next.dictation && !next.live) {
-      if (offered) setKeyDialogOpen(true);
+      if (offered) resolve();
       return;
     }
+    begin(next);
+  };
+  const begin = (next: VoiceModeModes) => {
+    if (!voice) return;
     setStarting(true);
     setStartError(undefined);
     void voice
@@ -128,6 +172,9 @@ export function VoiceModeControls(props: {
           )}
           title={
             startError ??
+            (waitingForLocal
+              ? t(voiceModeMessages.waitingForLocalSpeech)
+              : undefined) ??
             (closing
               ? t(voiceModeMessages.finishingHint)
               : elsewhere

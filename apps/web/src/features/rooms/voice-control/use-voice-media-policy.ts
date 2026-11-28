@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { useOptionalTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
+import type { TeamHubEventSignal } from "@/features/teamhub/event-transport";
 import type { TeamHubVoiceMediaPolicy } from "@/features/teamhub/teamhub-types";
 
 type VoiceMediaPolicyListener = (
@@ -29,6 +30,19 @@ export function subscribeVoiceMediaPolicy(listener: VoiceMediaPolicyListener) {
   };
 }
 
+// The policy follows its Tenant's Computers and their local speech reports: a
+// Computer that reconnects after Linger starts turns local speech on.
+const policyResources = new Set(["computers", "local-speech"]);
+
+function changesVoicePolicy(signal: TeamHubEventSignal, tenantId: string) {
+  if (signal.type === "stream.resync") return true;
+  return (
+    signal.type === "resource.invalidated" &&
+    signal.hint.tenant_id === tenantId &&
+    policyResources.has(signal.hint.resource)
+  );
+}
+
 /**
  * The Voice media policy of `tenantId`, undefined until it answers for this
  * Space. `voice_media_supported` is Soniox transcription (meetings, dictation
@@ -50,20 +64,26 @@ export function useVoiceMediaPolicy(
     const unsubscribe = subscribeVoiceMediaPolicy((published, policy) => {
       if (published === tenantId) setAnswer({ policy, tenantId });
     });
-    void teamHubData(
-      runtime.client.api.GET("/v0/tenants/{tenantId}/voice-media-policy", {
-        params: { path: { tenantId } },
-        signal: abort.signal,
-      }),
-    ).then(
-      (policy) => {
-        if (!abort.signal.aborted) setAnswer({ policy, tenantId });
-      },
-      () => undefined,
-    );
+    const read = () =>
+      void teamHubData(
+        runtime.client.api.GET("/v0/tenants/{tenantId}/voice-media-policy", {
+          params: { path: { tenantId } },
+          signal: abort.signal,
+        }),
+      ).then(
+        (policy) => {
+          if (!abort.signal.aborted) setAnswer({ policy, tenantId });
+        },
+        () => undefined,
+      );
+    read();
+    const unsubscribeSignals = runtime.events.subscribeSignals((signal) => {
+      if (changesVoicePolicy(signal, tenantId)) read();
+    });
     return () => {
       abort.abort();
       unsubscribe();
+      unsubscribeSignals();
     };
   }, [enabled, runtime, tenantId]);
   return answer?.tenantId === tenantId ? answer.policy : undefined;

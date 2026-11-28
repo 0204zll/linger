@@ -439,6 +439,164 @@ describe("Voice Mode controls", () => {
   });
 });
 
+describe("Voice Mode right after Linger starts", () => {
+  const queryClient = new QueryClient();
+  function controls(
+    runtime: ReturnType<typeof createTestTeamHubRuntime>,
+    empty = true,
+  ) {
+    return (
+      <QueryClientProvider client={queryClient}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <VoiceModeSessionProvider>
+            <BoundControls
+              target={{
+                tenantId: "tenant-northstar",
+                roomId: "room-another-me",
+              }}
+              disabled={false}
+              empty={empty}
+              onChange={vi.fn()}
+              onSend={vi.fn()}
+            />
+          </VoiceModeSessionProvider>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>
+    );
+  }
+  function renderControls(
+    runtime: ReturnType<typeof createTestTeamHubRuntime>,
+  ) {
+    return render(controls(runtime));
+  }
+  const notYetReported = {
+    voice_available: true,
+    voice_media_supported: false,
+    live_supported: false,
+    local_speech_enabled: true,
+    local_speech_available: false,
+    local_speech_ready: false,
+    active_speech_provider: "none" as const,
+  };
+  const localReady = {
+    ...notYetReported,
+    voice_media_supported: true,
+    local_speech_available: true,
+    local_speech_ready: true,
+    active_speech_provider: "local" as const,
+  };
+
+  it("waits for a saved local speech choice instead of asking for a cloud key", async () => {
+    const runtime = createTestTeamHubRuntime();
+    let reported = false;
+    runtime.server
+      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
+        reported ? localReady : notYetReported,
+      )
+      .on("GET", "/v0/tenants/{tenantId}/voice-settings", () => ({
+        keep_loaded_seconds: 900,
+        language: "auto",
+        local_computer_id: "computer-studio",
+        local_model_id: "sensevoice-small",
+        silence_timeout_seconds: 0,
+        speech_provider: "local" as const,
+        use_gpu: true,
+      }));
+    renderControls(runtime);
+    const start = await screen.findByRole("button", {
+      name: "Start Voice Mode",
+    });
+    fireEvent.click(start);
+    await waitFor(() =>
+      expect(start).toHaveAttribute(
+        "title",
+        "Waiting for speech recognition on this computer…",
+      ),
+    );
+    // The Computer reconnects and reports its local speech.
+    reported = true;
+    await waitFor(() => expect(transport.open).toHaveBeenCalledOnce());
+    expect(screen.queryByRole("dialog", { name: "Turn on voice" })).toBeNull();
+  });
+
+  it("abandons the wait for local speech once the Human starts typing", async () => {
+    const runtime = createTestTeamHubRuntime();
+    runtime.server
+      .on(
+        "GET",
+        "/v0/tenants/{tenantId}/voice-media-policy",
+        () => notYetReported,
+      )
+      .on("GET", "/v0/tenants/{tenantId}/voice-settings", () => ({
+        keep_loaded_seconds: 900,
+        language: "auto",
+        local_computer_id: "computer-studio",
+        local_model_id: "sensevoice-small",
+        silence_timeout_seconds: 0,
+        speech_provider: "local" as const,
+        use_gpu: true,
+      }));
+    const view = renderControls(runtime);
+    const start = await screen.findByRole("button", {
+      name: "Start Voice Mode",
+    });
+    fireEvent.click(start);
+    await waitFor(() =>
+      expect(start).toHaveAttribute(
+        "title",
+        "Waiting for speech recognition on this computer…",
+      ),
+    );
+    // Typing abandons the wait at once: clearing the draft again shows a
+    // button that is no longer waiting (an unabandoned wait keeps it disabled
+    // for up to 15 seconds), and no Voice Mode started meanwhile.
+    view.rerender(controls(runtime, false));
+    view.rerender(controls(runtime));
+    const again = await screen.findByRole("button", {
+      name: "Start Voice Mode",
+    });
+    await waitFor(() => expect(again).toBeEnabled());
+    expect(again).not.toHaveAttribute(
+      "title",
+      "Waiting for speech recognition on this computer…",
+    );
+    expect(transport.open).not.toHaveBeenCalled();
+  });
+
+  it("turns Voice Mode on when the Computer reports local speech after the composer read the policy", async () => {
+    const runtime = createTestTeamHubRuntime();
+    let reported = false;
+    runtime.server.on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
+      reported ? localReady : notYetReported,
+    );
+    renderControls(runtime);
+    const start = await screen.findByRole("button", {
+      name: "Start Voice Mode",
+    });
+    expect(start).toHaveAttribute(
+      "title",
+      "Voice Mode: add a Soniox or xAI key to start",
+    );
+    reported = true;
+    act(() =>
+      runtime.events.emitSignal({
+        type: "resource.invalidated",
+        hint: {
+          resource: "local-speech",
+          id: "computer-studio",
+          tenant_id: "tenant-northstar",
+        },
+      }),
+    );
+    await waitFor(() =>
+      expect(start).not.toHaveAttribute(
+        "title",
+        "Voice Mode: add a Soniox or xAI key to start",
+      ),
+    );
+  });
+});
+
 describe("Voice Mode without a voice key", () => {
   it("asks for a key when neither exists and enters Live once xAI is saved", async () => {
     const runtime = createTestTeamHubRuntime();

@@ -144,7 +144,13 @@ build:assets` to check the initial JS budget.
   entry (the Models `Voice` tab, the local tab and Advanced section of
   Settings › Voice, and local quick setup in the voice key dialog) shows only
   when the Voice media policy reports `local_speech_enabled: true`; otherwise
-  Settings › Voice is cloud setup, language and microphone only.
+  Settings › Voice is cloud setup, language and microphone only. Every
+  `useVoiceMediaPolicy` reader reads the policy again on its Tenant's
+  `computers` and `local-speech` hints and on a stream resync, and a Voice
+  Mode click whose policy offers no mode reads it again and, while the saved
+  choice is local speech, waits up to 15 seconds for the Computer to report it
+  (the button's hint says so) before asking for a cloud key, so a Room opened
+  before the Computer reconnects after a restart still starts local speech.
 - `src/i18n`: the interface languages (English and Simplified Chinese).
   `messages.ts` re-exports the React-free core from
   `@linger/service-kit/messages`, which the desktop shell shares,

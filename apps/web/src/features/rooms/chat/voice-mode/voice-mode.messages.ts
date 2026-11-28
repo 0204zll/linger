@@ -11,6 +11,7 @@ export const voiceModeMessages = defineMessages("voiceMode", {
   liveHint: "Voice Mode: a live conversation with Grok",
   dictationHint: "Voice Mode: sends when you finish speaking",
   keyHint: "Voice Mode: add a Soniox or xAI key to start",
+  waitingForLocalSpeech: "Waiting for speech recognition on this computer…",
   unableToStart: "Unable to start Voice Mode",
 
   // The bar that replaces the composer toolbar while Voice Mode is on.

@@ -1830,6 +1830,7 @@
     "liveHint": "语音模式：与 Grok 实时对话",
     "dictationHint": "语音模式：说完后自动发送",
     "keyHint": "语音模式：添加 Soniox 或 xAI 密钥后即可使用",
+    "waitingForLocalSpeech": "正在等待这台电脑上的语音识别…",
     "unableToStart": "无法开启语音模式",
     "controls": "语音模式控制",
     "voiceInput": "语音输入",
