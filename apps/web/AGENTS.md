@@ -136,7 +136,8 @@ build:assets` to check the initial JS budget.
   state `error` shows a danger card naming the model and the Computer's
   detail, with Try again (a `load` action), Use another downloaded model,
   Switch to Cloud and Save diagnostics, and that model's row reads Failed to
-  load instead of In use. The microphone test is labelled as an input level
+  load instead of In use; the Models `Voice` tab's dot then turns red
+  (Speech model failed to load) instead of In use. The microphone test is labelled as an input level
   check only. An accepted download stays Downloading until its model leaves
   the state it was requested from (or 60 seconds pass), reads Starting
   download until the first bytes arrive, and never shows progress running

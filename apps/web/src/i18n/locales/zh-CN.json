@@ -1432,6 +1432,7 @@
     "terminateConfirm": "结束任务并切换",
     "modelSource": "模型来源",
     "inUse": "使用中",
+    "voiceFailedToLoad": "语音模型加载失败",
     "byokUrl": "API 地址",
     "byokUrlInvalid": "请输入完整的 http(s) 地址，不要包含查询参数。",
     "byokEdit": "编辑",

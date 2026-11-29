@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { Suspense } from "react";
 import { MemoryRouter, Route, Routes } from "react-router";
@@ -229,6 +230,39 @@ describe("ModelsPage Voice tab", () => {
         name: /SenseVoice Small \(INT8\) download progress/u,
       }),
     ).toHaveAttribute("aria-valuenow", "80");
+  });
+
+  it("marks the Voice tab as failed, not In use, while the speech model cannot load", async () => {
+    const healthy = speechSnapshot();
+    renderModelsPage({ local_speech_enabled: true }, () =>
+      speechSnapshot({
+        models: [
+          {
+            ...healthy.models[0]!,
+            error: {
+              code: "RUNTIME_ERROR",
+              message: "Protobuf parsing failed",
+            },
+            state: "idle",
+          },
+        ],
+        runtime: {
+          ...healthy.runtime!,
+          effective_device: undefined,
+          state: "error",
+        },
+      }),
+    );
+
+    const voiceTab = await screen.findByRole("tab", { name: /Voice/u });
+    expect(
+      await within(voiceTab).findByRole("img", {
+        name: "Speech model failed to load",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      within(voiceTab).queryByRole("img", { name: "In use" }),
+    ).not.toBeInTheDocument();
   });
 
   it("offers no Voice tab when the deployment does not offer local speech", async () => {

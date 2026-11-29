@@ -34,6 +34,7 @@ import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { VoiceLocalModelsSection } from "@/features/voice-settings/voice-local-models-section";
+import { localSpeechQueryOptions } from "@/features/voice-settings/voice-settings-queries";
 import { voiceSettingsMessages } from "@/features/voice-settings/voice-settings.messages";
 import type {
   TeamHubLocalComputerPage,
@@ -116,6 +117,7 @@ import {
 import { ByokPanel } from "./byok-panel";
 import {
   ModelSourceTabs,
+  type ModelsVoiceTabStatus,
   type ModelsPageTab,
   useModelSourceSwitch,
 } from "./model-source-panel";
@@ -644,9 +646,20 @@ function ComputerModels({
   ]);
   const status = source.data?.status;
   const voicePolicy = useVoiceMediaPolicy(tenantId, hasOwnedSource);
-  const localSpeechActive =
-    voicePolicy?.active_speech_provider === "local" &&
-    Boolean(voicePolicy.local_speech_ready);
+  const localSpeechEnabled = voicePolicy?.local_speech_enabled === true;
+  const localSpeech = useQuery({
+    ...localSpeechQueryOptions(client, tenantId, computerId),
+    enabled: hasOwnedSource && localSpeechEnabled,
+  });
+  // TeamHub counts an installed model as ready even while the runtime cannot
+  // load it, so the tab reads the Computer's runtime before saying In use.
+  const voiceStatus: ModelsVoiceTabStatus | undefined =
+    localSpeech.data?.available && localSpeech.data.runtime?.state === "error"
+      ? "failed"
+      : voicePolicy?.active_speech_provider === "local" &&
+          voicePolicy.local_speech_ready
+        ? "in-use"
+        : undefined;
   const [tab, setTab] = useState<ModelsPageTab | null>(null);
   // A Computer on a subscription opens on Local model, which offers the way
   // off it; the Subscription tab is not offered.
@@ -830,10 +843,10 @@ function ComputerModels({
         <ModelSourceTabs
           active={status.mode}
           onChange={changeTab}
-          showVoiceTab={voicePolicy?.local_speech_enabled === true}
+          showVoiceTab={localSpeechEnabled}
           value={shownTab}
-          voiceActive={localSpeechActive}
           voiceLabel={t(voiceSettingsMessages.modelsTabVoice)}
+          voiceStatus={voiceStatus}
         />
       ) : hasOwnedSource && !offline && source.isPending ? (
         <div

@@ -314,6 +314,7 @@ export const localModelsMessages = defineMessages("localModels", {
   terminateConfirm: "Terminate tasks & Switch",
   modelSource: "Model source",
   inUse: "In use",
+  voiceFailedToLoad: "Speech model failed to load",
   byokUrl: "API URL",
   byokUrlInvalid: "Enter a full http(s) URL without query parameters.",
   byokEdit: "Edit",
