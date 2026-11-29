@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { once } from "node:events";
 import { createConnection } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
@@ -9,6 +9,36 @@ import { promisify } from "node:util";
 
 import { restartDelay } from "./computer-daemon.js";
 import type { ModuleContext } from "./modules.js";
+
+export const LINGER_CURSOR_THEME_ID = "com.heylinger.cursor.purple";
+const LINGER_CURSOR_THEME_FILE = `${LINGER_CURSOR_THEME_ID}.cua-theme`;
+
+export interface BundledCursorThemeConfig {
+  readonly themeDir: string;
+  readonly themeId: string;
+}
+
+export function resolveBundledCursorTheme(
+  resources: string,
+): BundledCursorThemeConfig | undefined {
+  let root: string;
+  try {
+    root = realpathSync(resources);
+  } catch {
+    return undefined;
+  }
+  const themeDir = path.join(root, "cli/computer-tools/cua/cursor-themes");
+  const themeFile = path.join(themeDir, LINGER_CURSOR_THEME_FILE);
+  if (!existsSync(themeFile)) return undefined;
+  try {
+    const resolvedDir = realpathSync(themeDir);
+    if (resolvedDir !== root && !resolvedDir.startsWith(`${root}${path.sep}`))
+      return undefined;
+    return { themeDir: resolvedDir, themeId: LINGER_CURSOR_THEME_ID };
+  } catch {
+    return undefined;
+  }
+}
 
 // The packager preserves the vendor signature on this standalone entry. Resolve
 // it in the running bundle on every launch, including retries after an update.
@@ -93,23 +123,32 @@ export class EmbeddedComputerUse {
       // The previous child has closed. A forced exit can leave its files.
       rmSync(socket, { force: true });
       rmSync(pidFile, { force: true });
-      const child = spawn(
-        executable,
-        ["serve", "--embedded", "--socket", socket, "--pid-file", pidFile],
-        {
-          env: {
-            CUA_DRIVER_PARENT_LIVENESS_STDIN: "1",
-            CUA_DRIVER_EMBEDDED: "1",
-            HOME: os.homedir(),
-            PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
-            CUA_TELEMETRY_ENABLED: "false",
-            CUA_DRIVER_RS_UPDATE_CHECK: "0",
-            CUA_DRIVER_WINDOW_CHANGE_TIMEOUT_MS: "0",
-          },
-          windowsHide: true,
-          stdio: ["pipe", "ignore", "ignore"],
+      const cursorTheme = resolveBundledCursorTheme(this.resources);
+      const args = [
+        "serve",
+        "--embedded",
+        "--socket",
+        socket,
+        "--pid-file",
+        pidFile,
+        ...(cursorTheme ? ["--cursor-theme", cursorTheme.themeId] : []),
+      ];
+      const child = spawn(executable, args, {
+        env: {
+          CUA_DRIVER_PARENT_LIVENESS_STDIN: "1",
+          CUA_DRIVER_EMBEDDED: "1",
+          HOME: os.homedir(),
+          PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+          CUA_TELEMETRY_ENABLED: "false",
+          CUA_DRIVER_RS_UPDATE_CHECK: "0",
+          CUA_DRIVER_WINDOW_CHANGE_TIMEOUT_MS: "0",
+          ...(cursorTheme
+            ? { CUA_DRIVER_CURSOR_THEME_DIR: cursorTheme.themeDir }
+            : {}),
         },
-      );
+        windowsHide: true,
+        stdio: ["pipe", "ignore", "ignore"],
+      });
       this.#child = child;
       child.stdin.on("error", () => {});
       const started = Date.now();

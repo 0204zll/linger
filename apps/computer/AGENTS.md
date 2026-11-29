@@ -153,6 +153,10 @@
   multi-window ScreenCaptureKit overlays and report active apps/stop commands to
   the Desktop purple tray indicator (`apps/desktop/src/main/tray.ts`,
   `tray-icon.ts`, `tray-menu.ts`).
+- The bundled sculpted purple `cua-driver` cursor theme lives at
+  `apps/computer/assets/cursor-themes/com.heylinger.cursor.purple.cua-theme`
+  and is deterministically regenerated via
+  `python3 apps/computer/scripts/build-linger-cursor-theme.py --cua-driver <path-to-cua-driver>`.
 
 ## Release Versioning
 

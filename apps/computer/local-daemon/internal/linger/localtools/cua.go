@@ -103,6 +103,9 @@ func (m *Manager) openCua(ctx context.Context, op *operation) (*cuaSession, []to
 		if err := interactiveSession(); err != nil {
 			return nil, nil, err
 		}
+		if themeDir := cuaCursorThemeDir(m.options.CuaPath); themeDir != "" {
+			environment = append(environment, "CUA_DRIVER_CURSOR_THEME_DIR="+themeDir)
+		}
 		// Applications that launch_app starts belong to the user. Only the
 		// driver joins the Operation's Job Object, so task end never closes
 		// them, as on macOS where Launch Services starts them.
@@ -115,6 +118,9 @@ func (m *Manager) openCua(ctx context.Context, op *operation) (*cuaSession, []to
 		// The signed application owns TCC permissions. Embedded mode here applies
 		// only to the proxy: it must not auto-launch another, prompting service.
 		environment = append(environment, "CUA_DRIVER_EMBEDDED=1")
+		if themeDir := cuaCursorThemeDir(m.options.CuaPath); themeDir != "" {
+			environment = append(environment, "CUA_DRIVER_CURSOR_THEME_DIR="+themeDir)
+		}
 		arguments = []string{"mcp", "--socket", socket}
 		servicePID = cuaServicePID(socket)
 	}
@@ -1084,15 +1090,38 @@ func (c *cuaSession) startSession(ctx context.Context, scope string) error {
 	if runtime.GOOS == "darwin" {
 		captureScope = "window"
 	}
-	result, err := c.client.request(ctx, "tools/call", map[string]any{"name": "start_session", "arguments": map[string]any{"session": label, "capture_scope": captureScope}})
+	arguments := map[string]any{"session": label, "capture_scope": captureScope}
+	hasCursorTheme := c.op != nil && c.op.manager != nil && cuaCursorThemeDir(c.op.manager.options.CuaPath) != ""
+	if hasCursorTheme {
+		arguments["cursor_theme"] = lingerCursorThemeID
+		arguments["cursor_motion"] = map[string]any{
+			"style": "signature_arc",
+			"effects": map[string]any{
+				"glow":   "on",
+				"ripple": "on",
+				"squish": "on",
+			},
+		}
+	}
+	result, err := c.client.request(ctx, "tools/call", map[string]any{"name": "start_session", "arguments": arguments})
+	if hasCursorTheme && ctx.Err() == nil && (err != nil || !confirmedStartSession(result, label)) {
+		result, err = c.client.request(ctx, "tools/call", map[string]any{
+			"name":      "start_session",
+			"arguments": map[string]any{"session": label, "capture_scope": captureScope},
+		})
+	}
 	if err != nil {
 		return err
 	}
-	var start cuaResult
-	if json.Unmarshal(result, &start) != nil || start.Structured.Session != label || start.Structured.Active == nil || !*start.Structured.Active {
+	if !confirmedStartSession(result, label) {
 		return errUnconfirmedSession
 	}
 	return nil
+}
+
+func confirmedStartSession(result json.RawMessage, label string) bool {
+	var start cuaResult
+	return json.Unmarshal(result, &start) == nil && !start.IsError && start.Structured.Session == label && start.Structured.Active != nil && *start.Structured.Active
 }
 
 func (c *cuaSession) trackActiveWindow(ctx context.Context, arguments map[string]any) {

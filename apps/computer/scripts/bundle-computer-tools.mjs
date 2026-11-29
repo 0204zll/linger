@@ -534,6 +534,19 @@ async function stagePiLauncher(root, target) {
   await chmod(output, 0o755);
 }
 
+const cuaCursorThemeFilename = "com.heylinger.cursor.purple.cua-theme";
+
+async function stageCuaCursorThemes(cuaRoot) {
+  const source = path.join(
+    computerRoot,
+    "assets/cursor-themes",
+    cuaCursorThemeFilename,
+  );
+  const destinationDir = path.join(cuaRoot, "cursor-themes");
+  await mkdir(destinationDir, { recursive: true });
+  await cp(source, path.join(destinationDir, cuaCursorThemeFilename));
+}
+
 export async function stageComputerTools(
   bundle,
   {
@@ -554,12 +567,11 @@ export async function stageComputerTools(
   );
   await stagePiLauncher(root, target);
   const cua = CUA_ARCHIVES[target];
-  if (cua)
-    await extractCua(
-      cua,
-      await ensureCuaArchive(cua, cacheDirectory),
-      path.join(root, "cua"),
-    );
+  if (cua) {
+    const cuaRoot = path.join(root, "cua");
+    await extractCua(cua, await ensureCuaArchive(cua, cacheDirectory), cuaRoot);
+    await stageCuaCursorThemes(cuaRoot);
+  }
   const assets = await assetFiles(root);
   const manifest = {
     schema_version: 1,

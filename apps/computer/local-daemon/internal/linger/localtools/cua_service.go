@@ -54,7 +54,12 @@ func (m *Manager) ensureCuaService(ctx context.Context) (string, error) {
 	socket := filepath.Join(directory, "driver.sock")
 	// The stamp records the settings the running service started with. A
 	// service an earlier Computer started with other settings is replaced.
-	stamp, settings := filepath.Join(directory, "environment"), strings.Join(cuaServiceEnvironment, "\n")
+	serviceEnv := append([]string(nil), cuaServiceEnvironment...)
+	themeDir := cuaCursorThemeDir(m.options.CuaPath)
+	if themeDir != "" {
+		serviceEnv = append(serviceEnv, "CUA_DRIVER_CURSOR_THEME_DIR="+themeDir)
+	}
+	stamp, settings := filepath.Join(directory, "environment"), strings.Join(serviceEnv, "\n")
 	if cuaSocketListening(socket) {
 		if current, _ := os.ReadFile(stamp); string(current) == settings {
 			return socket, nil
@@ -72,10 +77,13 @@ func (m *Manager) ensureCuaService(ctx context.Context) (string, error) {
 	defer cancel()
 	app := filepath.Join(filepath.Dir(m.options.CuaPath), "CuaDriver.app")
 	arguments := []string{"-n", "-g"}
-	for _, variable := range cuaServiceEnvironment {
+	for _, variable := range serviceEnv {
 		arguments = append(arguments, "--env", variable)
 	}
 	arguments = append(arguments, "-a", app, "--args", "serve", "--no-permissions-gate", "--socket", socket)
+	if themeDir != "" {
+		arguments = append(arguments, "--cursor-theme", lingerCursorThemeID)
+	}
 	command := exec.CommandContext(launchCtx, "/usr/bin/open", arguments...)
 	command.Env = m.env
 	if err := command.Run(); err != nil {

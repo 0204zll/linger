@@ -13,8 +13,35 @@ import path from "node:path";
 import { buildSync } from "esbuild";
 import { expect, it, vi } from "vitest";
 
-import { EmbeddedComputerUse } from "./embedded-computer-use.js";
+import {
+  EmbeddedComputerUse,
+  LINGER_CURSOR_THEME_ID,
+  resolveBundledCursorTheme,
+} from "./embedded-computer-use.js";
 import { tempDirectory, testHost } from "./test-support.js";
+
+it("resolves the bundled Linger purple cursor theme only when present inside resources", () => {
+  const resources = tempDirectory();
+  try {
+    expect(resolveBundledCursorTheme(resources)).toBeUndefined();
+    const themeDir = path.join(
+      resources,
+      "cli/computer-tools/cua/cursor-themes",
+    );
+    mkdirSync(themeDir, { recursive: true });
+    writeFileSync(
+      path.join(themeDir, `${LINGER_CURSOR_THEME_ID}.cua-theme`),
+      "CUATHEM3",
+    );
+    const resolved = resolveBundledCursorTheme(resources);
+    expect(resolved).toEqual({
+      themeDir: expect.stringContaining("cli/computer-tools/cua/cursor-themes"),
+      themeId: LINGER_CURSOR_THEME_ID,
+    });
+  } finally {
+    rmSync(resources, { recursive: true, force: true });
+  }
+});
 
 it.skipIf(process.platform !== "darwin")(
   "rejects an unsigned installed entry",
