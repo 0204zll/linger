@@ -310,6 +310,16 @@ describe("VoiceSettingsPage", () => {
     ).toBeInTheDocument();
   });
 
+  it("says In use once on the selected model's row", async () => {
+    const fixture = setupFixture();
+    renderVoicePage(fixture);
+
+    const whisperRow = (
+      await screen.findByText("Whisper Large v3 Turbo (Q5_0)")
+    ).closest("[data-speech-model]") as HTMLElement;
+    expect(within(whisperRow).getAllByText("In use")).toHaveLength(1);
+  });
+
   it("marks On this computer as failed, not In use, while the selected model cannot load", async () => {
     const fixture = setupFixture({
       view: {
@@ -351,7 +361,11 @@ describe("VoiceSettingsPage", () => {
     const senseRow = (
       await screen.findByText("SenseVoice Small (INT8)")
     ).closest("[data-speech-model]") as HTMLElement;
-    fireEvent.click(within(senseRow).getByRole("button", { name: "Download" }));
+    fireEvent.click(
+      within(senseRow).getByRole("button", {
+        name: "Download SenseVoice Small (INT8)",
+      }),
+    );
     await waitFor(() =>
       expect(fixture.actions).toContainEqual({
         action: "download",
@@ -394,7 +408,11 @@ describe("VoiceSettingsPage", () => {
       expect(progress).toHaveAttribute("aria-valuenow", "50"),
     );
 
-    fireEvent.click(within(senseRow).getByRole("button", { name: "Cancel" }));
+    fireEvent.click(
+      within(senseRow).getByRole("button", {
+        name: "Cancel SenseVoice Small (INT8)",
+      }),
+    );
     await waitFor(() =>
       expect(fixture.actions).toContainEqual({
         action: "cancel",
@@ -406,7 +424,11 @@ describe("VoiceSettingsPage", () => {
     const whisperRow = screen
       .getByText("Whisper Large v3 Turbo (Q5_0)")
       .closest("[data-speech-model]") as HTMLElement;
-    fireEvent.click(within(whisperRow).getByRole("button", { name: "Use" }));
+    fireEvent.click(
+      within(whisperRow).getByRole("button", {
+        name: "Use Whisper Large v3 Turbo (Q5_0)",
+      }),
+    );
     await waitFor(() =>
       expect(fixture.settingsUpdates).toContainEqual({
         local_computer_id: computerId,

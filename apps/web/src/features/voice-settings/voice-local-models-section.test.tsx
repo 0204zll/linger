@@ -142,7 +142,11 @@ async function requestDownload(runtime: TestTeamHubRuntime) {
     "[data-speech-model]",
   ) as HTMLElement;
   expect(within(row).getByText("Not downloaded")).toBeInTheDocument();
-  fireEvent.click(within(row).getByRole("button", { name: "Download" }));
+  fireEvent.click(
+    within(row).getByRole("button", {
+      name: "Download SenseVoice Small (INT8)",
+    }),
+  );
   // The read after TeamHub accepts the action still returns the snapshot the
   // Computer reported before the download started.
   await waitFor(() =>
@@ -162,7 +166,11 @@ describe("VoiceLocalModelsSection", () => {
     const { runtime, state } = setup();
     const row = await requestDownload(runtime);
     expect(within(row).getByText("Downloading…")).toBeInTheDocument();
-    expect(within(row).getByRole("button", { name: "Cancel" })).toBeEnabled();
+    expect(
+      within(row).getByRole("button", {
+        name: "Cancel SenseVoice Small (INT8)",
+      }),
+    ).toBeEnabled();
 
     // The download finished before any poll saw it as downloading.
     state.view = speechView(
@@ -172,7 +180,11 @@ describe("VoiceLocalModelsSection", () => {
     expect(
       await within(row).findByText("Downloaded", undefined, { timeout: 4000 }),
     ).toBeInTheDocument();
-    expect(within(row).getByRole("button", { name: "Use" })).toBeEnabled();
+    expect(
+      within(row).getByRole("button", {
+        name: "Use SenseVoice Small (INT8)",
+      }),
+    ).toBeEnabled();
   });
 
   it("keeps an accepted download pending while newer snapshots still report the model absent", async () => {
@@ -360,7 +372,12 @@ describe("VoiceLocalModelsSection", () => {
       "SenseVoice Small (INT8) failed to load",
     );
     const card = alert.closest("[data-speech-runtime-error]") as HTMLElement;
-    expect(card).toHaveTextContent(detail);
+    // The engine's own output is folded under Technical details.
+    const details = within(card)
+      .getByText("Technical details")
+      .closest("details") as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    expect(details).toHaveTextContent(detail);
     expect(screen.getByText("Runtime error")).toBeInTheDocument();
 
     const row = screen

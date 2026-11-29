@@ -3812,6 +3812,7 @@
     "runtimeFailedTitle": "{name} 加载失败",
     "runtimeFailedTitleUnnamed": "语音模型加载失败",
     "runtimeFailedBody": "模型加载成功前，这台电脑上的语音输入无法使用。请重试、改用其他语音模型或云端语音，或保存诊断信息发给支持人员。",
+    "runtimeFailedDetails": "技术详情",
     "deleteDialogTitle": "删除语音模型？",
     "deleteDialogBody": "将从这台电脑移除 {name}，释放约 {size} 磁盘空间。之后可以随时重新下载。",
     "deleteDialogConfirm": "删除",

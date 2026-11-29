@@ -5,7 +5,6 @@ import {
   LinkSquare02Icon,
   Mic01Icon,
   RefreshIcon,
-  Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
@@ -887,6 +886,7 @@ function SpeechModelRow({
           {isAbsent ? (
             <Button
               disabled={!canAct || pendingAction !== undefined}
+              aria-label={`${t(m.actionDownload)} ${model.name}`}
               onClick={onDownload}
               size="compact"
               tone="secondary"
@@ -898,6 +898,7 @@ function SpeechModelRow({
 
           {isDownloading ? (
             <Button
+              aria-label={`${t(m.actionCancel)} ${model.name}`}
               disabled={!canAct || pendingAction === "cancel"}
               loading={pendingAction === "cancel"}
               onClick={onCancel}
@@ -911,6 +912,7 @@ function SpeechModelRow({
           {isIdle && !isInUse && !isLoadFailed ? (
             <>
               <Button
+                aria-label={`${t(m.actionUse)} ${model.name}`}
                 disabled={!canAct || pendingAction !== undefined}
                 loading={pendingAction === "use"}
                 onClick={onUse}
@@ -935,10 +937,6 @@ function SpeechModelRow({
 
           {isInUse ? (
             <>
-              <span className="inline-flex h-[26px] items-center gap-1.5 rounded-md bg-[var(--app-status-success-surface)] px-2.5 text-xs font-medium text-app-success">
-                <Icon icon={Tick02Icon} size={14} />
-                {t(m.statusInUse)}
-              </span>
               {deviceBadge ? (
                 <span className="inline-flex h-[26px] items-center rounded-md border border-border bg-card px-2 text-xs font-medium text-secondary-foreground">
                   {deviceBadge}
@@ -974,6 +972,7 @@ function SpeechModelRow({
 
           {isFailed ? (
             <Button
+              aria-label={`${t(m.actionRetry)} ${model.name}`}
               disabled={!canAct || pendingAction !== undefined}
               onClick={onDownload}
               size="compact"
@@ -1106,9 +1105,16 @@ function RuntimeFailureCard({
         {t(m.runtimeFailedBody)}
       </p>
       {detail ? (
-        <p className="mt-2 font-mono text-[11px] break-words whitespace-pre-wrap text-muted-foreground">
-          {detail}
-        </p>
+        // The detail is the engine's own error output, often a traceback;
+        // it is for support, so it stays folded.
+        <details className="mt-2 text-xs text-muted-foreground">
+          <summary className="cursor-pointer select-none font-medium text-foreground/80 hover:text-foreground">
+            {t(m.runtimeFailedDetails)}
+          </summary>
+          <p className="mt-1.5 max-h-48 overflow-auto font-mono text-[11px] break-words whitespace-pre-wrap">
+            {detail}
+          </p>
+        </details>
       ) : null}
       <div className="mt-3 flex flex-wrap items-center gap-2">
         {onRetry ? (

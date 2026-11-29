@@ -98,6 +98,7 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   runtimeFailedTitleUnnamed: "The speech model failed to load",
   runtimeFailedBody:
     "Voice input on this computer will not work until the model loads. Try again, use another speech model or cloud speech, or save diagnostics for support.",
+  runtimeFailedDetails: "Technical details",
 
   deleteDialogTitle: "Delete speech model?",
   deleteDialogBody:

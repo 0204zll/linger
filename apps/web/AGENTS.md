@@ -133,8 +133,8 @@ build:assets` to check the initial JS budget.
   clash-safe live level testing (`use-microphone-test.ts`), and dictation
   `Stop after silence` timers (applied to Pocket Notes and Voice Mode
   dictation only, never Live Voice or Meeting Recording). A runtime in
-  state `error` shows a danger card naming the model and the Computer's
-  detail, with Try again (a `load` action), Use another downloaded model,
+  state `error` shows a danger card naming the model, with the Computer's
+  detail folded under Technical details, and Try again (a `load` action), Use another downloaded model,
   Switch to Cloud and Save diagnostics, and that model's row reads Failed to
   load instead of In use; the Models `Voice` tab's dot then turns red
   (Speech model failed to load) instead of In use. The microphone test is labelled as an input level
