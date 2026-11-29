@@ -138,6 +138,73 @@ describe("trayMenu", () => {
       label: "Download Linger 0.17.0…",
     });
   });
+
+  it("shows a Computer Use submenu with Stop Using <App> and Stop All when 2+ apps are active", () => {
+    const notes = {
+      bundleId: "com.apple.Notes",
+      appName: "Notes",
+      pid: 101,
+      windowIds: [42],
+    };
+    const safari = {
+      bundleId: "com.apple.Safari",
+      appName: "Safari",
+      pid: 202,
+      windowIds: [77, 78],
+    };
+
+    const single = menu({
+      status: { tone: "busy", label: "Running 1 Task" },
+      preventSleep: false,
+      enrolled: true,
+      computerUseApps: [notes],
+    });
+    expect(single[1]).toEqual({
+      kind: "submenu",
+      label: "Computer Use",
+      icon: "computer-use",
+      items: [
+        {
+          kind: "action",
+          action: "stop-computer-use-app",
+          label: "Stop Using Notes",
+          app: notes,
+        },
+      ],
+    });
+
+    const multi = menu({
+      status: { tone: "busy", label: "Running 2 Tasks" },
+      preventSleep: false,
+      enrolled: true,
+      computerUseApps: [notes, safari],
+    });
+    expect(multi[1]).toEqual({
+      kind: "submenu",
+      label: "Computer Use",
+      icon: "computer-use",
+      items: [
+        {
+          kind: "action",
+          action: "stop-computer-use-app",
+          label: "Stop Using Notes",
+          app: notes,
+        },
+        {
+          kind: "action",
+          action: "stop-computer-use-app",
+          label: "Stop Using Safari",
+          app: safari,
+        },
+        { kind: "separator" },
+        {
+          kind: "action",
+          action: "stop-all-computer-use",
+          label: "Stop All Computer Use",
+        },
+      ],
+    });
+  });
 });
 
 describe("updateNotice", () => {

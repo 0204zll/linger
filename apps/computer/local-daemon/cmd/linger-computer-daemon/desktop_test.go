@@ -15,10 +15,11 @@ import (
 )
 
 type fakeStatusSource struct {
-	mu           sync.Mutex
-	state        string
-	active       int
-	modelInvokes int
+	mu              sync.Mutex
+	state           string
+	active          int
+	modelInvokes    int
+	computerUseApps []localtools.ComputerUseApp
 }
 
 func (f *fakeStatusSource) GatewayState() string {
@@ -39,6 +40,12 @@ func (f *fakeStatusSource) ActiveModelInvokeCount() int {
 	return f.modelInvokes
 }
 
+func (f *fakeStatusSource) ActiveComputerUseApps() []localtools.ComputerUseApp {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return cloneComputerUseApps(f.computerUseApps)
+}
+
 func (f *fakeStatusSource) set(state string, active int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -49,6 +56,12 @@ func (f *fakeStatusSource) setModelInvokes(modelInvokes int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.modelInvokes = modelInvokes
+}
+
+func (f *fakeStatusSource) setComputerUseApps(apps []localtools.ComputerUseApp) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.computerUseApps = cloneComputerUseApps(apps)
 }
 
 func TestDesktopChannelShutsDownOnStdinEOF(t *testing.T) {
@@ -97,7 +110,7 @@ func TestReportDesktopStatusWritesChangesOnly(t *testing.T) {
 		}
 		return status
 	}
-	if got := next(); got != (desktopStatus{Type: "status", GatewayState: "connecting"}) {
+	if got := next(); !desktopStatusEqual(got, desktopStatus{Type: "status", GatewayState: "connecting"}) {
 		t.Fatalf("first = %+v", got)
 	}
 	source.set("connected", 0)
@@ -116,9 +129,52 @@ func TestReportDesktopStatusWritesChangesOnly(t *testing.T) {
 	if got := next(); got.ActiveOperations != 2 || got.ActiveModelInvokes != 0 {
 		t.Fatalf("fifth = %+v", got)
 	}
+	source.setComputerUseApps([]localtools.ComputerUseApp{
+		{BundleID: "com.apple.Notes", AppName: "Notes", PID: 101, WindowIDs: []uint32{42}},
+	})
+	if got := next(); len(got.ComputerUseApps) != 1 || got.ComputerUseApps[0].BundleID != "com.apple.Notes" {
+		t.Fatalf("sixth = %+v", got)
+	}
+	source.setComputerUseApps(nil)
+	if got := next(); len(got.ComputerUseApps) != 0 {
+		t.Fatalf("seventh = %+v", got)
+	}
 	cancel()
 	if lines.Scan() {
 		t.Fatalf("unchanged state was repeated: %q", lines.Text())
+	}
+}
+
+func TestDesktopChannelDispatchesComputerUseStopCommands(t *testing.T) {
+	desktop := startFakeDesktop(t, time.Second)
+	type stopAppCall struct {
+		bundleID string
+		pid      int
+	}
+	stoppedApp := make(chan stopAppCall, 1)
+	stoppedAll := make(chan struct{}, 1)
+	desktop.channel.onStopComputerUseApp = func(bundleID string, pid int) {
+		stoppedApp <- stopAppCall{bundleID: bundleID, pid: pid}
+	}
+	desktop.channel.onStopAllComputerUse = func() {
+		stoppedAll <- struct{}{}
+	}
+
+	desktop.send(t, `{"type":"computer_use.stop_app","bundle_id":"com.apple.Notes","pid":123}`)
+	select {
+	case got := <-stoppedApp:
+		if got.bundleID != "com.apple.Notes" || got.pid != 123 {
+			t.Fatalf("stop_app = %+v", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for computer_use.stop_app callback")
+	}
+
+	desktop.send(t, `{"type":"computer_use.stop_all"}`)
+	select {
+	case <-stoppedAll:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for computer_use.stop_all callback")
 	}
 }
 

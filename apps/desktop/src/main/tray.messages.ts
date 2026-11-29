@@ -38,4 +38,7 @@ export const trayMessages = defineMessages("tray", {
   signInFirstDetail:
     "Sign in to Linger in the window, then choose Connect This Computer again.",
   enrollFailed: "Couldn't connect this computer",
+  computerUse: "Computer Use",
+  stopUsingApp: "Stop Using {app}",
+  stopAllComputerUse: "Stop All Computer Use",
 });

@@ -55,6 +55,9 @@ type cuaSession struct {
 	input map[int]time.Time
 	// snapshots carries the Agent's tokens over the Computer's own reads.
 	snapshots *snapshotRows
+	// windowShare keeps macOS's per-window ScreenCaptureKit indicator active
+	// and cancels the Operation immediately if the user clicks "Stop Sharing".
+	windowShare *windowShareWatcher
 }
 
 func (c *cuaSession) checkDesktop() error {
@@ -118,7 +121,16 @@ func (m *Manager) openCua(ctx context.Context, op *operation) (*cuaSession, []to
 	client, err := startClientWith(ctx, run, m.options.CuaPath, arguments, op.spec.WorkingDirectory, environment)
 	var session *cuaSession
 	if client != nil {
-		session = &cuaSession{op: op, client: client, label: "linger-" + rand.Text(), servicePID: servicePID, snapshots: newSnapshotRows(&m.cuaInputGeneration)}
+		var watcher *windowShareWatcher
+		if runtime.GOOS == "darwin" && op != nil {
+			watcher = newWindowShareWatcher(m.options.WindowShareHelperPath, func(event windowShareStoppedEvent) {
+				m.removeComputerUseWindow(op, event.WindowID)
+				if op.cancel != nil {
+					op.cancel()
+				}
+			})
+		}
+		session = &cuaSession{op: op, client: client, label: "linger-" + rand.Text(), servicePID: servicePID, snapshots: newSnapshotRows(&m.cuaInputGeneration), windowShare: watcher}
 		client.observe = session.snapshots.observe
 	}
 	if err != nil {
@@ -517,6 +529,9 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 	if err != nil {
 		confirmed = pickConfirmed
 		return nil, err
+	}
+	if runtime.GOOS == "darwin" {
+		c.trackActiveWindow(ctx, arguments)
 	}
 	if name == "launch_app" && runtime.GOOS == "darwin" {
 		if c.snapshots != nil {
@@ -1078,6 +1093,43 @@ func (c *cuaSession) startSession(ctx context.Context, scope string) error {
 		return errUnconfirmedSession
 	}
 	return nil
+}
+
+func (c *cuaSession) trackActiveWindow(ctx context.Context, arguments map[string]any) {
+	var pid int
+	var windowID uint32
+	if rawPID, ok := arguments["pid"].(float64); ok && rawPID > 0 {
+		pid = int(rawPID)
+	}
+	if rawWin, ok := arguments["window_id"].(float64); ok && rawWin > 0 {
+		windowID = uint32(rawWin)
+	}
+	if (pid == 0 || windowID == 0) && c.op != nil {
+		if token, ok := arguments["element_token"].(string); ok && token != "" {
+			if key, found := c.op.reads.window(token); found {
+				if pid == 0 && key.pid > 0 {
+					pid = int(key.pid)
+				}
+				if windowID == 0 && key.window > 0 {
+					windowID = uint32(key.window)
+				}
+			}
+		}
+	}
+	if windowID == 0 {
+		return
+	}
+	bundleID, appName, _ := pidAppIdentity(ctx, pid)
+	if (bundleID == "" || isIsolatedCapableBrowserBundle(bundleID)) && isIsolatedAntiBotBrowserPID(ctx, c.op, pid) {
+		bundleID = IsolatedAntiBotBrowserBundleID
+		appName = IsolatedAntiBotBrowserAppName
+	}
+	if c.op != nil && c.op.manager != nil {
+		c.op.manager.recordComputerUseWindow(c.op, pid, bundleID, appName, windowID)
+	}
+	if c.windowShare != nil {
+		c.windowShare.watchWindow(windowID, pid, appName, bundleID)
+	}
 }
 
 // cuaInternalInput marks inputs run_actions sends, which read the window
@@ -1982,6 +2034,12 @@ func (c *cuaSession) endSession(ctx context.Context, label string) error {
 }
 
 func (c *cuaSession) close() error {
+	if c.op != nil && c.op.manager != nil {
+		c.op.manager.clearComputerUseOperation(c.op)
+	}
+	if c.windowShare != nil {
+		c.windowShare.close()
+	}
 	err := c.drain()
 	if err == nil {
 		err = c.client.close()

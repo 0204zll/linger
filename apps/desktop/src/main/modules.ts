@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 
 import type { Language } from "../i18n/language.js";
+import type { ComputerUseApp } from "./computer-daemon.js";
 import type { ConfigStore } from "./config.js";
 import type { Logger } from "./log.js";
 
@@ -22,6 +23,7 @@ export interface BusEvents {
   "computer.renamed": [];
   // The local server's installer reported new runtime or localmodels paths.
   "computer.runtime": [];
+  "computer_use.changed": [apps: readonly ComputerUseApp[]];
   "diagnostics.changed": [];
   "driver-update.busy": [busy: boolean];
   "driver-update.changed": [];

@@ -28,16 +28,18 @@ const desktopPermissionsFeature = "permissions.v1"
 
 // desktopStatus is one JSON line a Desktop-owned Daemon writes to stdout.
 type desktopStatus struct {
-	Type               string `json:"type"`
-	GatewayState       string `json:"gateway_state"`
-	ActiveOperations   int    `json:"active_operations"`
-	ActiveModelInvokes int    `json:"active_model_invokes"`
+	Type               string                      `json:"type"`
+	GatewayState       string                      `json:"gateway_state"`
+	ActiveOperations   int                         `json:"active_operations"`
+	ActiveModelInvokes int                         `json:"active_model_invokes"`
+	ComputerUseApps    []localtools.ComputerUseApp `json:"computer_use_apps,omitempty"`
 }
 
 type desktopStatusSource interface {
 	GatewayState() string
 	ActiveOperationCount() int
 	ActiveModelInvokeCount() int
+	ActiveComputerUseApps() []localtools.ComputerUseApp
 }
 
 // desktopPermissionRequest asks the Desktop app about its own permissions.
@@ -56,6 +58,8 @@ type desktopLine struct {
 	OK          bool                          `json:"ok"`
 	Permissions []localtools.LingerPermission `json:"permissions"`
 	Error       string                        `json:"error"`
+	BundleID    string                        `json:"bundle_id"`
+	PID         int                           `json:"pid"`
 }
 
 // desktopChannel is the stdio channel to the Desktop app that runs this
@@ -69,9 +73,11 @@ type desktopChannel struct {
 	mu sync.Mutex
 	// permissions is set once the app's hello announced permission requests;
 	// an app without it never answers them.
-	permissions bool
-	closed      bool
-	pending     map[string]chan desktopLine
+	permissions          bool
+	closed               bool
+	pending              map[string]chan desktopLine
+	onStopComputerUseApp func(bundleID string, pid int)
+	onStopAllComputerUse func()
 }
 
 func newDesktopChannel(stdout io.Writer) *desktopChannel {
@@ -117,16 +123,31 @@ func (c *desktopChannel) read(stdin io.Reader, shutdown func()) {
 
 func (c *desktopChannel) receive(line desktopLine) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	switch line.Type {
 	case "hello":
 		c.permissions = slices.Contains(line.Features, desktopPermissionsFeature)
+		c.mu.Unlock()
 	case "permission.response":
 		// A response after its request timed out has no waiter.
 		if reply, ok := c.pending[line.ID]; ok {
 			delete(c.pending, line.ID)
 			reply <- line
 		}
+		c.mu.Unlock()
+	case "computer_use.stop_app":
+		cb := c.onStopComputerUseApp
+		c.mu.Unlock()
+		if cb != nil {
+			go cb(line.BundleID, line.PID)
+		}
+	case "computer_use.stop_all":
+		cb := c.onStopAllComputerUse
+		c.mu.Unlock()
+		if cb != nil {
+			go cb()
+		}
+	default:
+		c.mu.Unlock()
 	}
 }
 
@@ -180,12 +201,15 @@ func reportDesktopStatus(ctx context.Context, encode func(any) error, source des
 			GatewayState:       source.GatewayState(),
 			ActiveOperations:   source.ActiveOperationCount(),
 			ActiveModelInvokes: source.ActiveModelInvokeCount(),
+			ComputerUseApps:    source.ActiveComputerUseApps(),
 		}
-		if last == nil || current != *last {
+		if last == nil || !desktopStatusEqual(current, *last) {
 			if encode(current) != nil {
 				return
 			}
-			last = &current
+			snapshot := current
+			snapshot.ComputerUseApps = cloneComputerUseApps(current.ComputerUseApps)
+			last = &snapshot
 		}
 		select {
 		case <-ctx.Done():
@@ -193,4 +217,36 @@ func reportDesktopStatus(ctx context.Context, encode func(any) error, source des
 		case <-ticker.C:
 		}
 	}
+}
+
+func cloneComputerUseApps(apps []localtools.ComputerUseApp) []localtools.ComputerUseApp {
+	if len(apps) == 0 {
+		return nil
+	}
+	copied := make([]localtools.ComputerUseApp, len(apps))
+	for i, app := range apps {
+		copied[i] = localtools.ComputerUseApp{
+			BundleID:  app.BundleID,
+			AppName:   app.AppName,
+			PID:       app.PID,
+			WindowIDs: slices.Clone(app.WindowIDs),
+		}
+	}
+	return copied
+}
+
+func desktopStatusEqual(a, b desktopStatus) bool {
+	if a.Type != b.Type || a.GatewayState != b.GatewayState || a.ActiveOperations != b.ActiveOperations || a.ActiveModelInvokes != b.ActiveModelInvokes {
+		return false
+	}
+	if len(a.ComputerUseApps) != len(b.ComputerUseApps) {
+		return false
+	}
+	for i := range a.ComputerUseApps {
+		left, right := a.ComputerUseApps[i], b.ComputerUseApps[i]
+		if left.BundleID != right.BundleID || left.AppName != right.AppName || left.PID != right.PID || !slices.Equal(left.WindowIDs, right.WindowIDs) {
+			return false
+		}
+	}
+	return true
 }

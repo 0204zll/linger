@@ -1,0 +1,18 @@
+//go:build !darwin
+
+package localtools
+
+type windowShareStoppedEvent struct {
+	WindowID uint32
+	PID      int
+	BundleID string
+}
+
+type windowShareWatcher struct{}
+
+func newWindowShareWatcher(string, func(windowShareStoppedEvent)) *windowShareWatcher { return nil }
+func (*windowShareWatcher) watchWindow(uint32, int, string, string)                   {}
+func (*windowShareWatcher) stopWindow(uint32)                                         {}
+func (*windowShareWatcher) stopApp(string, int)                                       {}
+func (*windowShareWatcher) stopAll()                                                  {}
+func (*windowShareWatcher) close()                                                    {}

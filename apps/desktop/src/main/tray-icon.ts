@@ -22,6 +22,12 @@ export interface TrayIconSpec {
   readonly artwork: TrayArtwork;
   // Animation frame for the busy state.
   readonly frame?: number;
+  // Active Computer Use session: macOS switches to a non-template mark with a
+  // vivid Linger purple indicator dot; other platforms switch the dot purple.
+  readonly computerUseActive?: boolean;
+  // Whether the macOS menu bar is currently dark so the non-template mark
+  // renders white instead of ink black.
+  readonly darkMenuBar?: boolean;
 }
 
 type Rgb = readonly [number, number, number];
@@ -29,6 +35,12 @@ type Shape = (x: number, y: number) => number; // signed distance, 16-unit grid
 
 const WHITE: Rgb = [255, 255, 255];
 const INK: Rgb = [0, 0, 0];
+// Exact Linger purple tokens from the Chrome tab overlay palette.
+const LINGER_PURPLE_LIGHT: Rgb = [138, 86, 214]; // #8A56D6
+const LINGER_PURPLE_DARK: Rgb = [185, 142, 255]; // #B98EFF
+const LINGER_PURPLE_TOP: Rgb = [165, 122, 242]; // #A57AF2
+const LINGER_PURPLE_BOTTOM: Rgb = [122, 69, 208]; // #7A45D0
+const LINGER_SHADOW_RIM: Rgb = [25, 10, 50];
 const DOT: Record<StatusTone, Rgb> = {
   online: [47, 158, 68],
   busy: [238, 110, 40],
@@ -100,8 +112,33 @@ export const renderTrayIcon = (spec: TrayIconSpec): Buffer => {
   };
 
   if (template) {
-    // Template images carry state in shape and alpha only.
     const mark = decodePng(artwork.mark, size);
+    if (spec.computerUseActive) {
+      // Non-template active Computer Use icon on macOS: crisp white (dark menu
+      // bar) or ink black (light menu bar) Linger mark with a vivid Linger
+      // purple glowing dot at bottom right.
+      const dark = Boolean(spec.darkMenuBar);
+      const markColor = dark ? WHITE : INK;
+      const purple = dark ? LINGER_PURPLE_DARK : LINGER_PURPLE_LIGHT;
+      const glowAlpha = dark ? 0.34 : 0.4;
+      const haloColor = dark ? LINGER_SHADOW_RIM : WHITE;
+      const haloAlpha = dark ? 0.65 : 0.92;
+      const dotGlow = circle(BADGE_X, BADGE_Y, 3.6);
+      const dotHalo = circle(BADGE_X, BADGE_Y, 2.95);
+      const dotCore = circle(BADGE_X, BADGE_Y, 2.35);
+      const clearance = circle(BADGE_X, BADGE_Y, 3.5);
+      for (let y = 0; y < size; y++)
+        for (let x = 0; x < size; x++) {
+          const i = (y * size + x) * 4;
+          const cut = 1 - coverage(clearance, x, y, k);
+          paint(i, markColor, (mark[i + 3]! / 255) * cut);
+          paint(i, purple, coverage(dotGlow, x, y, k) * glowAlpha);
+          paint(i, haloColor, coverage(dotHalo, x, y, k) * haloAlpha);
+          paint(i, purple, coverage(dotCore, x, y, k));
+        }
+      return encodePng(size, rgba);
+    }
+    // Template images carry state in shape and alpha only.
     const status = badge(tone);
     const alpha = tone === "offline" || tone === "setup" ? 0.45 : 1;
     for (let y = 0; y < size; y++)
@@ -118,8 +155,12 @@ export const renderTrayIcon = (spec: TrayIconSpec): Buffer => {
   const tile = decodePng(artwork.tile, size);
   const corners = roundedRect(0, 0, 16, 16, 3);
   const dotRing = circle(12.8, 12.8, 3.5);
-  const dotRadius =
-    tone === "busy" ? [1.9, 2.3, 2.7][(spec.frame ?? 0) % 3]! : 2.6;
+  const dotRadius = spec.computerUseActive
+    ? 2.6
+    : tone === "busy"
+      ? [1.9, 2.3, 2.7][(spec.frame ?? 0) % 3]!
+      : 2.6;
+  const dotColor = spec.computerUseActive ? LINGER_PURPLE_LIGHT : DOT[tone];
   const dot = circle(12.8, 12.8, dotRadius);
   for (let y = 0; y < size; y++)
     for (let x = 0; x < size; x++) {
@@ -127,10 +168,63 @@ export const renderTrayIcon = (spec: TrayIconSpec): Buffer => {
       const color: Rgb = [tile[i]!, tile[i + 1]!, tile[i + 2]!];
       paint(i, color, (tile[i + 3]! / 255) * coverage(corners, x, y, k));
       paint(i, WHITE, coverage(dotRing, x, y, k));
-      paint(i, DOT[tone], coverage(dot, x, y, k));
+      paint(i, dotColor, coverage(dot, x, y, k));
     }
   return encodePng(size, rgba);
 };
+
+// Renders the circular Linger purple badge icon used beside the Computer Use
+// tray submenu item, using the #A57AF2 -> #7A45D0 gradient, crisp white rim,
+// and a clean white screen-and-agent silhouette inside.
+export function renderComputerUseBadgeIcon(size: number): Buffer {
+  const k = 16 / size;
+  const rgba = Buffer.alloc(size * size * 4);
+  const paint = (i: number, color: Rgb, alpha: number): void => {
+    if (alpha <= 0) return;
+    const under = rgba[i + 3]! / 255;
+    const out = alpha + under * (1 - alpha);
+    for (let c = 0; c < 3; c++)
+      rgba[i + c] = Math.round(
+        (color[c]! * alpha + rgba[i + c]! * under * (1 - alpha)) / out,
+      );
+    rgba[i + 3] = Math.round(out * 255);
+  };
+
+  const outerRim = circle(8, 8, 7.3);
+  const innerDisc = circle(8, 8, 6.2);
+  const screenOuter = roundedRect(4.3, 4.6, 11.7, 9.8, 1.1);
+  const screenInner = roundedRect(5.3, 5.6, 10.7, 8.8, 0.5);
+  const screenFrame: Shape = (x, y) =>
+    Math.max(screenOuter(x, y), -screenInner(x, y));
+  const standNeck = roundedRect(7.45, 9.6, 8.55, 11.3, 0.35);
+  const standBase = roundedRect(6.0, 10.9, 10.0, 11.8, 0.4);
+  const agentDot = circle(8.0, 7.2, 1.05);
+  const glyph = union(screenFrame, standNeck, standBase, agentDot);
+
+  for (let y = 0; y < size; y++)
+    for (let x = 0; x < size; x++) {
+      const i = (y * size + x) * 4;
+      const t = Math.min(1, Math.max(0, ((x + 0.5) * k + (y + 0.5) * k) / 32));
+      const grad: Rgb = [
+        Math.round(
+          LINGER_PURPLE_TOP[0] +
+            (LINGER_PURPLE_BOTTOM[0] - LINGER_PURPLE_TOP[0]) * t,
+        ),
+        Math.round(
+          LINGER_PURPLE_TOP[1] +
+            (LINGER_PURPLE_BOTTOM[1] - LINGER_PURPLE_TOP[1]) * t,
+        ),
+        Math.round(
+          LINGER_PURPLE_TOP[2] +
+            (LINGER_PURPLE_BOTTOM[2] - LINGER_PURPLE_TOP[2]) * t,
+        ),
+      ];
+      paint(i, WHITE, coverage(outerRim, x, y, k));
+      paint(i, grad, coverage(innerDisc, x, y, k));
+      paint(i, WHITE, coverage(glyph, x, y, k));
+    }
+  return encodePng(size, rgba);
+}
 
 // Reads the 8-bit RGBA, non-interlaced PNGs the logo export writes.
 export const decodePng = (png: Buffer, size: number): Buffer => {

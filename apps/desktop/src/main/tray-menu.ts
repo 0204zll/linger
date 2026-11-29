@@ -1,4 +1,5 @@
 import type { Translate } from "../i18n/language.js";
+import type { ComputerUseApp } from "./computer-daemon.js";
 import type { StatusSummary } from "./status.js";
 import { trayMessages as m } from "./tray.messages.js";
 import type { AnnouncedUpdate, UpdateState } from "./updater.js";
@@ -7,6 +8,8 @@ export type TrayAction =
   | "enroll"
   | "open"
   | "toggle-prevent-sleep"
+  | "stop-computer-use-app"
+  | "stop-all-computer-use"
   | "install-update"
   | "check-update"
   | "show-logs"
@@ -22,12 +25,21 @@ export type TrayMenuItem =
       readonly action: TrayAction;
       readonly label: string;
       readonly checked?: boolean;
+      readonly app?: ComputerUseApp;
+    }
+  | {
+      readonly kind: "submenu";
+      readonly label: string;
+      readonly icon?: "computer-use";
+      readonly items: readonly TrayMenuItem[];
     };
 
 export interface TrayMenuState {
   readonly status: StatusSummary;
   readonly preventSleep: boolean;
   readonly enrolled: boolean;
+  // Active desktop apps controlled by Computer Use.
+  readonly computerUseApps?: readonly ComputerUseApp[];
   // The updater's progress; a failure says why, since it is otherwise only
   // in the log.
   readonly update?: UpdateState;
@@ -42,6 +54,7 @@ export const trayMenu = (
   t: Translate,
 ): TrayMenuItem[] => [
   { kind: "label", label: state.status.label },
+  ...computerUseItems(state.computerUseApps, t),
   ...updateItems(state.update, t),
   { kind: "separator" },
   { kind: "action", action: "open", label: t(m.open) },
@@ -82,6 +95,37 @@ export const trayMenu = (
 
 // Long native errors would stretch the menu; the log has the full text.
 const REASON_LENGTH = 80;
+
+function computerUseItems(
+  apps: TrayMenuState["computerUseApps"],
+  t: Translate,
+): TrayMenuItem[] {
+  if (!apps || apps.length === 0) return [];
+  const entries: TrayMenuItem[] = apps.map((app) => ({
+    kind: "action",
+    action: "stop-computer-use-app",
+    label: t(m.stopUsingApp, { app: app.appName || app.bundleId }),
+    app,
+  }));
+  if (apps.length > 1) {
+    entries.push(
+      { kind: "separator" },
+      {
+        kind: "action",
+        action: "stop-all-computer-use",
+        label: t(m.stopAllComputerUse),
+      },
+    );
+  }
+  return [
+    {
+      kind: "submenu",
+      label: t(m.computerUse),
+      icon: "computer-use",
+      items: entries,
+    },
+  ];
+}
 
 const updateItems = (
   update: TrayMenuState["update"],

@@ -1,0 +1,325 @@
+//go:build darwin
+
+package localtools
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+)
+
+type windowShareStoppedEvent struct {
+	WindowID uint32
+	PID      int
+	BundleID string
+}
+
+type watchedWindow struct {
+	windowID uint32
+	pid      int
+	appName  string
+	bundleID string
+}
+
+// windowShareWatcher runs the optional macOS ScreenCaptureKit helper bundle
+// (`LingerWindowShare.app/Contents/MacOS/linger-window-share`, falling back to
+// a sibling `linger-window-share`) so every active captured window displays
+// macOS's native multi-window menu-bar indicator plus a per-window Linger
+// purple overlay, and clicking "Stop Sharing" cancels the active operation
+// immediately. Multiple windows can be watched concurrently. When the helper is
+// not installed, all operations gracefully no-op.
+type windowShareWatcher struct {
+	mu          sync.Mutex
+	helperPath  string
+	onStopped   func(windowShareStoppedEvent)
+	cmd         *exec.Cmd
+	stdin       io.WriteCloser
+	done        chan struct{}
+	watched     map[uint32]watchedWindow
+	closed      bool
+	startFailed bool
+}
+
+func newWindowShareWatcher(helperPath string, onStopped func(windowShareStoppedEvent)) *windowShareWatcher {
+	if helperPath == "" {
+		helperPath = discoverWindowShareHelper()
+	}
+	return &windowShareWatcher{
+		helperPath: helperPath,
+		onStopped:  onStopped,
+		watched:    map[uint32]watchedWindow{},
+	}
+}
+
+func discoverWindowShareHelper() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	return discoverWindowShareHelperInDir(filepath.Dir(exe))
+}
+
+func discoverWindowShareHelperInDir(dir string) string {
+	candidates := []string{
+		filepath.Join(dir, "LingerWindowShare.app", "Contents", "MacOS", "linger-window-share"),
+		filepath.Join(dir, "linger-window-share"),
+	}
+	for _, candidate := range candidates {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func (w *windowShareWatcher) watchWindow(windowID uint32, pid int, appName, bundleID string) {
+	if w == nil || windowID == 0 {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || w.startFailed || w.helperPath == "" {
+		return
+	}
+	if w.watched == nil {
+		w.watched = map[uint32]watchedWindow{}
+	}
+	if existing, ok := w.watched[windowID]; ok {
+		changed := false
+		if pid > 0 && existing.pid == 0 {
+			existing.pid = pid
+			changed = true
+		}
+		if appName != "" && existing.appName == "" {
+			existing.appName = appName
+			changed = true
+		}
+		if bundleID != "" && existing.bundleID == "" {
+			existing.bundleID = bundleID
+			changed = true
+		}
+		if !changed {
+			return
+		}
+		w.watched[windowID] = existing
+		if w.stdin != nil {
+			w.sendLocked(watchCommandPayload(existing))
+		}
+		return
+	}
+	if w.cmd == nil {
+		if !w.startLocked() {
+			return
+		}
+	}
+	entry := watchedWindow{
+		windowID: windowID,
+		pid:      pid,
+		appName:  appName,
+		bundleID: bundleID,
+	}
+	if w.sendLocked(watchCommandPayload(entry)) {
+		w.watched[windowID] = entry
+	}
+}
+
+func watchCommandPayload(entry watchedWindow) map[string]any {
+	payload := map[string]any{"watch": entry.windowID}
+	if entry.pid > 0 {
+		payload["pid"] = entry.pid
+	}
+	if entry.appName != "" {
+		payload["app_name"] = entry.appName
+	}
+	if entry.bundleID != "" {
+		payload["bundle_id"] = entry.bundleID
+	}
+	return payload
+}
+
+func (w *windowShareWatcher) stopWindow(windowID uint32) {
+	if w == nil || windowID == 0 {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return
+	}
+	if _, ok := w.watched[windowID]; !ok {
+		return
+	}
+	delete(w.watched, windowID)
+	if w.stdin != nil {
+		w.sendLocked(map[string]any{"stop": windowID})
+	}
+}
+
+func (w *windowShareWatcher) stopApp(bundleID string, pid int) {
+	if w == nil {
+		return
+	}
+	normalizedBundle := strings.ToLower(strings.TrimSpace(bundleID))
+	if normalizedBundle == "" && pid <= 0 {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return
+	}
+	matched := false
+	for id, entry := range w.watched {
+		if (pid > 0 && entry.pid == pid) || (normalizedBundle != "" && strings.EqualFold(entry.bundleID, normalizedBundle)) {
+			delete(w.watched, id)
+			matched = true
+		}
+	}
+	if !matched || w.stdin == nil {
+		return
+	}
+	payload := map[string]any{}
+	if pid > 0 {
+		payload["pid"] = pid
+	}
+	if normalizedBundle != "" {
+		payload["bundle_id"] = strings.TrimSpace(bundleID)
+	}
+	w.sendLocked(map[string]any{"stop_app": payload})
+}
+
+func (w *windowShareWatcher) stopAll() {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || len(w.watched) == 0 {
+		return
+	}
+	clear(w.watched)
+	if w.stdin != nil {
+		w.sendLocked(map[string]any{"stop_all": true})
+	}
+}
+
+func (w *windowShareWatcher) close() {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return
+	}
+	w.closed = true
+	stdin := w.stdin
+	cmd := w.cmd
+	done := w.done
+	w.stdin, w.cmd, w.done = nil, nil, nil
+	clear(w.watched)
+	w.mu.Unlock()
+	if stdin != nil {
+		_ = stdin.Close()
+	}
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
+	if done != nil {
+		<-done
+	}
+}
+
+func (w *windowShareWatcher) startLocked() bool {
+	cmd := exec.CommandContext(context.Background(), w.helperPath)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		w.startFailed = true
+		return false
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdin.Close()
+		w.startFailed = true
+		return false
+	}
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		w.startFailed = true
+		slog.Debug("computer.window_share.start_skipped", "helper", w.helperPath, "error", err)
+		return false
+	}
+	done := make(chan struct{})
+	w.cmd = cmd
+	w.stdin = stdin
+	w.done = done
+	go w.readLoop(stdout, cmd, done)
+	return true
+}
+
+func (w *windowShareWatcher) sendLocked(msg map[string]any) bool {
+	if w.stdin == nil {
+		return false
+	}
+	line, err := json.Marshal(msg)
+	if err != nil {
+		return false
+	}
+	line = append(line, '\n')
+	if _, err := w.stdin.Write(line); err != nil {
+		slog.Warn("computer.window_share.write_failed", "error", err)
+		return false
+	}
+	return true
+}
+
+func (w *windowShareWatcher) readLoop(stdout io.Reader, cmd *exec.Cmd, done chan struct{}) {
+	defer close(done)
+	scanner := bufio.NewScanner(stdout)
+	for scanner.Scan() {
+		var event struct {
+			StoppedByUser uint32 `json:"stopped_by_user"`
+			PID           int    `json:"pid"`
+			BundleID      string `json:"bundle_id"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &event) == nil && event.StoppedByUser != 0 {
+			w.mu.Lock()
+			stored, hadStored := w.watched[event.StoppedByUser]
+			delete(w.watched, event.StoppedByUser)
+			cb := w.onStopped
+			w.mu.Unlock()
+			pid := event.PID
+			bundleID := event.BundleID
+			if hadStored {
+				if pid == 0 {
+					pid = stored.pid
+				}
+				if bundleID == "" {
+					bundleID = stored.bundleID
+				}
+			}
+			slog.Info("computer.window_share.stopped_by_user", "window_id", event.StoppedByUser, "pid", pid, "bundle_id", bundleID)
+			if cb != nil {
+				cb(windowShareStoppedEvent{
+					WindowID: event.StoppedByUser,
+					PID:      pid,
+					BundleID: bundleID,
+				})
+			}
+		}
+	}
+	_ = cmd.Wait()
+	w.mu.Lock()
+	if w.cmd == cmd {
+		w.cmd, w.stdin, w.done = nil, nil, nil
+		clear(w.watched)
+	}
+	w.mu.Unlock()
+}

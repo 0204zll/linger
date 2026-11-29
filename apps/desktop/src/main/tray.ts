@@ -4,6 +4,7 @@ import {
   app,
   dialog,
   nativeImage,
+  nativeTheme,
   type MenuItemConstructorOptions,
   type NativeImage,
 } from "electron";
@@ -12,6 +13,10 @@ import mark16 from "../../resources/tray/mark-16.png";
 import mark32 from "../../resources/tray/mark-32.png";
 import tile16 from "../../resources/tray/tile-16.png";
 import tile32 from "../../resources/tray/tile-32.png";
+import type {
+  ComputerDaemonModule,
+  ComputerUseApp,
+} from "./computer-daemon.js";
 import type { DiagnosticsModule } from "./diagnostics.js";
 import { diagnosticsDialogs } from "./diagnostics-dialogs.js";
 import { sendWithPrompts } from "./diagnostics-upload.js";
@@ -21,7 +26,11 @@ import type { Module, ModuleContext } from "./modules.js";
 import type { PowerGuardModule } from "./power-guard.js";
 import type { SetupWindowModule } from "./setup-window.js";
 import type { StatusModule, StatusTone } from "./status.js";
-import { renderTrayIcon, type TrayArtwork } from "./tray-icon.js";
+import {
+  renderComputerUseBadgeIcon,
+  renderTrayIcon,
+  type TrayArtwork,
+} from "./tray-icon.js";
 import { trayMenu, type TrayAction, type TrayMenuItem } from "./tray-menu.js";
 import { trayMessages } from "./tray.messages.js";
 import type { UpdaterModule } from "./updater.js";
@@ -39,8 +48,14 @@ const ARTWORK: Record<number, TrayArtwork> = {
   2: { mark: Buffer.from(mark32), tile: Buffer.from(tile32) },
 };
 
-const icon = (tone: StatusTone, frame: number): NativeImage => {
-  const template = process.platform === "darwin";
+const icon = (
+  tone: StatusTone,
+  frame: number,
+  computerUseActive: boolean,
+  darkMenuBar: boolean,
+): NativeImage => {
+  const isMac = process.platform === "darwin";
+  const useTemplate = isMac && !computerUseActive;
   const image = nativeImage.createEmpty();
   for (const scale of [1, 2]) {
     image.addRepresentation({
@@ -49,12 +64,25 @@ const icon = (tone: StatusTone, frame: number): NativeImage => {
         tone,
         frame,
         size: 16 * scale,
-        template,
+        template: isMac,
         artwork: ARTWORK[scale]!,
+        computerUseActive,
+        darkMenuBar,
       }),
     });
   }
-  if (template) image.setTemplateImage(true);
+  if (useTemplate) image.setTemplateImage(true);
+  return image;
+};
+
+const computerUseBadgeIcon = (): NativeImage => {
+  const image = nativeImage.createEmpty();
+  for (const scale of [1, 2]) {
+    image.addRepresentation({
+      scaleFactor: scale,
+      buffer: renderComputerUseBadgeIcon(16 * scale),
+    });
+  }
   return image;
 };
 
@@ -66,6 +94,7 @@ const headless = (): boolean =>
 export class TrayModule implements Module {
   readonly name = "Tray";
   readonly dependsOn = [
+    "ComputerDaemon",
     "Status",
     "PowerGuard",
     "WindowManager",
@@ -81,6 +110,7 @@ export class TrayModule implements Module {
   #frame = 0;
   #animation: NodeJS.Timeout | undefined;
   readonly #icons = new Map<string, NativeImage>();
+  #computerUseBadge: NativeImage | undefined;
   readonly #unsubscribe: (() => void)[] = [];
 
   constructor(options: TrayOptions) {
@@ -100,11 +130,17 @@ export class TrayModule implements Module {
     } catch (error) {
       ctx.log.warn("tray.unavailable", { error: String(error) });
     }
+    const onThemeUpdated = (): void => {
+      if (this.#computerUseApps().length > 0) this.#refresh();
+    };
+    nativeTheme.on("updated", onThemeUpdated);
     this.#unsubscribe.push(
       ctx.bus.on("status.changed", () => this.#refresh()),
+      ctx.bus.on("computer_use.changed", () => this.#refresh()),
       ctx.bus.on("power.changed", () => this.#refresh()),
       ctx.bus.on("update.changed", () => this.#refresh()),
       ctx.bus.on("language.changed", () => this.#refresh()),
+      () => nativeTheme.off("updated", onThemeUpdated),
     );
     this.#refresh();
   }
@@ -120,9 +156,22 @@ export class TrayModule implements Module {
     return this.#ctx!.get<StatusModule>("Status").current();
   }
 
+  #computerUseApps(): readonly ComputerUseApp[] {
+    return this.#ctx!.get<ComputerDaemonModule>(
+      "ComputerDaemon",
+    ).computerUseApps();
+  }
+
+  #badge(): NativeImage {
+    this.#computerUseBadge ??= computerUseBadgeIcon();
+    return this.#computerUseBadge;
+  }
+
   #refresh(): void {
     const tone = this.#status().tone;
-    const animate = tone === "busy" && process.platform !== "darwin";
+    const computerUseActive = this.#computerUseApps().length > 0;
+    const animate =
+      tone === "busy" && !computerUseActive && process.platform !== "darwin";
     if (animate && !this.#animation) {
       this.#animation = setInterval(() => {
         this.#frame = (this.#frame + 1) % 3;
@@ -147,12 +196,16 @@ export class TrayModule implements Module {
 
   #icon(): NativeImage {
     const tone = this.#status().tone;
+    const computerUseActive = this.#computerUseApps().length > 0;
+    const darkMenuBar = nativeTheme.shouldUseDarkColors;
     const frame =
-      tone === "busy" && process.platform !== "darwin" ? this.#frame : 0;
-    const key = `${tone}:${frame}`;
+      tone === "busy" && !computerUseActive && process.platform !== "darwin"
+        ? this.#frame
+        : 0;
+    const key = `${tone}:${frame}:${computerUseActive ? 1 : 0}:${darkMenuBar ? 1 : 0}`;
     let image = this.#icons.get(key);
     if (!image) {
-      image = icon(tone, frame);
+      image = icon(tone, frame, computerUseActive, darkMenuBar);
       this.#icons.set(key, image);
     }
     return image;
@@ -167,6 +220,7 @@ export class TrayModule implements Module {
         status,
         preventSleep: power.alwaysOn(),
         enrolled: !!this.#ctx!.config.get().computerId,
+        computerUseApps: this.#computerUseApps(),
         update,
         canSendDiagnostics:
           !!this.#ctx!.get<DiagnosticsModule>("Diagnostics").uploadUrl(),
@@ -179,16 +233,23 @@ export class TrayModule implements Module {
   #item(item: TrayMenuItem): MenuItemConstructorOptions {
     if (item.kind === "separator") return { type: "separator" };
     if (item.kind === "label") return { label: item.label, enabled: false };
+    if (item.kind === "submenu") {
+      return {
+        label: item.label,
+        ...(item.icon === "computer-use" ? { icon: this.#badge() } : {}),
+        submenu: item.items.map((child) => this.#item(child)),
+      };
+    }
     return {
       label: item.label,
       ...(item.checked === undefined
         ? {}
         : { type: "checkbox" as const, checked: item.checked }),
-      click: () => this.#run(item.action),
+      click: () => this.#run(item.action, item.app),
     };
   }
 
-  #run(action: TrayAction): void {
+  #run(action: TrayAction, app?: ComputerUseApp): void {
     const ctx = this.#ctx!;
     switch (action) {
       case "enroll":
@@ -204,6 +265,15 @@ export class TrayModule implements Module {
         power.setAlwaysOn(!power.alwaysOn());
         break;
       }
+      case "stop-computer-use-app":
+        if (app)
+          ctx
+            .get<ComputerDaemonModule>("ComputerDaemon")
+            .stopComputerUseApp(app);
+        break;
+      case "stop-all-computer-use":
+        ctx.get<ComputerDaemonModule>("ComputerDaemon").stopAllComputerUse();
+        break;
       case "install-update":
         void ctx.get<UpdaterModule>("Updater").install();
         break;

@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -350,5 +352,75 @@ func TestUsesIsolatedAntiBotBrowserChecksEverydayBeforeShared(t *testing.T) {
 	}
 	if usesIsolatedAntiBotBrowser(ctx, "com.apple.Safari") {
 		t.Fatal("Safari should not use isolated anti-bot browser")
+	}
+}
+
+func TestTrackActiveWindowSeparatesIsolatedAndEverydayChrome(t *testing.T) {
+	origStart := lookupPIDStart
+	origInfo := lookupPIDAppInfo
+	origAgentPID := agentChromePID
+	t.Cleanup(func() {
+		lookupPIDStart = origStart
+		lookupPIDAppInfo = origInfo
+		agentChromePID = origAgentPID
+		pidAppCacheMu.Lock()
+		pidAppCache = map[pidStartKey]cachedAppIdentity{}
+		pidAppCacheMu.Unlock()
+	})
+
+	stateDir := t.TempDir()
+	m, err := New(Options{StateDirectory: stateDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	isolatedDir := filepath.Join(stateDir, "computer-tools", "agent-chrome")
+
+	lookupPIDStart = func(_ context.Context, _ int) (string, error) { return "t-track", nil }
+	lookupPIDAppInfo = func(_ context.Context, pid int) (string, string, bool) {
+		switch pid {
+		case 100, 200:
+			return "com.google.Chrome", "Google Chrome", true
+		default:
+			return "", "", false
+		}
+	}
+	agentChromePID = func(_ context.Context, dir string) (int, string, error) {
+		if dir == isolatedDir {
+			return 200, "--user-data-dir=" + isolatedDir, nil
+		}
+		return 0, "", nil
+	}
+
+	var cancelledEveryday, cancelledIsolated atomic.Bool
+	opEveryday := &operation{manager: m, cancel: func() { cancelledEveryday.Store(true) }}
+	opIsolated := &operation{manager: m, cancel: func() { cancelledIsolated.Store(true) }}
+	sessionEveryday := &cuaSession{op: opEveryday}
+	sessionIsolated := &cuaSession{op: opIsolated}
+
+	ctx := context.Background()
+	sessionEveryday.trackActiveWindow(ctx, map[string]any{"pid": float64(100), "window_id": float64(501)})
+	sessionIsolated.trackActiveWindow(ctx, map[string]any{"pid": float64(200), "window_id": float64(601)})
+
+	apps := m.ActiveComputerUseApps()
+	if len(apps) != 2 {
+		t.Fatalf("active apps = %+v, want 2", apps)
+	}
+	if apps[0].BundleID != "com.google.Chrome" || apps[0].AppName != "Google Chrome" || apps[0].PID != 100 || !slices.Equal(apps[0].WindowIDs, []uint32{501}) {
+		t.Fatalf("apps[0] = %+v, want everyday Chrome", apps[0])
+	}
+	if apps[1].BundleID != IsolatedAntiBotBrowserBundleID || apps[1].AppName != IsolatedAntiBotBrowserAppName || apps[1].PID != 200 || !slices.Equal(apps[1].WindowIDs, []uint32{601}) {
+		t.Fatalf("apps[1] = %+v, want isolated anti-bot browser", apps[1])
+	}
+
+	m.StopComputerUseApp(IsolatedAntiBotBrowserBundleID, 200)
+	if !cancelledIsolated.Load() {
+		t.Fatal("isolated anti-bot browser operation was not cancelled")
+	}
+	if cancelledEveryday.Load() {
+		t.Fatal("everyday Chrome operation was unexpectedly cancelled")
+	}
+	remaining := m.ActiveComputerUseApps()
+	if len(remaining) != 1 || remaining[0].BundleID != "com.google.Chrome" || remaining[0].PID != 100 {
+		t.Fatalf("remaining apps = %+v, want everyday Chrome only", remaining)
 	}
 }

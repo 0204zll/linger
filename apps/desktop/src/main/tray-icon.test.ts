@@ -3,7 +3,12 @@ import { inflateSync } from "node:zlib";
 
 import { describe, expect, it } from "vitest";
 
-import { decodePng, renderTrayIcon, type TrayArtwork } from "./tray-icon.js";
+import {
+  decodePng,
+  renderComputerUseBadgeIcon,
+  renderTrayIcon,
+  type TrayArtwork,
+} from "./tray-icon.js";
 
 const pixels = (png: Buffer): Buffer => {
   // Single IDAT written by encodePng: length at 33, data at 41.
@@ -104,6 +109,69 @@ describe("renderTrayIcon", () => {
     expect([
       ...rows.subarray(16 * 129 + 1 + 8 * 4, 16 * 129 + 1 + 8 * 4 + 4),
     ]).toEqual([...tile.subarray(i, i + 4)]);
+  });
+
+  it("renders a vivid Linger purple indicator dot on macOS when Computer Use is active", () => {
+    const lightRows = pixels(
+      renderTrayIcon({
+        tone: "busy",
+        size: 32,
+        template: true,
+        artwork: artwork(32),
+        computerUseActive: true,
+        darkMenuBar: false,
+      }),
+    );
+    const darkRows = pixels(
+      renderTrayIcon({
+        tone: "busy",
+        size: 32,
+        template: true,
+        artwork: artwork(32),
+        computerUseActive: true,
+        darkMenuBar: true,
+      }),
+    );
+    // Center of bottom-right indicator dot (12.6 * 2 = 25).
+    const dotAt = (rows: Buffer) => {
+      const idx = 25 * (32 * 4 + 1) + 1 + 25 * 4;
+      return [rows[idx], rows[idx + 1], rows[idx + 2], rows[idx + 3]];
+    };
+    // Exact light (#8A56D6) and dark (#B98EFF) Linger purple cores.
+    expect(dotAt(lightRows)).toEqual([138, 86, 214, 255]);
+    expect(dotAt(darkRows)).toEqual([185, 142, 255, 255]);
+
+    // Mark stem stays ink black on light menu bar and white on dark menu bar.
+    const markAt = (rows: Buffer) => {
+      const idx = 16 * (32 * 4 + 1) + 1 + 10 * 4;
+      return [rows[idx], rows[idx + 1], rows[idx + 2], rows[idx + 3]];
+    };
+    expect(markAt(lightRows)!.slice(0, 3)).toEqual([0, 0, 0]);
+    expect(markAt(lightRows)![3]).toBeGreaterThan(200);
+    expect(markAt(darkRows)!.slice(0, 3)).toEqual([255, 255, 255]);
+    expect(markAt(darkRows)![3]).toBeGreaterThan(200);
+  });
+
+  it("renders the circular Linger purple Computer Use submenu badge icon", () => {
+    for (const size of [16, 32]) {
+      const png = renderComputerUseBadgeIcon(size);
+      expect(png.subarray(1, 4).toString("latin1")).toBe("PNG");
+      expect(png.readUInt32BE(16)).toBe(size);
+      const rows = pixels(png);
+      // Outer corner is transparent; interior contains Linger purple gradient pixels.
+      expect(rows[1 + 3]).toBe(0);
+      let purplePixels = 0;
+      for (let y = 0; y < size; y++)
+        for (let x = 0; x < size; x++) {
+          const idx = y * (size * 4 + 1) + 1 + x * 4;
+          const r = rows[idx]!;
+          const g = rows[idx + 1]!;
+          const b = rows[idx + 2]!;
+          const a = rows[idx + 3]!;
+          if (a > 200 && b > r && r > g && b > 190) purplePixels += 1;
+        }
+      expect(purplePixels).toBeGreaterThan(size * 2);
+    }
   });
 });
 

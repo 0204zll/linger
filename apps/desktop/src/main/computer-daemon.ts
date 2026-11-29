@@ -90,6 +90,66 @@ export interface ComputerDaemonOptions {
   readonly devLocalmodels?: LocalmodelsComputerTool;
 }
 
+// One desktop application currently controlled by an active Computer Use task.
+export interface ComputerUseApp {
+  readonly bundleId: string;
+  readonly appName: string;
+  readonly pid: number;
+  readonly windowIds: readonly number[];
+}
+
+function parseComputerUseApps(raw: unknown): ComputerUseApp[] {
+  if (!Array.isArray(raw)) return [];
+  const apps: ComputerUseApp[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    const bundleId =
+      typeof record.bundle_id === "string" ? record.bundle_id.trim() : "";
+    const pid =
+      typeof record.pid === "number" && Number.isFinite(record.pid)
+        ? Math.trunc(record.pid)
+        : 0;
+    const rawName =
+      typeof record.app_name === "string" ? record.app_name.trim() : "";
+    const appName = rawName || bundleId || (pid > 0 ? `PID ${pid}` : "");
+    if (!appName && !bundleId && pid <= 0) continue;
+    const windowIds = Array.isArray(record.window_ids)
+      ? record.window_ids
+          .filter(
+            (id): id is number =>
+              typeof id === "number" && Number.isFinite(id) && id > 0,
+          )
+          .map((id) => Math.trunc(id))
+      : [];
+    apps.push({ bundleId, appName, pid, windowIds });
+  }
+  return apps;
+}
+
+function sameComputerUseApps(
+  left: readonly ComputerUseApp[],
+  right: readonly ComputerUseApp[],
+): boolean {
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i++) {
+    const a = left[i]!;
+    const b = right[i]!;
+    if (
+      a.bundleId !== b.bundleId ||
+      a.appName !== b.appName ||
+      a.pid !== b.pid ||
+      a.windowIds.length !== b.windowIds.length
+    ) {
+      return false;
+    }
+    for (let j = 0; j < a.windowIds.length; j++) {
+      if (a.windowIds[j] !== b.windowIds[j]) return false;
+    }
+  }
+  return true;
+}
+
 // The stdio features this Desktop offers the daemon in its hello line.
 export const DAEMON_FEATURES = ["permissions.v1"];
 
@@ -225,6 +285,7 @@ export class ComputerDaemonModule implements Module {
   #connection = "disconnected";
   #running = 0;
   #modelInvokes = 0;
+  #computerUseApps: readonly ComputerUseApp[] = [];
   #failures = 0;
   #startedAt = 0;
   #retry: NodeJS.Timeout | undefined;
@@ -256,6 +317,30 @@ export class ComputerDaemonModule implements Module {
   // One-shot background model invocations the daemon is executing right now.
   modelInvokes(): number {
     return this.#modelInvokes;
+  }
+
+  // Desktop applications currently operated by active Computer Use tasks.
+  computerUseApps(): readonly ComputerUseApp[] {
+    return this.#computerUseApps;
+  }
+
+  // Ask the daemon to stop ScreenCaptureKit overlays and cancel active tasks
+  // targeting the given application.
+  stopComputerUseApp(app: Pick<ComputerUseApp, "bundleId" | "pid">): void {
+    const child = this.#child;
+    if (!child) return;
+    this.#send(child, {
+      type: "computer_use.stop_app",
+      bundle_id: app.bundleId,
+      pid: app.pid,
+    });
+  }
+
+  // Ask the daemon to stop all active Computer Use overlays and tasks.
+  stopAllComputerUse(): void {
+    const child = this.#child;
+    if (!child) return;
+    this.#send(child, { type: "computer_use.stop_all" });
   }
 
   // online, connecting, auth_failed, upgrade_required, or disconnected
@@ -530,6 +615,7 @@ export class ComputerDaemonModule implements Module {
         gateway_state?: unknown;
         active_operations?: unknown;
         active_model_invokes?: unknown;
+        computer_use_apps?: unknown;
       };
       try {
         status = JSON.parse(line) as typeof status;
@@ -555,6 +641,7 @@ export class ComputerDaemonModule implements Module {
         this.#setRunning(status.active_operations);
       if (typeof status.active_model_invokes === "number")
         this.#setModelInvokes(status.active_model_invokes);
+      this.#setComputerUseApps(parseComputerUseApps(status.computer_use_apps));
     });
     child.onExit((code, reason) => {
       if (this.#child !== child) return;
@@ -562,6 +649,7 @@ export class ComputerDaemonModule implements Module {
       void this.#closeDriver();
       this.#setRunning(0);
       this.#setModelInvokes(0);
+      this.#setComputerUseApps([]);
       this.#setConnection("disconnected");
       if (this.#stopping) return;
       if (Date.now() - this.#startedAt >= HEALTHY_AFTER_MS) this.#failures = 0;
@@ -643,6 +731,7 @@ export class ComputerDaemonModule implements Module {
     this.#child = undefined;
     this.#setRunning(0);
     this.#setModelInvokes(0);
+    this.#setComputerUseApps([]);
     this.#setConnection("disconnected");
     await new Promise<void>((resolve) => {
       const timer = setTimeout(() => {
@@ -706,6 +795,12 @@ export class ComputerDaemonModule implements Module {
     if (this.#modelInvokes === modelInvokes) return;
     this.#modelInvokes = modelInvokes;
     this.#ctx?.bus.emit("runtime.model_activity", modelInvokes);
+  }
+
+  #setComputerUseApps(apps: readonly ComputerUseApp[]): void {
+    if (sameComputerUseApps(this.#computerUseApps, apps)) return;
+    this.#computerUseApps = apps;
+    this.#ctx?.bus.emit("computer_use.changed", apps);
   }
 
   #setConnection(connection: string): void {

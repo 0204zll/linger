@@ -1077,3 +1077,90 @@ describe.skipIf(process.platform === "win32")("spawnDaemon", () => {
     expect(reason).toBe("panic: assignment to entry in nil map");
   });
 });
+
+describe("ComputerDaemonModule Computer Use tracking", () => {
+  it("tracks computer_use_apps from status lines, sends stop commands, and clears on exit", async () => {
+    const { daemon, ctx, bus, children } = setup();
+    const events: unknown[] = [];
+    bus.on("computer_use.changed", (apps) => events.push(apps));
+
+    await daemon.start(ctx);
+    expect(children).toHaveLength(1);
+    const child = children[0]!;
+    expect(daemon.computerUseApps()).toEqual([]);
+
+    child.send({
+      type: "status",
+      gateway_state: "connected",
+      active_operations: 1,
+      computer_use_apps: [
+        {
+          bundle_id: "com.apple.Notes",
+          app_name: "Notes",
+          pid: 101,
+          window_ids: [42, 43],
+        },
+        {
+          bundle_id: "com.apple.Safari",
+          app_name: "Safari",
+          pid: 202,
+          window_ids: [77],
+        },
+      ],
+    });
+    expect(daemon.computerUseApps()).toEqual([
+      {
+        bundleId: "com.apple.Notes",
+        appName: "Notes",
+        pid: 101,
+        windowIds: [42, 43],
+      },
+      {
+        bundleId: "com.apple.Safari",
+        appName: "Safari",
+        pid: 202,
+        windowIds: [77],
+      },
+    ]);
+    expect(events).toHaveLength(1);
+
+    // Repeating an identical snapshot does not emit a duplicate event.
+    child.send({
+      type: "status",
+      gateway_state: "connected",
+      active_operations: 1,
+      computer_use_apps: [
+        {
+          bundle_id: "com.apple.Notes",
+          app_name: "Notes",
+          pid: 101,
+          window_ids: [42, 43],
+        },
+        {
+          bundle_id: "com.apple.Safari",
+          app_name: "Safari",
+          pid: 202,
+          window_ids: [77],
+        },
+      ],
+    });
+    expect(events).toHaveLength(1);
+
+    daemon.stopComputerUseApp({ bundleId: "com.apple.Notes", pid: 101 });
+    daemon.stopAllComputerUse();
+    expect(child.written).toContainEqual({
+      type: "computer_use.stop_app",
+      bundle_id: "com.apple.Notes",
+      pid: 101,
+    });
+    expect(child.written).toContainEqual({ type: "computer_use.stop_all" });
+
+    // Daemon exit clears active Computer Use apps immediately.
+    child.exit(1);
+    expect(daemon.computerUseApps()).toEqual([]);
+    expect(events).toHaveLength(2);
+    expect(events[1]).toEqual([]);
+
+    await daemon.stop();
+  });
+});

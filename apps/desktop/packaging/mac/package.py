@@ -90,6 +90,9 @@ CUA = "Contents/Resources/cli/computer-tools/cua"
 # and package.py puts the standalone driver back after it.
 CUA_APP = f"{CUA}/CuaDriver.app"
 CUA_VENDOR_SIGNED = ["cua/cua-driver"]
+WINDOW_SHARE_APP = "LingerWindowShare.app"
+WINDOW_SHARE_BUNDLE_ID = "com.heylinger.window-share"
+WINDOW_SHARE_EXECUTABLE = "linger-window-share"
 
 
 SUBMISSION_ID_RE = re.compile(r"created submission ID:\s*([0-9a-fA-F-]{36})")
@@ -229,6 +232,9 @@ def stage_app(arch, version, electron_version, workdir, cache):
     computer = os.path.join(resources, "computer")
     os.makedirs(computer)
     shutil.copy2(daemon_binary(arch), computer)
+    helper = window_share_binary(arch)
+    if os.path.isfile(helper):
+        stage_window_share_bundle(computer, helper, version)
     computer_tools.copy(resources, target)
     write_icon(resources)
 
@@ -259,6 +265,74 @@ def stage_app(arch, version, electron_version, workdir, cache):
 
 def daemon_binary(arch):
     return os.path.join(DESKTOP, "dist", "computer", f"darwin-{arch}", "linger-computer-daemon")
+
+
+def window_share_binary(arch):
+    bundled = os.path.join(
+        DESKTOP,
+        "dist",
+        "computer",
+        f"darwin-{arch}",
+        WINDOW_SHARE_APP,
+        "Contents",
+        "MacOS",
+        WINDOW_SHARE_EXECUTABLE,
+    )
+    if os.path.isfile(bundled):
+        return bundled
+    staged = os.path.join(DESKTOP, "dist", "computer", f"darwin-{arch}", WINDOW_SHARE_EXECUTABLE)
+    if os.path.isfile(staged):
+        return staged
+    override = os.environ.get("LINGER_MACOS_WINDOW_SHARE_BIN", "").strip()
+    if override and os.path.isfile(override):
+        return override
+    return bundled
+
+
+def stage_window_share_bundle(computer_dir, helper_binary, version):
+    """Packages linger-window-share inside LingerWindowShare.app so macOS's
+    ScreenCaptureKit menu-bar popover displays Linger's name and icon."""
+    bundle_contents = os.path.join(computer_dir, WINDOW_SHARE_APP, "Contents")
+    macos_dir = os.path.join(bundle_contents, "MacOS")
+    resources_dir = os.path.join(bundle_contents, "Resources")
+    os.makedirs(macos_dir, exist_ok=True)
+    os.makedirs(resources_dir, exist_ok=True)
+    dest = os.path.join(macos_dir, WINDOW_SHARE_EXECUTABLE)
+    shutil.copy2(helper_binary, dest)
+    os.chmod(dest, 0o755)
+    shutil.copy2(os.path.join(DESKTOP, "resources", "linger.icns"), os.path.join(resources_dir, "linger.icns"))
+    info = {
+        "CFBundleDevelopmentRegion": "en",
+        "CFBundleDisplayName": "Linger",
+        "CFBundleExecutable": WINDOW_SHARE_EXECUTABLE,
+        "CFBundleIconFile": "linger",
+        "CFBundleIdentifier": WINDOW_SHARE_BUNDLE_ID,
+        "CFBundleInfoDictionaryVersion": "6.0",
+        "CFBundleName": "Linger",
+        "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": version,
+        "CFBundleVersion": version,
+        "LSMinimumSystemVersion": MINIMUM_MACOS,
+        "LSUIElement": True,
+    }
+    with open(os.path.join(bundle_contents, "Info.plist"), "wb") as out:
+        plistlib.dump(info, out)
+    return os.path.join(computer_dir, WINDOW_SHARE_APP)
+
+
+def check_window_share_helper(arch, required=False):
+    path = window_share_binary(arch)
+    if not os.path.isfile(path):
+        if required:
+            sys.exit(
+                f"dist/ is missing {WINDOW_SHARE_APP} for darwin-{arch}; compile "
+                "packaging/mac/linger-window-share.swift on macOS or set LINGER_MACOS_WINDOW_SHARE_BIN"
+            )
+        return
+    with open(path, "rb") as source:
+        magic = source.read(4)
+    if magic not in MACHO_MAGIC:
+        sys.exit(f"{path} is not a Mach-O executable")
 
 
 def bundled_node(path):
@@ -395,7 +469,9 @@ class Signing:
         node_entitlements = os.path.join(HERE, "node-entitlements.plist")
         scoped = []
         for path in macho_files(app):
-            javascript = path.startswith("Contents/MacOS/") or ".app/Contents/MacOS/" in path
+            javascript = path.startswith("Contents/MacOS/") or (
+                path.startswith("Contents/Frameworks/") and ".app/Contents/MacOS/" in path
+            )
             for scope in signing_scopes(app, path):
                 if self.developer_id:
                     scoped += ["--code-signature-flags", f"{scope}:runtime"]
@@ -642,10 +718,16 @@ def main():
     version = package["version"]
     electron_version = package["devDependencies"]["electron"].lstrip("^~")
     arches = args.arch or ["arm64", "x64"]
+    require_window_share = bool(
+        args.developer_id
+        or args.notary_key
+        or os.environ.get("LINGER_MACOS_WINDOW_SHARE_BIN", "").strip()
+    )
     for arch in arches:
         if not os.path.exists(daemon_binary(arch)):
             sys.exit(f"dist/ is missing the daemon for darwin-{arch}; run "
                      "`LINGER_DESKTOP_DAEMON_TARGETS=darwin-arm64,darwin-x64 node build.mjs` first")
+        check_window_share_helper(arch, required=require_window_share)
     for arch in arches:
         if f"darwin-{arch}" in NATIVE_TARGETS:
             check_teamhub(f"darwin-{arch}")

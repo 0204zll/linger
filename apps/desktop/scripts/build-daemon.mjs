@@ -6,17 +6,39 @@
 //
 // Without a target it builds for this machine.
 import { spawn } from "node:child_process";
-import { readFile, rm } from "node:fs/promises";
+import {
+  chmod,
+  copyFile,
+  mkdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const desktop = fileURLToPath(new URL("../", import.meta.url));
 const localDaemon = path.join(desktop, "../computer/local-daemon");
+const windowShareSource = path.join(
+  desktop,
+  "packaging/mac/linger-window-share.swift",
+);
+const windowShareIcon = path.join(desktop, "resources/linger.icns");
+const WINDOW_SHARE_APP_NAME = "LingerWindowShare.app";
+const WINDOW_SHARE_BUNDLE_ID = "com.heylinger.window-share";
 
 // Node platform-arch -> Go GOOS/GOARCH.
 export const DAEMON_TARGETS = {
-  "darwin-arm64": { goos: "darwin", goarch: "arm64" },
-  "darwin-x64": { goos: "darwin", goarch: "amd64" },
+  "darwin-arm64": {
+    goos: "darwin",
+    goarch: "arm64",
+    swiftTarget: "arm64-apple-macos14.0",
+  },
+  "darwin-x64": {
+    goos: "darwin",
+    goarch: "amd64",
+    swiftTarget: "x86_64-apple-macos14.0",
+  },
   "linux-x64": { goos: "linux", goarch: "amd64" },
   "linux-arm64": { goos: "linux", goarch: "arm64" },
   "win32-x64": { goos: "windows", goarch: "amd64" },
@@ -83,9 +105,84 @@ export const buildDaemon = async (targets) => {
         if (error?.code === "ENOENT") throw error;
         throw new Error(`Go build of the daemon for ${target} failed`);
       });
+      await stageWindowShareHelper(target, go, version);
     }),
   );
 };
+
+function windowShareInfoPlist(version) {
+  const safeVersion = String(version || "1.0.0").replace(/[<>&]/g, "");
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleDisplayName</key>
+  <string>Linger</string>
+  <key>CFBundleExecutable</key>
+  <string>linger-window-share</string>
+  <key>CFBundleIconFile</key>
+  <string>linger</string>
+  <key>CFBundleIdentifier</key>
+  <string>${WINDOW_SHARE_BUNDLE_ID}</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>Linger</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>${safeVersion}</string>
+  <key>CFBundleVersion</key>
+  <string>${safeVersion}</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>14.0</string>
+  <key>LSUIElement</key>
+  <true/>
+</dict>
+</plist>
+`;
+}
+
+async function stageWindowShareHelper(target, go, version) {
+  if (go.goos !== "darwin") return;
+  const outputDir = path.join(desktop, "dist/computer", target);
+  const bundleContents = path.join(
+    outputDir,
+    WINDOW_SHARE_APP_NAME,
+    "Contents",
+  );
+  const macosDir = path.join(bundleContents, "MacOS");
+  const resourcesDir = path.join(bundleContents, "Resources");
+  const output = path.join(macosDir, "linger-window-share");
+  const prebuilt = process.env.LINGER_MACOS_WINDOW_SHARE_BIN?.trim();
+  if (prebuilt) {
+    await mkdir(macosDir, { recursive: true });
+    await mkdir(resourcesDir, { recursive: true });
+    await copyFile(prebuilt, output);
+    await chmod(output, 0o755);
+  } else {
+    if (process.platform !== "darwin" || !go.swiftTarget) return;
+    await mkdir(macosDir, { recursive: true });
+    await mkdir(resourcesDir, { recursive: true });
+    await run("swiftc", [
+      "-O",
+      "-target",
+      go.swiftTarget,
+      windowShareSource,
+      "-o",
+      output,
+    ]);
+    await chmod(output, 0o755);
+  }
+  await writeFile(
+    path.join(bundleContents, "Info.plist"),
+    windowShareInfoPlist(version),
+    "utf8",
+  );
+  await copyFile(windowShareIcon, path.join(resourcesDir, "linger.icns"));
+}
 
 export async function buildTeamhubLauncher(target, outputPath) {
   const go = DAEMON_TARGETS[target];

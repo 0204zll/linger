@@ -212,6 +212,43 @@ class MacSigningTest(unittest.TestCase):
     def test_tools_node_gets_the_node_entitlements(self):
         self.assertTrue(self.mac.bundled_node("Contents/Resources/runtime/bin/node"))
         self.assertFalse(self.mac.bundled_node("Contents/Resources/computer/linger-computer-daemon"))
+        self.assertFalse(
+            self.mac.bundled_node(
+                "Contents/Resources/computer/LingerWindowShare.app/Contents/MacOS/linger-window-share"
+            )
+        )
+
+    def test_window_share_helper_bundle_layout_and_signing(self):
+        app = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, app)
+        raw_helper = os.path.join(app, "raw-helper")
+        with open(raw_helper, "wb") as out:
+            out.write(MACHO)
+        computer_dir = os.path.join(app, "Contents", "Resources", "computer")
+        os.makedirs(computer_dir, exist_ok=True)
+        bundle = self.mac.stage_window_share_bundle(computer_dir, raw_helper, "1.2.3")
+        os.remove(raw_helper)
+
+        executable = os.path.join(bundle, "Contents", "MacOS", "linger-window-share")
+        plist_path = os.path.join(bundle, "Contents", "Info.plist")
+        icon_path = os.path.join(bundle, "Contents", "Resources", "linger.icns")
+        self.assertTrue(os.path.isfile(executable))
+        self.assertTrue(os.path.isfile(icon_path))
+        with open(plist_path, "rb") as source:
+            info = plistlib.load(source)
+        self.assertEqual(info["CFBundleDisplayName"], "Linger")
+        self.assertEqual(info["CFBundleName"], "Linger")
+        self.assertEqual(info["CFBundleIdentifier"], "com.heylinger.window-share")
+        self.assertEqual(info["CFBundleExecutable"], "linger-window-share")
+        self.assertEqual(info["CFBundleIconFile"], "linger")
+        self.assertIs(info["LSUIElement"], True)
+
+        args = self.mac.Signing("rcodesign", "id.p12", "id.password").app_args(app)
+        flags = [args[i + 1] for i, arg in enumerate(args) if arg == "--code-signature-flags"]
+        entitlements = [args[i + 1] for i, arg in enumerate(args) if arg == "--entitlements-xml-file"]
+        expected_rel = "Contents/Resources/computer/LingerWindowShare.app/Contents/MacOS/linger-window-share"
+        self.assertIn(f"{expected_rel}:runtime", flags)
+        self.assertFalse(any(item.startswith(f"{expected_rel}:") for item in entitlements))
 
     def test_cua_app_keeps_its_vendor_signature(self):
         app = tempfile.mkdtemp()

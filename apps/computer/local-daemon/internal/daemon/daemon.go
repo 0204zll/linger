@@ -98,6 +98,14 @@ type localToolPrewarmer interface {
 	Prewarm(context.Context)
 }
 
+// computerUseController is optional: a LocalToolBinder that tracks active
+// desktop Computer Use apps and supports stopping them implements it.
+type computerUseController interface {
+	ActiveComputerUseApps() []localtools.ComputerUseApp
+	StopComputerUseApp(bundleID string, pid int)
+	StopAllComputerUse()
+}
+
 type Daemon struct {
 	controlPlane      transport.ControlPlane
 	identityStore     transport.IdentityStore
@@ -470,6 +478,32 @@ func (d *Daemon) ActiveModelInvokeCount() int {
 	d.modelInvokeMu.Lock()
 	defer d.modelInvokeMu.Unlock()
 	return len(d.modelInvokes)
+}
+
+// ActiveComputerUseApps returns the desktop applications currently controlled
+// by active Computer Use Operations.
+func (d *Daemon) ActiveComputerUseApps() []localtools.ComputerUseApp {
+	controller, ok := d.localTools.(computerUseController)
+	if !ok {
+		return nil
+	}
+	return controller.ActiveComputerUseApps()
+}
+
+// StopComputerUseApp stops the ScreenCaptureKit overlay for the given
+// application and cancels active Computer Use Operations targeting it.
+func (d *Daemon) StopComputerUseApp(bundleID string, pid int) {
+	if controller, ok := d.localTools.(computerUseController); ok {
+		controller.StopComputerUseApp(bundleID, pid)
+	}
+}
+
+// StopAllComputerUse stops all active ScreenCaptureKit overlays and cancels all
+// active Computer Use Operations.
+func (d *Daemon) StopAllComputerUse() {
+	if controller, ok := d.localTools.(computerUseController); ok {
+		controller.StopAllComputerUse()
+	}
 }
 
 // ContentURL returns the active Agent Service context content URL, or an empty

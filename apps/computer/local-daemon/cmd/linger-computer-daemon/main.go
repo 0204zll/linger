@@ -592,6 +592,8 @@ func run(args []string) (resultErr error) {
 		_ = controlServer.Close(closeCtx)
 	}()
 	if desktop != nil {
+		desktop.onStopComputerUseApp = localDaemon.StopComputerUseApp
+		desktop.onStopAllComputerUse = localDaemon.StopAllComputerUse
 		go desktop.read(os.Stdin, controller.Shutdown)
 		go reportDesktopStatus(ctx, desktop.encode, localDaemon, desktopStatusInterval)
 	}
