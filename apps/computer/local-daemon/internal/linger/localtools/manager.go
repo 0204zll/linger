@@ -110,6 +110,9 @@ type Manager struct {
 	// currently operated by active Operations.
 	computerUseMu      sync.Mutex
 	computerUseWindows map[*operation]map[uint32]activeComputerUseWindow
+	// routeMu guards persisted per-owner Domain Route Memory.
+	routeMu      sync.Mutex
+	domainRoutes map[string]map[string]domainRouteRecord
 	// openCuaSession is a test seam; nil means openCua.
 	openCuaSession func(context.Context, *operation) (*cuaSession, []tool, error)
 }
@@ -227,6 +230,13 @@ type operation struct {
 	// brought forward since.
 	linuxWindow []byte
 	elements    elementIndex
+	// linuxAgentBrowser marks a Linux Operation running in paced agent-browser
+	// mode after launch_app({agent_browser:true}) succeeded.
+	linuxAgentBrowser bool
+	// botWallSites tracks registrable domains that encountered a bot wall in
+	// this Operation so a subsequent user-approved launch_app upgrades them.
+	botWallSites   map[string]bool
+	lastBrowserURL string
 	// pages and reads remember what the Agent last saw in the browser and
 	// in each desktop window, for the permission review.
 	pages browserPages

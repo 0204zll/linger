@@ -866,19 +866,34 @@ QuickJS compiled to WebAssembly. A separate engine compiles the script. The
 execution engine has no filesystem, network, process or module loader, and it
 rejects dynamic code evaluation. The Daemon limits memory, runtime, call count
 and output. Only the explicit `state` object is intended to persist between
-calls within one Operation. An uncaught script error resets `state`, so a
-script catches the failures it expects. `ui_reset` discards this state and image handles.
+calls within one Operation. An uncaught script error resets `state` by
+disposing and recreating the QuickJS guest VM in-process (reusing the compiled
+WASM module and bumping `generation`); timeouts, cancellations, fatal errors,
+and RSS breaches terminate and replace the Node child. `ui_reset` discards
+`state` and image handles without clearing unknown action records or the
+`UI_LOOP_GUARD` streak, which warns on a second identical failing script+error
+and blocks a third identical retry before dispatch.
 Applications and action records survive a reset. An unknown write outcome
 blocks further writes to its driver in this Operation. Every `ui_exec` and
-`ui_reset` result lists the Operation's unknown actions. Retained images share
+`ui_reset` result lists the Operation's unknown actions. Failed `ui_exec`
+replies include a deterministic `escalation` field (`"retry"` when safe to
+adjust and retry, `"use_different_tool"` when another tool or channel such as
+`humanlike-browse` is required, `"ask_user"` for permissions, screen locks,
+user takeover, or browser connection prompts, and `"stop"` when a write must
+not be replayed—including `UI_LOOP_GUARD`, `COMPUTER_ACTION_UNKNOWN`,
+`COMPUTER_INPUT_PARTIAL`, `COMPUTER_POLICY_DENIED`, `COMPUTER_INPUT_BUDGET`,
+and `COMPUTER_SITE_COOLDOWN`) alongside an optional UPPER_SNAKE `error_code`
+when a driver or guard produced one. Retained images share
 a 12 MiB budget; once it is spent, an action returns a text note in place of
 its image until `ui_reset`, so a completed action never reports an error.
 
 Use `await ui.page(url)` for a managed browser and `ui.window(pid, window_id)`
-for a macOS window. Use `ui.computer.list_windows({app: appName})` to discover
+for a macOS or Windows window. Use `ui.computer.list_windows({app: appName})` to discover
 a named window and check its title. `await ui.page(url)` navigates and returns
-the observation itself; `await ui.window(pid, window_id).observe()` and
-`await view.observe()` return the visible text and actions. Call `view.click(role, name)` on that observation and use its
+the observation itself (supporting `text`, `observe()`, `click`, `type`, `select`,
+`fill`, and `screenshot()`); `await ui.window(pid, window_id).observe()` and
+`await view.observe()` return the visible text and actions (`text`, `observe(opts?)`,
+`click`, `type`, `press`, `hotkey`, and `screenshot()`). Call `view.click(role, name)` on that observation and use its
 returned view for the next step. A newer driver call in the same namespace
 expires the previous observation. In a browser, `view.fill(fields)` resolves
 all named fields against one observation before sending the driver call. If an
@@ -890,6 +905,45 @@ returns an observation holding screenshots delivers those screenshots too. A
 result with an image part carries no `structuredContent`, because Codex shows
 the model `structuredContent` in place of `content` and would drop the image;
 its last text part is the same summary.
+
+For a browser row `generic [ref=...] [cursor=pointer]: text`, use
+`view.click('generic', exactVisibleText)`. The role and visible text must
+match exactly one control.
+
+For coordinate input, capture a PNG CSS-pixel viewport and save its token:
+`const f = await view.capture(); state.viewport = f._meta.viewportObservation; return f`.
+Returning the image or selecting it with `ui.emit` authorizes a single click
+once the successful reply includes the image. Text snapshots, discarded
+images, element or full-page screenshots, and device-pixel screenshots cannot
+authorize a click. In the next call use
+`const v = await ui.page({viewportObservation: state.viewport}); return await v.clickAt(x, y, {visual: 'always'})`.
+Coordinates are nonnegative integers from the viewport's top-left corner.
+The raw `ui.browser.mouse_click_xy({x, y, expectedObservation})` uses the same
+guard. The driver checks a clipped 17-by-17 CSS-pixel area against the
+delivered PNG. Window scrolling, viewport changes, or a changed scroll
+offset in a container covering the point require a fresh capture.
+Unrelated animation and sidebar scrolling can continue. Coordinate input
+inside embedded frames is unavailable. Use a control reference there.
+A confirmed click whose readback fails retains its receipt. An unknown
+outcome blocks further writes. Never replay either click.
+
+On macOS, `return await view.click(role, name, {visual: 'always'})` returns
+the screenshot from the existing post-click read of that process and window.
+`ui.emit(view)` or emitting its image handle also delivers the frame.
+`if_changed` compares with the last visual click frame included in a previous
+`ui_exec` response. It compares the pixels at the resolution supplied by the
+driver, which may resize the capture before returning it. A different target
+or image size starts a new baseline. Identical pixels produce
+`visual_status: "unchanged"` and the click receipt. Reading only the text,
+discarding a frame, or exceeding an image budget does not establish a new
+baseline. After `ui_reset`, the first selected frame is delivered again.
+
+On Windows, the driver may substitute a desktop crop when window capture
+fails. Its occlusion check cannot establish the image source. Both visual
+modes therefore request only the target window's text and return the click
+receipt with `visual_status: "unavailable"`. On macOS, a missing post-click
+frame also returns this status. Read the window again to check the effect.
+Ordinary window reads and clicks keep their existing screenshot behavior.
 
 The public tool allows ten minutes. The default script budget is 165 seconds,
 with up to nine minutes per call. Nested calls reserve time to return their
@@ -1036,7 +1090,10 @@ selected in the Trash puts it back, and that context menus do not appear in
 window reads.
 
 The Agent calls `get_window_state` once at the end of a series of inputs, with
-`since:"latest"` to see the effect. `get_window_state` may take only `pid`; the
+`since:"latest"` to see the effect; delta text replies collapse runs of three or
+more consecutively numbered removed rows into a single compact
+`- [a..b] (n removed)` line (handled automatically by the `ui.window()` delta
+cache). `get_window_state` may take only `pid`; the
 Daemon then reads that application's focused window, such as a panel that just
 opened. Choosing the focused window skips windows that are off screen, such as a
 save panel's accessory view. When the focused window has no readable
@@ -1098,55 +1155,84 @@ window diff, because Cua already waits for its own read-back after input. The MC
 initialize result carries no usage instructions, because Codex prepends them to
 every tool description and the model's tool listing would be truncated.
 
-When the default browser is not Chrome, the local browser uses a separate Agent
-profile directory, stored under `computer-tools/browser-profiles/` in the state
-directory. That profile runs in Google Chrome, or on macOS and Windows in
-Microsoft Edge when Chrome is not installed. With neither, a browser call fails
-with `BROWSER_UNAVAILABLE` before anything runs, which Live reports as
-`browser_unavailable`. Cua can observe the native Chrome window that Playwright connects to.
+On macOS and Windows, whenever Google Chrome is installed and the owner has
+neither connected it nor skipped the connection, browser tools ask to connect
+the owner's Chrome through the Playwright Extension. Owners who choose "Skip
+and remember" (persisted as `computer-tools/browser-connections/<owner>.skip`)
+or Computers without Chrome installed (and Linux) use a dedicated local CDP
+profile stored under `computer-tools/browser-profiles/` in the state directory.
+A later successful `configure` clears the skip record automatically. That local
+profile runs in Google Chrome, or on macOS and Windows in Microsoft Edge when
+Chrome is not installed. On Linux, Chromium starts with `--password-store=basic`
+so GNOME keyring prompts do not block automated runs. Healthy Playwright MCP and
+CDP proxy pairs for an Agent's dedicated browser are reused across Operations
+while idle (10 minutes). For `browser_navigate` calls targeting a `file://` URL
+strictly inside the Operation's `WorkingDirectory`, the Daemon serves the
+workspace over an Operation-scoped loopback HTTP preview server (`127.0.0.1:0`
+with a random token prefix and realpath containment) and rewrites the URL, while
+rejecting out-of-workspace `file://` URLs with `FILE_URL_OUTSIDE_WORKSPACE`.
+Structured URL and iframe bot-wall detection (11 challenge families: Cloudflare,
+Google Sorry, DataDome, PerimeterX, Akamai, GeeTest, Tencent Captcha, NetEase
+YiDun, Taobao Verify, Aliyun WAF, and Xiaohongshu Verify) attaches
+`_meta.bot_wall` (`detected`, `family`, `channel`, `recommended_route`,
+`recommended_action`, and `upgrade_available`) plus a `COMPUTER_BOT_WALL` text
+hint to successful `browser_navigate`/`browser_snapshot` results on both local
+CDP (`agent_cdp`) and connected Chrome (`user_chrome_extension`, recommending
+in-place `report_blocker` or user-approved upgrade without auto-persisting a
+route). Per-owner Domain Route Memory persists remembered `humanlike_browse`
+registrable domains under `computer-tools/domain-routes-<owner>.json` with a
+14-day TTL (bounded to 256 entries per owner; loopback, `.local`, and raw IP
+hosts are never stored). Subsequent `browser_navigate` calls for a remembered
+bot-wall (`bot_wall:*`) or post-bot-wall `user_authorized` domain short-circuit
+with `COMPUTER_ROUTE_HUMANLIKE` before touching CDP or starting Playwright
+(ordinary exploratory `launch_app` records remain hints and do not block
+`browser_navigate` on any channel). With
+neither browser installed, a browser call fails with `BROWSER_UNAVAILABLE`
+before anything runs, which Live reports as `browser_unavailable`. Cua can
+observe the native Chrome window that Playwright connects to.
 
-On macOS, `launch_app` with `agent_browser: true` opens the Computer's own
-browser window for a site that watches for automated browsers. The Agent drives
-it only with the computer tools, never through Playwright or a debugging port.
-In Chrome it is a window of the Computer's own in the user's everyday Chrome,
-with the user's sign-ins, history and device trust. The window opens through
-Chrome's command line, one site per call, so no key reaches the user's other
-windows. A covered window keeps working only when Chrome runs with
-`--disable-backgrounding-occluded-windows`, which Chrome reads only when it
-starts. A Chrome that is not running starts with it. A Chrome the user started
-without it is used as it runs: Chrome freezes the Computer's window while
-another window covers it completely, so `launch_app` sets
-`pauses_when_covered` and tells the Agent to ask the user to leave part of the
-window uncovered when a page stops changing. The Daemon never quits the user's
-Chrome and never asks the user to, because a quit loses text typed into a page
-and not yet sent. After a start, before the Computer opens its window, it
-waits until the list of Chrome windows stops changing, so every restored
-window is there. The Computer's window is the new
-window with one tab: the one whose address bar shows the site just opened, or
-the only new window when the home page moved to another site. Two or more new
+On macOS, Windows, and Linux, `launch_app` with `agent_browser: true` opens the
+Computer's zero-CDP browser window for a site that watches for automated
+browsers and records the site in `computer-tools/domain-routes-<owner>.json`. The Agent
+drives it only with the computer tools, never through Playwright or a debugging
+port. On macOS, Chrome opens a window in the user's everyday Chrome when Chrome
+is not running (starting it with `--disable-backgrounding-occluded-windows`) or
+is already running with that flag; when everyday Chrome is already running
+without `--disable-backgrounding-occluded-windows`, the Daemon neither reuses it
+nor restarts it and instead falls through directly to a dedicated zero-CDP
+isolated profile (`computer-tools/agent-chrome`) with persistent cookies,
+`--disable-backgrounding-occluded-windows`, and full background keyboard input
+support. Windows and Linux apply the same zero-CDP isolated fallback
+(`computer-tools/agent-chrome` / `agent-edge`) when an everyday Chromium browser
+runs without `--disable-backgrounding-occluded-windows`, and launch Firefox
+with a persistent isolated profile (`computer-tools/agent-firefox` and
+`user.js` preferences, `-no-remote`). After a start of everyday Chrome on macOS,
+before the Computer opens its window, it waits until the list of Chrome windows
+stops changing, so every restored window is there. The Computer's window is the
+new window with one tab: the one whose address bar shows the site just opened,
+or the only new window when the home page moved to another site. Two or more new
 one-tab windows that the site does not tell apart are refused with
 `COMPUTER_WINDOW_AMBIGUOUS`. Every window the Computer opened there stays its
-own for pacing and the key rule, until Chrome restarts. The address bar and
-the tabs are found by role and place in the window, not by their names, which
+own for pacing and the key rule, until Chrome restarts. The address bar and the
+tabs are found by role and place in the window, not by their names, which
 follow the user's language. The Daemon finds the running Chrome by its
-executable wherever the app is installed. The user's Chrome takes no keys from
-the Computer (`COMPUTER_KEYS_REFUSED`), in any of its windows, in tool calls,
-`run_actions` steps and scripts: a shortcut
-runs as a menu command in the Chrome window that has the keyboard, and Cua
-types text as keys that all read as the A key. A key named by its
-`element_token` goes to the app the token was read from, and a key that names
-no app is refused while that Chrome runs. Not even Return bound to a search
-box goes: Cua refuses a background key while its app has another window, and
-the user's Chrome always has one. A script's guard refuses a key whose
-arguments name an app or window of their own, and no script opens an app or
-URL, so the key rule knows every app a script reaches. The Agent fills fields
-with `set_value`, presses the page's buttons and goes back through its links.
-The Daemon removes the separate Chrome profile `computer-tools/agent-chrome`
-when it starts, after quitting the Chrome that still runs on it.
-Edge and Firefox each run as a separate instance with their own profile under
+executable wherever the app is installed. The user's everyday Chrome takes no
+keys from the Computer (`COMPUTER_KEYS_REFUSED`), in any of its windows, in tool
+calls, `run_actions` steps and scripts: a shortcut runs as a menu command in the
+Chrome window that has the keyboard, and Cua types text as keys that all read as
+the A key. A key named by its `element_token` goes to the app the token was read
+from, and a key that names no app is refused while that Chrome runs. Not even
+Return bound to a search box goes: Cua refuses a background key while its app
+has another window, and the user's Chrome always has one. A script's guard
+refuses a key whose arguments name an app or window of their own, and no script
+opens an app or URL, so the key rule knows every app a script reaches. The
+Agent fills fields in everyday Chrome with `set_value`, presses the page's
+buttons and goes back through its links; isolated `agent-chrome` runs under its
+own PID so background keyboard input works normally there. Edge and Firefox each
+run as a separate instance with their own profile under
 `computer-tools/agent-<browser>` in the state directory, so the user signs in
-there once. Safari cannot run a second profile; the Computer uses its own
-window in the user's Safari. Without a `bundle_id`, the Daemon picks the first
+there once. Safari cannot run a second profile; the Computer uses its own window
+in the user's Safari. Without a `bundle_id`, the Daemon picks the first
 installed of Chrome, Edge, Firefox and Safari.
 It opens a site only at its home page and refuses any other web address with
 `COMPUTER_HOME_PAGE_ONLY`: the Agent reaches a search, listing or item through
@@ -1221,10 +1307,16 @@ call returns `COMPUTER_DRIVER_RESTARTED`, and the next call starts a new service
 and session. A normal exit closes the Chrome the Computer started itself.
 
 Windows uses the bundled `cua/cua-driver.exe` (Cua 0.35.4); the release manifest's
-`cua_entry` points to it, and the installer refuses a bundle without it. Each
-Operation starts its own `cua-driver.exe mcp --direct`. Only that driver enters
-the Operation's Job Object; applications started by `launch_app` belong to the
-user and stay after the task. The Daemon must run in the signed-in user's desktop
+`cua_entry` points to it, and the installer refuses a bundle without it. Cleanly
+drained `cua-driver` clients are pooled across Operations while idle (5 minutes)
+to avoid repeated cold starts; only the driver enters its Job Object, so
+applications started by `launch_app` or `open_url` belong to the user and stay
+after the task. Windows `get_window_state` reads default to text-first (with
+degraded retry and screenshot fallback), post-input readbacks return the full
+accessibility tree, and `CUA_DRIVER_WINDOW_CHANGE_TIMEOUT_MS=0` avoids double
+waiting. `open_url` validates `http(s)://` URLs or non-executable `file://` URLs
+inside the workspace or user home and opens them via `ShellExecuteW`. The Daemon
+must run in the signed-in user's desktop
 session: session 0 returns `COMPUTER_SESSION_NONINTERACTIVE`, the lock screen and
 secure desktop return `COMPUTER_DESKTOP_LOCKED` without sending input, and an
 unavailable UI Automation returns `COMPUTER_PERMISSION_REQUIRED` without
@@ -1251,7 +1343,23 @@ activating it and orders it right below the window in front, so the user's
 foreground window and keyboard focus stay unchanged and background input then
 reaches it. An input to a window the Daemon just restored is not sent: the
 element positions of the earlier read belonged to the minimized window, so the
-Agent reads the window again first. Windows Operations get `WindowsToolGuide`.
+Agent reads the window again first.
+
+On macOS, Windows, and Linux, `launch_app` with `agent_browser: true` opens one
+site's home page in the user's browser without a remote debugging port (Chrome,
+Edge, Firefox, or Safari on macOS; Chrome, Edge, or Firefox on Windows; Chrome,
+Chromium, or Firefox on Linux — suited for unattended/Xvfb displays) and routes
+subsequent inputs through the shared pacing, budget (`300`/task, `1500`/day),
+site-lock, and `report_blocker` (60-minute domain cooldown) guardrails. The
+`humanlike-browse` built-in Skill (`1.2.0`) documents this cross-platform route.
+
+`ui_exec` exposes a concise OS-scoped tool description and lazily injects the
+full OS- and surface-scoped playbook (`ui_guide`) once on the first `ui_exec`
+call of an Operation (and again after `ui_reset`). Agents can reload the
+playbook on demand after context compaction with `await ui.help('guide')`.
+
+Windows Operations get `WindowsToolGuide`, macOS Operations get `MacToolGuide`,
+and Linux Operations get `NativeLinuxToolGuide`.
 
 Linux controls the signed-in user's X11 desktop. The driver `local_linux.py` is
 embedded in the Go binary; it reads windows through AT-SPI and sends input with
@@ -1324,8 +1432,13 @@ Input on a locked screen would reach the lock dialog, so every input first asks
 the desktop's screen saver service (GNOME, freedesktop, Cinnamon or Xfce) and
 fails with `SCREEN_LOCKED` while it is active. Only input enters the action
 record; a screenshot or window read that a Daemon crash interrupts sent
-nothing and leaves no block. When the driver exits, as after a lost
-accessibility bus, the next call starts a new driver.
+nothing and leaves no block. When an Operation ends cleanly without unknown
+actions, the Daemon resets `local_linux.py` (clearing clipboards and held
+inputs) and retains it in a 1-slot idle pool (5 minutes) so subsequent
+Operations skip Python and AT-SPI startup. When the driver exits, as after a
+lost accessibility bus, the next call starts a new driver. `paste_text` detects
+terminal windows by inspecting the active window's `WM_CLASS` via `libX11`
+directly rather than scanning all windows on the display.
 
 A window read walks at most 1,500 shown accessibility nodes, 30 levels deep, and
 skips hidden subtrees such as closed menus. A larger page still returns the
@@ -1338,11 +1451,12 @@ unless the PNG is smaller, as on macOS and Windows.
 The user attaches their everyday Chrome from Settings, Computers, or from the
 card an Agent posts in a Room chat when it needs that browser. The connection uses the official Playwright Extension's token, stored
 readable only by the current user under `computer-tools/browser-connections/`.
-macOS and Windows support this mode; Linux returns `unsupported`. When the default
-browser is Chrome and it is not connected, the status is `not_connected` and
-browser calls wait for the user to connect rather than use a separate browser. A
-Computer that can connect the everyday browser declares the host capability
-`browser_connection`. A Linux Computer, or one without the local browser tools,
+macOS and Windows support this mode; Linux returns `unsupported`. When Google
+Chrome is installed and the owner has neither connected it nor chosen "Skip and
+remember", the status is `not_connected` and browser calls wait for the user to
+connect or skip rather than silently falling back to the built-in local CDP
+browser. A Computer that can connect the everyday browser declares the host
+capability `browser_connection`. A Linux Computer, or one without the local browser tools,
 does not declare it, answers a connection request as unsupported, and does not
 tell Agents to post a connection card.
 

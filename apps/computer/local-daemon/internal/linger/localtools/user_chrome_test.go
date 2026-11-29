@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -920,5 +921,252 @@ func TestToolGuidesCoverEverydayChromeConnection(t *testing.T) {
 	}
 	if strings.Contains(NativeLinuxToolGuide, "teamhub browser connect") {
 		t.Fatal("Linux ToolGuide should not mention teamhub browser connect")
+	}
+}
+
+func TestInstalledChromeDetectionAndSkipRememberFallback(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
+		t.Skip("everyday Chrome exists only on macOS and Windows")
+	}
+	stateDir := t.TempDir()
+	journal, err := openJournal(filepath.Join(stateDir, "action.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	chromeEnv := fakeEverydayChrome(t)
+	m := &Manager{
+		options:        Options{StateDirectory: stateDir},
+		journal:        journal,
+		env:            []string{chromeEnv},
+		operations:     map[*operation]bool{},
+		chromeProfiles: map[string]chan struct{}{},
+	}
+
+	// Installed Chrome triggers everydayChrome even when no default browser plist/registry is set.
+	if !m.everydayChrome() || !m.everydayChromeForOwner("tenant", "owner") {
+		t.Fatal("installed Chrome did not trigger everydayChromeForOwner")
+	}
+	status, err := m.BrowserConnection(t.Context(), "tenant", "owner", "status", "", "")
+	if err != nil || status.State != browserNotConnected {
+		t.Fatalf("initial status = %+v err=%v, want not_connected", status, err)
+	}
+
+	// A waiting Operation with chromeRequired fails until connected or skipped.
+	op := &operation{
+		manager:        m,
+		spec:           provider.OperationSpec{TenantID: "tenant", OwnerActorID: "owner"},
+		chromeRequired: true,
+	}
+	if _, err := op.resolveUserChrome(t.Context()); !errors.Is(err, errUserChromeRequired) {
+		t.Fatalf("expected errUserChromeRequired before skip, got %v", err)
+	}
+
+	// Skip & remember persists on disk, switches status to isolated, and unblocks the waiting task.
+	status, err = m.BrowserConnection(t.Context(), "tenant", "owner", "skip", "", "")
+	if err != nil || status.Mode != "isolated" || status.State != browserIsolated {
+		t.Fatalf("skip status = %+v err=%v, want isolated", status, err)
+	}
+	if !m.isBrowserConnectionSkipped("tenant", "owner") || m.everydayChromeForOwner("tenant", "owner") {
+		t.Fatal("skip preference did not take effect")
+	}
+	// Another owner is unaffected.
+	if m.isBrowserConnectionSkipped("tenant", "other-owner") || !m.everydayChromeForOwner("tenant", "other-owner") {
+		t.Fatal("skip preference leaked to another owner")
+	}
+	// Reloaded Manager preserves skip across restarts.
+	restarted := &Manager{
+		options:        Options{StateDirectory: stateDir},
+		journal:        journal,
+		env:            []string{chromeEnv},
+		operations:     map[*operation]bool{},
+		chromeProfiles: map[string]chan struct{}{},
+	}
+	if !restarted.isBrowserConnectionSkipped("tenant", "owner") || restarted.everydayChromeForOwner("tenant", "owner") {
+		t.Fatal("skip preference did not persist across restart")
+	}
+	// Waiting task now falls back seamlessly to local CDP browser.
+	if chrome, err := op.resolveUserChrome(t.Context()); err != nil || chrome != nil || op.chromeRequired {
+		t.Fatalf("waiting task did not fall back after skip: chrome=%+v err=%v chromeRequired=%v", chrome, err, op.chromeRequired)
+	}
+
+	// Clearing skip (as a later successful configure does) restores everydayChromeForOwner.
+	m.browserMu.Lock()
+	err = m.setBrowserConnectionSkippedLocked("tenant", "owner", false)
+	m.browserMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.isBrowserConnectionSkipped("tenant", "owner") || !m.everydayChromeForOwner("tenant", "owner") {
+		t.Fatal("clearing skip did not restore everydayChromeForOwner")
+	}
+}
+
+func TestBrowserConfigureClearsSkipFlagOnSuccess(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
+		t.Skip("everyday Chrome exists only on macOS and Windows")
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newConnectionManager(t)
+	if err := os.MkdirAll(filepath.Join(m.options.StateDirectory, "computer-tools"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m.options.NodePath = executable
+	m.options.PlaywrightEntry = fixtureEntry(t)
+	m.env = append(chromeHome(t, "0.6.0_0"), "LINGER_LOCAL_TOOL_FIXTURE=image")
+	if _, err := m.BrowserConnection(t.Context(), "tenant", "owner", "skip", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if !m.isBrowserConnectionSkipped("tenant", "owner") {
+		t.Fatal("skip flag was not recorded")
+	}
+	token := strings.Repeat("B", 43)
+	status, err := m.BrowserConnection(t.Context(), "tenant", "owner", "configure", "Default", token)
+	if err != nil || status.Mode != "user_chrome" || status.State != browserConnected {
+		t.Fatalf("configure after skip failed: status=%+v err=%v", status, err)
+	}
+	if m.isBrowserConnectionSkipped("tenant", "owner") {
+		t.Fatal("successful configure did not clear skip flag")
+	}
+}
+
+func TestUserChromeCallAnnotatesBotWallWithoutAutoPersistingRoute(t *testing.T) {
+	m := newConnectionManager(t)
+	clientEnd, serverEnd := net.Pipe()
+	client := &mcpClient{stdin: clientEnd, stdout: clientEnd, done: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
+	go client.read()
+	t.Cleanup(func() { _ = serverEnd.Close(); _ = clientEnd.Close(); <-client.done })
+	go func() {
+		dec, enc := json.NewDecoder(serverEnd), json.NewEncoder(serverEnd)
+		var req struct{ ID uint64 }
+		if dec.Decode(&req) == nil {
+			_ = enc.Encode(map[string]any{
+				"id": req.ID,
+				"result": map[string]any{
+					"content": []map[string]string{
+						{"type": "text", "text": "### Page\n- Page URL: https://www.xiaohongshu.com/website-login/captcha\n### Snapshot\n```yaml\n- document\n```"},
+					},
+				},
+			})
+		}
+	}()
+	op := &operation{
+		manager: m,
+		browser: client,
+		spec:    provider.OperationSpec{TenantID: "tenant", OwnerActorID: "owner", WorkingDirectory: t.TempDir()},
+	}
+	chrome := &browserConnection{TenantID: "tenant", OwnerActorID: "owner", Profile: "Default", State: browserConnected}
+	confirmed := false
+	raw, err := op.userChromeCall(t.Context(), chrome, "browser_navigate", json.RawMessage(`{"url":"https://www.xiaohongshu.com/"}`), &confirmed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply struct {
+		Meta struct {
+			BotWall *botWallSignal `json:"bot_wall"`
+		} `json:"_meta"`
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(raw, &reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply.Meta.BotWall == nil ||
+		reply.Meta.BotWall.Family != "xiaohongshu_verify" ||
+		reply.Meta.BotWall.Channel != botWallChannelUserChrome ||
+		reply.Meta.BotWall.RecommendedRoute != "user_chrome_in_place" ||
+		reply.Meta.BotWall.RecommendedAction != "report_blocker_or_upgrade" ||
+		!reply.Meta.BotWall.UpgradeAvailable {
+		t.Fatalf("unexpected userChromeCall bot_wall: %+v", reply.Meta.BotWall)
+	}
+	if m.DomainRoute("tenant", "owner", "https://www.xiaohongshu.com/") != "" {
+		t.Fatal("userChromeCall must not auto-persist DomainRoute")
+	}
+}
+
+func TestBrowserSkipDoesNotWipeActiveConnectedChrome(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
+		t.Skip("everyday Chrome exists only on macOS and Windows")
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newConnectionManager(t)
+	if err := os.MkdirAll(filepath.Join(m.options.StateDirectory, "computer-tools"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m.options.NodePath = executable
+	m.options.PlaywrightEntry = fixtureEntry(t)
+	m.env = append(chromeHome(t, "0.6.0_0"), "LINGER_LOCAL_TOOL_FIXTURE=image")
+
+	token := strings.Repeat("C", 43)
+	status, err := m.BrowserConnection(t.Context(), "tenant", "owner", "configure", "Default", token)
+	if err != nil || status.State != browserConnected {
+		t.Fatalf("configure failed: status=%+v err=%v", status, err)
+	}
+
+	// A losing concurrent skip must preserve the connected Chrome token and must not write .skip.
+	skipStatus, err := m.BrowserConnection(t.Context(), "tenant", "owner", "skip", "", "")
+	if err != nil || skipStatus.Mode != "user_chrome" || skipStatus.State != browserConnected {
+		t.Fatalf("concurrent skip wiped or altered connected status: status=%+v err=%v", skipStatus, err)
+	}
+	if m.isBrowserConnectionSkipped("tenant", "owner") {
+		t.Fatal("concurrent skip wrote .skip over an active Chrome connection")
+	}
+	loaded, err := m.loadBrowserConnection("tenant", "owner")
+	if err != nil || loaded == nil || loaded.Token != token || loaded.State != browserConnected {
+		t.Fatalf("connected Chrome record was damaged: loaded=%+v err=%v", loaded, err)
+	}
+}
+
+func TestConnectedUserChromeNotOverBlockedByNonBotWallLaunchAppRoute(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
+		t.Skip("everyday Chrome exists only on macOS and Windows")
+	}
+	m := newConnectionManager(t)
+	conn := &browserConnection{
+		TenantID:     "tenant",
+		OwnerActorID: "owner",
+		Profile:      "Default",
+		Token:        strings.Repeat("D", 43),
+		State:        browserConnected,
+		ConfiguredAt: time.Now().UTC(),
+	}
+	if err := m.storeBrowserConnection(conn); err != nil {
+		t.Fatal(err)
+	}
+	// Exploratory launch_app without prior bot wall must NOT block connected User Chrome.
+	if err := m.RecordDomainRoute("tenant", "owner", "https://docs.example.com/", domainRouteHumanlike, "launch_app"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	op := &operation{
+		manager: m,
+		spec:    provider.OperationSpec{AgentID: "agent-1", TenantID: "tenant", OwnerActorID: "owner", WorkingDirectory: t.TempDir()},
+	}
+	_, err := op.nativeBrowserCall(ctx, "browser_navigate", json.RawMessage(`{"url":"https://docs.example.com/page"}`))
+	if err != nil && strings.Contains(err.Error(), "COMPUTER_ROUTE_HUMANLIKE") {
+		t.Fatalf("non-bot-wall launch_app route over-blocked connected User Chrome: %v", err)
+	}
+
+	// Bot-wall and explicit user_authorized upgrade routes MUST still short-circuit even with connected User Chrome.
+	for _, tc := range []struct {
+		url, reason string
+	}{
+		{"https://shop.example.org/item", "bot_wall:cloudflare"},
+		{"https://tickets.example.net/seat", "user_authorized"},
+	} {
+		if err := m.RecordDomainRoute("tenant", "owner", tc.url, domainRouteHumanlike, tc.reason); err != nil {
+			t.Fatal(err)
+		}
+		_, err := op.nativeBrowserCall(t.Context(), "browser_navigate", json.RawMessage(`{"url":"`+tc.url+`"}`))
+		if !errors.Is(err, errNotSent) || !strings.Contains(err.Error(), "COMPUTER_ROUTE_HUMANLIKE") {
+			t.Fatalf("%s route did not short-circuit connected User Chrome: %v", tc.reason, err)
+		}
 	}
 }

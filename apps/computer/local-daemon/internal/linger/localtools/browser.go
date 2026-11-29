@@ -1,10 +1,12 @@
 package localtools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
+	"golang.org/x/net/publicsuffix"
 )
 
 // nativeDesktop reports a platform whose browser and desktop tools act on
@@ -41,6 +44,14 @@ var errBrowserBusy = errors.New("BROWSER_BUSY: the user's Chrome is in use by an
 // runs in its Agent's browser lane, beside desktop input and other Agents'
 // browser calls.
 func (op *operation) nativeBrowserCall(ctx context.Context, name string, args json.RawMessage) (output json.RawMessage, callErr error) {
+	requestedURL := requestedNavigateURL(name, args)
+	if requestedURL != "" {
+		if site := siteOf(requestedURL); site != "" {
+			if rec, ok := op.manager.domainRouteRecordFor(op.spec.TenantID, op.spec.OwnerActorID, requestedURL); ok && domainRouteShouldShortCircuit(rec) {
+				return nil, fmt.Errorf("COMPUTER_ROUTE_HUMANLIKE: %s is remembered for the zero-CDP humanlike-browse channel; do not use browser tools on this domain. Open its home page directly with ui.computer.launch_app({agent_browser: true, urls: [%q]}): %w", site, homeURLFor(requestedURL), errNotSent)
+			}
+		}
+	}
 	op.manager.retryCleanup()
 	// Calls of one task take turns from here on: switching to the owner's
 	// Chrome below ends the session an earlier call may still be using.
@@ -149,6 +160,9 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 	}
 	result, err := op.requestBrowser(ctx, name, args)
 	confirmed = !errors.Is(err, errOutcomeUnknown)
+	if err == nil {
+		result = op.annotateBotWall(result, botWallChannelAgentCDP, requestedURL)
+	}
 	return result, err
 }
 
@@ -189,6 +203,9 @@ func (op *operation) userChromeCall(ctx context.Context, chrome *browserConnecti
 		if chrome.State != browserConnected {
 			op.manager.markBrowserConnection(chrome, browserConnected, "")
 		}
+	}
+	if err == nil && failure == nil {
+		result = op.annotateBotWall(result, botWallChannelUserChrome, requestedNavigateURL(name, args))
 	}
 	return result, err
 }
@@ -623,4 +640,426 @@ func inlineSnapshot(result json.RawMessage, workspace, output string) json.RawMe
 	}
 	encoded, _ := json.Marshal(reply)
 	return encoded
+}
+
+const (
+	botWallChannelAgentCDP   = "agent_cdp"
+	botWallChannelUserChrome = "user_chrome_extension"
+)
+
+// botWallSignal identifies an anti-bot or challenge wall matched strictly by
+// structured URL host/path markers (never by natural-language page prose).
+type botWallSignal struct {
+	Detected          bool   `json:"detected"`
+	Family            string `json:"family"`
+	Channel           string `json:"channel"`
+	RecommendedRoute  string `json:"recommended_route"`
+	RecommendedAction string `json:"recommended_action"`
+	UpgradeAvailable  bool   `json:"upgrade_available,omitempty"`
+}
+
+var inlineHTTPURL = regexp.MustCompile(`https?://[^\s"'<>)\]]+`)
+
+func newBotWallSignal(family, channel string) *botWallSignal {
+	if channel == botWallChannelUserChrome {
+		return &botWallSignal{
+			Detected:          true,
+			Family:            family,
+			Channel:           botWallChannelUserChrome,
+			RecommendedRoute:  "user_chrome_in_place",
+			RecommendedAction: "report_blocker_or_upgrade",
+			UpgradeAvailable:  true,
+		}
+	}
+	return &botWallSignal{
+		Detected:          true,
+		Family:            family,
+		Channel:           botWallChannelAgentCDP,
+		RecommendedRoute:  domainRouteHumanlike,
+		RecommendedAction: "switch_to_humanlike",
+	}
+}
+
+// detectBotWall inspects pageURL (or the Page URL line in snapshotYAML) and
+// structured iframe URLs in snapshotYAML for deterministic anti-bot challenge
+// endpoints.
+func detectBotWall(pageURL string, snapshotYAML string) *botWallSignal {
+	return detectBotWallForChannel(pageURL, snapshotYAML, botWallChannelAgentCDP)
+}
+
+func detectBotWallForChannel(rawURL, snapshotYAML, channel string) *botWallSignal {
+	observedURL := strings.TrimSpace(rawURL)
+	if observedURL == "" && snapshotYAML != "" {
+		if match := pageURL.FindStringSubmatch(snapshotYAML); match != nil {
+			observedURL = strings.TrimSpace(match[1])
+		}
+	}
+	if family := classifyBotWallURL(observedURL); family != "" {
+		return newBotWallSignal(family, channel)
+	}
+	for _, iframeURL := range extractSnapshotIframeURLs(observedURL, snapshotYAML) {
+		if family := classifyBotWallURL(iframeURL); family != "" {
+			return newBotWallSignal(family, channel)
+		}
+	}
+	return nil
+}
+
+func hostMatches(host, domain string) bool {
+	return host == domain || strings.HasSuffix(host, "."+domain)
+}
+
+func pathHasPrefixSegment(path, prefix string) bool {
+	trimmed := strings.TrimSuffix(prefix, "/")
+	return path == trimmed || strings.HasPrefix(path, trimmed+"/")
+}
+
+func isTaobaoCommerceHost(host string) bool {
+	return hostMatches(host, "taobao.com") ||
+		hostMatches(host, "tmall.com") ||
+		hostMatches(host, "1688.com") ||
+		hostMatches(host, "goofish.com") ||
+		hostMatches(host, "alibaba.com")
+}
+
+func isAliyunWAFPath(path string) bool {
+	return strings.Contains(path, "/baxia") ||
+		strings.Contains(path, "/ncpc") ||
+		strings.Contains(path, "/nocaptcha") ||
+		strings.Contains(path, "/waf_verify") ||
+		strings.Contains(path, "/punish")
+}
+
+func classifyBotWallURL(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return ""
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if (scheme != "http" && scheme != "https") || parsed.Host == "" {
+		return ""
+	}
+	host := strings.ToLower(parsed.Hostname())
+	path := strings.ToLower(parsed.Path)
+	switch {
+	case hostMatches(host, "challenges.cloudflare.com") ||
+		pathHasPrefixSegment(path, "/cdn-cgi/challenge-platform"):
+		return "cloudflare"
+	case isGoogleHost(host) && pathHasPrefixSegment(path, "/sorry"):
+		return "google"
+	case hostMatches(host, "captcha-delivery.com"):
+		return "datadome"
+	case hostMatches(host, "captcha.px-cdn.net") || pathHasPrefixSegment(path, "/px/captcha"):
+		return "perimeterx"
+	case pathHasPrefixSegment(path, "/_sec/cp_challenge"):
+		return "akamai"
+	case hostMatches(host, "geetest.com"):
+		return "geetest"
+	case hostMatches(host, "captcha.qcloud.com") || hostMatches(host, "captcha.gtimg.com"):
+		return "tencent_captcha"
+	case hostMatches(host, "dun.163.com") ||
+		hostMatches(host, "dun.163yun.com") ||
+		host == "acstatic-dun.126.net" ||
+		hostMatches(host, "dun.126.net"):
+		return "netease_yidun"
+	case host == "sec.taobao.com" ||
+		host == "sec.tmall.com" ||
+		(isTaobaoCommerceHost(host) && (pathHasPrefixSegment(path, "/_____tmd_____/punish") ||
+			pathHasPrefixSegment(path, "/punish") ||
+			pathHasPrefixSegment(path, "/secdev/") ||
+			pathHasPrefixSegment(path, "/iv/") ||
+			pathHasPrefixSegment(path, "/member/login_unusual.htm"))):
+		return "taobao_verify"
+	case host == "cf.aliyun.com" ||
+		host == "ynuf.aliapp.org" ||
+		((hostMatches(host, "aliyun.com") || hostMatches(host, "alicdn.com")) && isAliyunWAFPath(path)) ||
+		pathHasPrefixSegment(path, "/_____tmd_____/punish"):
+		return "aliyun_waf"
+	case hostMatches(host, "xiaohongshu.com") && (pathHasPrefixSegment(path, "/website-login/captcha") ||
+		pathHasPrefixSegment(path, "/web-login/captcha") ||
+		pathHasPrefixSegment(path, "/captcha")):
+		return "xiaohongshu_verify"
+	default:
+		return ""
+	}
+}
+
+func isGoogleHost(host string) bool {
+	if host == "" {
+		return false
+	}
+	etld1, err := publicsuffix.EffectiveTLDPlusOne(host)
+	if err != nil {
+		return false
+	}
+	return strings.HasPrefix(etld1, "google.")
+}
+
+func isSnapshotIframeLine(trimmed string) bool {
+	if strings.HasPrefix(trimmed, "- iframe") {
+		if len(trimmed) == len("- iframe") {
+			return true
+		}
+		next := trimmed[len("- iframe")]
+		return next == ' ' || next == '[' || next == '"' || next == '\'' || next == ':'
+	}
+	return strings.HasPrefix(trimmed, "- 'iframe ") || strings.HasPrefix(trimmed, "- 'iframe[")
+}
+
+// extractSnapshotIframeURLs collects structured URLs attached to iframe nodes
+// in a Playwright YAML snapshot (the iframe's own line and its direct `- /url:`
+// attribute child before any nested elements) without inspecting hyperlinks or
+// text inside iframe descendants.
+func extractSnapshotIframeURLs(baseURL, snapshotYAML string) []string {
+	if snapshotYAML == "" {
+		return nil
+	}
+	var base *url.URL
+	if baseURL != "" {
+		if parsed, err := url.Parse(baseURL); err == nil {
+			base = parsed
+		}
+	}
+	var urls []string
+	iframeIndent := -1
+	expectDirectIframeAttr := false
+	for _, line := range strings.Split(snapshotYAML, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		indent := len(line) - len(strings.TrimLeft(line, " "))
+		if iframeIndent >= 0 && indent <= iframeIndent {
+			iframeIndent = -1
+			expectDirectIframeAttr = false
+		}
+		if isSnapshotIframeLine(trimmed) {
+			iframeIndent = indent
+			expectDirectIframeAttr = true
+			urls = append(urls, inlineHTTPURL.FindAllString(trimmed, -1)...)
+			continue
+		}
+		if iframeIndent < 0 || !expectDirectIframeAttr {
+			continue
+		}
+		if indent != iframeIndent+2 || !strings.HasPrefix(trimmed, "- /") {
+			expectDirectIframeAttr = false
+			continue
+		}
+		if strings.HasPrefix(trimmed, "- /url:") {
+			href := strings.TrimSpace(strings.TrimPrefix(trimmed, "- /url:"))
+			if strings.HasPrefix(href, `"`) {
+				href, _ = quotedPrefix(href)
+			} else if len(href) >= 2 && href[0] == '\'' && href[len(href)-1] == '\'' {
+				href = strings.ReplaceAll(href[1:len(href)-1], "''", "'")
+			}
+			if href != "" {
+				if base != nil {
+					if resolved, err := base.Parse(href); err == nil {
+						urls = append(urls, resolved.String())
+						continue
+					}
+				}
+				urls = append(urls, href)
+			}
+		}
+	}
+	return urls
+}
+
+// challengeProviderSites lists third-party WAF and CAPTCHA provider
+// registrable domains that must never be recorded as a target site in Domain
+// Route Memory when a page redirects onto their challenge host.
+var challengeProviderSites = map[string]bool{
+	"cloudflare.com":       true,
+	"aliyun.com":           true,
+	"alicdn.com":           true,
+	"aliapp.org":           true,
+	"captcha-delivery.com": true,
+	"px-cdn.net":           true,
+	"geetest.com":          true,
+	"qcloud.com":           true,
+	"gtimg.com":            true,
+	"163.com":              true,
+	"163yun.com":           true,
+	"126.net":              true,
+}
+
+func isChallengeProviderSite(site string) bool {
+	return challengeProviderSites[site]
+}
+
+func requestedNavigateURL(name string, args json.RawMessage) string {
+	if name != "browser_navigate" {
+		return ""
+	}
+	var params struct {
+		URL string `json:"url"`
+	}
+	if json.Unmarshal(args, &params) != nil {
+		return ""
+	}
+	return strings.TrimSpace(params.URL)
+}
+
+func (op *operation) getLastBrowserURL() string {
+	if op == nil {
+		return ""
+	}
+	op.mu.Lock()
+	defer op.mu.Unlock()
+	return op.lastBrowserURL
+}
+
+func (op *operation) updateLastBrowserURL(rawURL string) {
+	if op == nil {
+		return
+	}
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return
+	}
+	site := siteOf(trimmed)
+	if site == "" {
+		return
+	}
+	op.mu.Lock()
+	if isChallengeProviderSite(site) {
+		op.lastBrowserURL = ""
+	} else {
+		op.lastBrowserURL = trimmed
+	}
+	op.mu.Unlock()
+}
+
+// resolveBotWallRecordURL picks the target site URL to record in Domain Route
+// Memory and surface in recovery hints without poisoning third-party challenge
+// provider domains.
+func resolveBotWallRecordURL(observedURL, requestedURL, lastURL string) string {
+	obsURL := strings.TrimSpace(observedURL)
+	reqURL := strings.TrimSpace(requestedURL)
+	prevURL := strings.TrimSpace(lastURL)
+
+	obsSite := siteOf(obsURL)
+	obsValid := obsSite != "" && !isChallengeProviderSite(obsSite)
+
+	reqSite := siteOf(reqURL)
+	reqValid := reqSite != "" && !isChallengeProviderSite(reqSite)
+
+	if reqValid && (!obsValid || reqSite != obsSite) {
+		return reqURL
+	}
+	if obsValid {
+		return obsURL
+	}
+	if reqURL == "" {
+		if prevSite := siteOf(prevURL); prevSite != "" && !isChallengeProviderSite(prevSite) {
+			return prevURL
+		}
+	}
+	return ""
+}
+
+// annotateBotWall attaches _meta.bot_wall and a channel-aware recovery hint
+// when any non-error browser response containing a Page URL or Snapshot hits a
+// bot wall. On agent_cdp, it also persists the originating domain in Domain
+// Route Memory for direct zero-CDP routing on future runs.
+func (op *operation) annotateBotWall(result json.RawMessage, channel, requestedURL string) json.RawMessage {
+	if !bytes.Contains(result, []byte("- Page URL:")) && !bytes.Contains(result, []byte("### Snapshot")) {
+		if requestedURL != "" && toolResultError(result) == nil {
+			op.updateLastBrowserURL(requestedURL)
+		}
+		return result
+	}
+	lastURL := op.getLastBrowserURL()
+	annotated, signal, observedURL, recordURL, isErr := annotateBotWallForChannel(result, channel, requestedURL, lastURL)
+	if isErr {
+		return result
+	}
+	if signal == nil {
+		if observedURL != "" {
+			op.updateLastBrowserURL(observedURL)
+		} else if requestedURL != "" {
+			op.updateLastBrowserURL(requestedURL)
+		}
+		return annotated
+	}
+	if recordURL != "" {
+		op.updateLastBrowserURL(recordURL)
+		op.recordBotWallSite(recordURL)
+	}
+	if channel == botWallChannelAgentCDP && recordURL != "" && op != nil && op.manager != nil {
+		_ = op.manager.RecordDomainRoute(op.spec.TenantID, op.spec.OwnerActorID, recordURL, domainRouteHumanlike, "bot_wall:"+signal.Family)
+	}
+	return annotated
+}
+
+func annotateBotWallForChannel(result json.RawMessage, channel, requestedURL, lastURL string) (json.RawMessage, *botWallSignal, string, string, bool) {
+	var reply map[string]any
+	if json.Unmarshal(result, &reply) != nil {
+		return result, nil, "", "", false
+	}
+	if isErr, _ := reply["isError"].(bool); isErr {
+		return result, nil, "", "", true
+	}
+	content, _ := reply["content"].([]any)
+	var combined strings.Builder
+	for _, item := range content {
+		part, _ := item.(map[string]any)
+		if part["type"] == "text" {
+			if text, ok := part["text"].(string); ok {
+				combined.WriteString(text)
+				combined.WriteByte('\n')
+			}
+		}
+	}
+	text := combined.String()
+	observedURL := ""
+	if match := pageURL.FindStringSubmatch(text); match != nil {
+		observedURL = strings.TrimSpace(match[1])
+	}
+	signal := detectBotWallForChannel(observedURL, text, channel)
+	if signal == nil {
+		return result, nil, observedURL, "", false
+	}
+	recordURL := resolveBotWallRecordURL(observedURL, requestedURL, lastURL)
+	launchURLsArg := "[homeURL]"
+	if recordURL != "" {
+		if home := homeURLFor(recordURL); home != "" {
+			launchURLsArg = fmt.Sprintf("[%q]", home)
+		}
+	}
+	meta, _ := reply["_meta"].(map[string]any)
+	if meta == nil {
+		meta = map[string]any{}
+	}
+	meta["bot_wall"] = signal
+	reply["_meta"] = meta
+	var hint string
+	if channel == botWallChannelUserChrome {
+		if observedURL != "" {
+			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge in the user's connected Chrome (%s). Prefer calling ui.computer.report_blocker({kind: \"captcha\", url: %q}) so the user can pass this check in place in their current Chrome tab, or offer to upgrade this domain to the zero-CDP anti-bot browser with ui.computer.launch_app({agent_browser: true, urls: %s}) (which remembers the domain for future visits).", signal.Family, observedURL, observedURL, launchURLsArg)
+		} else {
+			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge in the user's connected Chrome. Prefer calling ui.computer.report_blocker({kind: \"captcha\", url}) so the user can pass this check in place in their current Chrome tab, or offer to upgrade this domain to the zero-CDP anti-bot browser with ui.computer.launch_app({agent_browser: true, urls: %s}) (which remembers the domain for future visits).", signal.Family, launchURLsArg)
+		}
+	} else {
+		switch {
+		case observedURL != "" && recordURL != "":
+			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge on local CDP browser (%s). This domain has been remembered for humanlike-browse; switch to ui.computer.launch_app({agent_browser: true, urls: %s}) or call ui.computer.report_blocker({kind: \"captcha\", url: %q}).", signal.Family, observedURL, launchURLsArg, observedURL)
+		case observedURL != "":
+			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge on local CDP browser (%s). Switch to humanlike-browse with ui.computer.launch_app({agent_browser: true, urls: %s}) or call ui.computer.report_blocker({kind: \"captcha\", url: %q}).", signal.Family, observedURL, launchURLsArg, observedURL)
+		default:
+			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge on local CDP browser. Switch to humanlike-browse with ui.computer.launch_app({agent_browser: true, urls: %s}) or call ui.computer.report_blocker({kind: \"captcha\", url}).", signal.Family, launchURLsArg)
+		}
+	}
+	reply["content"] = append(content, map[string]any{"type": "text", "text": hint})
+	encoded, err := json.Marshal(reply)
+	if err != nil {
+		return result, signal, observedURL, recordURL, false
+	}
+	return encoded, signal, observedURL, recordURL, false
 }

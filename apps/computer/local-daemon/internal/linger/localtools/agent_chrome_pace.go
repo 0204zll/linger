@@ -105,7 +105,7 @@ func (r paceRecord) coolingError(sites []string, now time.Time) error {
 // every host of a site; a host without one, such as an IP address, is its
 // own site. It returns "" for anything that is not a web address.
 func siteOf(address string) string {
-	parsed, err := url.Parse(address)
+	parsed, err := url.Parse(strings.TrimSpace(address))
 	if err != nil || !webAddress(parsed) {
 		return ""
 	}
@@ -173,13 +173,26 @@ func (m *Manager) savePace(record paceRecord) error {
 	return privatefs.WriteFile(m.pacePath(), data, false)
 }
 
+// claimAgentChrome gives the Computer's own browser to one Operation at a
+// time, until that Operation ends, shared across macOS, Windows, and Linux.
+func (op *operation) claimAgentChrome() error {
+	m := op.manager
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if owner := m.agentChromeOwner; owner != nil && owner != op && !owner.ended() {
+		return fmt.Errorf("COMPUTER_BUSY: another task is using the Computer's own browser until it ends; nothing was sent. Tell the user and try again later: %w", errNotSent)
+	}
+	m.agentChromeOwner = op
+	return nil
+}
+
 // paceAgentChrome admits inputs to the Computer's own browser: it refuses them
 // after a reported check, during a cooldown or past a budget, waits out the
 // pause since the last input, and counts reserve inputs against both
 // budgets. It returns how many inputs the call may still send. A script
 // reserves none up front; countScriptInputs adds what it sent.
-func (c *cuaSession) paceAgentChrome(ctx context.Context, reserve int) (int, error) {
-	op, m := c.op, c.op.manager
+func (op *operation) paceAgentChrome(ctx context.Context, reserve int) (int, error) {
+	m := op.manager
 	op.mu.Lock()
 	blocked, sent, sites := op.chromeBlocked, op.chromeInputs, slices.Collect(maps.Keys(op.chromeSites))
 	op.mu.Unlock()
@@ -220,6 +233,10 @@ func (c *cuaSession) paceAgentChrome(ctx context.Context, reserve int) (int, err
 	return left - reserve, nil
 }
 
+func (c *cuaSession) paceAgentChrome(ctx context.Context, reserve int) (int, error) {
+	return c.op.paceAgentChrome(ctx, reserve)
+}
+
 // countScriptInputs adds the inputs a script sent, as its driver call log
 // lists them, to both budgets. A failed call may still have taken effect, so
 // every listed input counts.
@@ -253,7 +270,7 @@ func reportBlockerSchema() json.RawMessage {
 // reportBlocker records the check the Agent saw. A rate limit also keeps
 // every task off that site in the Computer's own browser for
 // agentChromeCooldown.
-func (c *cuaSession) reportBlocker(args json.RawMessage) (json.RawMessage, error) {
+func (op *operation) reportBlocker(args json.RawMessage) (json.RawMessage, error) {
 	var params struct {
 		Kind string `json:"kind"`
 		URL  string `json:"url"`
@@ -267,7 +284,7 @@ func (c *cuaSession) reportBlocker(args json.RawMessage) (json.RawMessage, error
 	}
 	text := "Recorded. Skip this item and go on with the next one; say in the result which items could not be viewed."
 	if params.Kind != "content_unavailable" {
-		op, m := c.op, c.op.manager
+		m := op.manager
 		op.mu.Lock()
 		op.chromeBlocked = params.Kind
 		op.addChromeSites([]string{site})
@@ -291,6 +308,10 @@ func (c *cuaSession) reportBlocker(args json.RawMessage) (json.RawMessage, error
 		}
 	}
 	return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": text}}})
+}
+
+func (c *cuaSession) reportBlocker(args json.RawMessage) (json.RawMessage, error) {
+	return c.op.reportBlocker(args)
 }
 
 // addChromeSites records sites this task opened in the Computer's own

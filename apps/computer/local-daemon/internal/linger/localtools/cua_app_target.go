@@ -243,29 +243,17 @@ func pidAppIdentity(ctx context.Context, pid int) (bundleID, appName string, ok 
 
 var scriptGetAppLiteral = regexp.MustCompile(`getApp\s*\(\s*["']([^"']+)["']\s*\)`)
 
-func commandContainsAll(command string, args []string) bool {
-	for _, arg := range args {
-		if !strings.Contains(command, arg) {
-			return false
-		}
-	}
-	return true
-}
-
 func browserUsesIsolatedAntiBot(ctx context.Context, b agentBrowser) bool {
-	if b.Everyday {
-		// Everyday Chrome only falls back to an isolated profile when this
-		// build configures an isolated profile directory (such as agent-chrome).
-		if strings.TrimSpace(b.Directory) == "" {
-			return false
-		}
-		pid, command, err := everydayChromePID(ctx)
-		if err != nil {
-			return true
-		}
-		return pid > 0 && !commandContainsAll(command, everydayChromeArgs)
+	if b.Everyday && strings.TrimSpace(b.Directory) == "" {
+		return false
 	}
-	return !b.Shared
+	isolated, err := b.launchesIsolated(ctx)
+	if err != nil {
+		// Fail safe to the virtual anti-bot browser identity when process
+		// inspection fails on an everyday browser that has an isolated fallback.
+		return b.Everyday
+	}
+	return isolated
 }
 
 // usesIsolatedAntiBotBrowser reports whether a launch_app call with

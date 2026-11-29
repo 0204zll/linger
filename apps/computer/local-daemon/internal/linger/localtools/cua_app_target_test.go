@@ -176,15 +176,14 @@ func TestResolveAppTargetForAgentBrowserAndIsolatedAntiBotBrowser(t *testing.T) 
 	}
 	op := &operation{}
 
-	// Without an isolated Chrome profile directory configured (Directory == ""),
-	// everyday Chrome always launches the user's everyday Chrome even without
-	// --disable-backgrounding-occluded-windows, so the approval card must name
-	// Google Chrome rather than Linger Anti-Bot Browser.
+	// Everyday Chrome already running without --disable-backgrounding-occluded-windows
+	// falls back to the isolated agent-chrome profile, so the approval card must
+	// name Linger Anti-Bot Browser rather than Google Chrome.
 	everydayChromePID = func(context.Context) (int, string, error) {
 		return 100, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", nil
 	}
-	if got := op.resolveAppTarget(context.Background(), "launch_app", json.RawMessage(`{"agent_browser":true,"urls":["https://www.example.com/"]}`)); got == nil || got.BundleID != "com.google.Chrome" || got.App != "Google Chrome" {
-		t.Fatalf("running everyday chrome without isolated directory = %+v", got)
+	if got := op.resolveAppTarget(context.Background(), "launch_app", json.RawMessage(`{"agent_browser":true,"urls":["https://www.example.com/"]}`)); got == nil || got.BundleID != IsolatedAntiBotBrowserBundleID || got.App != IsolatedAntiBotBrowserAppName {
+		t.Fatalf("running everyday chrome without occluded-windows flag = %+v", got)
 	}
 
 	// Everyday Chrome not running uses normal Google Chrome app approval.

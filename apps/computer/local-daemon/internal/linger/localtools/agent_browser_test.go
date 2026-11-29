@@ -1,6 +1,8 @@
 package localtools
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -125,5 +127,52 @@ func TestWindowSettleCountsFromTheCandidate(t *testing.T) {
 	}
 	if wait.settled(nil, start.Add(3*everydayChromeSettle)) || wait.settled(b, start.Add(3*everydayChromeSettle)) {
 		t.Fatal("window B settled again at once after it left and came back")
+	}
+}
+
+func TestAgentBrowserLaunchesIsolatedRouting(t *testing.T) {
+	origPID := everydayChromePID
+	t.Cleanup(func() { everydayChromePID = origPID })
+
+	chrome := agentBrowsers[0]
+	edge := agentBrowsers[1]
+	firefox := agentBrowsers[2]
+	safari := agentBrowsers[3]
+
+	// Non-everyday browsers route deterministically from Shared.
+	if iso, err := edge.launchesIsolated(t.Context()); err != nil || !iso {
+		t.Fatalf("Edge launchesIsolated = (%v, %v), want (true, nil)", iso, err)
+	}
+	if iso, err := firefox.launchesIsolated(t.Context()); err != nil || !iso {
+		t.Fatalf("Firefox launchesIsolated = (%v, %v), want (true, nil)", iso, err)
+	}
+	if iso, err := safari.launchesIsolated(t.Context()); err != nil || iso {
+		t.Fatalf("Safari launchesIsolated = (%v, %v), want (false, nil)", iso, err)
+	}
+
+	// Everyday Chrome: not running -> everyday (false).
+	everydayChromePID = func(context.Context) (int, string, error) { return 0, "", nil }
+	if iso, err := chrome.launchesIsolated(t.Context()); err != nil || iso {
+		t.Fatalf("Chrome stopped launchesIsolated = (%v, %v), want (false, nil)", iso, err)
+	}
+	// Everyday Chrome: running with occluded-window flag -> everyday (false).
+	everydayChromePID = func(context.Context) (int, string, error) {
+		return 42, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --disable-backgrounding-occluded-windows", nil
+	}
+	if iso, err := chrome.launchesIsolated(t.Context()); err != nil || iso {
+		t.Fatalf("Chrome with flag launchesIsolated = (%v, %v), want (false, nil)", iso, err)
+	}
+	// Everyday Chrome: running without flag -> isolated (true).
+	everydayChromePID = func(context.Context) (int, string, error) {
+		return 42, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", nil
+	}
+	if iso, err := chrome.launchesIsolated(t.Context()); err != nil || !iso {
+		t.Fatalf("Chrome without flag launchesIsolated = (%v, %v), want (true, nil)", iso, err)
+	}
+	// Inspection error propagates to caller.
+	wantErr := errors.New("ps failed")
+	everydayChromePID = func(context.Context) (int, string, error) { return 0, "", wantErr }
+	if _, err := chrome.launchesIsolated(t.Context()); !errors.Is(err, wantErr) {
+		t.Fatalf("Chrome inspect error = %v, want %v", err, wantErr)
 	}
 }

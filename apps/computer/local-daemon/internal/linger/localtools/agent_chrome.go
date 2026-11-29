@@ -79,12 +79,21 @@ func (c *cuaSession) launchAgentChrome(ctx context.Context, b agentBrowser, urls
 	if _, err := c.paceAgentChrome(ctx, 0); err != nil {
 		return nil, err
 	}
-	if b.Everyday {
-		return c.launchEverydayChrome(ctx, b, urls)
+	isolated, err := b.launchesIsolated(ctx)
+	if err != nil {
+		return nil, err
 	}
-	if b.Shared {
-		return c.launchAgentSafari(ctx, b, urls)
+	if !isolated {
+		if b.Everyday {
+			return c.launchEverydayChrome(ctx, b, urls)
+		}
+		if b.Shared {
+			return c.launchAgentSafari(ctx, b, urls)
+		}
 	}
+	// Either b is always isolated (Edge/Firefox) or everyday Chrome is already
+	// running without the occluded-window flag: use the isolated zero-CDP
+	// profile so background updates and keyboard input work cleanly.
 	directory := c.agentBrowserDirectory(b)
 	if err := privatefs.EnsureDir(directory); err != nil {
 		return nil, err
@@ -192,18 +201,24 @@ func (c *cuaSession) launchAgentChrome(ctx context.Context, b agentBrowser, urls
 		note = "Started the Computer's own " + b.Name + "; its window came forward once. " + note
 	}
 	m := c.op.manager
+	for _, u := range urls {
+		c.op.recordLaunchDomainRoute(u)
+	}
 	m.mu.Lock()
 	m.agentChromePID, m.agentChromeChecked = pid, time.Now()
 	m.mu.Unlock()
 	tabs, title, _ := c.agentChromeTabsAndTitle(ctx, pid, window.WindowID, 0)
 	c.holdAgentChromeWindow(pid, window.WindowID, tabs, title)
+	if runtime.GOOS == "darwin" {
+		c.trackActiveWindow(ctx, map[string]any{"pid": float64(pid), "window_id": window.WindowID})
+	}
 	opened := "No URL was opened, so no tab is this task's."
 	if len(urls) > 0 {
 		opened = "The last one is this task's and in front; pass tabs to a Skill script that checks it."
 	}
 	text := fmt.Sprintf("Opened %d URL(s) in the Computer's own %s (pid %d), window %q [window_id: %v]. The window has %d tab(s). %s\n%s", len(urls), b.Name, pid, window.Title, window.WindowID, tabs, opened, note)
 	return json.Marshal(map[string]any{"content": []any{map[string]string{"type": "text", "text": text}},
-		"structuredContent": map[string]any{"browser": b.Name, "pid": pid, "windows": []map[string]any{{"window_id": window.WindowID, "title": window.Title, "on_screen": window.IsOnScreen}}, "tabs": tabs, "note": note}})
+		"structuredContent": map[string]any{"browser": b.Name, "pid": pid, "windows": []map[string]any{{"window_id": window.WindowID, "title": window.Title, "on_screen": window.IsOnScreen}}, "tabs": tabs, "note": note, "isolated_profile": true, "channel": "isolated_antibot"}})
 }
 
 // agentChromeWindow picks the browser window among windows and reads its
@@ -420,7 +435,7 @@ var agentChromeRecheck = 30 * time.Second
 // goes to that window.
 func (c *cuaSession) isAgentChrome(ctx context.Context, pid, window any) (bool, error) {
 	number, ok := pid.(float64)
-	if !ok || runtime.GOOS != "darwin" {
+	if !ok || (runtime.GOOS != "darwin" && runtime.GOOS != "windows") {
 		return false, nil
 	}
 	m := c.op.manager
@@ -430,6 +445,9 @@ func (c *cuaSession) isAgentChrome(ctx context.Context, pid, window any) (bool, 
 	if shared, ok := m.sharedWindowOf(int(number)); ok {
 		id, named := window.(float64)
 		return !named || slices.Contains(shared.Windows, id), nil
+	}
+	if runtime.GOOS != "darwin" {
+		return false, nil
 	}
 	if known > 0 && known == int(number) && time.Since(checked) < agentChromeRecheck {
 		return true, nil
@@ -446,7 +464,7 @@ func (c *cuaSession) isAgentChrome(ctx context.Context, pid, window any) (bool, 
 func (c *cuaSession) ownBrowserPIDs(ctx context.Context) ([]int, error) {
 	var own []int
 	for _, b := range agentBrowsers {
-		if b.Shared {
+		if b.Directory == "" {
 			continue
 		}
 		pid, _, err := agentChromePID(ctx, c.agentBrowserDirectory(b))
@@ -531,14 +549,7 @@ func stopAgentChrome(ctx context.Context, directory string, pid int) (int, error
 // time, until that Operation ends: two tasks in one window would click into
 // each other's tab, and a task closes or reuses only the tab it opened.
 func (c *cuaSession) claimAgentChrome() error {
-	m := c.op.manager
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if owner := m.agentChromeOwner; owner != nil && owner != c.op && !owner.ended() {
-		return fmt.Errorf("COMPUTER_BUSY: another task is using the Computer's own browser until it ends; nothing was sent. Tell the user and try again later: %w", errNotSent)
-	}
-	m.agentChromeOwner = c.op
-	return nil
+	return c.op.claimAgentChrome()
 }
 
 // agentChromeKeys sends keys without an element to the Computer's own browser
