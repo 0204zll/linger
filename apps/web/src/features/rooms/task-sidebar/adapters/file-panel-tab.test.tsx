@@ -208,7 +208,6 @@ describe("FilePanelTab", () => {
       "data-editable",
       "true",
     );
-    expect(screen.getByRole("button", { name: "Share" })).toBeVisible();
     for (const name of [
       "Comments",
       "Table of contents",

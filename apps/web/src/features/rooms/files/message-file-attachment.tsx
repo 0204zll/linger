@@ -6,7 +6,10 @@ import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { FileTypeIcon } from "@/features/library/workspace-file-icon";
 import { commonMessages } from "@/i18n/common.messages";
-import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
+import {
+  useOptionalTeamHubRuntime,
+  useTeamHubRuntime,
+} from "@/features/teamhub/teamhub-runtime";
 import { useT } from "@/i18n/use-translation";
 
 import {
@@ -221,10 +224,13 @@ function useMessageFileDownload(
   documentId: string | undefined,
   filename: string,
 ) {
-  const { client } = useTeamHubRuntime();
+  // Message rows also render outside a TeamHub runtime, where nothing can
+  // be downloaded.
+  const client = useOptionalTeamHubRuntime()?.client;
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
-  if (!documentId) return { failed: false, pending: false, start: undefined };
+  if (!documentId || !client)
+    return { failed: false, pending: false, start: undefined };
   const start = () => {
     if (pending) return;
     setPending(true);
@@ -416,6 +422,7 @@ function MessageImageViewer({
         ) : null}
         <Button
           aria-label={t(commonMessages.close)}
+          data-voice-close
           onClick={onClose}
           size="icon"
           title={t(commonMessages.close)}

@@ -611,15 +611,17 @@ describe("Room Message timeline cards", () => {
         // the immutable identity carried by their file segment.
         view.rerender(element());
         await screen.findByRole("img", { name: "photo.png" });
+        // Opening the image enlarges it in place instead of opening a
+        // preview panel.
         fireEvent.click(
           screen.getByRole("button", { name: "Preview photo.png" }),
         );
-        expect(onOpenArtifact).toHaveBeenCalledWith(
-          expect.objectContaining({
-            id: document.id,
-            current_version: { id: version.id },
-          }),
-        );
+        expect(
+          screen.getByRole("dialog", { name: "Image photo.png" }),
+        ).toBeVisible();
+        fireEvent.click(screen.getByRole("button", { name: "Close" }));
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+        expect(onOpenArtifact).not.toHaveBeenCalled();
         expect(onOpenMessageFile).not.toHaveBeenCalled();
         expect(load).toHaveBeenLastCalledWith(
           expect.objectContaining({
@@ -639,7 +641,10 @@ describe("Room Message timeline cards", () => {
         fireEvent.click(
           screen.getByRole("button", { name: "Preview photo.png" }),
         );
-        expect(onOpenMessageFile).toHaveBeenCalledWith(reference);
+        expect(
+          screen.getByRole("dialog", { name: "Image photo.png" }),
+        ).toBeVisible();
+        expect(onOpenMessageFile).not.toHaveBeenCalled();
         view.unmount();
       } finally {
         load.mockRestore();

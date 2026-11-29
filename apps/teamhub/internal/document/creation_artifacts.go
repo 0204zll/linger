@@ -70,7 +70,7 @@ func LockRoomCreationArtifactInTransaction(ctx context.Context, tx pgx.Tx,
 	if err != nil {
 		return nil, "", err
 	}
-	if !canManageCollaboratorsForAccess(access) {
+	if !canBindDocumentForAccess(access) {
 		return nil, "sharing_forbidden", nil
 	}
 	return &RoomCreationArtifactReview{tx: tx, accountID: accountID, tenantID: tenantID, documentID: documentID, access: access}, "", nil

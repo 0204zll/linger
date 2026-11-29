@@ -186,7 +186,7 @@ func ensureRoomBinding(
 	if access == nil {
 		access, accessErr = resolveAccessV2(ctx, tx, input.AccountID, documentID)
 	}
-	if accessErr != nil || !canManageCollaboratorsForAccess(access) {
+	if accessErr != nil || !canBindDocumentForAccess(access) {
 		if accessErr != nil && !errors.Is(accessErr, pgx.ErrNoRows) {
 			return RoomBindingResult{}, false, accessErr
 		}
@@ -269,7 +269,7 @@ func (s *Service) RemoveFromRoom(
 		return RoomBindingResult{}, err
 	}
 	access, err := resolveAccessV2(ctx, tx, input.AccountID, input.DocumentID)
-	if err != nil || !canManageCollaboratorsForAccess(access) {
+	if err != nil || !canBindDocumentForAccess(access) {
 		if err != nil {
 			return RoomBindingResult{}, err
 		}

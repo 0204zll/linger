@@ -240,7 +240,7 @@ func (s *Service) List(ctx context.Context, input ListInput) (Page[Document], er
 		if getErr != nil {
 			return Page[Document]{}, getErr
 		}
-		if input.View != ViewShareable || canManageCollaboratorsForAccess(value.AccessV2) {
+		if input.View != ViewShareable || canBindDocumentForAccess(value.AccessV2) {
 			page.Items = append(page.Items, value)
 		}
 	}
