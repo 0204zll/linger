@@ -8,6 +8,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 import {
+  agentInstructions,
+  agentStepSchema,
   estimateTokens,
   taskTokens,
   runAgentTask,
@@ -46,9 +48,7 @@ import {
 import { projectUserMemory, syncDailyMemory } from "./user-memory-sync.js";
 
 const LIMITS = { steps: 3, actions: 4, output: 12_000, result: 3_000 };
-// A step normally answers within about a minute; a stalled Runtime turn is
-// cut here and retried within the Memory kind's attempts.
-const STEP_TIMEOUT_MS = 5 * 60_000;
+const STEP_TIMEOUT_MS = 15 * 60_000;
 
 export interface DayReadResult {
   /** The Daily file, when one was written. */
@@ -102,7 +102,8 @@ export async function runDayRead(
   });
   const loopTokens = taskTokens(await memoryContextWindow(owner));
   if (
-    estimateTokens(task.instructions) +
+    estimateTokens(agentInstructions(task)) +
+      estimateTokens(JSON.stringify(agentStepSchema(task))) +
       estimateTokens(input) +
       LIMITS.steps * (LIMITS.output + LIMITS.result) >
     loopTokens
