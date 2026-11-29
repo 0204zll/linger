@@ -18,7 +18,6 @@ export const wikiMessages = defineMessages("wiki", {
   noTopics: "No topics yet.",
   noPeople: "No people yet.",
   noCompanies: "No companies yet.",
-  edited: "Edited {date}",
 
   // Collections and the directory beside an opened page.
   timeline: "Timeline",
@@ -80,7 +79,6 @@ export const wikiMessages = defineMessages("wiki", {
   openWeekly: "Open Weekly for {day}",
   noDailyReport: "No daily report for this day.",
   noWeeklyReport: "No weekly report for this week.",
-  highlights: "Highlights",
   next: "Next",
 
   // The Profile tab.

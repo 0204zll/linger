@@ -161,7 +161,6 @@ export function WikiDailyCard({
         </button>
         {parts?.highlights.length ? (
           <div className="daily-card-group">
-            <span className="daily-tag">{t(m.highlights)}</span>
             <ul>
               {parts.highlights.map((item) => (
                 <li key={item}>{item}</li>

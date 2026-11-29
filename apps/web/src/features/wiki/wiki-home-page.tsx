@@ -13,7 +13,7 @@ import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubDocument } from "@/features/teamhub/teamhub-types";
 import { documentFileName } from "@/features/library/document-display-name";
 import { commonMessages } from "@/i18n/common.messages";
-import { type Translate, formatLocale, translate } from "@/i18n/language";
+import { formatLocale } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 import { useWikiDocuments } from "./knowledge-sidebar-trees";
@@ -75,16 +75,15 @@ function entityColors(key: number | string) {
   return { background: `${color}1a`, color };
 }
 
-export function editedLabel(page: TeamHubDocument, t: Translate = translate) {
+/** When the page last changed, as a short date. */
+export function editedLabel(page: TeamHubDocument) {
   const date = new Date(page.updated_at);
   return Number.isNaN(date.valueOf())
     ? ""
-    : t(m.edited, {
-        date: new Intl.DateTimeFormat(formatLocale(), {
-          month: "short",
-          day: "numeric",
-        }).format(date),
-      });
+    : new Intl.DateTimeFormat(formatLocale(), {
+        month: "short",
+        day: "numeric",
+      }).format(date);
 }
 
 /** Graph nodes by Wiki page key; descriptions and links feed the cards. */
@@ -246,8 +245,7 @@ function WikiOverview({
       ? entry.preview.description
       : nodes.get(entry.key)?.description;
   const subtitle = (entry: WikiEntry) =>
-    description(entry) ||
-    (entry.published ? editedLabel(entry.published, t) : "");
+    description(entry) || (entry.published ? editedLabel(entry.published) : "");
   const card = { documentPath, tenantId };
   const status = (empty: Message<string>) =>
     collections.pending ? (
@@ -439,7 +437,6 @@ function EntryCards({
   description: (entry: WikiEntry) => string | undefined;
   members: (entry: WikiEntry) => string[];
 }) {
-  const t = useT();
   return (
     <section className={`landing-section ${className}`}>
       <SectionHeader title={title} to={to} />
@@ -457,7 +454,7 @@ function EntryCards({
               <span className="project-card-desc">{description(entry)}</span>
               <span className="project-card-meta">
                 <span className="project-card-time">
-                  {entry.published ? editedLabel(entry.published, t) : ""}
+                  {entry.published ? editedLabel(entry.published) : ""}
                 </span>
                 <span className="project-involvers">
                   {members(entry).map((name) => (

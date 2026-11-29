@@ -135,7 +135,7 @@ function WikiCollectionContent({ collection }: { collection: WikiCollection }) {
               </span>
               <span className="mt-1 block text-sm text-muted-foreground">
                 {description(entry) ||
-                  (entry.published ? editedLabel(entry.published, t) : "")}
+                  (entry.published ? editedLabel(entry.published) : "")}
               </span>
             </WikiEntryLink>
           ))}

@@ -102,21 +102,19 @@
   gap: 16px;
   margin-top: 12px;
 }
+/* The one block of running text keeps a soft fill to hold it together; no
+   border or shadow, and it deepens on hover like the other Wiki tiles. */
 .daily-card {
   display: flex;
   flex-direction: column;
   padding: 20px;
   border-radius: var(--app-card-radius);
-  background: var(--app-surface);
-  box-shadow: var(--town-shadow-sm);
+  background: hsl(var(--town-muted) / 0.5);
   cursor: pointer;
-  transition:
-    box-shadow 0.18s ease,
-    transform 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background-color 0.15s ease;
 }
 .daily-card:hover {
-  box-shadow: var(--town-shadow-md);
-  transform: translateY(-1px);
+  background: hsl(var(--town-muted));
 }
 .daily-card-meta {
   display: flex;
@@ -192,21 +190,18 @@
   gap: 16px;
   margin-top: 12px;
 }
+/* Like Connectors cards: no border or shadow at rest, a fill on hover. */
 .project-card,
 .person-card,
 .company-card {
-  background: var(--app-surface);
-  box-shadow: var(--town-shadow-sm);
+  background: transparent;
   cursor: pointer;
-  transition:
-    box-shadow 0.18s ease,
-    transform 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background-color 0.15s ease;
 }
 .project-card:hover,
 .person-card:hover,
 .company-card:hover {
-  box-shadow: var(--town-shadow-md);
-  transform: translateY(-1px);
+  background: hsl(var(--town-accent));
 }
 .project-card {
   display: flex;
@@ -296,7 +291,7 @@
 .companies-grid {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 2px;
   margin-top: 12px;
 }
 .company-card {
@@ -337,13 +332,12 @@
 .wiki-entity-card {
   display: block;
   padding: 16px;
-  border: 1px solid var(--app-border);
-  border-radius: 8px;
-  background: var(--app-surface);
-  transition: border-color 0.15s ease;
+  border-radius: var(--app-card-radius);
+  background: transparent;
+  transition: background-color 0.15s ease;
 }
 .wiki-entity-card:hover {
-  border-color: var(--app-border-strong);
+  background: hsl(var(--town-accent));
 }
 
 @media (max-width: 860px) {
@@ -360,14 +354,9 @@
   .daily-card,
   .project-card,
   .person-card,
-  .company-card {
+  .company-card,
+  .wiki-entity-card {
     transition: none;
-  }
-  .daily-card:hover,
-  .project-card:hover,
-  .person-card:hover,
-  .company-card:hover {
-    transform: none;
   }
 }
 
