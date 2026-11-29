@@ -127,22 +127,26 @@ const subtleControl =
   "bg-secondary transition-colors duration-150 hover:bg-primary/[0.09] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-app-focus disabled:opacity-45 motion-reduce:transition-none";
 
 /**
- * Approve, or the soft deny beside it. The pencil next to deny turns it into
- * a reason field in place (approve shrinks to a check mark to make room);
- * pressing it again returns to a plain deny and keeps the draft. When a
- * denial needs a reason, deny opens the field and only a written reason
- * denies.
+ * Approve, or the soft deny beside it. When `allowDenyReason` is enabled, the
+ * pencil next to deny turns it into a reason field in place (approve shrinks
+ * to a check mark to make room); pressing it again returns to a plain deny and
+ * keeps the draft. When a denial needs a reason, deny opens the field and only
+ * a written reason denies.
  */
 export function DecisionActions({
+  allowDenyReason = true,
   approveLabel: approveText,
   approveRisk = approveText === undefined ? "confirm" : undefined,
   denyLabel: denyText,
   denyRisk = denyText === undefined ? "confirm" : undefined,
   disabled,
   onApprove,
+  onApproveRemember,
   onDeny,
   reasonRequired = false,
+  rememberLabel,
 }: {
+  allowDenyReason?: boolean;
   approveLabel?: string;
   /** What Voice Mode risks by approving, as on `data-voice-risk`. */
   approveRisk?: VoiceRisk;
@@ -151,8 +155,10 @@ export function DecisionActions({
   denyRisk?: VoiceRisk;
   disabled: boolean;
   onApprove: () => void;
+  onApproveRemember?: () => void;
   onDeny: (reason?: string) => void;
   reasonRequired?: boolean;
+  rememberLabel?: string;
 }) {
   const t = useT();
   const approveLabel = approveText ?? t(cardsMessages.approve);
@@ -201,14 +207,22 @@ export function DecisionActions({
     }
   }
 
+  const canComposeReason = allowDenyReason || reasonRequired;
+  const hasRemember = Boolean(rememberLabel && onApproveRemember);
+  const stacked = hasRemember && !composing;
+
   return (
     <div
       aria-label={t(cardsMessages.approvalActions)}
       className={cn(
-        "grid w-full gap-2 transition-[grid-template-columns] duration-[var(--app-emphasized-duration)] ease-[var(--app-out-quint)] motion-reduce:transition-none",
-        composing
-          ? "grid-cols-[0fr_1fr]"
-          : "grid-cols-[auto_auto] justify-start",
+        "w-full gap-2",
+        stacked
+          ? "flex flex-col"
+          : "grid transition-[grid-template-columns] duration-[var(--app-emphasized-duration)] ease-[var(--app-out-quint)] motion-reduce:transition-none",
+        !stacked &&
+          (composing
+            ? "grid-cols-[0fr_1fr]"
+            : "grid-cols-[auto_auto] justify-start"),
       )}
       role="group"
     >
@@ -230,92 +244,120 @@ export function DecisionActions({
           approveLabel
         )}
       </Button>
-      <div className="flex min-w-0 gap-px">
-        <div className="grid min-w-0 flex-1">
-          {/* Each layer hides on its own wrapper: the controls inside carry
-              disabled:opacity, which would otherwise show a hidden layer. */}
-          <div
-            className={cn(
-              "col-start-1 row-start-1 flex transition-opacity duration-[var(--app-floating-duration)] motion-reduce:transition-none",
-              composing && "pointer-events-none opacity-0",
-            )}
-            data-testid="deny-plain-layer"
-            inert={composing}
-          >
-            {/* Not the shared Button: its size class sets the radius outside
-                Tailwind's layers, so a square right edge would be dropped. */}
-            <button
-              className={cn(
-                "inline-flex h-9 w-full items-center justify-center whitespace-nowrap rounded-l-lg px-4 text-sm font-medium text-secondary-foreground",
-                subtleControl,
-              )}
-              data-voice-risk={denyRisk}
-              disabled={disabled}
-              onClick={() => deny()}
-              type="button"
-            >
-              {denyLabel}
-            </button>
-          </div>
-          <div
-            className={cn(
-              "col-start-1 row-start-1 flex h-9 min-w-0 items-center gap-1 rounded-l-lg bg-secondary pr-1 pl-4 transition-opacity duration-[var(--app-floating-duration)] motion-reduce:transition-none",
-              !composing && "pointer-events-none opacity-0",
-            )}
-            data-testid="deny-reason-layer"
-            inert={!composing}
-          >
-            <input
-              aria-label={t(cardsMessages.denyReasonLabel)}
-              className="h-full w-0 min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-app-placeholder"
-              disabled={disabled}
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={onReasonKeyDown}
-              placeholder={t(cardsMessages.denyReasonPlaceholder)}
-              ref={inputRef}
-              value={draft}
-            />
-            <button
-              aria-label={t(cardsMessages.denyWithReason)}
-              data-voice-risk="confirm"
-              className="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-app-focus disabled:opacity-45"
-              disabled={disabled || (reasonRequired && !hasDraft)}
-              onClick={() => deny(draft.trim())}
-              type="button"
-            >
-              <Icon icon={ArrowUp02Icon} size={14} />
-            </button>
-          </div>
-        </div>
-        <button
-          aria-label={toggleLabel}
-          aria-pressed={composing}
-          data-voice-close={composing && reasonRequired ? "" : undefined}
-          data-voice-risk={composing && !reasonRequired ? "confirm" : undefined}
-          className={cn(
-            "group/tip relative inline-flex size-9 shrink-0 items-center justify-center rounded-r-lg",
-            subtleControl,
-            composing ? "text-app-ink" : "text-app-muted",
-          )}
+      {hasRemember && !composing ? (
+        <Button
+          aria-label={rememberLabel}
+          className="w-full"
+          data-voice-risk="never"
           disabled={disabled}
-          onClick={() => setComposingAndFocus(!composing)}
-          ref={toggleRef}
-          type="button"
+          onClick={onApproveRemember}
+          size="large"
+          tone="secondary"
         >
-          {composing ? (
-            <Icon icon={Cancel01Icon} size={14} />
-          ) : (
-            <Icon icon={PencilEdit01Icon} size={14} />
-          )}
-          {hasDraft && !composing ? (
-            <span
-              aria-hidden="true"
-              className="absolute top-1 right-1 size-1.5 rounded-full bg-app-ink"
-            />
-          ) : null}
-          <HoverTip align="end">{toggleLabel}</HoverTip>
-        </button>
-      </div>
+          {rememberLabel}
+        </Button>
+      ) : null}
+      {!canComposeReason ? (
+        <Button
+          className="w-full"
+          data-voice-risk={denyRisk}
+          disabled={disabled}
+          onClick={() => onDeny()}
+          size="large"
+          tone="subtle"
+        >
+          {denyLabel}
+        </Button>
+      ) : (
+        <div className={cn("flex min-w-0 gap-px", stacked && "w-full")}>
+          <div className="grid min-w-0 flex-1">
+            {/* Each layer hides on its own wrapper: the controls inside carry
+                disabled:opacity, which would otherwise show a hidden layer. */}
+            <div
+              className={cn(
+                "col-start-1 row-start-1 flex transition-opacity duration-[var(--app-floating-duration)] motion-reduce:transition-none",
+                composing && "pointer-events-none opacity-0",
+              )}
+              data-testid="deny-plain-layer"
+              inert={composing}
+            >
+              {/* Not the shared Button: its size class sets the radius outside
+                  Tailwind's layers, so a square right edge would be dropped. */}
+              <button
+                className={cn(
+                  "inline-flex h-9 w-full items-center justify-center whitespace-nowrap rounded-l-lg px-4 text-sm font-medium text-secondary-foreground",
+                  subtleControl,
+                )}
+                data-voice-risk={denyRisk}
+                disabled={disabled}
+                onClick={() => deny()}
+                type="button"
+              >
+                {denyLabel}
+              </button>
+            </div>
+            <div
+              className={cn(
+                "col-start-1 row-start-1 flex h-9 min-w-0 items-center gap-1 rounded-l-lg bg-secondary pr-1 pl-4 transition-opacity duration-[var(--app-floating-duration)] motion-reduce:transition-none",
+                !composing && "pointer-events-none opacity-0",
+              )}
+              data-testid="deny-reason-layer"
+              inert={!composing}
+            >
+              <input
+                aria-label={t(cardsMessages.denyReasonLabel)}
+                className="h-full w-0 min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-app-placeholder"
+                disabled={disabled}
+                onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={onReasonKeyDown}
+                placeholder={t(cardsMessages.denyReasonPlaceholder)}
+                ref={inputRef}
+                value={draft}
+              />
+              <button
+                aria-label={t(cardsMessages.denyWithReason)}
+                data-voice-risk="confirm"
+                className="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-app-focus disabled:opacity-45"
+                disabled={disabled || (reasonRequired && !hasDraft)}
+                onClick={() => deny(draft.trim())}
+                type="button"
+              >
+                <Icon icon={ArrowUp02Icon} size={14} />
+              </button>
+            </div>
+          </div>
+          <button
+            aria-label={toggleLabel}
+            aria-pressed={composing}
+            data-voice-close={composing && reasonRequired ? "" : undefined}
+            data-voice-risk={
+              composing && !reasonRequired ? "confirm" : undefined
+            }
+            className={cn(
+              "group/tip relative inline-flex size-9 shrink-0 items-center justify-center rounded-r-lg",
+              subtleControl,
+              composing ? "text-app-ink" : "text-app-muted",
+            )}
+            disabled={disabled}
+            onClick={() => setComposingAndFocus(!composing)}
+            ref={toggleRef}
+            type="button"
+          >
+            {composing ? (
+              <Icon icon={Cancel01Icon} size={14} />
+            ) : (
+              <Icon icon={PencilEdit01Icon} size={14} />
+            )}
+            {hasDraft && !composing ? (
+              <span
+                aria-hidden="true"
+                className="absolute top-1 right-1 size-1.5 rounded-full bg-app-ink"
+              />
+            ) : null}
+            <HoverTip align="end">{toggleLabel}</HoverTip>
+          </button>
+        </div>
+      )}
     </div>
   );
 }

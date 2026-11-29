@@ -388,6 +388,117 @@ func TestDecisionRerunsAnIdempotentKindAfterAnInterruptedRun(t *testing.T) {
 	}
 }
 
+// Approving a rememberable connector write with remember=true updates the
+// agent's persisted write_policy to always_allow inside the decision
+// transaction, allowing subsequent workspace writes directly while strict
+// and unlisted tools still require explicit confirmation.
+func TestConnectorConfirmationRememberUpdatesWritePolicy(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env, alice := newTaskWorkerEnv(t)
+	roomID := createPrivateRoom(t, env, alice, "Connector remember", "connector-remember")
+	if code, body := putRoomMember(t, env, alice, roomID, "actor_acme_official", "member"); code != http.StatusOK {
+		t.Fatalf("add Agent: %d %s", code, body)
+	}
+	issued, err := agentcredential.New(env.pool).IssueManaged(t.Context(), acmeOfficialAgentManagementID, "Connector remember")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.pool.Exec(t.Context(), `
+INSERT INTO external_connections(id,account_id,provider,upstream_connection_id,status,identity_label,toolkit_slug)
+VALUES('connection_remember_linear','account_alice','linear','upstream_remember_linear','active','alice@linear.test','linear');
+INSERT INTO external_connection_agent_grants(id,connection_id,tenant_id,agent_actor_id,represented_human_actor_id,status)
+VALUES('grant_remember_linear','connection_remember_linear','tenant_acme','actor_acme_official','actor_acme_alice','active')`); err != nil {
+		t.Fatal(err)
+	}
+	provider := &confirmationToolProvider{}
+	externalSources := newFakeComposio(t).externalSources(t, env.pool, nil)
+	service := agentconnectedapps.New(env.pool, agentauth.New(env.pool), externalSources, provider)
+	cards := typedcard.New(env.pool)
+	cards.SetConnectionAuthorizer(externalSources)
+	cards.RegisterDecisionExecutor(typedcard.DecisionKindConnectorWrite, typedcard.DecisionExecutor{
+		Run: func(ctx context.Context, decision typedcard.ClaimedDecision) (typedcard.DecisionResult, error) {
+			var request typedcard.ConnectorWriteRequest
+			if err := json.Unmarshal(decision.Request, &request); err != nil {
+				return typedcard.DecisionResult{}, err
+			}
+			status, outcome, data := service.ExecuteConfirmed(ctx, decision.ID, decision.TenantID, decision.RequestedByActorID, request.ConnectionID, request.Action)
+			return typedcard.DecisionResult{Status: status, Outcome: outcome, Data: data}, nil
+		},
+	})
+	ctx := agentauth.WithTarget(t.Context(), "room", roomID)
+	createIssue := agentconnectedapps.ExecuteInput{
+		ConnectionID: "connection_remember_linear",
+		ToolSlug:     "LINEAR_CREATE_ISSUE",
+		ToolVersion:  "20261015_00",
+		Arguments:    map[string]any{"team_id": "ENG", "title": "Track bug"},
+	}
+
+	// On default write_policy="auto", workspace write is held with can_remember=true.
+	held, err := service.Execute(ctx, issued.AccessToken, createIssue)
+	if err != nil || held.Confirmation == nil || !held.Confirmation.Card.CanRemember || provider.sends != 0 {
+		t.Fatalf("auto workspace write: result=%+v err=%v sends=%d", held, err, provider.sends)
+	}
+	prepared := *held.Confirmation
+	hash := sha256.Sum256([]byte(roomID + prepared.Digest))
+	created, err := cards.CreateDecision(t.Context(), roomID, acmeOfficialAgentManagementID, "remember-op-1", hash[:], typedcard.DecisionCommand{
+		DeciderActorID: "actor_acme_alice",
+		ConnectorWrite: &typedcard.ConnectorWriteDecision{
+			Request: typedcard.ConnectorWriteRequest{
+				ConnectionID: prepared.Connection.ID,
+				ActionDigest: prepared.Digest,
+				Action:       prepared.Action,
+			},
+			View: prepared.Card,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var version int64
+	if err := env.pool.QueryRow(t.Context(), `SELECT version FROM message_cards WHERE message_id=$1`, created.MessageID).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cards.DecideDecision(t.Context(), "account_alice", created.DecisionID, typedcard.DecisionAnswerCommand{
+		ExpectedVersion: version,
+		Decision:        "approve",
+		Remember:        true,
+	}); err != nil {
+		t.Fatalf("approve with remember: %v", err)
+	}
+	var policy string
+	if err := env.pool.QueryRow(t.Context(), `SELECT write_policy FROM external_connection_agent_grants WHERE id='grant_remember_linear'`).Scan(&policy); err != nil {
+		t.Fatal(err)
+	}
+	if policy != "always_allow" {
+		t.Fatalf("write_policy after remember=%q, want always_allow", policy)
+	}
+	if _, err := cards.RunDecision(t.Context(), created.DecisionID); err != nil {
+		t.Fatal(err)
+	}
+	if provider.sends != 1 {
+		t.Fatalf("confirmed run sends=%d, want 1", provider.sends)
+	}
+
+	// Subsequent workspace writes now run immediately without a confirmation card.
+	direct, err := service.Execute(ctx, issued.AccessToken, createIssue)
+	if err != nil || direct.Confirmation != nil || provider.sends != 2 {
+		t.Fatalf("workspace write under always_allow: result=%+v err=%v sends=%d", direct, err, provider.sends)
+	}
+
+	// Destructive and unlisted tools remain strictly confirmed even under always_allow.
+	for _, slug := range []string{"LINEAR_DELETE_ISSUE", "LINEAR_TEST_THE_WEBHOOK"} {
+		strict, err := service.Execute(ctx, issued.AccessToken, agentconnectedapps.ExecuteInput{
+			ConnectionID: "connection_remember_linear",
+			ToolSlug:     slug,
+			ToolVersion:  "20261015_00",
+			Arguments:    map[string]any{"id": "issue-1"},
+		})
+		if err != nil || strict.Confirmation == nil || strict.Confirmation.Card.CanRemember || provider.sends != 2 {
+			t.Fatalf("%s under always_allow: result=%+v err=%v sends=%d", slug, strict, err, provider.sends)
+		}
+	}
+}
+
 // confirmationToolProvider counts sends and serves one Gmail draft.
 type confirmationToolProvider struct {
 	sends     int
