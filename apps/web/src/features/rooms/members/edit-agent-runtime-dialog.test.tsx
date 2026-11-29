@@ -16,7 +16,6 @@ import type {
   TeamHubTenantAgent,
 } from "@/features/teamhub/teamhub-types";
 
-import { OFFLINE_COMPUTER_HINT } from "./agent-move-target";
 import { agentRuntimeMessages } from "./agent-runtime.messages";
 import {
   type AgentRuntimeField,
@@ -710,8 +709,11 @@ describe("EditAgentRuntimeDialog", () => {
         items: [localComputer("computer-old", "Old Mac", "offline")],
       },
     });
-    await screen.findByText(OFFLINE_COMPUTER_HINT);
-    expect(screen.getByRole("button", { name: "Save Runtime" })).toBeEnabled();
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Save Runtime" }),
+      ).toBeEnabled(),
+    );
   });
 
   it("moves to another computer keeping the ready runtime, model, and reasoning", async () => {

@@ -1,7 +1,5 @@
 import { defineMessages } from "@/i18n/messages";
 
-import { OFFLINE_COMPUTER_HINT } from "./members/agent-move-target";
-
 /** The create-agent dialog, from choosing a Computer to opening the chat. */
 export const createAgentMessages = defineMessages("createAgent", {
   title: "Create local agent",
@@ -18,7 +16,6 @@ export const createAgentMessages = defineMessages("createAgent", {
   computer: "Local Computer",
   connectNewComputer: "Connect new computer",
   selectComputer: "Select a Local Computer",
-  offlineComputerHint: OFFLINE_COMPUTER_HINT,
   runtime: "Runtime",
   noRuntimes: "No runtimes available",
   model: "Model",

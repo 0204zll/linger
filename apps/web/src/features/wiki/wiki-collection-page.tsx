@@ -92,10 +92,7 @@ function WikiCollectionContent({ collection }: { collection: WikiCollection }) {
   return (
     <div className="workspace-content mx-auto w-full px-4 py-6 md:px-8">
       <WikiBack />
-      <h1 className="mb-2 text-2xl text-foreground">{t(words.label)}</h1>
-      <p className="mb-6 text-sm text-muted-foreground">
-        {t(words.count, { count: all.length })}
-      </p>
+      <h1 className="mb-6 text-2xl text-foreground">{t(words.label)}</h1>
       {/* Same search field as the Connectors catalog. */}
       <label className="relative mb-6 block">
         <Icon

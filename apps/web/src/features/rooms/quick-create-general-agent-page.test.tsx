@@ -33,7 +33,6 @@ import {
   type LocalAgentTarget,
 } from "./quick-create-general-agent-page";
 import { localComputersQueryKey } from "@/features/local-computer/local-computer-queries";
-import { OFFLINE_COMPUTER_HINT } from "./members/agent-move-target";
 import { QuickCreateLocalAgentDialog } from "./quick-create-local-agent-dialog";
 import {
   GENERAL_AGENT_DEFAULT_NAME,
@@ -613,7 +612,6 @@ describe("quick Local Agent creation", () => {
     expect(offline).toBeEnabled();
     fireEvent.click(offline);
     expect(setting("Local Computer")).toHaveTextContent("Jenny's MacOffline");
-    expect(screen.getByText(OFFLINE_COMPUTER_HINT)).toBeVisible();
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Create" })).toBeEnabled(),
     );
@@ -646,7 +644,7 @@ describe("quick Local Agent creation", () => {
     await waitFor(() => expect(trigger).toHaveTextContent("Jenny's Mac"));
     expect(setting("Runtime")).toHaveTextContent("Codex");
     expect(setting("Model")).toBeEnabled();
-    expect(screen.queryByText(OFFLINE_COMPUTER_HINT)).not.toBeInTheDocument();
+    expect(setting("Local Computer")).not.toHaveTextContent("Offline");
     const list = await openSetting("Local Computer");
     expect(
       within(list).getByRole("option", {
@@ -693,7 +691,7 @@ describe("quick Local Agent creation", () => {
     await waitFor(() => expect(trigger).toHaveTextContent("Studio"));
     expect(setting("Runtime")).toBeInTheDocument();
     expect(setting("Model")).toBeInTheDocument();
-    expect(await screen.findByText(OFFLINE_COMPUTER_HINT)).toBeVisible();
+    expect(setting("Local Computer")).toHaveTextContent("Offline");
   });
 
   it.each(["no-model", "no-grant", "no-computer"])(

@@ -415,11 +415,9 @@ function EditAgentRuntimeFeedback({
     ? undefined
     : busy
       ? agentRuntimeMessages.waitForAgent
-      : computer?.status === "offline" && !computer.upgrade_required
-        ? createAgentMessages.offlineComputerHint
-        : moving && computer
-          ? agentRuntimeMessages.moveHint
-          : undefined;
+      : moving && computer
+        ? agentRuntimeMessages.moveHint
+        : undefined;
   return (
     <>
       {hint ? (

@@ -5,10 +5,6 @@ export const wikiTimelineMessages = defineMessages("wikiTimeline", {
   // Page.
   dailyReport: "Daily report",
   weeklyReport: "Weekly report",
-  reportCount: {
-    one: "{count} report · Browse by day",
-    other: "{count} reports · Browse by day",
-  },
   generating: "Wiki is being generated…",
   unavailable: "Timeline is unavailable.",
   graphUnavailable: "Personal Knowledge Graph is unavailable",

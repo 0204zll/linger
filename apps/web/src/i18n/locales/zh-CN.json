@@ -145,7 +145,6 @@
     "computer": "本地电脑",
     "connectNewComputer": "连接新电脑",
     "selectComputer": "选择一台本地电脑",
-    "offlineComputerHint": "连接后开始工作。",
     "runtime": "Runtime",
     "noRuntimes": "没有可用的 Runtime",
     "model": "模型",
@@ -2299,18 +2298,6 @@
     "companies": "公司",
     "loadingTimeline": "正在加载时间线…",
     "collectionUnavailable": "这组 Wiki 页面不可用。",
-    "projectCount": {
-      "other": "{count} 个项目"
-    },
-    "topicCount": {
-      "other": "{count} 个主题"
-    },
-    "peopleCount": {
-      "other": "{count} 位人物"
-    },
-    "companyCount": {
-      "other": "{count} 家公司"
-    },
     "searchProjects": "搜索项目",
     "searchTopics": "搜索主题",
     "searchPeople": "搜索人物",
@@ -2740,9 +2727,6 @@
   "wikiTimeline": {
     "dailyReport": "日报",
     "weeklyReport": "周报",
-    "reportCount": {
-      "other": "{count} 份报告 · 按天浏览"
-    },
     "generating": "正在生成 Wiki…",
     "unavailable": "时间线不可用。",
     "graphUnavailable": "个人知识图谱暂不可用",

@@ -10,7 +10,6 @@ import { wikiMessages as m } from "./wiki.messages";
 /** The wording of each collection, by its route and data key. */
 export const wikiCollections = {
   projects: {
-    count: m.projectCount,
     files: m.projectFiles,
     label: m.projects,
     noMatch: m.noProjectsMatch,
@@ -18,7 +17,6 @@ export const wikiCollections = {
     search: m.searchProjects,
   },
   topics: {
-    count: m.topicCount,
     files: m.topicFiles,
     label: m.topics,
     noMatch: m.noTopicsMatch,
@@ -26,7 +24,6 @@ export const wikiCollections = {
     search: m.searchTopics,
   },
   contacts: {
-    count: m.peopleCount,
     files: m.peopleFiles,
     label: m.people,
     noMatch: m.noPeopleMatch,
@@ -34,7 +31,6 @@ export const wikiCollections = {
     search: m.searchPeople,
   },
   clients: {
-    count: m.companyCount,
     files: m.companyFiles,
     label: m.companies,
     noMatch: m.noCompaniesMatch,

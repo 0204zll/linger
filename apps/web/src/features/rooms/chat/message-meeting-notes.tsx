@@ -1,7 +1,6 @@
 import {
   ArrowRight01Icon,
   Loading03Icon,
-  SparklesIcon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { useQuery } from "@tanstack/react-query";
@@ -88,11 +87,7 @@ export function MessageMeetingNotes({
     >
       {notes?.state === "ready" && notes.title && notes.sections ? (
         <div className="px-4 pt-3 pb-1">
-          <p className="flex items-center gap-1 text-[11.5px] font-semibold uppercase tracking-wide text-app-muted">
-            <Icon icon={SparklesIcon} size={12} />
-            {t(chatMessages.meetingSummary)}
-          </p>
-          <h3 className="mt-1 text-[16px] font-semibold leading-6 text-app-ink [overflow-wrap:anywhere]">
+          <h3 className="text-[16px] font-semibold leading-6 text-app-ink [overflow-wrap:anywhere]">
             {notes.title}
           </h3>
           {notes.sections.map((section, index) => (
