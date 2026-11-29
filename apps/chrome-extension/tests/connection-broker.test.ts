@@ -1483,4 +1483,197 @@ describe("ConnectionBroker", () => {
       broker.disconnectAll("test cleanup");
     }
   });
+
+  it("creates follow-up agent tabs inside the session's existing window", async () => {
+    const fake = createFakeChrome();
+    const listeners = new ChromeListeners();
+    const registry = new TabRegistry(fake.api, listeners);
+    const groups = new TabGroupManager(fake.api, registry, listeners);
+    await Promise.all([registry.ready, groups.ready]);
+
+    const channels: FakeChannel[] = [];
+    const broker = new ConnectionBroker(
+      fake.api,
+      registry,
+      groups,
+      listeners,
+      async () => {
+        const ch = new FakeChannel();
+        channels.push(ch);
+        return ch;
+      },
+    );
+
+    const createdWithWindowIds: Array<number | undefined> = [];
+    const origCreate = fake.api.tabs.create;
+    let firstCreate = true;
+    (
+      fake.api.tabs as {
+        create: ChromeApi["tabs"]["create"];
+      }
+    ).create = async (props) => {
+      createdWithWindowIds.push(props.windowId);
+      const tab = await origCreate(props);
+      if (firstCreate) {
+        firstCreate = false;
+        const inWindow2: ChromeTab = { ...tab, windowId: 2 };
+        fake.tabs.set(tab.id!, inWindow2);
+        return inWindow2;
+      }
+      return tab;
+    };
+
+    try {
+      await broker.connectDirect("ws://127.0.0.1:41055/extension/win", {
+        grantId: "grant-win",
+        clientName: "Agent Win",
+        background: true,
+      });
+      const secondTab = (await channels[0]!.onCommand!("chrome.tabs.create", [
+        { url: "https://example.com/second" },
+      ])) as ChromeTab;
+      expect(secondTab.windowId).toBe(2);
+      expect(createdWithWindowIds).toEqual([1, 2]);
+    } finally {
+      (
+        fake.api.tabs as {
+          create: ChromeApi["tabs"]["create"];
+        }
+      ).create = origCreate;
+      broker.disconnectAll("test cleanup");
+    }
+  });
+
+  it("re-checks live tab group, pendingUrl, and session state after pendingGroupChanges", async () => {
+    const fake = createFakeChrome();
+    const listeners = new ChromeListeners();
+    const registry = new TabRegistry(fake.api, listeners);
+    const groups = new TabGroupManager(fake.api, registry, listeners);
+    await Promise.all([registry.ready, groups.ready]);
+
+    const channels: FakeChannel[] = [];
+    const broker = new ConnectionBroker(
+      fake.api,
+      registry,
+      groups,
+      listeners,
+      async () => {
+        const ch = new FakeChannel();
+        channels.push(ch);
+        return ch;
+      },
+    );
+
+    await broker.connectDirect("ws://127.0.0.1:41056/extension/race", {
+      grantId: "grant-race",
+      clientName: "Agent Race",
+      background: true,
+    });
+
+    const ownedTabId = broker.status()[0]!.tabIds[0]!;
+    let lingerGroupId = 0;
+    await vi.waitFor(() => {
+      const g = fake.tabs.get(ownedTabId)?.groupId;
+      expect(g).toBeDefined();
+      lingerGroupId = g!;
+    });
+
+    // Gate a pending group mutation so #onTabChangedGroup yields before re-reading live state.
+    let releaseUngroup: (() => void) | undefined;
+    let markBlockerEntered: (() => void) | undefined;
+    const blockerEntered = new Promise<void>((resolve) => {
+      markBlockerEntered = resolve;
+    });
+    const origUngroup = fake.api.tabs.ungroup;
+    const ungroupedTabs: number[] = [];
+    (
+      fake.api.tabs as {
+        ungroup: ChromeApi["tabs"]["ungroup"];
+      }
+    ).ungroup = async (tabIds) => {
+      const ids = Array.isArray(tabIds) ? tabIds : [tabIds];
+      ungroupedTabs.push(...ids);
+      if (ids.includes(888)) {
+        await new Promise<void>((resolve) => {
+          releaseUngroup = resolve;
+          markBlockerEntered?.();
+        });
+      }
+      await origUngroup(tabIds);
+    };
+
+    try {
+      // Hold pendingGroupChanges open until the gated ungroup actually enters.
+      const blocker = groups.ungroup(888);
+      await blockerEntered;
+
+      // 1. Tab dragged into Linger group, then dragged back out before pendingGroupChanges resolves.
+      const bouncedTab: ChromeTab = {
+        id: 501,
+        windowId: 1,
+        url: "https://example.com/bounced",
+        groupId: lingerGroupId,
+      };
+      fake.tabs.set(501, bouncedTab);
+      fake.onUpdated.emit(501, { groupId: lingerGroupId }, bouncedTab);
+      // User drags it out of the group while pendingGroupChanges is still blocked.
+      fake.tabs.set(501, { ...bouncedTab, groupId: -1 });
+
+      // 2. Tab dragged into Linger group, then begins navigating to a restricted pendingUrl.
+      const restrictedTab: ChromeTab = {
+        id: 502,
+        windowId: 1,
+        url: "https://example.com/before",
+        groupId: lingerGroupId,
+      };
+      fake.tabs.set(502, restrictedTab);
+      fake.onUpdated.emit(502, { groupId: lingerGroupId }, restrictedTab);
+      fake.tabs.set(502, {
+        ...restrictedTab,
+        url: "",
+        pendingUrl: "chrome-untrusted://terminal",
+      });
+
+      releaseUngroup?.();
+      await blocker;
+
+      await vi.waitFor(() => {
+        expect(ungroupedTabs).toContain(502);
+      });
+      expect(registry.ownerOf(501)).toBeUndefined();
+      expect(registry.ownerOf(502)).toBeUndefined();
+
+      // 3. Child tab opened from an owned tab with restricted pendingUrl is never claimed.
+      const childPendingRestricted: ChromeTab = {
+        id: 503,
+        windowId: 1,
+        url: "",
+        pendingUrl: "chrome://settings",
+        openerTabId: ownedTabId,
+      };
+      fake.tabs.set(503, childPendingRestricted);
+      fake.onCreated.emit(childPendingRestricted);
+      expect(registry.ownerOf(503)).toBeUndefined();
+
+      // 4. Transfer to a closed session does not claim the tab.
+      const targetSession = registry.ownerOf(ownedTabId)!;
+      broker.disconnectAll("closing session");
+      expect(targetSession.closed).toBe(true);
+      const lateTab: ChromeTab = {
+        id: 504,
+        windowId: 1,
+        url: "https://example.com/late",
+      };
+      fake.tabs.set(504, lateTab);
+      await registry.transfer(lateTab, targetSession);
+      expect(registry.ownerOf(504)).toBeUndefined();
+    } finally {
+      (
+        fake.api.tabs as {
+          ungroup: ChromeApi["tabs"]["ungroup"];
+        }
+      ).ungroup = origUngroup;
+      broker.disconnectAll("test cleanup");
+    }
+  });
 });

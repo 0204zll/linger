@@ -4,7 +4,7 @@ import type {
   ChromeTab,
   ChromeTabGroupColor,
 } from "./chrome-types.js";
-import { isDebuggableUrl, type OwnedTabSession } from "./owned-tab.js";
+import { isDebuggableTab, type OwnedTabSession } from "./owned-tab.js";
 import type { TabRegistry } from "./tab-registry.js";
 
 const VALID_GROUP_COLORS: readonly ChromeTabGroupColor[] = [
@@ -166,21 +166,25 @@ export class TabGroupManager {
     const tabId = tab.id;
     if (tabId === undefined) return;
     await pendingGroupChanges;
-    const groupId = tab.groupId;
+    // Re-read the live tab after queued group mutations settle so we never
+    // act on a stale pre-await groupId or URL snapshot.
+    const latest = await this.#api.tabs.get(tabId).catch(() => undefined);
+    if (!latest) return;
+    const groupId = latest.groupId;
     const inLingerGroup =
       groupId !== undefined && this.#knownGroupIds.has(groupId);
     const owner = this.#registry.ownerOf(tabId);
     if (inLingerGroup) {
       if (owner) return;
-      if (this.#registry.isReserved(tabId) || !isDebuggableUrl(tab.url)) {
+      if (this.#registry.isReserved(tabId) || !isDebuggableTab(latest)) {
         await this.ungroup(tabId);
         return;
       }
       const sole = this.#soleSessionInGroup(groupId);
-      if (sole) {
+      if (sole && !sole.closed) {
         // User dragged an existing tab into the Linger group; mark it as
         // user-created so revoking access detaches/ungroups without closing it.
-        await this.#registry.transfer(tab, sole, {
+        await this.#registry.transfer(latest, sole, {
           announce: true,
           createdByExtension: false,
         });

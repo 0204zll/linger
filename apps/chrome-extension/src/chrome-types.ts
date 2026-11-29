@@ -2,6 +2,7 @@ export interface ChromeTab {
   readonly id?: number;
   readonly windowId?: number;
   readonly url?: string;
+  readonly pendingUrl?: string;
   readonly title?: string;
   readonly active?: boolean;
   readonly groupId?: number;

@@ -11,6 +11,7 @@ import {
   validateLoopbackRelayUrl,
 } from "../src/cdp-policy.js";
 import { LINGER_DEV_EXTENSION_ID } from "../src/constants.js";
+import { isDebuggableUrl } from "../src/owned-tab.js";
 
 describe("cdp-policy", () => {
   it("blocks cross-origin/browser-wide state methods and allows tab commands", () => {
@@ -27,13 +28,33 @@ describe("cdp-policy", () => {
       "Network.deleteCookies",
       "Network.clearBrowserCookies",
       "Browser.grantPermissions",
+      "Browser.getBrowserCommandLine",
+      "Browser.getWindowBounds",
+      "Browser.getWindowForTarget",
+      "Browser.setDownloadBehavior",
+      "Browser.cancelDownload",
+      "Browser.setWindowBounds",
+      "Browser.setDockTile",
+      "Page.setDownloadBehavior",
       "Target.createTarget",
       "Target.attachToTarget",
+      "Target.attachToBrowserTarget",
+      "Target.getTargets",
+      "Target.setDiscoverTargets",
       "Extensions.loadUnpacked",
       "SystemInfo.getInfo",
+      "Tracing.start",
+      "Tracing.end",
     ]) {
       expect(() => assertAllowedCdpMethod(blocked)).toThrow(/not allowed/u);
     }
+
+    // Target.getTargetInfo without targetId is used by Playwright on the owned
+    // tab, whereas an explicit targetId could inspect other browser targets.
+    expect(() => assertAllowedCdpMethod("Target.getTargetInfo")).not.toThrow();
+    expect(() =>
+      assertAllowedCdpMethod("Target.getTargetInfo", { targetId: "other-tab" }),
+    ).toThrow(/not allowed/u);
 
     for (const allowed of [
       "Page.navigate",
@@ -43,6 +64,44 @@ describe("cdp-policy", () => {
       "Emulation.setFocusEmulationEnabled",
     ]) {
       expect(() => assertAllowedCdpMethod(allowed)).not.toThrow();
+    }
+  });
+
+  it("allows only web/blank/data/http-blob URLs as debuggable", () => {
+    for (const allowed of [
+      undefined,
+      "",
+      "about:blank",
+      "https://example.com/app",
+      "http://127.0.0.1:3000/",
+      "data:text/html,<h1>ok</h1>",
+      "blob:https://example.com/550e8400-e29b-41d4-a716-446655440000",
+      "blob:http://localhost:8080/id",
+    ]) {
+      expect(isDebuggableUrl(allowed)).toBe(true);
+    }
+
+    for (const blocked of [
+      "chrome://settings",
+      "chrome-untrusted://terminal",
+      "chrome-search://local-ntp/local-ntp.html",
+      "chrome-native://bookmarks",
+      "chrome-error://chromewebdata/",
+      "chrome-extension://dlcekmdooeiimphejbclfcgfcgdamaee/manage.html",
+      "blob:chrome-extension://dlcekmdooeiimphejbclfcgfcgdamaee/uuid",
+      "blob:file:///etc/passwd",
+      "edge://settings",
+      "brave://settings",
+      "opera://settings",
+      "vivaldi://settings",
+      "arc://settings",
+      "devtools://devtools/bundled/inspector.html",
+      "file:///etc/passwd",
+      "filesystem:https://example.com/temporary/a.txt",
+      "view-source:https://example.com",
+      "javascript:alert(1)",
+    ]) {
+      expect(isDebuggableUrl(blocked)).toBe(false);
     }
   });
 

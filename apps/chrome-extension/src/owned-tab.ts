@@ -1,14 +1,11 @@
 import type { ChromeApi, ChromeDebuggee, ChromeTab } from "./chrome-types.js";
 import { TabOverlay, type OverlayViewportMetrics } from "./tab-overlay.js";
 
-const NON_DEBUGGABLE_SCHEMES = [
-  "chrome:",
-  "edge:",
-  "devtools:",
-  "chrome-extension:",
-  "file:",
-  "view-source:",
-];
+const DEBUGGABLE_PROTOCOLS: ReadonlySet<string> = new Set([
+  "http:",
+  "https:",
+  "data:",
+]);
 const REANNOUNCE_DELAY_MS = 150;
 const REANNOUNCE_COOLDOWN_MS = 3_000;
 const SCREENCAST_FALLBACK_TIMEOUT_MS = 450;
@@ -29,13 +26,32 @@ interface PendingScreencast {
 
 export function isDebuggableUrl(url: string | undefined): boolean {
   if (!url) return true;
-  const normalized = url.trim().toLowerCase();
-  return !NON_DEBUGGABLE_SCHEMES.some((scheme) =>
-    normalized.startsWith(scheme),
-  );
+  const normalized = url.trim();
+  if (normalized === "" || normalized.toLowerCase() === "about:blank") {
+    return true;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(normalized);
+  } catch {
+    return false;
+  }
+  if (DEBUGGABLE_PROTOCOLS.has(parsed.protocol)) {
+    return true;
+  }
+  if (parsed.protocol === "blob:") {
+    const inner = normalized.slice("blob:".length).toLowerCase();
+    return inner.startsWith("http://") || inner.startsWith("https://");
+  }
+  return false;
+}
+
+export function isDebuggableTab(tab: ChromeTab): boolean {
+  return isDebuggableUrl(tab.url) && isDebuggableUrl(tab.pendingUrl);
 }
 
 export interface OwnedTabSession {
+  readonly closed: boolean;
   tabClaimed(tab: ChromeTab): void;
   tabReleased(tabId: number): void;
   tabClosed(tabId: number, removeInfo: unknown): void;
@@ -129,9 +145,9 @@ export class OwnedTab {
 
   async attach(requiredVersion: string): Promise<void> {
     const current = await this.#api.tabs.get(this.tabId).catch(() => undefined);
-    if (current && !isDebuggableUrl(current.url)) {
+    if (current && !isDebuggableTab(current)) {
       throw new Error(
-        `Refusing to attach debugger to restricted URL: ${current.url ?? "unknown"}`,
+        `Refusing to attach debugger to restricted URL: ${current.pendingUrl ?? current.url ?? "unknown"}`,
       );
     }
     await this.#api.debugger.attach({ tabId: this.tabId }, requiredVersion);
@@ -147,10 +163,10 @@ export class OwnedTab {
       await this.#detachDebugger();
       return;
     }
-    if (postAttach && !isDebuggableUrl(postAttach.url)) {
+    if (postAttach && !isDebuggableTab(postAttach)) {
       await this.#detachDebugger();
       throw new Error(
-        `Refusing to keep debugger attached to restricted URL: ${postAttach.url ?? "unknown"}`,
+        `Refusing to keep debugger attached to restricted URL: ${postAttach.pendingUrl ?? postAttach.url ?? "unknown"}`,
       );
     }
     if (postAttach) {
@@ -549,7 +565,7 @@ export class OwnedTab {
   }
 
   #announce(tab: ChromeTab): void {
-    if (this.#announced || !isDebuggableUrl(tab.url)) return;
+    if (this.#announced || !isDebuggableTab(tab)) return;
     this.#announced = true;
     this.session.tabClaimed(tab);
   }

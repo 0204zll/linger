@@ -325,6 +325,36 @@ describe("LingerExtensionController & popup", () => {
       expect((reply["sessions"] as unknown[]).length).toBe(1);
     });
 
+    // Trusted sender check rejects prefix-spoofed URLs while allowing query/hash on the exact page.
+    const spoofedReply = await new Promise<Record<string, unknown>>(
+      (resolve) => {
+        onMessage.emit(
+          { type: "getManageState" },
+          {
+            id: api.runtime.id,
+            url: `${api.runtime.getURL("popup.html")}.evil`,
+          },
+          (reply) => resolve(reply as Record<string, unknown>),
+        );
+      },
+    );
+    expect(spoofedReply["ok"]).toBe(false);
+    expect(String(spoofedReply["error"])).toMatch(
+      /Unauthorized extension page/u,
+    );
+
+    const queryReply = await new Promise<Record<string, unknown>>((resolve) => {
+      onMessage.emit(
+        { type: "getManageState" },
+        {
+          id: api.runtime.id,
+          url: `${api.runtime.getURL("popup.html")}?view=sessions#top`,
+        },
+        (reply) => resolve(reply as Record<string, unknown>),
+      );
+    });
+    expect(queryReply["ok"]).toBe(true);
+
     // Clean up active session timer.
     await sendPopupMessage({ type: "disconnectAllSessions" });
     port.disconnect();
@@ -413,5 +443,197 @@ describe("LingerExtensionController & popup", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("sends reject_ticket when connectWithTicket fails to open the relay channel", async () => {
+    const onMessage = new TestEvent<
+      [unknown, ChromeMessageSender, (response?: unknown) => void]
+    >();
+    const port: ChromePort = {
+      name: "com.heylinger.computer",
+      postMessage: vi.fn(),
+      disconnect: vi.fn(),
+      onMessage: new TestEvent<[unknown]>(),
+      onDisconnect: new TestEvent<[ChromePort]>(),
+    };
+    const localData = new Map<string, unknown>([
+      ["lingerInstallationId", "inst-ticket-fail"],
+      [
+        "lingerGrants",
+        [
+          {
+            grantId: "grant-ticket-fail",
+            computerId: "comp-1",
+            computerName: "My Mac",
+            approvedAt: new Date().toISOString(),
+          },
+        ],
+      ],
+    ]);
+    const nativeRequests: Array<Record<string, unknown>> = [];
+
+    const api: ChromeApi = {
+      runtime: {
+        id: "dlcekmdooeiimphejbclfcgfcgdamaee",
+        getURL: (p) =>
+          `chrome-extension://dlcekmdooeiimphejbclfcgfcgdamaee/${p}`,
+        getManifest: () => ({ version: "0.1.0", name: "Linger" }),
+        getPlatformInfo: async () => ({ os: "mac" }),
+        sendMessage: async () => ({}),
+        sendNativeMessage: vi.fn(
+          (
+            _app: string,
+            message: unknown,
+            callback: (reply: unknown) => void,
+          ) => {
+            const req = message as Record<string, unknown>;
+            nativeRequests.push(req);
+            if (req["type"] === "verify_ticket") {
+              callback({
+                ok: true,
+                grant_id: "grant-ticket-fail",
+                computer_id: "comp-1",
+                client_name: "Linger Agent",
+                background: false,
+              });
+              return;
+            }
+            if (req["type"] === "reject_ticket") {
+              callback({ ok: true });
+              return;
+            }
+            callback({ ok: true });
+          },
+        ),
+        connectNative: vi.fn(() => port),
+        onInstalled: new TestEvent<[{ reason: string }]>(),
+        onStartup: new TestEvent<[]>(),
+        onMessage,
+      },
+      extension: { isAllowedFileSchemeAccess: async () => true },
+      action: {
+        setIcon: async () => {},
+        setBadgeText: async () => {},
+        setBadgeBackgroundColor: async () => {},
+        setTitle: async () => {},
+        onClicked: new TestEvent<[ChromeTab]>(),
+      },
+      tabs: {
+        create: async () => ({
+          id: 50,
+          windowId: 1,
+          url: "about:blank",
+          active: true,
+        }),
+        get: async (tabId) => ({
+          id: tabId,
+          windowId: 1,
+          url: "chrome-extension://dlcekmdooeiimphejbclfcgfcgdamaee/connect.html",
+          active: true,
+        }),
+        query: async () => [],
+        update: async (tabId, props) => ({
+          id: tabId,
+          windowId: 1,
+          url: props.url ?? "about:blank",
+          active: true,
+        }),
+        remove: async () => {},
+        group: async () => 1,
+        ungroup: async () => {},
+        onCreated: new TestEvent<[ChromeTab]>(),
+        onRemoved: new TestEvent<
+          [number, { windowId: number; isWindowClosing: boolean }]
+        >(),
+        onUpdated: new TestEvent<
+          [number, { url?: string; groupId?: number }, ChromeTab]
+        >(),
+      },
+      tabGroups: {
+        query: async () => [],
+        update: async (id) => ({ id, color: "purple", windowId: 1 }),
+        onRemoved: new TestEvent<
+          [{ id: number; color: "purple"; windowId: number }]
+        >(),
+      },
+      windows: {
+        get: async (id) => ({ id, type: "normal", state: "normal" }),
+        getCurrent: async () => ({ id: 1, type: "normal", state: "normal" }),
+        getLastFocused: async () => ({
+          id: 1,
+          type: "normal",
+          state: "normal",
+        }),
+        getAll: async () => [{ id: 1, type: "normal", state: "normal" }],
+        update: async (id) => ({ id, type: "normal", state: "normal" }),
+      },
+      debugger: {
+        attach: async () => {},
+        detach: async () => {},
+        sendCommand: async () => ({}),
+        getTargets: async () => [],
+        onEvent: new TestEvent<[{ tabId?: number }, string, unknown]>(),
+        onDetach: new TestEvent<[{ tabId?: number }, string]>(),
+      },
+      storage: {
+        local: {
+          get: async (keys) => {
+            if (typeof keys === "string") {
+              return { [keys]: localData.get(keys) };
+            }
+            const out: Record<string, unknown> = {};
+            for (const [k, v] of localData) out[k] = v;
+            return out;
+          },
+          set: async (items) => {
+            for (const [k, v] of Object.entries(items)) localData.set(k, v);
+          },
+          remove: async () => {},
+        },
+        session: {
+          get: async () => ({}),
+          set: async () => {},
+          remove: async () => {},
+        },
+      },
+      alarms: {
+        create: async () => {},
+        clear: async () => true,
+        onAlarm: new TestEvent<[{ name: string }]>(),
+      },
+    };
+
+    new LingerExtensionController(api, async () => {
+      throw new Error("relay websocket refused");
+    });
+
+    const reply = await new Promise<Record<string, unknown>>((resolve) => {
+      onMessage.emit(
+        {
+          type: "connectWithTicket",
+          relayUrl: "ws://127.0.0.1:41999/extension/fail",
+          ticket: "tkt-fail-1",
+        },
+        {
+          id: api.runtime.id,
+          url: api.runtime.getURL("connect.html?ticket=tkt-fail-1"),
+          tab: { id: 50, windowId: 1 },
+        },
+        (res) => resolve(res as Record<string, unknown>),
+      );
+    });
+
+    expect(reply["ok"]).toBe(false);
+    expect(String(reply["error"])).toMatch(/relay websocket refused/u);
+    expect(
+      nativeRequests.some(
+        (req) =>
+          req["type"] === "reject_ticket" &&
+          req["ticket"] === "tkt-fail-1" &&
+          req["installation_id"] === "inst-ticket-fail" &&
+          req["reason"] === "relay_connect_failed",
+      ),
+    ).toBe(true);
+    port.disconnect();
   });
 });

@@ -107,10 +107,19 @@ export class ClientSession implements OwnedTabSession {
       case "chrome.tabs.create": {
         const [input] = params as [{ url?: string; active?: boolean }?];
         assertAllowedNavigationUrl(input?.url);
-        const tab = await this.#api.tabs.create({
+        const createProps = {
           url: input?.url ?? "about:blank",
           active: this.options.background ? false : input?.active,
-        });
+        };
+        const existingWindowId = this.#preferredWindowId();
+        let tab: ChromeTab;
+        if (existingWindowId !== undefined) {
+          tab = await this.#api.tabs
+            .create({ ...createProps, windowId: existingWindowId })
+            .catch(() => this.#api.tabs.create(createProps));
+        } else {
+          tab = await this.#api.tabs.create(createProps);
+        }
         if (this.#channel.closed) {
           if (tab.id !== undefined) {
             await this.#api.tabs.remove(tab.id).catch(() => {});
@@ -134,6 +143,14 @@ export class ClientSession implements OwnedTabSession {
       default:
         throw new Error(`Unknown method: ${method}`);
     }
+  }
+
+  #preferredWindowId(): number | undefined {
+    for (const tabId of this.#registry.tabIdsOf(this)) {
+      const windowId = this.#registry.ownedTab(tabId)?.windowId;
+      if (windowId !== undefined) return windowId;
+    }
+    return undefined;
   }
 
   #ownedTab(target: ChromeDebuggee | undefined): OwnedTab {

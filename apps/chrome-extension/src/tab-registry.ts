@@ -6,6 +6,7 @@ import type {
 } from "./chrome-types.js";
 import {
   detachDebuggersOfPreviousServiceWorker,
+  isDebuggableTab,
   isDebuggableUrl,
   OwnedTab,
   type OwnedTabSession,
@@ -46,16 +47,15 @@ export class TabRegistry {
         windowVisible: this.#isWindowVisible(tab.windowId),
       });
       if (changeInfo.url !== undefined) {
-        if (!isDebuggableUrl(changeInfo.url) || !isDebuggableUrl(tab.url)) {
+        if (!isDebuggableUrl(changeInfo.url) || !isDebuggableTab(tab)) {
           void this.release(tabId);
           return;
         }
         owned.didNavigate(tab);
+      } else if (!isDebuggableTab(tab)) {
+        void this.release(tabId);
+        return;
       } else if (changeInfo.status === "complete") {
-        if (!isDebuggableUrl(tab.url)) {
-          void this.release(tabId);
-          return;
-        }
         owned.didCompleteLoad();
       }
     });
@@ -143,9 +143,12 @@ export class TabRegistry {
     if (tabId === undefined) {
       throw new Error("Cannot claim a tab without an id");
     }
-    if (!isDebuggableUrl(tab.url)) {
+    if (session.closed) {
+      throw new Error("Cannot claim a tab for a closed Agent session");
+    }
+    if (!isDebuggableTab(tab)) {
       throw new Error(
-        `Cannot claim a tab on a restricted URL: ${tab.url ?? "unknown"}`,
+        `Cannot claim a tab on a restricted URL: ${tab.pendingUrl ?? tab.url ?? "unknown"}`,
       );
     }
     const owner = this.ownerOf(tabId);
@@ -186,8 +189,9 @@ export class TabRegistry {
     to: OwnedTabSession,
     options: ClaimTabOptions = { createdByExtension: false },
   ): Promise<void> {
-    if (tab.id === undefined || !isDebuggableUrl(tab.url)) return;
+    if (tab.id === undefined || to.closed || !isDebuggableTab(tab)) return;
     await this.release(tab.id);
+    if (to.closed) return;
     this.claim(tab, to, options);
   }
 
@@ -200,7 +204,7 @@ export class TabRegistry {
   #onTabCreated(tab: ChromeTab): void {
     if (tab.openerTabId === undefined) return;
     const opener = this.#tabs.get(tab.openerTabId);
-    if (!opener || !isDebuggableUrl(tab.url)) return;
+    if (!opener || opener.session.closed || !isDebuggableTab(tab)) return;
     // Never inherit createdByExtension from the opener: Chrome sets openerTabId
     // for user-opened child tabs (Cmd/middle-click), which revoking access must
     // detach and ungroup rather than close.

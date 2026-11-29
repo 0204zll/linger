@@ -137,22 +137,12 @@ export class LingerExtensionController {
     const installationId = await this.#store.getOrCreateInstallationId();
     const pendingRevocations = await this.#store.listPendingRevocations();
     const grants = await this.#store.listGrants();
-    const grantIds = grants.map((grant) => grant.grantId);
-    const grantRefs = grants.map((grant) => ({
-      grant_id: grant.grantId,
-      computer_id: grant.computerId,
-    }));
     const fileAccess = await this.#fileAccessAllowed();
     const wasConnected = this.#native.connected;
 
     // Keep the persistent subscription open so Daemon can push pairing
     // prompts, zero-focus-steal relay URLs, and instant disconnects.
-    this.#native.ensureSubscribed({
-      installationId,
-      grantIds,
-      grants: grantRefs,
-      fileAccess,
-    });
+    this.#ensureNativeSubscribed(installationId, grants, fileAccess);
 
     if (
       !forceHello &&
@@ -188,12 +178,7 @@ export class LingerExtensionController {
         computer_id: grant.computerId,
       }));
       const fileAccess = await this.#fileAccessAllowed();
-      this.#native.ensureSubscribed({
-        installationId,
-        grantIds,
-        grants: grantRefs,
-        fileAccess,
-      });
+      this.#ensureNativeSubscribed(installationId, grants, fileAccess);
 
       try {
         const hello = await this.#native.sendRequest<NativeHelloResponse>({
@@ -218,15 +203,7 @@ export class LingerExtensionController {
           }
           await this.#store.removeGrants(hello.revoked_grant_ids);
           const remaining = await this.#store.listGrants();
-          this.#native.ensureSubscribed({
-            installationId,
-            grantIds: remaining.map((g) => g.grantId),
-            grants: remaining.map((g) => ({
-              grant_id: g.grantId,
-              computer_id: g.computerId,
-            })),
-            fileAccess,
-          });
+          this.#ensureNativeSubscribed(installationId, remaining, fileAccess);
         }
         const shouldOpenPairing = this.#openPairingAfterRefresh;
         this.#openPairingAfterRefresh = false;
@@ -272,6 +249,31 @@ export class LingerExtensionController {
     return true;
   }
 
+  #ensureNativeSubscribed(
+    installationId: string,
+    grants: readonly StoredGrant[],
+    fileAccess: boolean,
+  ): void {
+    this.#native.ensureSubscribed({
+      installationId,
+      grantIds: grants.map((g) => g.grantId),
+      grants: grants.map((g) => ({
+        grant_id: g.grantId,
+        computer_id: g.computerId,
+      })),
+      fileAccess,
+    });
+  }
+
+  async #syncNativeSubscription(): Promise<void> {
+    const [installationId, grants, fileAccess] = await Promise.all([
+      this.#store.getOrCreateInstallationId(),
+      this.#store.listGrants(),
+      this.#fileAccessAllowed(),
+    ]);
+    this.#ensureNativeSubscribed(installationId, grants, fileAccess);
+  }
+
   async #handleNativePush(event: NativePushEvent): Promise<void> {
     await this.#ready;
     this.#daemonReachable = true;
@@ -287,6 +289,7 @@ export class LingerExtensionController {
         }
         this.#broker.disconnectGrant(event.grant_id, "Disconnected in Linger");
         await this.#store.removeGrant(event.grant_id);
+        void this.#syncNativeSubscription();
         return;
       }
       case "attach_relay": {
@@ -395,9 +398,14 @@ export class LingerExtensionController {
     }
     if (allowedPages.length === 0) return;
     const url = sender.url ?? "";
-    const allowed = allowedPages.some((page) =>
-      url.startsWith(this.#api.runtime.getURL(page)),
-    );
+    const allowed = allowedPages.some((page) => {
+      const expected = this.#api.runtime.getURL(page);
+      return (
+        url === expected ||
+        url.startsWith(`${expected}?`) ||
+        url.startsWith(`${expected}#`)
+      );
+    });
     if (!allowed) {
       throw new Error("Unauthorized extension page for this action");
     }
@@ -479,6 +487,7 @@ export class LingerExtensionController {
         ) {
           this.#broker.disconnectGrant(grantId, "Pairing did not complete");
           await this.#store.removeGrant(grantId);
+          void this.#syncNativeSubscription();
         }
         return {
           state: response.state ?? "unknown",
@@ -597,15 +606,27 @@ export class LingerExtensionController {
               "Authorization was revoked in this browser profile. Pair Chrome again from Linger.",
           };
         }
-        await this.#broker.connectFromTab(tabId, relayUrl, {
-          grantId: verified.grant_id,
-          clientName: verified.client_name ?? clientName,
-          background: verified.background ?? background,
-          tabGroup: {
-            title: verified.tab_group_title ?? tabGroupTitle,
-            color: verified.tab_group_color,
-          },
-        });
+        try {
+          await this.#broker.connectFromTab(tabId, relayUrl, {
+            grantId: verified.grant_id,
+            clientName: verified.client_name ?? clientName,
+            background: verified.background ?? background,
+            tabGroup: {
+              title: verified.tab_group_title ?? tabGroupTitle,
+              color: verified.tab_group_color,
+            },
+          });
+        } catch (error) {
+          await this.#native
+            .sendRequest<NativeBasicResponse>({
+              type: "reject_ticket",
+              ticket,
+              installation_id: installationId,
+              reason: "relay_connect_failed",
+            })
+            .catch(() => {});
+          throw error;
+        }
         await this.#syncWithDaemon(false, false);
         return { connected: true };
       }
@@ -663,15 +684,7 @@ export class LingerExtensionController {
         }
         const remaining = await this.#store.listGrants();
         const fileAccess = await this.#fileAccessAllowed();
-        this.#native.ensureSubscribed({
-          installationId,
-          grantIds: remaining.map((g) => g.grantId),
-          grants: remaining.map((g) => ({
-            grant_id: g.grantId,
-            computer_id: g.computerId,
-          })),
-          fileAccess,
-        });
+        this.#ensureNativeSubscribed(installationId, remaining, fileAccess);
         return { revoked: true, synced };
       }
 

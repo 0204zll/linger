@@ -12,19 +12,30 @@ const BLOCKED_CDP_METHODS: ReadonlySet<string> = new Set([
   "Browser.crash",
   "Browser.crashGpuProcess",
   "Browser.executeBrowserCommand",
+  "Browser.getBrowserCommandLine",
+  "Browser.getWindowBounds",
+  "Browser.getWindowForTarget",
   "Browser.grantPermissions",
   "Browser.resetPermissions",
   "Browser.setPermission",
   "Browser.setDownloadBehavior",
+  "Browser.cancelDownload",
+  "Browser.setWindowBounds",
+  "Browser.setDockTile",
   "Browser.addPrivacySandboxEnrollmentOverride",
+  // Deprecated Page alias for browser-wide download path redirection.
+  "Page.setDownloadBehavior",
   // Cross-target / browser-context escape primitives.
   "Target.createTarget",
   "Target.closeTarget",
   "Target.attachToTarget",
+  "Target.attachToBrowserTarget",
   "Target.activateTarget",
   "Target.createBrowserContext",
   "Target.disposeBrowserContext",
   "Target.exposeDevToolsProtocol",
+  "Target.getTargets",
+  "Target.setDiscoverTargets",
   "Target.setRemoteLocations",
 ]);
 
@@ -32,6 +43,7 @@ const BLOCKED_CDP_DOMAINS: readonly string[] = [
   "Extensions.",
   "Storage.",
   "SystemInfo.",
+  "Tracing.",
 ];
 
 const ALLOWED_NAVIGATION_PROTOCOLS: ReadonlySet<string> = new Set([
@@ -80,6 +92,11 @@ export function assertAllowedCdpMethod(
   ) {
     throw new Error(
       `${method} is not allowed: it changes or reads browser-wide state outside the owned tab`,
+    );
+  }
+  if (method === "Target.getTargetInfo" && params?.["targetId"] !== undefined) {
+    throw new Error(
+      "Target.getTargetInfo with an explicit targetId is not allowed outside the owned tab",
     );
   }
   if (method === "Page.navigate") {
