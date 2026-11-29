@@ -158,6 +158,11 @@ export function WikiGraphDailyPanel({
     });
     return () => observer.disconnect();
   }, [day, entry?.id]);
+  // Opening moves focus into the report, as a dialog does, without lighting
+  // up the keyboard ring on its first control.
+  useEffect(() => {
+    windowRef.current?.focus({ focusVisible: false });
+  }, []);
   useEffect(() => {
     const onResize = () =>
       setBox((current) => {
@@ -252,6 +257,7 @@ export function WikiGraphDailyPanel({
       />
       <aside
         ref={windowRef}
+        tabIndex={-1}
         aria-label={t(isDaily ? m.dailyReport : m.weeklyReport)}
         className="wiki-graph-daily-panel"
         style={box ?? undefined}
@@ -268,9 +274,6 @@ export function WikiGraphDailyPanel({
           onPointerDown={(event) => beginGesture(event, "move")}
         >
           <div className="min-w-0">
-            <p className="wiki-graph-daily-eyebrow">
-              {t(isDaily ? m.dailySummary : m.weeklySummary)}
-            </p>
             <h2>
               <time dateTime={day}>{periodLabel(day, kind)}</time>
             </h2>
@@ -305,7 +308,6 @@ export function WikiGraphDailyPanel({
               aria-label={t(isDaily ? m.dailyContents : m.weeklyContents)}
               className="wiki-graph-daily-toc workspace-scrollbar"
             >
-              <p>{t(m.contents)}</p>
               {headings.map((heading) => (
                 <button
                   key={heading.id}

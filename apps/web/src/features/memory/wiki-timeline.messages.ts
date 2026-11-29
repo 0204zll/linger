@@ -49,8 +49,6 @@ export const wikiTimelineMessages = defineMessages("wikiTimeline", {
   weeklyCards: "Weekly cards",
 
   // Report panel.
-  dailySummary: "Daily summary",
-  weeklySummary: "Weekly summary",
   toggleDailyContents: "Toggle Daily contents",
   toggleWeeklyContents: "Toggle Weekly contents",
   contents: "Contents",
