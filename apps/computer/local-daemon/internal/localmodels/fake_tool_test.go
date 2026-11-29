@@ -20,6 +20,7 @@ import (
 //   - <verb>.json is a fakeScript for every other verb.
 //   - calls.log records each call's arguments and tool environment.
 //   - jobs/<pid> exists while a download or load runs.
+//   - speech-<verb>-start-delay-ms delays that speech verb's first output.
 func TestMain(m *testing.M) {
 	if os.Getenv("LOCALMODELS_FAKE_TOOL") == "1" {
 		os.Exit(runFakeTool(os.Args[1:]))
@@ -266,6 +267,11 @@ func runFakeSpeechTool(state string, args []string) int {
 			_, _ = os.Stderr.Write(rawErr)
 		}
 		return exit
+	}
+	if rawDelay, err := os.ReadFile(filepath.Join(state, "speech-"+verb+"-start-delay-ms")); err == nil {
+		var delay int
+		_, _ = fmt.Sscan(string(rawDelay), &delay)
+		time.Sleep(time.Duration(delay) * time.Millisecond)
 	}
 	if verb == "download" && len(args) >= 2 && args[1] == "bad-model" {
 		fmt.Println(`{"schema":"localmodels.speech-event/v1","event":"error","ok":false,"code":"MODEL_UNKNOWN","message":"unknown","model":"bad-model"}`)

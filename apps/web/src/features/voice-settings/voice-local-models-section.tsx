@@ -90,6 +90,8 @@ interface AcceptedSpeechAction {
   action: TeamHubLocalSpeechActionRequest["action"];
   modelId: string;
   requestedFrom: RequestedSpeechSnapshot;
+  /** The Computer missed the answer deadline; say so if nothing moves. */
+  unconfirmed?: boolean;
 }
 
 interface RequestedSpeechSnapshot {
@@ -180,26 +182,55 @@ export function VoiceLocalModelsSection({
 
   useEffect(() => {
     if (!acceptedAction) return;
-    const timer = setTimeout(
-      () => setAcceptedAction(null),
-      unreportedActionLimitMs,
-    );
+    const timer = setTimeout(() => {
+      setAcceptedAction(null);
+      if (!acceptedAction.unconfirmed || !computerId) return;
+      const latest = queryClient.getQueryData<TeamHubLocalSpeechView>(
+        localSpeechQueryKey(tenantId, computerId),
+      );
+      if (unreportedSpeechAction(acceptedAction, latest)) {
+        setActionError(
+          speechActionErrorCopy("LOCAL_SPEECH_ACTION_UNCONFIRMED", t),
+        );
+      }
+    }, unreportedActionLimitMs);
     return () => clearTimeout(timer);
-  }, [acceptedAction]);
+  }, [acceptedAction, computerId, queryClient, t, tenantId]);
   const resolvedComputerName =
     computerName ?? view?.computer.display_name ?? "";
   const isOffline =
     computerOffline || (view ? view.computer.status === "offline" : false);
   const canAct = Boolean(computerId && view?.viewer_is_owner && !isOffline);
 
-  const actionMutation = useMutation({
+  const actionMutation = useMutation<
+    unknown,
+    Error,
+    TeamHubLocalSpeechActionRequest,
+    { requestedFrom: RequestedSpeechSnapshot }
+  >({
     mutationFn: async (request: TeamHubLocalSpeechActionRequest) => {
       if (!computerId) throw new Error("No computer selected");
       return actOnLocalComputerSpeech(client, tenantId, computerId, request);
     },
     mutationKey: localSpeechActionMutationKey(tenantId, computerId ?? ""),
-    onError: (error) => {
+    onError: (error, request, context) => {
       const code = error instanceof TeamHubError ? error.code : undefined;
+      if (
+        code === "LOCAL_SPEECH_ACTION_UNCONFIRMED" &&
+        request.model_id &&
+        context &&
+        (request.action === "download" || request.action === "load")
+      ) {
+        // A slow kit start misses the answer deadline but keeps running, so
+        // the row waits for the Computer's snapshot like an accepted action.
+        setAcceptedAction({
+          action: request.action,
+          modelId: request.model_id,
+          requestedFrom: context.requestedFrom,
+          unconfirmed: true,
+        });
+        return;
+      }
       setActionError(speechActionErrorCopy(code, t));
     },
     onMutate: (request) => {
@@ -714,6 +745,7 @@ function SpeechModelRow({
     model.download && nextSteady
       ? {
           ...model.download,
+          bytes_per_second: nextSteady.bytesPerSecond,
           done_bytes: nextSteady.doneBytes,
           step: nextSteady.verifying ? "verify" : "download",
         }
@@ -1009,6 +1041,8 @@ function SpeechModelRow({
  * report those bytes as download progress.
  */
 interface SteadyDownload {
+  /** The last measured speed; a report between measurements carries 0. */
+  bytesPerSecond: number;
   doneBytes: number;
   verifying: boolean;
 }
@@ -1023,14 +1057,19 @@ function steadyDownload(
   const verifying =
     download.step === "verify" ||
     Boolean(previous?.verifying && download.done_bytes < previous.doneBytes);
+  const bytesPerSecond =
+    download.bytes_per_second > 0
+      ? download.bytes_per_second
+      : (previous?.bytesPerSecond ?? 0);
   if (
     previous &&
     previous.doneBytes === doneBytes &&
-    previous.verifying === verifying
+    previous.verifying === verifying &&
+    previous.bytesPerSecond === bytesPerSecond
   ) {
     return previous;
   }
-  return { doneBytes, verifying };
+  return { bytesPerSecond, doneBytes, verifying };
 }
 
 function RuntimeFailureCard({

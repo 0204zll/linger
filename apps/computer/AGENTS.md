@@ -29,6 +29,9 @@
   reporting sanitized `runner.local_speech` snapshots (never sending `base_url`
   or `key_file` over the wire), handling `execute:local_speech_action`, and
   relaying `execute:local_asr_transcribe` to the local loopback speech sidecar.
+  A download or load is answered once the kit prints its first line; one that
+  misses the answer deadline keeps running and is still supervised, so its
+  progress snapshots are published.
   A runtime in state `error` has its detail (the kit's `runtime.error`, else a
   generic `RUNTIME_ERROR`) copied onto the active or configured model's
   `error` without changing that model's state, and the first sidecar

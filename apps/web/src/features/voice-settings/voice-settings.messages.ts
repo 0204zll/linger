@@ -64,6 +64,7 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   modelLicensePrefix: "License:",
   modelLicenseOptInNotice:
     "Custom license — opt-in download only. Review the license before downloading.",
+  sizeKb: "{kb} KB",
   sizeMb: "{mb} MB",
   sizeGb: "{gb} GB",
   downloadProgressLabel: "{name} download progress",
@@ -71,6 +72,8 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   downloadStarting: "Starting download…",
   downloadProgressStats: "{percent}% · {done} / {total}",
   downloadProgressStatsWithSpeed: "{percent}% · {done} / {total} · {speed}/s",
+  downloadProgressStatsWithTimeLeft:
+    "{percent}% · {done} / {total} · {speed}/s · {left}",
 
   statusNotDownloaded: "Not downloaded",
   statusDownloaded: "Downloaded",

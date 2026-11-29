@@ -467,9 +467,14 @@ waitFirst:
 			firstLine = readFirstNonEmptyLine(outPath)
 			break waitFirst
 		case <-ctx.Done():
+			s.superviseStreamingAction(doneCh, outPath)
 			return nil, false
 		case <-pollTicker.C:
 			if !deadline.After(s.now()) {
+				// The kit is still starting (a slow interpreter start or host
+				// probe) and keeps running after the answer is missed, so its
+				// progress must still reach TeamHub.
+				s.superviseStreamingAction(doneCh, outPath)
 				return nil, false
 			}
 		}
@@ -501,32 +506,44 @@ waitFirst:
 		return &wire.LocalSpeechActionRefusal{Code: CodeToolFailed, Detail: clip(strings.TrimSpace(stderrText), 4000)}, true
 	}
 
-	// Accepted: supervise until exit, refreshing snapshots periodically so progress reaches Web.
-	if s.track(1) {
-		go func() {
-			defer s.wg.Done()
-			defer func() { _ = os.Remove(outPath) }()
-			if exited {
+	if exited {
+		if s.track(1) {
+			go func() {
+				defer s.wg.Done()
+				defer func() { _ = os.Remove(outPath) }()
+				s.Refresh(s.ctx)
+			}()
+		}
+		return nil, true
+	}
+	s.superviseStreamingAction(doneCh, outPath)
+	return nil, true
+}
+
+// superviseStreamingAction refreshes snapshots while a started download or
+// load runs and once it exits, so its progress reaches Web.
+func (s *SpeechLibrary) superviseStreamingAction(doneCh <-chan error, outPath string) {
+	if !s.track(1) {
+		return
+	}
+	go func() {
+		defer s.wg.Done()
+		defer func() { _ = os.Remove(outPath) }()
+		s.Refresh(s.ctx)
+		ticker := time.NewTicker(s.progressInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-doneCh:
 				s.Refresh(s.ctx)
 				return
+			case <-s.ctx.Done():
+				return
+			case <-ticker.C:
+				s.Refresh(s.ctx)
 			}
-			s.Refresh(s.ctx)
-			ticker := time.NewTicker(s.progressInterval)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-doneCh:
-					s.Refresh(s.ctx)
-					return
-				case <-s.ctx.Done():
-					return
-				case <-ticker.C:
-					s.Refresh(s.ctx)
-				}
-			}
-		}()
-	}
-	return nil, true
+		}
+	}()
 }
 
 // Transcribe sends a 16 kHz mono WAV buffer to the local loopback speech sidecar

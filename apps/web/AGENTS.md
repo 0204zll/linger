@@ -140,7 +140,11 @@ build:assets` to check the initial JS budget.
   check only. An accepted download stays Downloading until its model leaves
   the state it was requested from (or 60 seconds pass), reads Starting
   download until the first bytes arrive, and never shows progress running
-  backwards: bytes that restart after Verifying keep showing Verifying. Every local speech
+  backwards: bytes that restart after Verifying keep showing Verifying. A
+  download or load answered `LOCAL_SPEECH_ACTION_UNCONFIRMED` (the kit
+  started after the answer deadline) waits the same way, and says the
+  action was not confirmed only if nothing moved. Progress shows sizes and
+  speed in KB below 1 MB, plus the time left. Every local speech
   entry (the Models `Voice` tab, the local tab and Advanced section of
   Settings › Voice, and local quick setup in the voice key dialog) shows only
   when the Voice media policy reports `local_speech_enabled: true`; otherwise

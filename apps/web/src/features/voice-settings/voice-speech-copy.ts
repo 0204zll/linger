@@ -7,6 +7,7 @@ import type {
 } from "@/features/teamhub/teamhub-types";
 import type { Translate } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
+import { formatRemainingTime } from "@/features/local-models/local-models-rules";
 
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
 
@@ -117,7 +118,11 @@ export function formatSpeechSize(bytes: number, t: Translate): string {
   if (mb >= 1024) {
     return t(m.sizeGb, { gb: (mb / 1024).toFixed(1) });
   }
-  return t(m.sizeMb, { mb: Math.max(1, Math.round(mb)) });
+  // On a slow link the first megabyte and the speed stay below 1 MB.
+  if (mb < 1) {
+    return t(m.sizeKb, { kb: Math.max(1, Math.round(bytes / 1024)) });
+  }
+  return t(m.sizeMb, { mb: Math.round(mb) });
 }
 
 export function formatSpeechDownloadPercent(
@@ -148,6 +153,20 @@ export function formatSpeechDownloadStats(
   const total = formatSpeechSize(download.total_bytes, t);
   if (download.bytes_per_second > 0) {
     const speed = formatSpeechSize(download.bytes_per_second, t);
+    const remaining = download.total_bytes - download.done_bytes;
+    if (remaining > 0) {
+      const left = formatRemainingTime(
+        Math.ceil(remaining / download.bytes_per_second),
+        t,
+      );
+      return t(m.downloadProgressStatsWithTimeLeft, {
+        done,
+        left,
+        percent,
+        speed,
+        total,
+      });
+    }
     return t(m.downloadProgressStatsWithSpeed, { done, percent, speed, total });
   }
   return t(m.downloadProgressStats, { done, percent, total });

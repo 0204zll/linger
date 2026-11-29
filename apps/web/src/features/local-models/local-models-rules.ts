@@ -1009,7 +1009,8 @@ export function parametersLabel(model: LocalModel, t: Translate) {
   return scale || architecture;
 }
 
-function formatRemainingTime(seconds: number, t: Translate) {
+/** Time left as the Models page words it: "45s left", "5m left", "1h 5m left". */
+export function formatRemainingTime(seconds: number, t: Translate) {
   if (seconds < 60) return t(m.secondsLeft, { seconds });
   const totalMinutes = Math.ceil(seconds / 60);
   if (totalMinutes < 60) return t(m.minutesLeft, { minutes: totalMinutes });

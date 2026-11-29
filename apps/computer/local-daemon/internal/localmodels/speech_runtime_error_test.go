@@ -188,3 +188,33 @@ func TestMapSpeechStatusReplacesTheKitsBareRuntimeErrorButKeepsItsOwnFailures(t 
 		t.Fatalf("model error = %+v, want the kit's own failure kept", got)
 	}
 }
+
+// A kit that starts after the action's answer deadline (a slow interpreter
+// start or host probe) keeps downloading; its snapshots must still be
+// published so Web sees the download instead of a model that never moved.
+func TestSpeechDownloadPastTheDeadlineStillPublishesSnapshots(t *testing.T) {
+	fake := newFakeTool(t)
+	fake.write("status.json", status())
+	fake.write("speech-status.json", speechStatusWithRuntime(speechRuntime("standby", nil), "absent"))
+	if err := os.WriteFile(filepath.Join(fake.state, "speech-download-start-delay-ms"), []byte("600"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var published atomic.Int32
+	lib := NewSpeech(SpeechOptions{
+		Tool:             &fake.tool,
+		Environment:      fakeSpeechEnv(),
+		JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
+		ProgressInterval: time.Hour,
+		Publish:          func(wire.LocalSpeechSnapshot) { published.Add(1) },
+	})
+	defer lib.Close()
+
+	refusal, answered := lib.Act(context.Background(), SpeechAction{Name: SpeechActionDownload, Model: "sensevoice-small"}, time.Now().Add(150*time.Millisecond))
+	if answered || refusal != nil {
+		t.Fatalf("Act = (%+v, %v), want an unanswered action past the deadline", refusal, answered)
+	}
+	// One snapshot when supervision starts and one when the kit exits.
+	waitFor(t, "snapshots of the download that missed its deadline", func() bool {
+		return published.Load() >= 2
+	})
+}

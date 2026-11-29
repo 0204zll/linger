@@ -74,6 +74,7 @@ function speechView(
 function setup(
   model = senseVoice(),
   view: TeamHubLocalSpeechView = speechView(model, "2026-11-28T10:00:00Z"),
+  actionError?: { code: string; status: number },
 ) {
   const runtime = createTestTeamHubRuntime();
   const state = { view };
@@ -94,14 +95,25 @@ function setup(
     }))
     .on("GET", localSpeechPath, () => state.view)
     .on("POST", localSpeechActionPath, ({ body }) =>
-      Response.json(
-        {
-          action: (body as { action: string }).action,
-          computer_id: computerId,
-          model_id: "sensevoice-small",
-        },
-        { status: 202 },
-      ),
+      actionError
+        ? Response.json(
+            {
+              error: {
+                code: actionError.code,
+                message: "action failed",
+                request_id: "req-1",
+              },
+            },
+            { status: actionError.status },
+          )
+        : Response.json(
+            {
+              action: (body as { action: string }).action,
+              computer_id: computerId,
+              model_id: "sensevoice-small",
+            },
+            { status: 202 },
+          ),
     );
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -192,6 +204,61 @@ describe("VoiceLocalModelsSection", () => {
     expect(within(row).getByRole("alert")).toHaveTextContent(
       "network unreachable",
     );
+  });
+
+  it("keeps a download the Computer did not confirm in time pending until it reports the download", async () => {
+    const { runtime, state } = setup(undefined, undefined, {
+      code: "LOCAL_SPEECH_ACTION_UNCONFIRMED",
+      status: 504,
+    });
+    const row = await requestDownload(runtime);
+    expect(within(row).getByText("Downloading…")).toBeInTheDocument();
+    expect(screen.queryByText(/did not confirm/)).not.toBeInTheDocument();
+
+    // The kit started late and now reports its download.
+    state.view = speechView(
+      senseVoice({
+        download: {
+          bytes_per_second: 98_304,
+          done_bytes: 225_280,
+          step: "download",
+          total_bytes: 237_431_441,
+        },
+        state: "downloading",
+      }),
+      "2026-11-28T10:00:40Z",
+    );
+    expect(
+      await within(row).findByText(
+        "0% · 220 KB / 226 MB · 96 KB/s · 41m left",
+        undefined,
+        { timeout: 4000 },
+      ),
+    ).toBeInTheDocument();
+    expect(within(row).queryByText("Not downloaded")).not.toBeInTheDocument();
+    expect(screen.queryByText(/did not confirm/)).not.toBeInTheDocument();
+
+    // A report between speed measurements carries 0 B/s; the row keeps the
+    // last speed instead of dropping the speed and time left.
+    state.view = speechView(
+      senseVoice({
+        download: {
+          bytes_per_second: 0,
+          done_bytes: 1_048_576,
+          step: "download",
+          total_bytes: 237_431_441,
+        },
+        state: "downloading",
+      }),
+      "2026-11-28T10:00:45Z",
+    );
+    expect(
+      await within(row).findByText(
+        "0% · 1 MB / 226 MB · 96 KB/s · 41m left",
+        undefined,
+        { timeout: 4000 },
+      ),
+    ).toBeInTheDocument();
   });
 
   it("says the download is starting until the first bytes arrive", async () => {
