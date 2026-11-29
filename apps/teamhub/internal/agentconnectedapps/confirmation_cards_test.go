@@ -33,6 +33,14 @@ func TestDescribeConfirmationBuildsCardFromTheCall(t *testing.T) {
 		card.Message.Destination != "GitHub acme/api" || card.Message.Body != "Steps" {
 		t.Fatalf("github issue card %+v message %+v", card, card.Message)
 	}
+
+	linear := externalsource.AgentToolConnection{AppKey: "linear", IdentityLabel: "Acme Linear"}
+	card = describeConfirmation(linear, confirmationAction{ToolSlug: "LINEAR_UPDATE_LINEAR_ISSUE", Arguments: map[string]any{
+		"issue_id": "ENG-42", "title": "Fix race", "state_id": "done",
+	}})
+	if card.Title != "Update Linear issue ENG-42" || len(card.Fields) != 3 {
+		t.Fatalf("linear update card %+v", card)
+	}
 }
 
 func TestGmailDraftMessagePrefersHTMLAndListsAttachments(t *testing.T) {

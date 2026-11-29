@@ -609,12 +609,14 @@ func (d *decisionAnswerStep) apply(ctx context.Context, tx pgx.Tx, queries *stor
 		return decisionOutcome{}, err
 	}
 	// lifetime restarts the card's clock at the decision: an approved Runtime
-	// permission lapses, an authorization in progress expires.
+	// permission lapses, an authorization in progress expires. Persistent
+	// "always" grants clear expires_at so the card never flips to expired.
 	var lifetime float64
+	var clearExpiry bool
 	switch {
 	case authority.Kind == DecisionKindRuntimePermission && status == "approved":
-		lifetime = runtimePermissionApprovalTTL.Seconds()
 		if answer.ApprovalScope == "always" {
+			clearExpiry = true
 			var stored RuntimePermissionCard
 			if err := json.Unmarshal(authority.View, &stored); err != nil || stored.ComputerApp == nil ||
 				strings.TrimSpace(stored.ComputerApp.BundleID) == "" || strings.TrimSpace(stored.ComputerApp.ComputerID) == "" {
@@ -635,9 +637,15 @@ func (d *decisionAnswerStep) apply(ctx context.Context, tx pgx.Tx, queries *stor
 				return decisionOutcome{}, ErrForbidden
 			}
 			bundleID := strings.ToLower(strings.TrimSpace(stored.ComputerApp.BundleID))
+			if utf8.RuneCountInString(bundleID) > 255 {
+				return decisionOutcome{}, ErrInvalid
+			}
 			appName := strings.TrimSpace(stored.ComputerApp.AppName)
 			if appName == "" {
 				appName = strings.TrimSpace(stored.ComputerApp.BundleID)
+			}
+			if utf8.RuneCountInString(appName) > 200 {
+				appName = string([]rune(appName)[:200])
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO local_computer_app_grants(
 				id, tenant_id, computer_id, owner_actor_id, agent_actor_id, bundle_id, app_name, status
@@ -648,6 +656,8 @@ func (d *decisionAnswerStep) apply(ctx context.Context, tx pgx.Tx, queries *stor
 				computerOwnerActorID, authority.RequestedByActorID, bundleID, appName); err != nil {
 				return decisionOutcome{}, err
 			}
+		} else {
+			lifetime = runtimePermissionApprovalTTL.Seconds()
 		}
 	case authority.Kind == DecisionKindConnectorWrite && answer.Decision == "approve" && answer.Remember:
 		var writeRequest ConnectorWriteRequest
@@ -680,8 +690,8 @@ func (d *decisionAnswerStep) apply(ctx context.Context, tx pgx.Tx, queries *stor
 	var expiresAt pgtype.Timestamptz
 	if err := tx.QueryRow(ctx, `UPDATE decisions SET status=$2, answer=$3, decided_at=clock_timestamp(), decided_by_actor_id=$5,
  finished_at=CASE WHEN $2 IN ('denied','answered','succeeded') THEN clock_timestamp() END,
- expires_at=CASE WHEN $4::float8>0 THEN clock_timestamp()+make_interval(secs => $4::float8) ELSE expires_at END
- WHERE id=$1 AND status IN ('pending','authorizing') RETURNING expires_at`, d.id, status, encoded, lifetime, authority.CallerActorID).Scan(&expiresAt); err != nil {
+ expires_at=CASE WHEN $6::boolean THEN NULL WHEN $4::float8>0 THEN clock_timestamp()+make_interval(secs => $4::float8) ELSE expires_at END
+ WHERE id=$1 AND status IN ('pending','authorizing') RETURNING expires_at`, d.id, status, encoded, lifetime, authority.CallerActorID, clearExpiry).Scan(&expiresAt); err != nil {
 		return decisionOutcome{}, err
 	}
 	switch {

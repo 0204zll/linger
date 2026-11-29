@@ -931,7 +931,7 @@ describe("DecisionCard", () => {
     const { unmount: unmountSettled } = renderCard(
       appCard({
         answer: { approval_scope: "always", decision: "approve" },
-        expires_at: "2026-12-01T00:00:00Z",
+        expires_at: "2020-01-01T00:00:00Z",
         status: "approved",
       }),
     );

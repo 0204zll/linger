@@ -96,6 +96,9 @@ func ComputerAppCard(action Action, evidence Evidence, workspace, agentName, com
 	card := Card(action, evidence, workspace, rationale)
 	card.Kind = "gui"
 	card.Title = truncateRunes(title, maxCardTitle)
+	if utf8.RuneCountInString(appName) > 200 {
+		appName = string([]rune(appName)[:200])
+	}
 	card.ComputerApp = &typedcard.RuntimePermissionComputerApp{
 		BundleID:    bundleID,
 		AppName:     appName,

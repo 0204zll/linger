@@ -110,7 +110,7 @@ func describeConfirmation(connection externalsource.AgentToolConnection, action 
 			"Priority", str(args, "priority"),
 			"Description", str(args, "description"),
 		)
-	case "LINEAR_UPDATE_ISSUE":
+	case "LINEAR_UPDATE_ISSUE", "LINEAR_UPDATE_LINEAR_ISSUE":
 		issue := firstString(args, "issue_id", "issueId", "id")
 		if issue != "" {
 			card.Title = "Update Linear issue " + issue

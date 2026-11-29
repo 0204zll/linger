@@ -405,7 +405,10 @@ function decisionState(card: DecisionMessageCard, now: number): DecisionState {
     card.expires_at !== undefined && Date.parse(card.expires_at) <= now;
   if (card.kind === "runtime_permission") {
     if (card.status === "consumed") return "used";
-    if (card.status === "approved") return lapsed ? "expired" : "approved";
+    if (card.status === "approved") {
+      if (card.answer?.approval_scope === "always") return "approved";
+      return lapsed ? "expired" : "approved";
+    }
   }
   switch (card.status) {
     case "approved":

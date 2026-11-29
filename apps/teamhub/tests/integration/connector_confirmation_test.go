@@ -458,6 +458,10 @@ VALUES('grant_remember_linear','connection_remember_linear','tenant_acme','actor
 	if err := env.pool.QueryRow(t.Context(), `SELECT version FROM message_cards WHERE message_id=$1`, created.MessageID).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
+	var revisionBefore int
+	if err := env.pool.QueryRow(t.Context(), `SELECT revision FROM external_connection_agent_grants WHERE id='grant_remember_linear'`).Scan(&revisionBefore); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := cards.DecideDecision(t.Context(), "account_alice", created.DecisionID, typedcard.DecisionAnswerCommand{
 		ExpectedVersion: version,
 		Decision:        "approve",
@@ -466,11 +470,15 @@ VALUES('grant_remember_linear','connection_remember_linear','tenant_acme','actor
 		t.Fatalf("approve with remember: %v", err)
 	}
 	var policy string
-	if err := env.pool.QueryRow(t.Context(), `SELECT write_policy FROM external_connection_agent_grants WHERE id='grant_remember_linear'`).Scan(&policy); err != nil {
+	var revisionAfter int
+	if err := env.pool.QueryRow(t.Context(), `SELECT write_policy, revision FROM external_connection_agent_grants WHERE id='grant_remember_linear'`).Scan(&policy, &revisionAfter); err != nil {
 		t.Fatal(err)
 	}
 	if policy != "always_allow" {
 		t.Fatalf("write_policy after remember=%q, want always_allow", policy)
+	}
+	if revisionAfter != revisionBefore {
+		t.Fatalf("write_policy update unexpectedly bumped grant revision from %d to %d", revisionBefore, revisionAfter)
 	}
 	if _, err := cards.RunDecision(t.Context(), created.DecisionID); err != nil {
 		t.Fatal(err)

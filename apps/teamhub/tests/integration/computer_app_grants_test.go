@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/typedcard"
 )
 
 // TestComputerAppApprovalsMetaTaskAlterEgoAndPersistentGrants exercises the
@@ -224,6 +225,9 @@ UPDATE agent_registrations SET computer_id=$1 WHERE actor_id='actor_acme_officia
 	if code, body := decide(onceMiss.InteractionID, "approve", "always", "approve-always-owner"); code != http.StatusOK {
 		t.Fatalf("owner always approval=%d %s", code, body)
 	}
+	if got := countRows(t, env, `SELECT count(*) FROM decisions WHERE id=$1 AND expires_at IS NULL`, onceMiss.InteractionID); got != 1 {
+		t.Fatalf("expected persistent always decision %s to clear expires_at", onceMiss.InteractionID)
+	}
 	status, alwaysAllow := reviewApp(metaKey, run4, "safari-always-1", "mcp__computer__type_text", `{"pid":42,"text":"world"}`, "com.apple.Safari", "Safari")
 	if status != http.StatusOK || alwaysAllow.Decision != "allow" || alwaysAllow.ApprovalScope != "always" {
 		t.Fatalf("always grant lookup=%d %+v", status, alwaysAllow)
@@ -313,5 +317,43 @@ VALUES($1,'tenant_acme','origin',$2,'actor_acme_alice')`, taskID, roomID); err !
 			t.Fatalf("alter_ego run %d=%d %+v, want allow/task", i+2, status, aeAllow)
 		}
 		finishRun(alterKey, aeRun)
+	}
+
+	// 5. A newer denied decision for the same context and bundle invalidates
+	// an already-claimed task approval for its claiming Run.
+	cards := typedcard.New(env.pool)
+	denyRun1 := startRun(metaKey, "Open TextEdit")
+	status, textEditCard := reviewApp(metaKey, denyRun1, "textedit-1", "mcp__computer__launch_app", `{"bundle_id":"com.apple.TextEdit"}`, "com.apple.TextEdit", "TextEdit")
+	if status != http.StatusOK || textEditCard.Decision != "needs_approval" || textEditCard.InteractionID == "" {
+		t.Fatalf("textedit first review=%d %+v", status, textEditCard)
+	}
+	finishRun(metaKey, denyRun1)
+	if code, body := decide(textEditCard.InteractionID, "approve", "task", "approve-textedit-task"); code != http.StatusOK {
+		t.Fatalf("approve textedit task=%d %s", code, body)
+	}
+	denyRun2 := startRun(metaKey, "Claim TextEdit task approval")
+	status, claimedAllow := reviewApp(metaKey, denyRun2, "textedit-claim", "mcp__computer__click", `{"pid":77,"x":1}`, "com.apple.TextEdit", "TextEdit")
+	if status != http.StatusOK || claimedAllow.Decision != "allow" || claimedAllow.ApprovalScope != "task" {
+		t.Fatalf("claim textedit task=%d %+v", status, claimedAllow)
+	}
+	claimedID, err := cards.ClaimRuntimeComputerTaskApproval(t.Context(), metaKey, "com.apple.TextEdit", denyRun2)
+	if err != nil || claimedID != textEditCard.InteractionID {
+		t.Fatalf("ClaimRuntimeComputerTaskApproval before deny=(%q, %v), want %q", claimedID, err, textEditCard.InteractionID)
+	}
+	finishRun(metaKey, denyRun2)
+
+	denyRun3 := startRun(metaKey, "Open TextEdit again to deny")
+	status, denyCard := reviewApp(metaKey, denyRun3, "textedit-deny-card", "mcp__computer__launch_app", `{"bundle_id":"com.apple.TextEdit"}`, "com.apple.TextEdit", "TextEdit")
+	if status != http.StatusOK || denyCard.Decision != "needs_approval" || denyCard.InteractionID == "" {
+		t.Fatalf("textedit second card=%d %+v", status, denyCard)
+	}
+	if code, body := decide(denyCard.InteractionID, "deny", "", "deny-textedit-newer"); code != http.StatusOK {
+		t.Fatalf("deny textedit=%d %s", code, body)
+	}
+	finishRun(metaKey, denyRun3)
+
+	afterDenyID, err := cards.ClaimRuntimeComputerTaskApproval(t.Context(), metaKey, "com.apple.TextEdit", denyRun2)
+	if err != nil || afterDenyID != "" {
+		t.Fatalf("ClaimRuntimeComputerTaskApproval after newer deny=(%q, %v), want empty", afterDenyID, err)
 	}
 }

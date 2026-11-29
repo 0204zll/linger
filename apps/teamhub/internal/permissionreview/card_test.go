@@ -182,4 +182,16 @@ func TestComputerAppCardBuildsDedicatedIsolatedAntiBotBrowserCopy(t *testing.T) 
 		fallback.ComputerApp == nil || fallback.ComputerApp.AppName != "Linger Anti-Bot Browser" || fallback.ComputerApp.CanRemember {
 		t.Fatalf("fallback isolated browser card=%+v", fallback)
 	}
+
+	longName := strings.Repeat("A", 260)
+	capped := ComputerAppCard(
+		Action{Surface: "computer", Tool: "mcp__computer__click"},
+		Evidence{Desktop: &DesktopEvidence{BundleID: "com.example.long", App: longName}},
+		"",
+		"Nova",
+		"computer_1",
+	)
+	if capped.ComputerApp == nil || len([]rune(capped.ComputerApp.AppName)) != 200 {
+		t.Fatalf("long app_name was not capped to 200 runes: %+v", capped.ComputerApp)
+	}
 }

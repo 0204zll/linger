@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -169,6 +170,9 @@ func (s *Service) ConsumeRuntimePermission(ctx context.Context, contextKey, dige
 // approval decided after the asking Run ends cover the resumed Run without
 // leaking to later unrelated Runs in the same Room.
 func (s *Service) ClaimRuntimeComputerTaskApproval(ctx context.Context, contextKey, bundleID, runID string) (string, error) {
+	if strings.TrimSpace(contextKey) == "" || strings.TrimSpace(bundleID) == "" || strings.TrimSpace(runID) == "" {
+		return "", nil
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return "", err
@@ -176,18 +180,26 @@ func (s *Service) ClaimRuntimeComputerTaskApproval(ctx context.Context, contextK
 	defer tx.Rollback(ctx)
 	findClaimed := func() (string, error) {
 		var id string
-		err := tx.QueryRow(ctx, `SELECT id FROM decisions
- WHERE kind='runtime_permission'
-   AND request->>'context_key'=$1
-   AND lower(view->'computer_app'->>'bundle_id')=lower($2)
-   AND status='consumed'
-   AND answer->>'approval_scope'='task'
-   AND (expires_at IS NULL OR expires_at>clock_timestamp())
+		err := tx.QueryRow(ctx, `SELECT d.id FROM decisions d
+ WHERE d.kind='runtime_permission'
+   AND d.request->>'context_key'=$1
+   AND lower(d.view->'computer_app'->>'bundle_id')=lower($2)
+   AND d.status='consumed'
+   AND d.answer->>'approval_scope'='task'
+   AND (d.expires_at IS NULL OR d.expires_at>clock_timestamp())
    AND (
-     result->>'claimed_run_id'=$3
-     OR (coalesce(result->>'claimed_run_id','')='' AND request->'runtime'->>'execution_run_ref'=$3)
+     d.result->>'claimed_run_id'=$3
+     OR (coalesce(d.result->>'claimed_run_id','')='' AND d.request->'runtime'->>'execution_run_ref'=$3)
    )
- ORDER BY decided_at DESC LIMIT 1`, contextKey, bundleID, runID).Scan(&id)
+   AND NOT EXISTS (
+     SELECT 1 FROM decisions newer
+     WHERE newer.kind='runtime_permission'
+       AND newer.request->>'context_key'=$1
+       AND lower(newer.view->'computer_app'->>'bundle_id')=lower($2)
+       AND newer.status='denied'
+       AND newer.decided_at > d.decided_at
+   )
+ ORDER BY d.decided_at DESC LIMIT 1`, contextKey, bundleID, runID).Scan(&id)
 		return id, err
 	}
 	if decisionID, err := findClaimed(); err == nil {

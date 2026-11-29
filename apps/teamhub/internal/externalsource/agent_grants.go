@@ -184,7 +184,7 @@ func (s *Service) SetAgentConnectionWritePolicyInTx(
 	}
 	_, err = tx.Exec(ctx, `
 		UPDATE external_connection_agent_grants
-		SET write_policy=$3,revision=revision+1,updated_at=now()
+		SET write_policy=$3,updated_at=now()
 		WHERE connection_id=$1 AND agent_actor_id=$2 AND status='active'`,
 		connectionID, agentActorID, policy,
 	)
@@ -382,7 +382,7 @@ func (s *Service) setAgentConnectionAccessInTx(ctx context.Context, tx pgx.Tx, a
 		} else if !access.Granted {
 			targetPolicy = WritePolicyAuto
 		}
-		if access.Granted != granted || currentPolicy != targetPolicy {
+		if access.Granted != granted {
 			access.Revision++
 			_, err = tx.Exec(ctx, `
 				UPDATE external_connection_agent_grants
@@ -391,6 +391,13 @@ func (s *Service) setAgentConnectionAccessInTx(ctx context.Context, tx pgx.Tx, a
 				    revision=$4,updated_at=now(),
 				    revoked_at=CASE WHEN $3 THEN NULL ELSE now() END
 				WHERE id=$1 AND revision=$2`, grantID, access.Revision-1, granted, access.Revision, targetPolicy)
+		} else if currentPolicy != targetPolicy {
+			// Policy-only updates keep revision stable so queued proactive events
+			// and listener cursors tied to GrantReference are not dropped as revoked.
+			_, err = tx.Exec(ctx, `
+				UPDATE external_connection_agent_grants
+				SET write_policy=$3,updated_at=now()
+				WHERE id=$1 AND revision=$2`, grantID, access.Revision, targetPolicy)
 		}
 		access.WritePolicy = targetPolicy
 	}
