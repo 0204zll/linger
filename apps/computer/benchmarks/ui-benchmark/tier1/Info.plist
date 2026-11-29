@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>Linger UI Benchmark</string>
+	<key>CFBundleExecutable</key>
+	<string>Linger UI Benchmark</string>
+	<key>CFBundleIdentifier</key>
+	<string>dev.linger.qa.cua.e2e</string>
+	<key>CFBundleName</key>
+	<string>Linger UI Benchmark</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>LSUIElement</key>
+	<true/>
+</dict>
+</plist>

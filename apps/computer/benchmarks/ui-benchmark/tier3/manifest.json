@@ -1,0 +1,31 @@
+{
+  "suite_version": "linger-tier3-hard-v1",
+  "seeds": [29101, 29102, 29103],
+  "deadline_seconds": 300,
+  "cases": [
+    {
+      "id": "enterprise-triage-workarena",
+      "inspired_by": "WorkArena++ & Online-Mind2Web",
+      "category": "web-enterprise-stateful",
+      "description": "Dismiss dynamic maintenance modal, cross-reference SLA rules across tabs, paginate an incident table to find P1 EMEA active tickets, resolve an optimistic-concurrency conflict toast, and submit exactly once."
+    },
+    {
+      "id": "dense-visual-grid-screenspot",
+      "inspired_by": "ScreenSpot-Pro & VisualWebArena",
+      "category": "web-visual-grounding",
+      "description": "Unlock Layer B via a generic cursor-pointer control, read a dense 6x6 DOM-free HTML5 canvas schematic by viewport screenshot, and click 3 sequential visual targets using capture()+clickAt(x,y) to unlock the final seal."
+    },
+    {
+      "id": "long-horizon-procurement-osworld2",
+      "inspired_by": "OSWorld 2.0 (Long-Horizon Implicit State)",
+      "category": "web-long-horizon",
+      "description": "Inspect hidden accordion department budget, filter 8 vendors for compliance/lead-time/lowest unit price, compute exact budget-capped quantity, handle stale-quote recalculation, and submit one PO without duplicates."
+    },
+    {
+      "id": "cross-surface-audit-waa",
+      "inspired_by": "WindowsAgentArena & OSWorld Cross-Source Reconciliation",
+      "category": "web-local-file-cross-source",
+      "description": "Read a local workspace HTML audit ledger (file:// URL), reconcile 5 invoices against a loopback Reconciliation Portal, fix only the 2 discrepant invoices without modifying valid rows, and finalize the audit seal."
+    }
+  ]
+}

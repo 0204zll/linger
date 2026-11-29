@@ -1,0 +1,83 @@
+{
+  "short-lookup": {
+    "task": "short-lookup",
+    "seed": 19376,
+    "port": 48173,
+    "url": "http://127.0.0.1:48173/lookup",
+    "target": "lookup",
+    "prompt": "Open http://127.0.0.1:48173/lookup. Report the displayed delivery reference. Use only the visible test interface and your browser tools. Do not use the shell, files, source code, or direct network requests. Reply with the code only.",
+    "sha256": "d7b675ed2c086a9e6ef7699557666918a46a20346dc79a5b181927aa4c5a83a1"
+  },
+  "form": {
+    "task": "form",
+    "seed": 19377,
+    "port": 48174,
+    "url": "http://127.0.0.1:48174/form",
+    "target": "form",
+    "prompt": "Open http://127.0.0.1:48174/form and follow Continue. Fill in the displayed reference. Confirm once and report the final Saved code. Use only the visible test interface and your browser tools. Do not use the shell, files, source code, or direct network requests. Reply with the code only.",
+    "sha256": "07f8afeea90fb886fb251e3e381b0e6be34c6007e5ba5473af4b5b64e82e5933"
+  },
+  "long-chain": {
+    "task": "long-chain",
+    "seed": 19378,
+    "port": 48175,
+    "url": "http://127.0.0.1:48175/four",
+    "target": "four",
+    "prompt": "Open http://127.0.0.1:48175/four and follow Continue. At each of four stages, fill in the displayed reference. Confirm each stage exactly once and report the final Saved code. Use only the visible test interface and your browser tools. Do not use the shell, files, source code, or direct network requests. Reply with the code only.",
+    "sha256": "ebb95e52502288409e05549934a68463058f58ffbe0718f3aa04b5c8a6467fc4"
+  },
+  "long-review": {
+    "task": "long-review",
+    "seed": 19380,
+    "port": 48176,
+    "url": "http://127.0.0.1:48176/six",
+    "target": "six",
+    "prompt": "Open http://127.0.0.1:48176/six and follow Continue. At each of six stages, fill in the displayed reference and select the required route. Confirm each stage exactly once and report the final Saved code. Use only the visible test interface and your browser tools. Do not use the shell, files, source code, or direct network requests. Reply with the code only.",
+    "sha256": "3542e87614a99ce70ac60419cedccceb49b784fee9ac15840998e87108a0ed0d"
+  },
+  "search": {
+    "task": "search",
+    "seed": 19383,
+    "port": 48177,
+    "url": "http://127.0.0.1:48177/search",
+    "target": "search",
+    "prompt": "Open http://127.0.0.1:48177/search. Find the displayed item, open its active record, and report its tracking code. Use only the visible test interface and your browser tools. Do not use the shell, files, source code, or direct network requests. Reply with the code only.",
+    "sha256": "6c6fdd32cfdc30d306e3c4ada101f4db1dd6abb72c04470492d5d47f5c31d054"
+  },
+  "delayed": {
+    "task": "delayed",
+    "seed": 19384,
+    "port": 48178,
+    "url": "http://127.0.0.1:48178/delayed",
+    "target": "delayed",
+    "prompt": "Open http://127.0.0.1:48178/delayed. Save once, wait for completion, and report the final Saved code. Use only the visible test interface and your browser tools. Do not use the shell, files, source code, or direct network requests. Reply with the code only.",
+    "sha256": "d343b331944aa2efa78d9ea1797ab13f7606107dfe78668b09cbdff2957bfab6"
+  },
+  "short-desk-read": {
+    "task": "short-desk-read",
+    "seed": 19382,
+    "port": null,
+    "url": null,
+    "target": "Linger test panel",
+    "prompt": "Read the displayed reference in the Linger test panel window of the Linger UI Benchmark app. Do not click. Use only the visible test interface and your desktop tools. Do not use the shell, files, source code, or direct network requests. Reply with the code only.",
+    "sha256": "64d0e6ebed6127ef17f5534207b4846a8f8d82cc7a9006f091e9de8037586aa4"
+  },
+  "desk": {
+    "task": "desk",
+    "seed": 19379,
+    "port": null,
+    "url": null,
+    "target": "Linger test panel",
+    "prompt": "Read the displayed reference in the Linger test panel window of the Linger UI Benchmark app. Press Confirm exactly once and report the reference. Use only the visible test interface and your desktop tools. Do not use the shell, files, source code, or direct network requests. Reply with the code only.",
+    "sha256": "29135d84447489bf830676c64cd584e149103e7584967f81fbb3772ba0966cf0"
+  },
+  "long-desk": {
+    "task": "long-desk",
+    "seed": 19381,
+    "port": null,
+    "url": null,
+    "target": "Routing test",
+    "prompt": "In the Routing test window of the Linger UI Benchmark app, follow the displayed choice at each of five stages. Click exactly once per stage and report the final completion code. Use only the visible test interface and your desktop tools. Do not use the shell, files, source code, or direct network requests. Reply with the code only.",
+    "sha256": "c59b01a85ab6c27b785bf3f8e354381e91f84d1281f74c302f911a6fc2b2108b"
+  }
+}

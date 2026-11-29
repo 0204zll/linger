@@ -1,0 +1,52 @@
+{
+  "name": "three-os-cua-gate",
+  "description": "Concurrent 5-stage 3-OS Computer-Use & Browser-Use regression, Browser-Use Pipeline Gate, repository PR gate, and dual adversarial Code Review workflow.",
+  "entry": "three_os_release_gate.py",
+  "args": {
+    "type": "object",
+    "properties": {
+      "base_ref": {
+        "type": "string",
+        "default": "origin/main",
+        "description": "Git base ref for repository PR gates and code review diff."
+      },
+      "win_host": {
+        "type": "string",
+        "default": "",
+        "description": "SSH target (user@host) for the unlocked Windows 11 test machine; pass via args or LINGER_BENCH_WIN_HOST."
+      },
+      "linux_host": {
+        "type": "string",
+        "default": "",
+        "description": "SSH target (user@host) for the Linux X11/Xvfb test machine; pass via args or LINGER_BENCH_LINUX_HOST."
+      },
+      "tier_scope": {
+        "type": "string",
+        "default": "quick",
+        "enum": ["quick", "full"],
+        "description": "'quick' runs Tier 0 + targeted Tier 1/2/3 regression; 'full' runs all 4 tiers across all 3 OSes."
+      },
+      "win_browser": {
+        "type": "string",
+        "default": "auto",
+        "enum": ["auto", "edge", "chrome"],
+        "description": "Windows browser backend for Linger and Stock Codex ('auto' prefers Chrome when installed, else Edge)."
+      },
+      "repo_root": {
+        "type": "string",
+        "default": "",
+        "description": "Optional repository or worktree root path; defaults to workflow Cwd."
+      },
+      "auto_fix": {
+        "type": "boolean",
+        "default": false,
+        "description": "When true, runs a single coordinator fix pass if any OS or gate reports blockers, then re-verifies affected stages."
+      },
+      "suite20_dir": {
+        "type": "string",
+        "default": "",
+        "description": "Optional local path to frozen suite20 upstream assets for Tier 2 macOS; falls back to LINGER_BENCH_SUITE20_DIR."
+      }
+    }
+  }
+}

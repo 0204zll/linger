@@ -1,0 +1,107 @@
+{
+  "suite_version": "linger-suite3os-v1",
+  "seeds": [19376, 19377, 19378],
+  "deadline_seconds": 300,
+  "upstream": {
+    "miniwob": {
+      "repository": "https://github.com/Farama-Foundation/miniwob-plusplus",
+      "revision": "d7bbc173878917316fb368cf4b5b59fb351bfdd7",
+      "tasks_zip_sha256": "d23022db2e90ef83a432b9df5232f86b4fca4d658e4f3a1752656cd612bee988"
+    },
+    "macarena": {
+      "repository": "https://github.com/OS-Copilot/OSWorld",
+      "revision": "dcdc7d366da12641578ab90f085d69db91651c58",
+      "tasks_zip_sha256": "3c1c06453f26cc2045b8eda0e1c39142d46b4e93a43406e2b895ed6fbee0c731"
+    }
+  },
+  "web_cases": [
+    "click-button",
+    "book-flight",
+    "email-inbox-reply",
+    "drag-sort-numbers",
+    "read-table-2",
+    "use-slider",
+    "choose-date",
+    "login-user-popup",
+    "click-tab-2",
+    "navigate-tree",
+    "form-sequence-3",
+    "scroll-text-2",
+    "use-autocomplete",
+    "grid-coordinate",
+    "text-editor"
+  ],
+  "native_cases": {
+    "darwin": {
+      "copy-recipe": {
+        "source": "macarena",
+        "upstream_id": "a13331ed-680f-4ec6-85f1-172ed6ca8ec5",
+        "description": "Copy Recipe.txt from Downloads to Desktop/Copied_Recipe.txt via desktop UI."
+      },
+      "extract-archive": {
+        "source": "macarena",
+        "upstream_id": "dcd13aac-8c9a-4bff-b182-b5e2045b4d39",
+        "description": "Extract Downloads/example.zip onto Desktop via desktop UI."
+      },
+      "crop-photo": {
+        "source": "macarena",
+        "upstream_id": "d012561d-e446-47bc-965a-1717abba9eff",
+        "description": "Crop Pictures/photo.jpg in Preview and save photo_cropped.jpg."
+      },
+      "adjust-exposure": {
+        "source": "macarena",
+        "upstream_id": "95575366-d520-45a6-a012-e8d96cfbcea4",
+        "description": "Brighten PreviewTasks/product_shot.png in Preview and save enhanced_product_shot.png."
+      },
+      "reorder-pdf": {
+        "source": "macarena",
+        "upstream_id": "7b655b3b-5c21-41cb-a7ba-52cfe076e92f",
+        "description": "Swap pages 1 and 2 of PreviewTasks/proposal_draft.pdf in Preview and save."
+      }
+    },
+    "windows": {
+      "win-notepad-edit-save": {
+        "source": "builtin",
+        "description": "Open a seeded text file in Notepad, append the exact requested status line via UI, and save with Ctrl+S."
+      },
+      "win-routing-panel": {
+        "source": "builtin",
+        "description": "Complete five ordered stages in the WinForms Routing test window without duplicate clicks and report the code."
+      },
+      "win-local-html-form": {
+        "source": "builtin",
+        "description": "Open a workspace-local file:// HTML form via ui.page, submit the displayed verification code, and report the receipt."
+      },
+      "win-clipboard-transfer": {
+        "source": "builtin",
+        "description": "Read a multi-line note in the source Notepad window and transfer it verbatim into the target file via desktop UI."
+      },
+      "win-archive-extract": {
+        "source": "builtin",
+        "description": "Extract Downloads/bundle.zip into Desktop/bundle via File Explorer UI so hello.txt matches the exact payload."
+      }
+    },
+    "linux": {
+      "linux-gtk-form-save": {
+        "source": "builtin",
+        "description": "Fill a seeded GTK3 form window (including accented Latin text and punctuation) and save via Ctrl+S or Save button."
+      },
+      "linux-gtk-routing": {
+        "source": "builtin",
+        "description": "Complete five ordered stages in the GTK3 Routing test window without duplicate clicks and report the code."
+      },
+      "linux-local-html-form": {
+        "source": "builtin",
+        "description": "Open a workspace-local file:// HTML form via ui.page in Chromium, submit the displayed code, and report the receipt."
+      },
+      "linux-clipboard-transfer": {
+        "source": "builtin",
+        "description": "Copy the displayed token line from the Source GTK3 window into the Target GTK3 editor and save."
+      },
+      "linux-window-switch": {
+        "source": "builtin",
+        "description": "Read the code from Window Alpha, switch to Window Beta, enter the code, confirm once, and report the completion code."
+      }
+    }
+  }
+}
