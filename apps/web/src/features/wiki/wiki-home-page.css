@@ -339,6 +339,12 @@
 .wiki-entity-card:hover {
   background: hsl(var(--town-accent));
 }
+.wiki-entity-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 16px;
+}
 
 @media (max-width: 860px) {
   .landing-grid {
