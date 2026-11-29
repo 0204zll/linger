@@ -65,6 +65,7 @@ export function ModalDialog({
   closeOnBackdrop = false,
   description,
   footer,
+  headerActions,
   onClose,
   size,
   title,
@@ -78,6 +79,8 @@ export function ModalDialog({
   description?: ReactNode;
   /** Right-aligned action row; omitted dialogs render no footer. */
   footer?: ReactNode;
+  /** Icon buttons that sit before Close in the header, such as a toggle. */
+  headerActions?: ReactNode;
   onClose: () => void;
   /** One of four standard widths; omit for a full-screen or custom frame. */
   size?: DialogSize;
@@ -169,7 +172,14 @@ export function ModalDialog({
                 <p className="app-dialog-description">{description}</p>
               ) : null}
             </div>
-            <DialogCloseButton onClick={onClose} ref={closeButtonRef} />
+            {headerActions !== undefined ? (
+              <div className="flex shrink-0 items-center gap-1">
+                {headerActions}
+                <DialogCloseButton onClick={onClose} ref={closeButtonRef} />
+              </div>
+            ) : (
+              <DialogCloseButton onClick={onClose} ref={closeButtonRef} />
+            )}
           </header>
           <div className="app-dialog-body">{children}</div>
           {footer !== undefined ? (
