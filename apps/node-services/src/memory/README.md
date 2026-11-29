@@ -726,8 +726,9 @@ boundary:
 These steps call Memory module functions directly, never a shell or `pnpm` child process.
 
 Memory update generation runs through `src/runtime-model-call.ts` on the Computer of that Human's Another Me, with
-Codex's or Claude's default model. The combined day read allows 15 minutes per model attempt within a step and validates
-the profile edits and the Daily separately. It counts the conversations and action schema when deciding whether to split.
+Codex's or Claude's default model. Each model attempt to generate the Daily has a 15-minute deadline, including
+standalone Daily calls. The combined day read validates the profile edits and the Daily separately and counts the
+conversations and action schema when deciding whether to split.
 Tracking and Dreaming use structured model output. Session facts take at most 16 windows per
 call and return each window's facts by `window_sha256`. The personal knowledge query itself calls no second answering
 model; it only does deterministic search and Evidence packaging, and the final answer comes from the Agent Runtime

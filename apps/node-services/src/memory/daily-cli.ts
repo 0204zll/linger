@@ -42,6 +42,8 @@ import {
 } from "./daily-report.js";
 import { parseReportOutput } from "./report-render.js";
 
+export const DAILY_ATTEMPT_TIMEOUT_MS = 15 * 60_000;
+
 export type DailyOptions = CliOptions & { subject: AnotherMeSubject };
 
 interface SessionSummaryFile {
@@ -186,6 +188,7 @@ export async function writeDailyReport(
     async (candidatePath) => {
       await prepareDailyOutput(options, evidence, candidatePath);
     },
+    { timeoutMs: DAILY_ATTEMPT_TIMEOUT_MS },
   );
   await applyDailyOutput(options, evidence, outputPath);
   return outputPath;

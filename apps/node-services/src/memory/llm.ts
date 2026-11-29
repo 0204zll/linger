@@ -30,7 +30,10 @@ export async function runValidatedMemoryModelUpdate(
   owner: ModelOwner,
   artifacts: PromptArtifacts,
   validate: (outputPath: string) => Promise<void>,
-  dependencies: MemoryModelDependencies = {},
+  {
+    timeoutMs,
+    ...dependencies
+  }: MemoryModelDependencies & Pick<ModelCallRequest, "timeoutMs"> = {},
 ): Promise<string> {
   const write = (output: Record<string, unknown>) =>
     fs.writeFile(artifacts.outputPath, `${JSON.stringify(output, null, 2)}\n`);
@@ -38,6 +41,7 @@ export async function runValidatedMemoryModelUpdate(
     {
       owner,
       input: await fs.readFile(artifacts.promptPath, "utf8"),
+      timeoutMs,
       schemaName: "memory_update",
       outputSchema: JSON.parse(await fs.readFile(artifacts.schemaPath, "utf8")),
       validate: async (candidate) => {

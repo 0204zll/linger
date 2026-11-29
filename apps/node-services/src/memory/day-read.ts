@@ -18,6 +18,7 @@ import {
   type AgentTask,
 } from "../memory-agent.js";
 import {
+  DAILY_ATTEMPT_TIMEOUT_MS,
   applyCheckedDaily,
   checkDailyReport,
   dailyPrompt,
@@ -48,7 +49,6 @@ import {
 import { projectUserMemory, syncDailyMemory } from "./user-memory-sync.js";
 
 const LIMITS = { steps: 3, actions: 4, output: 12_000, result: 3_000 };
-const STEP_TIMEOUT_MS = 15 * 60_000;
 
 export interface DayReadResult {
   /** The Daily file, when one was written. */
@@ -345,6 +345,6 @@ function dayReadTask(
     maxActions: LIMITS.actions,
     maxResultChars: LIMITS.result * 3,
     effort: "low",
-    timeoutMs: STEP_TIMEOUT_MS,
+    timeoutMs: DAILY_ATTEMPT_TIMEOUT_MS,
   };
 }
