@@ -70,7 +70,7 @@ describe("Wiki Profile sources", () => {
 
     await openAddSource();
     const dialog = await screen.findByRole("dialog", {
-      name: "Add profile sources",
+      name: "Add to your profile",
     });
     const addOutlook = await within(dialog).findByRole("button", {
       name: "Add Outlook Mail",
@@ -89,17 +89,15 @@ describe("Wiki Profile sources", () => {
 
     await openAddSource();
     const dialog = await screen.findByRole("dialog", {
-      name: "Add profile sources",
+      name: "Add to your profile",
     });
     expect(
-      within(dialog).getByRole("navigation", { name: "Profile sources" }),
+      within(dialog).getByRole("tablist", { name: "Profile sources" }),
     ).toBeVisible();
+    expect(within(dialog).getByRole("tab", { name: "Accounts" })).toBeVisible();
+    expect(within(dialog).getByRole("tab", { name: "Files" })).toBeVisible();
     expect(
-      within(dialog).getByRole("button", { name: "Accounts" }),
-    ).toBeVisible();
-    expect(within(dialog).getByRole("button", { name: "Files" })).toBeVisible();
-    expect(
-      within(dialog).getByRole("button", { name: "Another AI" }),
+      within(dialog).getByRole("tab", { name: "Another AI" }),
     ).toBeVisible();
     const addGmail = await within(dialog).findByRole("button", {
       name: "Add Gmail",
@@ -154,7 +152,7 @@ describe("Wiki Profile sources", () => {
 
     await openAddSource();
     const dialog = await screen.findByRole("dialog", {
-      name: "Add profile sources",
+      name: "Add to your profile",
     });
     fireEvent.click(
       await within(dialog).findByRole("button", {
@@ -241,7 +239,7 @@ describe("Wiki Profile sources", () => {
 
     await openAddSource();
     const dialog = await screen.findByRole("dialog", {
-      name: "Add profile sources",
+      name: "Add to your profile",
     });
     fireEvent.click(
       await within(dialog).findByRole("button", {
@@ -312,7 +310,7 @@ describe("Wiki Profile sources", () => {
 
     await openAddSource();
     const dialog = await screen.findByRole("dialog", {
-      name: "Add profile sources",
+      name: "Add to your profile",
     });
     fireEvent.click(
       await within(dialog).findByRole("button", {
@@ -366,7 +364,7 @@ describe("Wiki Profile sources", () => {
 
     await openAddSource();
     const dialog = await screen.findByRole("dialog", {
-      name: "Add profile sources",
+      name: "Add to your profile",
     });
     fireEvent.click(
       await within(dialog).findByRole("button", {
@@ -410,7 +408,7 @@ describe("Wiki Profile sources", () => {
     renderProfile(runtime);
     await openAddSource();
     const dialog = await screen.findByRole("dialog", {
-      name: "Add profile sources",
+      name: "Add to your profile",
     });
 
     expect(
@@ -458,7 +456,7 @@ describe("Wiki Profile sources", () => {
 
     await openAddSource();
     const dialog = await screen.findByRole("dialog", {
-      name: "Add profile sources",
+      name: "Add to your profile",
     });
     fireEvent.click(
       await within(dialog).findByRole("button", {
@@ -607,7 +605,7 @@ describe("Wiki Profile sources", () => {
       await screen.findByRole("button", { name: "Connect Notion" }),
     );
     expect(
-      await screen.findByRole("dialog", { name: "Add profile sources" }),
+      await screen.findByRole("dialog", { name: "Add to your profile" }),
     ).toBeVisible();
     await waitFor(() => expect(create).toHaveBeenCalledOnce());
     expect(create.mock.calls[0]?.[0]).toBe("notion");
@@ -641,7 +639,7 @@ describe("Wiki Profile sources", () => {
       await screen.findByRole("button", { name: "Reconnect Slack" }),
     );
     const dialog = await screen.findByRole("dialog", {
-      name: "Add profile sources",
+      name: "Add to your profile",
     });
     expect(
       await within(dialog).findByRole("link", { name: "Open Apps" }),
@@ -693,7 +691,7 @@ describe("Wiki Profile sources", () => {
 
     await openAddSource();
     const dialog = await screen.findByRole("dialog", {
-      name: "Add profile sources",
+      name: "Add to your profile",
     });
 
     expect(
@@ -708,7 +706,7 @@ describe("Wiki Profile sources", () => {
       within(dialog).queryByRole("button", { name: "Choose files" }),
     ).not.toBeInTheDocument();
 
-    fireEvent.click(within(dialog).getByRole("button", { name: "Files" }));
+    fireEvent.click(within(dialog).getByRole("tab", { name: "Files" }));
     expect(
       within(dialog).getByRole("button", { name: "Choose files" }),
     ).toBeVisible();
@@ -731,9 +729,9 @@ describe("Wiki Profile sources", () => {
 
     await openAddSource();
     const dialog = await screen.findByRole("dialog", {
-      name: "Add profile sources",
+      name: "Add to your profile",
     });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Another AI" }));
+    fireEvent.click(within(dialog).getByRole("tab", { name: "Another AI" }));
 
     const prompt = within(dialog).getByLabelText("Prompt to use");
     expect(prompt).toHaveTextContent("Based on our previous conversations");
@@ -792,9 +790,9 @@ describe("Wiki Profile sources", () => {
 
     await openAddSource();
     const dialog = await screen.findByRole("dialog", {
-      name: "Add profile sources",
+      name: "Add to your profile",
     });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Files" }));
+    fireEvent.click(within(dialog).getByRole("tab", { name: "Files" }));
     fireEvent.change(within(dialog).getByLabelText("Profile files"), {
       target: {
         files: [new File(["# Resume"], "resume.md", { type: "text/markdown" })],
@@ -850,7 +848,7 @@ describe("Wiki Profile sources", () => {
     renderProfile(runtime);
     await openAddSource();
     const dialog = await screen.findByRole("dialog", {
-      name: "Add profile sources",
+      name: "Add to your profile",
     });
     fireEvent.click(
       await within(dialog).findByRole("button", {

@@ -22,15 +22,11 @@ export const accountSettingsMessages = defineMessages("accountSettings", {
   imageTooDetailed: "This image is too detailed. Choose a smaller image.",
 
   // Add profile sources dialog
-  addProfileSources: "Add profile sources",
   addToProfile: "Add to your profile",
   profileSources: "Profile sources",
   accounts: "Accounts",
   files: "Files",
   anotherAI: "Another AI",
-  privacyAccounts: "Only what you choose is used.",
-  privacyAI: "Only updates your Profile.",
-  privacyFiles: "Files stay in your library.",
   pasteSummaryFirst: "Paste an AI summary first.",
   addFileFirst: "Add a file first.",
   copyUnavailable: "Copy is unavailable.",
@@ -61,7 +57,6 @@ export const accountSettingsMessages = defineMessages("accountSettings", {
   unavailable: "Unavailable",
   connectionNeedsAttention: "Needs attention",
   authorizationInProgress: "Authorization in progress",
-  notConnected: "Not connected",
   continueAppAuthorization: "Continue {app} authorization",
   continue: "Continue",
   openApps: "Open Apps",

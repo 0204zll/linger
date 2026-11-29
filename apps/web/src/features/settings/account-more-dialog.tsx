@@ -1,22 +1,14 @@
 import {
   ArrowLeft01Icon,
   Attachment01Icon,
-  BotIcon,
   Cancel01Icon,
   Copy01Icon,
-  Link01Icon,
   Loading03Icon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/ui/icon";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  type ReactNode,
-  type RefObject,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 
 import { Button } from "@/components/ui/button";
@@ -75,31 +67,12 @@ type SourcePane = "accounts" | "files" | "ai";
 
 const SOURCE_PANES: {
   id: SourcePane;
-  icon: ReactNode;
   label: Message<string>;
 }[] = [
-  {
-    id: "accounts",
-    icon: <Icon icon={Link01Icon} size={16} />,
-    label: accountSettingsMessages.accounts,
-  },
-  {
-    id: "files",
-    icon: <Icon icon={Attachment01Icon} size={16} />,
-    label: accountSettingsMessages.files,
-  },
-  {
-    id: "ai",
-    icon: <Icon icon={BotIcon} size={16} />,
-    label: accountSettingsMessages.anotherAI,
-  },
+  { id: "accounts", label: accountSettingsMessages.accounts },
+  { id: "files", label: accountSettingsMessages.files },
+  { id: "ai", label: accountSettingsMessages.anotherAI },
 ];
-
-const SOURCE_PRIVACY_COPY: Record<SourcePane, Message<string>> = {
-  accounts: accountSettingsMessages.privacyAccounts,
-  ai: accountSettingsMessages.privacyAI,
-  files: accountSettingsMessages.privacyFiles,
-};
 
 function collectManualSources({
   externalAISummary,
@@ -304,145 +277,129 @@ export function AccountMoreDialog({
 
   return (
     <ModalDialog
-      ariaLabel={t(accountSettingsMessages.addProfileSources)}
-      className="overflow-hidden"
+      footer={
+        <AccountMoreFooter
+          blockedConnectUrl={blockedConnectUrl}
+          busy={busy}
+          generatePending={generate.isPending}
+          addDisabled={
+            pane === "ai"
+              ? !externalAI.summary.trim()
+              : pane === "files" && uploadedFiles.length === 0
+          }
+          showAddButton={pane !== "accounts" || uploadedFiles.length > 0}
+          uploadingFiles={uploadingFiles}
+          onAdd={() => void generateManualSources()}
+          onClose={onClose}
+          onContinueInBrowser={() => {
+            if (!openOAuthUrl(blockedConnectUrl)) return;
+            setBlockedConnectUrl("");
+          }}
+        />
+      }
       onClose={onClose}
-      size="lg"
+      size="md"
+      title={t(accountSettingsMessages.addToProfile)}
     >
-      <AccountMoreHeader onClose={onClose} />
-      <div className="flex min-h-0 max-h-[min(520px,calc(100vh-12rem))] flex-col sm:flex-row">
+      <div className="px-5 pt-1">
         <AccountMorePaneNav pane={pane} onPaneChange={setPane} />
-        <div className="workspace-scrollbar min-h-0 min-w-0 flex-1 overflow-y-auto p-5">
-          {pane === "accounts" ? (
-            <AccountMoreAccountsPane
-              appsPending={apps.isPending || connections.isPending}
-              busy={busy}
-              client={client}
-              pickerConnection={pickerConnection}
-              profileApps={profileApps}
-              selections={selections}
-              tenantId={tenantId}
-              waiting={flowConnection?.status === "pending"}
-              visibleConnections={visibleConnections}
-              onBackSelection={() => {
-                setFlowConnectionId("");
-                setSelectionConnection(null);
-                setSelections([]);
-              }}
-              onConnect={(appKey) => {
-                setError("");
-                setBlockedConnectUrl("");
-                createConnection.mutate(appKey);
-              }}
-              onContinueAuthorization={(connection, connectUrl) => {
-                setFlowConnectionId(connection.id);
-                setBlockedConnectUrl("");
-                if (!openOAuthUrl(connectUrl)) {
-                  setBlockedConnectUrl(connectUrl);
-                }
-              }}
-              onGenerate={(connection, selected) => {
-                setError("");
-                setFlowConnectionId("");
-                generate.mutate(connectionSources(connection, selected));
-              }}
-              onSelectionsChange={setSelections}
-              onUse={(connection) => {
-                setError("");
-                setFlowConnectionId("");
-                if (
-                  profileSourcePolicy(connection.provider).selection !== "fixed"
-                ) {
-                  setSelectionConnection(connection);
-                  setSelections([]);
-                  return;
-                }
-                generate.mutate(connectionSources(connection, []));
-              }}
-            />
-          ) : null}
-          {pane === "files" ? (
-            <AccountMoreFilesPane
-              fileInputRef={fileInputRef}
-              uploadedFiles={uploadedFiles}
-              uploadingFiles={uploadingFiles}
-              onChoose={() => fileInputRef.current?.click()}
-              onRemove={(inputVersionId) =>
-                setUploadedFiles((current) =>
-                  current.filter(
-                    (item) => item.inputVersionId !== inputVersionId,
-                  ),
-                )
-              }
-              onSelect={(selected) => {
-                setError("");
-                setUploadingFiles(true);
-                void uploadProfileInputFiles(client, tenantId, selected)
-                  .then((uploaded) => {
-                    setUploadedFiles((current) => [...current, ...uploaded]);
-                  })
-                  .catch((uploadError: unknown) => {
-                    setError(
-                      uploadError instanceof Error
-                        ? uploadError.message
-                        : translate(accountSettingsMessages.fileUploadFailed),
-                    );
-                  })
-                  .finally(() => setUploadingFiles(false));
-              }}
-            />
-          ) : null}
-          {pane === "ai" ? (
-            <AccountMoreExternalAIPane
-              promptCopied={externalAI.promptCopied}
-              summary={externalAI.summary}
-              onCopyPrompt={externalAI.copyPrompt}
-              onSummaryChange={externalAI.setSummary}
-            />
-          ) : null}
-        </div>
       </div>
-      <AccountMoreFooter
-        blockedConnectUrl={blockedConnectUrl}
-        busy={busy}
-        generatePending={generate.isPending}
-        addDisabled={pane === "ai" && !externalAI.summary.trim()}
-        privacyCopy={t(SOURCE_PRIVACY_COPY[pane])}
-        showAddButton={pane !== "accounts" || uploadedFiles.length > 0}
-        uploadingFiles={uploadingFiles}
-        onAdd={() => void generateManualSources()}
-        onClose={onClose}
-        onContinueInBrowser={() => {
-          if (!openOAuthUrl(blockedConnectUrl)) return;
-          setBlockedConnectUrl("");
-        }}
-      />
+      {/* One height for every tab, so switching never resizes the dialog. */}
+      <div className="workspace-scrollbar h-[min(420px,calc(100vh-16rem))] overflow-y-auto px-5 py-4">
+        {pane === "accounts" ? (
+          <AccountMoreAccountsPane
+            appsPending={apps.isPending || connections.isPending}
+            busy={busy}
+            client={client}
+            pickerConnection={pickerConnection}
+            profileApps={profileApps}
+            selections={selections}
+            tenantId={tenantId}
+            waiting={flowConnection?.status === "pending"}
+            visibleConnections={visibleConnections}
+            onBackSelection={() => {
+              setFlowConnectionId("");
+              setSelectionConnection(null);
+              setSelections([]);
+            }}
+            onConnect={(appKey) => {
+              setError("");
+              setBlockedConnectUrl("");
+              createConnection.mutate(appKey);
+            }}
+            onContinueAuthorization={(connection, connectUrl) => {
+              setFlowConnectionId(connection.id);
+              setBlockedConnectUrl("");
+              if (!openOAuthUrl(connectUrl)) {
+                setBlockedConnectUrl(connectUrl);
+              }
+            }}
+            onGenerate={(connection, selected) => {
+              setError("");
+              setFlowConnectionId("");
+              generate.mutate(connectionSources(connection, selected));
+            }}
+            onSelectionsChange={setSelections}
+            onUse={(connection) => {
+              setError("");
+              setFlowConnectionId("");
+              if (
+                profileSourcePolicy(connection.provider).selection !== "fixed"
+              ) {
+                setSelectionConnection(connection);
+                setSelections([]);
+                return;
+              }
+              generate.mutate(connectionSources(connection, []));
+            }}
+          />
+        ) : null}
+        {pane === "files" ? (
+          <AccountMoreFilesPane
+            fileInputRef={fileInputRef}
+            uploadedFiles={uploadedFiles}
+            uploadingFiles={uploadingFiles}
+            onChoose={() => fileInputRef.current?.click()}
+            onRemove={(inputVersionId) =>
+              setUploadedFiles((current) =>
+                current.filter(
+                  (item) => item.inputVersionId !== inputVersionId,
+                ),
+              )
+            }
+            onSelect={(selected) => {
+              setError("");
+              setUploadingFiles(true);
+              void uploadProfileInputFiles(client, tenantId, selected)
+                .then((uploaded) => {
+                  setUploadedFiles((current) => [...current, ...uploaded]);
+                })
+                .catch((uploadError: unknown) => {
+                  setError(
+                    uploadError instanceof Error
+                      ? uploadError.message
+                      : translate(accountSettingsMessages.fileUploadFailed),
+                  );
+                })
+                .finally(() => setUploadingFiles(false));
+            }}
+          />
+        ) : null}
+        {pane === "ai" ? (
+          <AccountMoreExternalAIPane
+            promptCopied={externalAI.promptCopied}
+            summary={externalAI.summary}
+            onCopyPrompt={externalAI.copyPrompt}
+            onSummaryChange={externalAI.setSummary}
+          />
+        ) : null}
+      </div>
       {displayError ? (
         <p className="px-5 py-3 text-sm text-app-danger" role="alert">
           {displayError}
         </p>
       ) : null}
     </ModalDialog>
-  );
-}
-
-function AccountMoreHeader({ onClose }: { onClose: () => void }) {
-  const t = useT();
-  return (
-    <div className="flex items-start justify-between gap-4 px-5 py-4">
-      <h2 className="text-base font-semibold">
-        {t(accountSettingsMessages.addToProfile)}
-      </h2>
-      <Button
-        data-voice-close
-        aria-label={t(commonMessages.close)}
-        onClick={onClose}
-        size="compactIcon"
-        tone="ghost"
-      >
-        <Icon icon={Cancel01Icon} size={16} />
-      </Button>
-    </div>
   );
 }
 
@@ -455,27 +412,28 @@ function AccountMorePaneNav({
 }) {
   const t = useT();
   return (
-    <nav
+    <div
       aria-label={t(accountSettingsMessages.profileSources)}
-      className="grid shrink-0 grid-cols-2 gap-1 border-border bg-sidebar p-2 sm:flex sm:w-[168px] sm:flex-col sm:border-r"
+      className="inline-flex w-fit gap-0.5 rounded-lg bg-muted p-0.5"
+      role="tablist"
     >
       {SOURCE_PANES.map((item) => (
         <button
-          aria-current={pane === item.id ? "page" : undefined}
-          className={`workspace-nav-row flex h-8 min-w-0 items-center gap-2 whitespace-nowrap rounded-full px-3 text-left text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+          aria-selected={pane === item.id}
+          className={`h-7 rounded-md px-3 text-xs font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none ${
             pane === item.id
-              ? "bg-muted text-foreground"
-              : "text-muted-foreground hover:bg-muted/50 hover:text-foreground"
+              ? "bg-card text-foreground shadow-sm"
+              : "text-muted-foreground hover:text-foreground"
           }`}
           key={item.id}
           onClick={() => onPaneChange(item.id)}
+          role="tab"
           type="button"
         >
-          {item.icon}
           {t(item.label)}
         </button>
       ))}
-    </nav>
+    </div>
   );
 }
 
@@ -537,10 +495,6 @@ function AccountMoreAccountsPane({
 
   return (
     <section>
-      <ColumnHeading
-        icon={<Icon icon={Link01Icon} size={14} />}
-        title={t(accountSettingsMessages.accounts)}
-      />
       <div className="mt-3">
         {appsPending ? (
           <p className="flex items-center gap-2 py-3 text-sm text-muted-foreground">
@@ -685,13 +639,6 @@ function AccountMoreFilesPane({
   const t = useT();
   return (
     <section>
-      <ColumnHeading
-        icon={<Icon icon={Attachment01Icon} size={14} />}
-        title={t(accountSettingsMessages.files)}
-      />
-      <p className="mt-2 text-xs leading-5 text-muted-foreground">
-        {t(accountSettingsMessages.filesHint)}
-      </p>
       <input
         accept={PROFILE_FILE_ACCEPT}
         aria-label={t(accountSettingsMessages.profileFiles)}
@@ -708,19 +655,32 @@ function AccountMoreFilesPane({
         ref={fileInputRef}
         type="file"
       />
-      <Button
-        className="mt-3"
+      <button
+        aria-describedby="profile-files-hint"
+        aria-label={t(accountSettingsMessages.chooseFiles)}
+        className="flex w-full flex-col items-center justify-center gap-1.5 rounded-xl bg-muted/60 px-4 py-10 text-center transition-colors duration-150 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60 motion-reduce:transition-none"
         disabled={
           uploadingFiles || uploadedFiles.length >= PROFILE_FILE_MAX_COUNT
         }
         onClick={onChoose}
-        size="compact"
+        type="button"
       >
-        {uploadingFiles ? (
-          <Icon icon={Loading03Icon} className="animate-spin" size={14} />
-        ) : null}
-        {t(accountSettingsMessages.chooseFiles)}
-      </Button>
+        <Icon
+          className={
+            uploadingFiles
+              ? "animate-spin text-muted-foreground"
+              : "text-muted-foreground"
+          }
+          icon={uploadingFiles ? Loading03Icon : Attachment01Icon}
+          size={20}
+        />
+        <span className="text-sm font-medium text-foreground">
+          {t(accountSettingsMessages.chooseFiles)}
+        </span>
+        <span className="text-xs text-muted-foreground" id="profile-files-hint">
+          {t(accountSettingsMessages.filesHint)}
+        </span>
+      </button>
       <ul className="mt-3 space-y-1.5">
         {uploadedFiles.map((file) => (
           <li
@@ -765,10 +725,6 @@ function AccountMoreExternalAIPane({
   );
   return (
     <section>
-      <ColumnHeading
-        icon={<Icon icon={BotIcon} size={14} />}
-        title={t(accountSettingsMessages.anotherAI)}
-      />
       <div className="mt-3">
         <div className="mb-1.5 flex items-center justify-between gap-2">
           <span
@@ -825,7 +781,6 @@ function AccountMoreFooter({
   onAdd,
   onClose,
   onContinueInBrowser,
-  privacyCopy,
   showAddButton,
   uploadingFiles,
 }: {
@@ -836,38 +791,31 @@ function AccountMoreFooter({
   onAdd: () => void;
   onClose: () => void;
   onContinueInBrowser: () => void;
-  privacyCopy: string;
   showAddButton: boolean;
   uploadingFiles: boolean;
 }) {
   const t = useT();
   return (
-    <div className="flex flex-col gap-3 px-5 py-4">
-      <p className="text-xs text-muted-foreground">{privacyCopy}</p>
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        {blockedConnectUrl ? (
-          <Button onClick={onContinueInBrowser} size="compact" tone="primary">
-            {t(accountSettingsMessages.continueInBrowser)}
-          </Button>
-        ) : null}
-        <Button disabled={busy} onClick={onClose} size="compact">
-          {t(commonMessages.cancel)}
+    <>
+      {blockedConnectUrl ? (
+        <Button onClick={onContinueInBrowser} tone="primary">
+          {t(accountSettingsMessages.continueInBrowser)}
         </Button>
-        {showAddButton ? (
-          <Button
-            disabled={busy || uploadingFiles || addDisabled}
-            onClick={onAdd}
-            size="compact"
-            tone="primary"
-          >
-            {generatePending ? (
-              <Icon icon={Loading03Icon} className="animate-spin" size={14} />
-            ) : null}
-            {t(accountSettingsMessages.add)}
-          </Button>
-        ) : null}
-      </div>
-    </div>
+      ) : null}
+      <Button disabled={busy} onClick={onClose}>
+        {t(commonMessages.cancel)}
+      </Button>
+      {showAddButton ? (
+        <Button
+          disabled={busy || uploadingFiles || addDisabled}
+          loading={generatePending}
+          onClick={onAdd}
+          tone="primary"
+        >
+          {t(accountSettingsMessages.add)}
+        </Button>
+      ) : null}
+    </>
   );
 }
 
@@ -922,6 +870,29 @@ function AppConnectRow({
   const actionText = t(
     configurable ? accountSettingsMessages.choose : accountSettingsMessages.add,
   );
+  // Not connected needs no words: the Add or Choose button says it.
+  const statusMessage = unavailable
+    ? accountSettingsMessages.unavailable
+    : needsAttention
+      ? accountSettingsMessages.connectionNeedsAttention
+      : authorizationPending
+        ? accountSettingsMessages.authorizationInProgress
+        : undefined;
+  const statusText = singleActive
+    ? t(accountSettingsMessages.connectedAs, {
+        account:
+          accountIdentityText(
+            singleActive.provider,
+            singleActive.identity_label,
+          ) ?? t(accountSettingsMessages.unnamedAccount),
+      })
+    : active.length
+      ? t(accountSettingsMessages.connectedAccountsCount, {
+          count: active.length,
+        })
+      : statusMessage
+        ? t(statusMessage)
+        : undefined;
   return (
     <div className="py-2">
       <div className="flex min-h-10 items-center gap-3">
@@ -930,29 +901,11 @@ function AppConnectRow({
         </span>
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-medium">{app.display_name}</p>
-          <p className="truncate text-xs text-muted-foreground">
-            {singleActive
-              ? t(accountSettingsMessages.connectedAs, {
-                  account:
-                    accountIdentityText(
-                      singleActive.provider,
-                      singleActive.identity_label,
-                    ) ?? t(accountSettingsMessages.unnamedAccount),
-                })
-              : active.length
-                ? t(accountSettingsMessages.connectedAccountsCount, {
-                    count: active.length,
-                  })
-                : t(
-                    unavailable
-                      ? accountSettingsMessages.unavailable
-                      : needsAttention
-                        ? accountSettingsMessages.connectionNeedsAttention
-                        : authorizationPending
-                          ? accountSettingsMessages.authorizationInProgress
-                          : accountSettingsMessages.notConnected,
-                  )}
-          </p>
+          {statusText ? (
+            <p className="truncate text-xs text-muted-foreground">
+              {statusText}
+            </p>
+          ) : null}
         </div>
         {singleActive ? (
           <Button
@@ -1066,15 +1019,6 @@ function AppConnectRow({
         </div>
       ) : null}
     </div>
-  );
-}
-
-function ColumnHeading({ icon, title }: { icon: ReactNode; title: string }) {
-  return (
-    <h3 className="flex items-center gap-2 text-xs font-medium uppercase tracking-[0.06em] text-muted-foreground">
-      {icon}
-      {title}
-    </h3>
   );
 }
 

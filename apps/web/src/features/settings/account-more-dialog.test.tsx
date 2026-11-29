@@ -49,7 +49,7 @@ describe("AccountMoreDialog", () => {
     renderDialog(runtime, { startWith: "notion" });
 
     const dialog = await screen.findByRole("dialog", {
-      name: "Add profile sources",
+      name: "Add to your profile",
     });
     const continueButton = await within(dialog).findByRole("button", {
       name: "Continue Notion authorization",
@@ -95,7 +95,7 @@ describe("AccountMoreDialog", () => {
     renderDialog(runtime);
 
     const dialog = await screen.findByRole("dialog", {
-      name: "Add profile sources",
+      name: "Add to your profile",
     });
     const chooseButton = await within(dialog).findByRole("button", {
       name: "Choose Notion",
