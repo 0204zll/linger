@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 )
 
 func TestParseLSAppInfoExtractsBundleAndName(t *testing.T) {
@@ -149,6 +153,163 @@ func TestResolveAppTargetCoversAllCuaToolShapes(t *testing.T) {
 	// run_script with no target and no approved apps refuses upfront rather than empty allowlist
 	if got := op.resolveAppTarget(context.Background(), "run_script", json.RawMessage(`{"script":"return 1;"}`)); got == nil || !strings.Contains(got.DenyReason, "COMPUTER_TARGET_REQUIRED") {
 		t.Fatalf("run_script targetless = %+v", got)
+	}
+}
+
+func TestResolveAppTargetBlocksWindowOwnershipAndRerouteBypasses(t *testing.T) {
+	origStart := lookupPIDStart
+	origInfo := lookupPIDAppInfo
+	origWinOwner := lookupWindowOwnerPID
+	t.Cleanup(func() {
+		lookupPIDStart = origStart
+		lookupPIDAppInfo = origInfo
+		lookupWindowOwnerPID = origWinOwner
+		pidAppCacheMu.Lock()
+		pidAppCache = map[pidStartKey]cachedAppIdentity{}
+		pidAppCacheMu.Unlock()
+		windowOwnerCacheMu.Lock()
+		windowOwnerCache = map[int]cachedWindowOwner{}
+		windowOwnerCacheMu.Unlock()
+	})
+
+	lookupPIDStart = func(_ context.Context, _ int) (string, error) { return "t-win", nil }
+	lookupPIDAppInfo = func(_ context.Context, pid int) (string, string, bool) {
+		switch pid {
+		case 10:
+			return "com.apple.Safari", "Safari", true
+		case 15:
+			return "com.apple.Notes", "Notes", true
+		case 20:
+			return "com.apple.keychainaccess", "Keychain Access", true
+		default:
+			return "", "", false
+		}
+	}
+	lookupWindowOwnerPID = func(_ context.Context, windowID int) (int, bool, error) {
+		switch windowID {
+		case 101:
+			return 10, true, nil
+		case 201:
+			return 20, true, nil
+		case 777:
+			return 0, false, errors.New("windowserver unavailable")
+		default:
+			return 0, false, nil
+		}
+	}
+
+	op := &operation{}
+	op.reads.observe(cuaRead(t, "window_id=7 pid=10 snapshot_id=s1\n- [1] AXButton \"Go\"", map[string]string{"snapshot_id": "s1"}))
+
+	// window_id-only resolves to the owning app (catching protected apps).
+	if got := op.resolveAppTarget(context.Background(), "get_window_state", json.RawMessage(`{"window_id":201}`)); got == nil || got.BundleID != "com.apple.keychainaccess" {
+		t.Fatalf("window_id-only protected = %+v, want com.apple.keychainaccess", got)
+	}
+	// Approved pid paired with another app's window_id (or camelCase windowId) is denied.
+	for _, raw := range []string{
+		`{"pid":10,"window_id":201}`,
+		`{"pid":10,"windowId":201}`,
+	} {
+		if got := op.resolveAppTarget(context.Background(), "get_window_state", json.RawMessage(raw)); got == nil || !strings.Contains(got.DenyReason, "COMPUTER_WINDOW_MISMATCH") {
+			t.Fatalf("mismatched %s = %+v, want COMPUTER_WINDOW_MISMATCH", raw, got)
+		}
+	}
+	// Unknown window_id without pid fails closed.
+	if got := op.resolveAppTarget(context.Background(), "get_window_state", json.RawMessage(`{"window_id":99999}`)); got == nil || !strings.Contains(got.DenyReason, "COMPUTER_TARGET_REQUIRED") {
+		t.Fatalf("unknown window_id-only = %+v, want COMPUTER_TARGET_REQUIRED", got)
+	}
+	// Lookup failure on an unobserved window_id fails closed.
+	if got := op.resolveAppTarget(context.Background(), "get_window_state", json.RawMessage(`{"pid":10,"window_id":777}`)); got == nil || !strings.Contains(got.DenyReason, "COMPUTER_WINDOW_MISMATCH") {
+		t.Fatalf("lookup error window_id = %+v, want COMPUTER_WINDOW_MISMATCH", got)
+	}
+	// Matching pid + window_id resolves cleanly.
+	if got := op.resolveAppTarget(context.Background(), "click", json.RawMessage(`{"pid":10,"window_id":101}`)); got == nil || got.BundleID != "com.apple.Safari" || got.DenyReason != "" {
+		t.Fatalf("matching pid+window_id = %+v, want Safari", got)
+	}
+	// Observed (pid, window_id) pair in op.reads succeeds without re-querying.
+	if got := op.resolveAppTarget(context.Background(), "click", json.RawMessage(`{"pid":10,"window_id":7}`)); got == nil || got.BundleID != "com.apple.Safari" || got.DenyReason != "" {
+		t.Fatalf("observed pid+window_id = %+v, want Safari", got)
+	}
+	// Conflicting element_token pid vs step pid is denied.
+	if got := op.resolveAppTarget(context.Background(), "click", json.RawMessage(`{"pid":15,"element_token":"s1:1"}`)); got == nil || !strings.Contains(got.DenyReason, "COMPUTER_WINDOW_MISMATCH") {
+		t.Fatalf("token/pid mismatch = %+v, want COMPUTER_WINDOW_MISMATCH", got)
+	}
+	// Desktop scope and explicit reroute fields on direct steps are denied.
+	for _, raw := range []string{
+		`{"pid":10,"scope":"desktop"}`,
+		`{"pid":10,"app":"Keychain Access"}`,
+		`{"pid":10,"bundle_id":"com.apple.keychainaccess"}`,
+		`{"pid":10,"bundleId":"com.apple.keychainaccess"}`,
+		`{"pid":10,"target":{"pid":20}}`,
+	} {
+		if got := op.resolveAppTarget(context.Background(), "click", json.RawMessage(raw)); got == nil || !strings.Contains(got.DenyReason, "COMPUTER_TARGET_REQUIRED") {
+			t.Fatalf("reroute/scope %s = %+v, want COMPUTER_TARGET_REQUIRED", raw, got)
+		}
+	}
+	if got := op.resolveAppTarget(context.Background(), "click", json.RawMessage(`{"pid":10,"scope":"window"}`)); got == nil || got.BundleID != "com.apple.Safari" || got.DenyReason != "" {
+		t.Fatalf("explicit window scope = %+v, want Safari", got)
+	}
+
+	// run_actions must inspect read even when read omits pid and element_token.
+	if got := op.resolveAppTarget(context.Background(), "run_actions", json.RawMessage(`{"actions":[{"tool":"click","pid":10}],"read":{"window_id":201}}`)); got == nil || got.BundleID != "com.apple.keychainaccess" {
+		t.Fatalf("run_actions read protected window_id = %+v, want com.apple.keychainaccess", got)
+	}
+	if got := op.resolveAppTarget(context.Background(), "run_actions", json.RawMessage(`{"actions":[{"tool":"click","pid":10}],"read":{"pid":10,"window_id":201}}`)); got == nil || !strings.Contains(got.DenyReason, "COMPUTER_WINDOW_MISMATCH") {
+		t.Fatalf("run_actions read mismatch = %+v, want COMPUTER_WINDOW_MISMATCH", got)
+	}
+	if got := op.resolveAppTarget(context.Background(), "run_actions", json.RawMessage(`{"actions":[{"tool":"click","pid":10}],"read":{"app":"Keychain Access"}}`)); got == nil || !strings.Contains(got.DenyReason, "COMPUTER_TARGET_REQUIRED") {
+		t.Fatalf("run_actions read reroute = %+v, want COMPUTER_TARGET_REQUIRED", got)
+	}
+
+	// run_script args window ownership checks propagate mismatches and protected targets.
+	if got := op.resolveAppTarget(context.Background(), "run_script", json.RawMessage(`{"args":{"pid":10,"window_id":201},"script":"return 1"}`)); got == nil || !strings.Contains(got.DenyReason, "COMPUTER_WINDOW_MISMATCH") {
+		t.Fatalf("run_script args window mismatch = %+v, want COMPUTER_WINDOW_MISMATCH", got)
+	}
+	if got := op.resolveAppTarget(context.Background(), "run_script", json.RawMessage(`{"args":{"window_id":201},"script":"return 1"}`)); got == nil || got.BundleID != "com.apple.keychainaccess" {
+		t.Fatalf("run_script args protected window = %+v, want com.apple.keychainaccess", got)
+	}
+
+	// run_script script_file body is scanned for literal getApp targets too.
+	skillDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# test skill\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scriptPath := filepath.Join(skillDir, "read.js")
+	if err := os.WriteFile(scriptPath, []byte(`const app = await cua.getApp("com.apple.systempreferences"); return app;`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rawScriptFile, _ := json.Marshal(map[string]any{"script_file": scriptPath})
+	if got := op.resolveAppTarget(context.Background(), "run_script", rawScriptFile); got == nil || got.BundleID != "com.apple.systempreferences" {
+		t.Fatalf("run_script script_file protected = %+v, want com.apple.systempreferences", got)
+	}
+
+	if runtime.GOOS == "darwin" {
+		origInstances := lookupBundleInstances
+		origPIDWins := lookupPIDWindowIDs
+		t.Cleanup(func() {
+			lookupBundleInstances = origInstances
+			lookupPIDWindowIDs = origPIDWins
+		})
+		lookupBundleInstances = func(_ context.Context, bundleID string) ([]int, []string) {
+			if strings.EqualFold(bundleID, "com.apple.Safari") {
+				return []int{10}, []string{"Safari"}
+			}
+			return nil, nil
+		}
+		lookupPIDWindowIDs = func(_ context.Context, pids []int) []int {
+			if slices.Contains(pids, 10) {
+				return []int{101, 102}
+			}
+			return nil
+		}
+		opReviewed := &operation{
+			spec: provider.OperationSpec{PermissionReview: true, OperationKind: "run.start"},
+		}
+		opReviewed.reads.observe(cuaRead(t, "window_id=7 pid=10 snapshot_id=s1\n- [1] AXButton \"Go\"", map[string]string{"snapshot_id": "s1"}))
+		allow := opReviewed.buildScriptAppAllowlist(context.Background(), json.RawMessage(`{"args":{"pid":10},"script":"return 1"}`))
+		if allow == nil || !slices.Contains(allow.Windows, 7) || !slices.Contains(allow.Windows, 101) || !slices.Contains(allow.Windows, 102) {
+			t.Fatalf("buildScriptAppAllowlist windows = %+v, want [7, 101, 102]", allow)
+		}
 	}
 }
 

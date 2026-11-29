@@ -278,12 +278,23 @@ func writeNativeFrame(w io.Writer, mu *sync.Mutex, value any) error {
 type activeSubStream struct {
 	token  uint64
 	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+type daemonStreamSlot struct {
+	connectMu   sync.Mutex
+	latestToken atomic.Uint64
+	inFlight    atomic.Bool
 }
 
 // RunNativeMessagingHost serves Chrome Native Messaging stdio requests and
 // persistent push subscriptions by forwarding them over each live Daemon's
 // owner-only control socket.
 func RunNativeMessagingHost(ctx context.Context, stdin io.Reader, stdout io.Writer, homeDir string) error {
+	return runNativeMessagingHost(ctx, stdin, stdout, homeDir, nil)
+}
+
+func runNativeMessagingHost(ctx context.Context, stdin io.Reader, stdout io.Writer, homeDir string, onAttemptSettled func(stateDir string, token uint64, connected bool)) error {
 	var writeMu sync.Mutex
 	subCtx, cancelSubs := context.WithCancel(ctx)
 	defer cancelSubs()
@@ -292,11 +303,40 @@ func RunNativeMessagingHost(ctx context.Context, stdin io.Reader, stdout io.Writ
 		subPayload     []byte
 		subActive      bool
 		subStreams     = map[string]activeSubStream{}
+		streamSlots    = map[string]*daemonStreamSlot{}
 		nextStreamID   atomic.Uint64
 		subWatcherOnce sync.Once
 	)
 
-	startStreams := func() {
+	retireStream := func(old activeSubStream, grace time.Duration) {
+		if old.cancel == nil {
+			return
+		}
+		if grace <= 0 {
+			old.cancel()
+			return
+		}
+		go func() {
+			timer := time.NewTimer(grace)
+			defer timer.Stop()
+			select {
+			case <-old.done:
+			case <-timer.C:
+				old.cancel()
+			case <-subCtx.Done():
+				old.cancel()
+			}
+		}()
+	}
+
+	type streamAttempt struct {
+		record  NativeHostDaemonRecord
+		slot    *daemonStreamSlot
+		token   uint64
+		payload []byte
+	}
+
+	startStreams := func(forceRestart bool) {
 		subMu.Lock()
 		if !subActive || len(subPayload) == 0 {
 			subMu.Unlock()
@@ -305,33 +345,104 @@ func RunNativeMessagingHost(ctx context.Context, stdin io.Reader, stdout io.Writ
 		payload := append([]byte(nil), subPayload...)
 		daemons := DiscoverNativeHostDaemons(homeDir)
 		live := map[string]bool{}
+		var toStart []streamAttempt
 		for _, rec := range daemons {
 			live[rec.StateDirectory] = true
-			if _, exists := subStreams[rec.StateDirectory]; exists {
+			slot := streamSlots[rec.StateDirectory]
+			if slot == nil {
+				slot = &daemonStreamSlot{}
+				streamSlots[rec.StateDirectory] = slot
+			}
+			_, exists := subStreams[rec.StateDirectory]
+			if !forceRestart && (exists || slot.inFlight.Load()) {
 				continue
 			}
-			streamCtx, cancelStream := context.WithCancel(subCtx)
 			token := nextStreamID.Add(1)
-			subStreams[rec.StateDirectory] = activeSubStream{token: token, cancel: cancelStream}
-			record := rec
-			go func() {
-				defer func() {
-					subMu.Lock()
-					if cur, ok := subStreams[record.StateDirectory]; ok && cur.token == token {
-						delete(subStreams, record.StateDirectory)
-					}
-					subMu.Unlock()
-				}()
-				streamDaemonEvents(streamCtx, record, payload, stdout, &writeMu)
-			}()
+			slot.latestToken.Store(token)
+			toStart = append(toStart, streamAttempt{
+				record:  rec,
+				slot:    slot,
+				token:   token,
+				payload: payload,
+			})
 		}
 		for stateDir, entry := range subStreams {
 			if !live[stateDir] {
+				if slot := streamSlots[stateDir]; slot != nil {
+					slot.latestToken.Store(nextStreamID.Add(1))
+				}
 				entry.cancel()
 				delete(subStreams, stateDir)
 			}
 		}
 		subMu.Unlock()
+
+		for _, attempt := range toStart {
+			go func(att streamAttempt) {
+				// Serialize handoffs per daemon so rapid subscribe bursts never
+				// connect out of order and a failed replacement dial leaves the
+				// existing healthy stream untouched.
+				att.slot.connectMu.Lock()
+				if subCtx.Err() != nil || att.slot.latestToken.Load() != att.token {
+					att.slot.connectMu.Unlock()
+					if onAttemptSettled != nil {
+						onAttemptSettled(att.record.StateDirectory, att.token, false)
+					}
+					return
+				}
+				streamCtx, cancelStream := context.WithCancel(subCtx)
+				streamDone := make(chan struct{})
+				att.slot.inFlight.Store(true)
+
+				var (
+					unlockOnce sync.Once
+					connected  bool
+				)
+				unlockConnect := func() {
+					unlockOnce.Do(func() {
+						att.slot.inFlight.Store(false)
+						att.slot.connectMu.Unlock()
+					})
+				}
+
+				onReady := func() {
+					connected = true
+					subMu.Lock()
+					prev, hadPrev := subStreams[att.record.StateDirectory]
+					subStreams[att.record.StateDirectory] = activeSubStream{
+						token:  att.token,
+						cancel: cancelStream,
+						done:   streamDone,
+					}
+					subMu.Unlock()
+					if hadPrev {
+						// Give the daemon-evicted old stream a brief window to flush any
+						// event already dequeued before forcing cancellation.
+						retireStream(prev, 250*time.Millisecond)
+					}
+					unlockConnect()
+					if onAttemptSettled != nil {
+						onAttemptSettled(att.record.StateDirectory, att.token, true)
+					}
+				}
+
+				defer func() {
+					cancelStream()
+					unlockConnect()
+					close(streamDone)
+					subMu.Lock()
+					if cur, ok := subStreams[att.record.StateDirectory]; ok && cur.token == att.token {
+						delete(subStreams, att.record.StateDirectory)
+					}
+					subMu.Unlock()
+					if !connected && onAttemptSettled != nil {
+						onAttemptSettled(att.record.StateDirectory, att.token, false)
+					}
+				}()
+
+				streamDaemonEvents(streamCtx, att.record, att.payload, stdout, &writeMu, onReady)
+			}(attempt)
+		}
 	}
 
 	for {
@@ -360,13 +471,8 @@ func RunNativeMessagingHost(ctx context.Context, stdin io.Reader, stdout io.Writ
 			subMu.Lock()
 			subPayload = append([]byte(nil), raw...)
 			subActive = true
-			// Restart existing streams so updated grant_ids/file_access are reflected immediately.
-			for dir, entry := range subStreams {
-				entry.cancel()
-				delete(subStreams, dir)
-			}
 			subMu.Unlock()
-			startStreams()
+			startStreams(true)
 			subWatcherOnce.Do(func() {
 				go func() {
 					ticker := time.NewTicker(2 * time.Second)
@@ -376,7 +482,7 @@ func RunNativeMessagingHost(ctx context.Context, stdin io.Reader, stdout io.Writ
 						case <-subCtx.Done():
 							return
 						case <-ticker.C:
-							startStreams()
+							startStreams(false)
 						}
 					}
 				}()
@@ -533,9 +639,10 @@ func routeNativeCommand(ctx context.Context, homeDir, path string, raw []byte, f
 	}
 }
 
-func streamDaemonEvents(ctx context.Context, rec NativeHostDaemonRecord, subscribeBody []byte, stdout io.Writer, writeMu *sync.Mutex) {
+func streamDaemonEvents(ctx context.Context, rec NativeHostDaemonRecord, subscribeBody []byte, stdout io.Writer, writeMu *sync.Mutex, onReady func()) {
 	transport := &http.Transport{
-		DisableKeepAlives: true,
+		DisableKeepAlives:     true,
+		ResponseHeaderTimeout: 5 * time.Second,
 		DialContext: func(dialCtx context.Context, _, _ string) (net.Conn, error) {
 			return control.Dial(dialCtx, rec.StateDirectory)
 		},
@@ -553,6 +660,9 @@ func streamDaemonEvents(ctx context.Context, rec NativeHostDaemonRecord, subscri
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		return
+	}
+	if onReady != nil {
+		onReady()
 	}
 	scanner := bufio.NewScanner(response.Body)
 	scanner.Buffer(make([]byte, 4096), maxNativeMessageBytes)

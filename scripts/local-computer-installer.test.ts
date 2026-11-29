@@ -2051,6 +2051,102 @@ esac
     }
   });
 
+  it("prunes only the uninstalled native host record and hands off manifest with 0600 mode", async ({
+    expect,
+  }) => {
+    const fixture = await installerFixture("1.2.3");
+    const otherOrigin = "https://other-linger.example.test";
+    const other = environmentOf(fixture, "other");
+    await runInstaller(fixture);
+    await runInstaller({
+      ...fixture,
+      environment: { ...fixture.environment, LINGER_WEB_URL: otherOrigin },
+    });
+
+    const registryDir = path.join(fixture.home, ".linger/browser-native-hosts");
+    await mkdir(registryDir, { recursive: true, mode: 0o700 });
+    const defaultRecord = path.join(registryDir, "default.json");
+    const otherRecord = path.join(registryDir, "other.json");
+    const desktopRecord = path.join(registryDir, "desktop.json");
+    const desktopBin = path.join(fixture.home, "LingerDesktop/linger-computer");
+    await mkdir(path.dirname(desktopBin), { recursive: true, mode: 0o755 });
+    await writeFile(desktopBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+    await writeFile(
+      defaultRecord,
+      JSON.stringify({
+        state_directory: path.join(fixture.installRoot, "state"),
+        executable: fixture.dispatcher,
+      }),
+      { mode: 0o600 },
+    );
+    await writeFile(
+      otherRecord,
+      JSON.stringify({
+        state_directory: path.join(other.installRoot, "state"),
+        executable: fixture.dispatcher,
+      }),
+      { mode: 0o600 },
+    );
+    await writeFile(
+      desktopRecord,
+      JSON.stringify({
+        state_directory: path.join(fixture.home, "DesktopState"),
+        executable: desktopBin,
+      }),
+      { mode: 0o600 },
+    );
+
+    const nativeHostDir =
+      process.platform === "darwin"
+        ? path.join(
+            fixture.home,
+            "Library/Application Support/Google/Chrome/NativeMessagingHosts",
+          )
+        : path.join(fixture.home, ".config/google-chrome/NativeMessagingHosts");
+    await mkdir(nativeHostDir, { recursive: true, mode: 0o700 });
+    const manifestPath = path.join(
+      nativeHostDir,
+      "com.heylinger.computer.json",
+    );
+    await writeFile(
+      manifestPath,
+      JSON.stringify(
+        {
+          name: "com.heylinger.computer",
+          path: fixture.dispatcher,
+          type: "stdio",
+          allowed_origins: [],
+        },
+        null,
+        2,
+      ),
+      { mode: 0o600 },
+    );
+
+    // 1. Uninstalling one of two CLI environments keeps the shared dispatcher,
+    // preserves the surviving CLI registry record, and leaves the manifest intact.
+    await execFileAsync("bash", [uninstaller], {
+      env: { ...fixture.environment, LINGER_WEB_URL: otherOrigin },
+    });
+    await expect(stat(otherRecord)).rejects.toThrow();
+    await expect(stat(defaultRecord)).resolves.toBeDefined();
+    await expect(stat(desktopRecord)).resolves.toBeDefined();
+    expect(JSON.parse(await readFile(manifestPath, "utf8"))).toMatchObject({
+      path: fixture.dispatcher,
+    });
+
+    // 2. Uninstalling the final CLI environment removes the dispatcher, prunes
+    // its registry record, hands the manifest off to Desktop, and preserves 0600 mode.
+    await execFileAsync("bash", [uninstaller], { env: fixture.environment });
+    await expect(stat(defaultRecord)).rejects.toThrow();
+    await expect(stat(desktopRecord)).resolves.toBeDefined();
+    expect(JSON.parse(await readFile(manifestPath, "utf8"))).toMatchObject({
+      path: desktopBin,
+    });
+    expect((await stat(manifestPath)).mode & 0o777).toBe(0o600);
+  });
+
   it("uninstalls the executable while preserving data unless purge is explicit", async ({
     expect,
   }) => {

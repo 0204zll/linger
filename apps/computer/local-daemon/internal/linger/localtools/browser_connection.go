@@ -340,16 +340,18 @@ func (m *Manager) BrowserConnection(ctx context.Context, tenantID, ownerActorID,
 		return BrowserStatus{}, &BrowserCommandError{"INVALID_REQUEST", "unknown browser connection action", false}
 	}
 	m.browserMu.Lock()
-	defer m.browserMu.Unlock()
 	// Another owner's configure may have held the records past this deadline.
 	if ctx.Err() != nil {
+		m.browserMu.Unlock()
 		return BrowserStatus{}, &BrowserCommandError{"BROWSER_CONNECTION_TIMEOUT", "the Computer was busy with another browser connection; try again", true}
 	}
 	if !extensionTokenPattern.MatchString(token) || (profile != "" && !chromeProfilePattern.MatchString(profile)) {
+		m.browserMu.Unlock()
 		return BrowserStatus{}, &BrowserCommandError{"INVALID_BROWSER_TOKEN", "paste the token shown by the Playwright Extension", false}
 	}
 	chrome, err := findUserChrome(m.env, profile)
 	if err != nil {
+		m.browserMu.Unlock()
 		return BrowserStatus{}, err
 	}
 	// An extension that keeps one client lets verifying take it from a task.
@@ -358,6 +360,7 @@ func (m *Manager) BrowserConnection(ctx context.Context, tenantID, ownerActorID,
 	if !extensionTakesManyClients(m.env, chrome.profile) {
 		release, admitted := m.tryChromeProfile(chrome.profile)
 		if !admitted {
+			m.browserMu.Unlock()
 			return BrowserStatus{}, &BrowserCommandError{"BROWSER_BUSY", "an Agent task is using this Chrome; try again after it finishes", true}
 		}
 		defer release()
@@ -367,9 +370,11 @@ func (m *Manager) BrowserConnection(ctx context.Context, tenantID, ownerActorID,
 	// The token is accepted only after the extension really connects; a
 	// rejected one is never stored, so nothing switches silently.
 	if err := m.verifyUserChrome(ctx, connection); err != nil {
+		m.browserMu.Unlock()
 		return BrowserStatus{}, err
 	}
 	if ctx.Err() != nil {
+		m.browserMu.Unlock()
 		return BrowserStatus{}, &BrowserCommandError{"BROWSER_CONNECTION_TIMEOUT", "Chrome did not answer in time; keep Chrome open and try again", true}
 	}
 	connection.VerifiedAt = time.Now().UTC()
@@ -379,22 +384,27 @@ func (m *Manager) BrowserConnection(ctx context.Context, tenantID, ownerActorID,
 	pendingGrantID := m.cancelOwnerPairingLocked(owner, "Replaced by Playwright Extension token.")
 	m.pairing.mu.Unlock()
 	if err := m.storeBrowserConnection(connection); err != nil {
+		m.browserMu.Unlock()
 		return BrowserStatus{}, err
 	}
 	if err := m.setBrowserConnectionSkippedLocked(tenantID, ownerActorID, false); err != nil {
+		m.browserMu.Unlock()
 		return BrowserStatus{}, err
 	}
+	var detached detachedUserChromeSessions
+	if previous != nil && previous.identityKey() != connection.identityKey() {
+		// Invalidate any Operation that cached the replaced credential so it
+		// switches to the new authorization instead of reusing the old one.
+		detached = m.detachOwnerUserChrome(owner)
+	}
+	m.browserMu.Unlock()
 	if pendingGrantID != "" {
 		m.pushDisconnectGrant(pendingGrantID)
 	}
 	if previous != nil && previous.GrantID != "" && previous.GrantID != pendingGrantID {
 		m.pushDisconnectGrant(previous.GrantID)
 	}
-	if previous != nil && previous.identityKey() != connection.identityKey() {
-		// Invalidate any Operation that cached the replaced credential so it
-		// switches to the new authorization instead of reusing the old one.
-		m.stopOwnerUserChrome(owner)
-	}
+	m.closeDetachedOwnerUserChrome(detached)
 	return m.browserStatusForOwner(tenantID, ownerActorID, connection), nil
 }
 

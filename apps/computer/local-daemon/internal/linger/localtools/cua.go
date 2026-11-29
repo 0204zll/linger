@@ -157,13 +157,13 @@ func (m *Manager) openCuaWithCatalog(ctx context.Context, op *operation, needCat
 		if runtime.GOOS == "darwin" && op != nil {
 			watcher = newWindowShareWatcher(m.options.WindowShareHelperPath, func(event windowShareStoppedEvent) {
 				m.removeComputerUseWindow(op, event.WindowID)
-				if op.cancel != nil {
+				if event.StoppedByUser && op.cancel != nil {
 					op.cancel()
 				}
 			})
 		}
 		session = &cuaSession{op: op, client: client, label: "linger-" + rand.Text(), servicePID: servicePID, permitted: permitted, snapshots: newSnapshotRows(&m.cuaInputGeneration), windowShare: watcher}
-		client.observe = session.snapshots.observe
+		client.setObserve(session.snapshots.observe)
 	}
 	if err != nil {
 		return session, nil, err

@@ -206,7 +206,7 @@ func previewContentType(path string) string {
 // loopback preview server. Any file:// URL outside the workspace is rejected
 // with errNotSent so Chromium never receives arbitrary file:// requests.
 func (op *operation) rewriteWorkspaceFileNavigate(name string, args json.RawMessage) (json.RawMessage, error) {
-	if name != "browser_navigate" || op.spec.WorkingDirectory == "" {
+	if name != "browser_navigate" {
 		return args, nil
 	}
 	var obj map[string]any
@@ -217,6 +217,9 @@ func (op *operation) rewriteWorkspaceFileNavigate(name string, args json.RawMess
 	trimmed := strings.TrimSpace(rawURL)
 	if !strings.HasPrefix(strings.ToLower(trimmed), "file:") {
 		return args, nil
+	}
+	if op.spec.WorkingDirectory == "" {
+		return nil, fmt.Errorf("FILE_URL_OUTSIDE_WORKSPACE: file:// URLs require an active workspace directory: %w", errNotSent)
 	}
 	parsed, err := url.Parse(trimmed)
 	if err != nil || !strings.EqualFold(parsed.Scheme, "file") {

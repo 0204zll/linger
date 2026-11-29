@@ -45,8 +45,8 @@ done
 
 	select {
 	case got := <-stopped:
-		if got.WindowID != 99 || got.PID != 202 || got.BundleID != "com.apple.Safari" {
-			t.Fatalf("stopped event = %+v, want window 99 pid 202 com.apple.Safari", got)
+		if got.WindowID != 99 || got.PID != 202 || got.BundleID != "com.apple.Safari" || !got.StoppedByUser {
+			t.Fatalf("stopped event = %+v, want window 99 pid 202 com.apple.Safari StoppedByUser=true", got)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for stopped_by_user callback")
@@ -312,5 +312,110 @@ func TestCuaCloseAndPoolClearsActiveWindowAndWatcher(t *testing.T) {
 	watcher.mu.Unlock()
 	if !closed {
 		t.Fatal("windowShareWatcher was not closed by closeAndPool")
+	}
+}
+
+func TestWindowShareWatcherNonUserStoppedClearsWatchedAndAllowsRetry(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "commands.log")
+	scriptPath := filepath.Join(t.TempDir(), "fake-window-share.sh")
+	script := `#!/bin/sh
+count=0
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "` + logPath + `"
+  count=$((count + 1))
+  if [ "$count" -eq 1 ]; then
+    printf '{"stopped":42,"pid":101,"bundle_id":"com.apple.Notes"}\n'
+  elif [ "$count" -eq 2 ]; then
+    printf '{"stopped_by_user":42,"pid":101,"bundle_id":"com.apple.Notes"}\n'
+  fi
+done
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stopped := make(chan windowShareStoppedEvent, 2)
+	watcher := newWindowShareWatcher(scriptPath, func(event windowShareStoppedEvent) {
+		stopped <- event
+	})
+	defer watcher.close()
+
+	watcher.watchWindow(42, 101, "Notes", "com.apple.Notes")
+	select {
+	case got := <-stopped:
+		if got.WindowID != 42 || got.PID != 101 || got.BundleID != "com.apple.Notes" || got.StoppedByUser {
+			t.Fatalf("stopped event = %+v, want window 42 StoppedByUser=false", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for non-user stopped event")
+	}
+
+	// Re-watching the same window must send a second watch command rather than
+	// returning early on a stale w.watched entry.
+	watcher.watchWindow(42, 101, "Notes", "com.apple.Notes")
+	select {
+	case got := <-stopped:
+		if got.WindowID != 42 || !got.StoppedByUser {
+			t.Fatalf("second stopped event = %+v, want window 42 StoppedByUser=true", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for second watch ack")
+	}
+	watcher.close()
+
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("commands (%d) = %q, want 2 watch commands after non-user stop", len(lines), lines)
+	}
+}
+
+func TestWindowShareWatcherHelperCrashCleansUpOrphanedWindows(t *testing.T) {
+	scriptPath := filepath.Join(t.TempDir(), "crash-window-share.sh")
+	script := `#!/bin/sh
+count=0
+while IFS= read -r line; do
+  count=$((count + 1))
+  if [ "$count" -eq 2 ]; then
+    exit 1
+  fi
+done
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stopped := make(chan windowShareStoppedEvent, 4)
+	watcher := newWindowShareWatcher(scriptPath, func(event windowShareStoppedEvent) {
+		stopped <- event
+	})
+	defer watcher.close()
+
+	watcher.watchWindow(42, 101, "Notes", "com.apple.Notes")
+	watcher.watchWindow(43, 202, "Safari", "com.apple.Safari")
+
+	got := map[uint32]windowShareStoppedEvent{}
+	deadline := time.After(3 * time.Second)
+	for len(got) < 2 {
+		select {
+		case evt := <-stopped:
+			got[evt.WindowID] = evt
+		case <-deadline:
+			t.Fatalf("timed out waiting for crash cleanup events; got %+v", got)
+		}
+	}
+	if e := got[42]; e.PID != 101 || e.BundleID != "com.apple.Notes" || e.StoppedByUser {
+		t.Fatalf("window 42 crash event = %+v, want pid 101 com.apple.Notes StoppedByUser=false", e)
+	}
+	if e := got[43]; e.PID != 202 || e.BundleID != "com.apple.Safari" || e.StoppedByUser {
+		t.Fatalf("window 43 crash event = %+v, want pid 202 com.apple.Safari StoppedByUser=false", e)
+	}
+
+	watcher.mu.Lock()
+	remaining := len(watcher.watched)
+	watcher.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("watched entries after helper crash = %d, want 0", remaining)
 	}
 }

@@ -3,6 +3,7 @@ package localtools
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1063,7 +1064,7 @@ func (m *Manager) handleBridgeVerifyTicket(w http.ResponseWriter, r *http.Reques
 		})
 		return
 	}
-	if ticket.RelayURL != "" && req.RelayURL != "" && ticket.RelayURL != req.RelayURL {
+	if ticket.RelayURL != "" && ticket.RelayURL != req.RelayURL {
 		writeBridgeJSON(w, http.StatusOK, map[string]any{
 			"ok": false, "matched": true, "error_code": "RELAY_MISMATCH",
 			"error": "Relay endpoint did not match the session ticket.",
@@ -1286,7 +1287,7 @@ func (m *Manager) handleBridgeEvents(w http.ResponseWriter, r *http.Request) {
 		installationID: req.InstallationID,
 		fileAccess:     req.FileAccess,
 		grantIDs:       append([]string(nil), req.GrantIDs...),
-		events:         make(chan map[string]any, 16),
+		events:         make(chan map[string]any, 32),
 		done:           make(chan struct{}),
 	}
 	m.browserMu.Lock()
@@ -1300,10 +1301,23 @@ func (m *Manager) handleBridgeEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Evict any stale stream for the same Chrome profile before registering the
-	// new subscriber so pushAttachRelayLocked never drops tickets into a dead stream.
+	// new subscriber, draining any unread buffered events into the replacement
+	// so subscribe refreshes during pairing never drop attach_relay notifications.
 	for id, existing := range m.pairing.subscribers {
 		if existing.installationID == req.InstallationID {
 			delete(m.pairing.subscribers, id)
+		drainExisting:
+			for {
+				select {
+				case ev := <-existing.events:
+					select {
+					case sub.events <- ev:
+					default:
+					}
+				default:
+					break drainExisting
+				}
+			}
 			close(existing.done)
 		}
 	}
@@ -1419,7 +1433,7 @@ func (m *Manager) startRelayCallbackServer(ticket *browserLaunchTicket) (string,
 					Token  string `json:"token"`
 					Reason string `json:"reason"`
 				}
-				if decodeBridgeJSON(r, &req) != nil || req.Token != ticket.Ticket {
+				if decodeBridgeJSON(r, &req) != nil || subtle.ConstantTimeCompare([]byte(req.Token), []byte(ticket.Ticket)) != 1 {
 					writeBridgeJSON(w, http.StatusForbidden, map[string]any{"error": "invalid relay closed notification"})
 					return
 				}
@@ -1436,7 +1450,7 @@ func (m *Manager) startRelayCallbackServer(ticket *browserLaunchTicket) (string,
 				ClientName  string `json:"clientName"`
 				Token       string `json:"token"`
 			}
-			if decodeBridgeJSON(r, &req) != nil || req.Token != ticket.Ticket || !isLoopbackWebSocketURL(req.MCPRelayURL) {
+			if decodeBridgeJSON(r, &req) != nil || subtle.ConstantTimeCompare([]byte(req.Token), []byte(ticket.Ticket)) != 1 || !isLoopbackWebSocketURL(req.MCPRelayURL) {
 				writeBridgeJSON(w, http.StatusForbidden, map[string]any{"error": "invalid relay callback request"})
 				return
 			}

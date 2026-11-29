@@ -92,6 +92,7 @@ func guardedScript(args, body string, deadline int64, inputLimit int, chrome int
 	}
 	enforceApps := false
 	allowedPIDsJSON := "{}"
+	allowedWindowsJSON := "{}"
 	allowedBundlesJSON := "{}"
 	allowedNamesJSON := "{}"
 	if len(allowedApps) > 0 && allowedApps[0] != nil {
@@ -99,6 +100,10 @@ func guardedScript(args, body string, deadline int64, inputLimit int, chrome int
 		pidMap := make(map[string]bool, len(allowedApps[0].PIDs))
 		for _, pid := range allowedApps[0].PIDs {
 			pidMap[strconv.Itoa(pid)] = true
+		}
+		winMap := make(map[string]bool, len(allowedApps[0].Windows))
+		for _, wid := range allowedApps[0].Windows {
+			winMap[strconv.Itoa(wid)] = true
 		}
 		bundleMap := make(map[string]bool, len(allowedApps[0].Bundles))
 		for _, bundle := range allowedApps[0].Bundles {
@@ -111,6 +116,9 @@ func guardedScript(args, body string, deadline int64, inputLimit int, chrome int
 		if b, err := json.Marshal(pidMap); err == nil {
 			allowedPIDsJSON = string(b)
 		}
+		if b, err := json.Marshal(winMap); err == nil {
+			allowedWindowsJSON = string(b)
+		}
 		if b, err := json.Marshal(bundleMap); err == nil {
 			allowedBundlesJSON = string(b)
 		}
@@ -120,20 +128,24 @@ func guardedScript(args, body string, deadline int64, inputLimit int, chrome int
 	}
 	source, _ := json.Marshal(`"use strict"; ` + body + "\n")
 	return strings.ReplaceAll(`const args = Object.freeze(`+args+`), DEADLINE = `+strconv.FormatInt(deadline, 10)+`; const __guarded = (() => {
-const keys = Object.keys, names = Object.getOwnPropertyNames, proto = Object.getPrototypeOf, define = Object.defineProperty, freeze = Object.freeze;
+const keys = Object.keys, names = Object.getOwnPropertyNames, proto = Object.getPrototypeOf, define = Object.defineProperty, freeze = Object.freeze, isArray = Array.isArray;
 const apply = Reflect.apply, stringify = JSON.stringify, parse = JSON.parse, test = RegExp.prototype.test, then = Promise.prototype.then, slice = Array.prototype.slice;
 const plainProtos = [Object.prototype, Array.prototype, null], real = globalThis.cua;
 const bad = /`+strings.Join(pattern, "|")+`/;
 const limit = `+strconv.Itoa(inputLimit)+`, chrome = `+strconv.Itoa(chrome)+`, rest = real.sleep, random = Math.random, floor = Math.floor; let sent = 0, reads = [], readChars = 0, inputs = 0;
-const enforceApps = `+strconv.FormatBool(enforceApps)+`, allowedPIDs = Object.assign(Object.create(null), `+allowedPIDsJSON+`), allowedBundles = Object.assign(Object.create(null), `+allowedBundlesJSON+`), allowedNames = Object.assign(Object.create(null), `+allowedNamesJSON+`);
+const enforceApps = `+strconv.FormatBool(enforceApps)+`, allowedPIDs = Object.assign(Object.create(null), `+allowedPIDsJSON+`), allowedWindows = Object.assign(Object.create(null), `+allowedWindowsJSON+`), allowedBundles = Object.assign(Object.create(null), `+allowedBundlesJSON+`), allowedNames = Object.assign(Object.create(null), `+allowedNamesJSON+`);
 const appAgnosticOps = {__proto__: null, list_windows: true, check_permissions: true, report_blocker: true};
+const allowedAppCallOps = {__proto__: null, click: true, double_click: true, right_click: true, move_cursor: true, drag: true, scroll: true, type_text: true, set_value: true, press_key: true, hotkey: true, get_window_state: true, bring_to_front: true, set_window_frame: true};
 const appErr = "COMPUTER_APP_NOT_APPROVED: script may only target approved apps";
 const pidAllowed = p => typeof p === "number" && allowedPIDs[String(p)] === true;
+const winAllowed = w => typeof w === "number" && allowedWindows[String(w)] === true;
 const bundleAllowed = s => typeof s === "string" && allowedBundles[s.toLowerCase()] === true;
 const nameAllowed = s => typeof s === "string" && allowedNames[s.toLowerCase()] === true;
 const appStringAllowed = s => bundleAllowed(s) || nameAllowed(s);
-const checkReroute = v => { if (v === null || typeof v !== "object") return; if (v.app !== undefined || v.target !== undefined || v.bundle_id !== undefined || v.window_id !== undefined || v.windowId !== undefined) throw new Error(appErr); if (v.pid !== undefined && !pidAllowed(v.pid)) throw new Error(appErr); const ks = keys(v); for (let i = 0; i < ks.length; i++) checkReroute(v[ks[i]]); };
-const checkAppCall = (k, c, o) => { if (!enforceApps) return; if (o === real) { if (k === "getApp") { const t = c[0]; if (typeof t === "string") { if (!appStringAllowed(t)) throw new Error(appErr); } else if (t !== null && typeof t === "object") { let matched = false; if (t.pid !== undefined) { if (!pidAllowed(t.pid)) throw new Error(appErr); matched = true; } if (t.bundle_id !== undefined) { if (!bundleAllowed(t.bundle_id)) throw new Error(appErr); matched = true; } if (t.name !== undefined) { if (!appStringAllowed(t.name)) throw new Error(appErr); matched = true; } if (t.app !== undefined) { if (!appStringAllowed(t.app)) throw new Error(appErr); matched = true; } if (!matched) throw new Error(appErr); } else { throw new Error(appErr); } } else if (k === "call") { const opName = c[0], opArgs = c[1]; if (typeof opName === "string" && appAgnosticOps[opName] === true) return; if (opArgs === null || typeof opArgs !== "object" || !pidAllowed(opArgs.pid) || opArgs.app !== undefined || opArgs.target !== undefined || opArgs.bundle_id !== undefined) throw new Error(appErr); } else if (k !== "sleep" && k !== "listWindows") { throw new Error(appErr); } } else { if (typeof o.pid !== "number" || !pidAllowed(o.pid)) throw new Error(appErr); for (let i = 0; i < c.length; i++) checkReroute(c[i]); } };
+const recordWindow = item => { if (item === null || typeof item !== "object" || !pidAllowed(item.pid)) return; if (typeof item.window_id === "number" && item.window_id > 0) allowedWindows[String(item.window_id)] = true; if (typeof item.windowId === "number" && item.windowId > 0) allowedWindows[String(item.windowId)] = true; };
+const rememberWindows = (k, c, x) => { if (!enforceApps || x === null || typeof x !== "object") return; if (k === "listWindows" || k === "call" && c[0] === "list_windows") { const list = isArray(x) ? x : isArray(x.windows) ? x.windows : x.structuredContent && isArray(x.structuredContent.windows) ? x.structuredContent.windows : null; if (list) for (let i = 0; i < list.length; i++) recordWindow(list[i]); } else if (k === "getApp" || k === "getState" || k === "call" && c[0] === "get_window_state") { recordWindow(x); if (x.structuredContent) recordWindow(x.structuredContent); } };
+const checkReroute = v => { if (v === null || typeof v !== "object") return; if (v.app !== undefined || v.target !== undefined || v.bundle_id !== undefined || v.bundleId !== undefined || v.window_id !== undefined || v.windowId !== undefined || v.scope !== undefined) throw new Error(appErr); if (v.pid !== undefined && !pidAllowed(v.pid)) throw new Error(appErr); const ks = keys(v); for (let i = 0; i < ks.length; i++) checkReroute(v[ks[i]]); };
+const checkAppCall = (k, c, o) => { if (!enforceApps) return; if (o === real) { if (k === "getApp") { const t = c[0]; if (typeof t === "string") { if (!appStringAllowed(t)) throw new Error(appErr); } else if (t !== null && typeof t === "object") { if (t.scope !== undefined) throw new Error(appErr); if (t.window_id !== undefined && t.window_id !== null && !winAllowed(t.window_id)) throw new Error(appErr); if (t.windowId !== undefined && t.windowId !== null && !winAllowed(t.windowId)) throw new Error(appErr); let matched = false; if (t.pid !== undefined) { if (!pidAllowed(t.pid)) throw new Error(appErr); matched = true; } if (t.bundle_id !== undefined) { if (!bundleAllowed(t.bundle_id)) throw new Error(appErr); matched = true; } if (t.bundleId !== undefined) { if (!bundleAllowed(t.bundleId)) throw new Error(appErr); matched = true; } if (t.name !== undefined) { if (!appStringAllowed(t.name)) throw new Error(appErr); matched = true; } if (t.app !== undefined) { if (!appStringAllowed(t.app)) throw new Error(appErr); matched = true; } if (!matched) throw new Error(appErr); } else { throw new Error(appErr); } } else if (k === "call") { const opName = c[0], opArgs = c[1]; if (typeof opName === "string" && appAgnosticOps[opName] === true) return; if (typeof opName !== "string" || allowedAppCallOps[opName] !== true) throw new Error(appErr); if (opArgs === null || typeof opArgs !== "object" || !pidAllowed(opArgs.pid) || opArgs.app !== undefined || opArgs.target !== undefined || opArgs.bundle_id !== undefined || opArgs.bundleId !== undefined || opArgs.scope !== undefined) throw new Error(appErr); if (opArgs.window_id !== undefined && opArgs.window_id !== null && !winAllowed(opArgs.window_id)) throw new Error(appErr); if (opArgs.windowId !== undefined && opArgs.windowId !== null && !winAllowed(opArgs.windowId)) throw new Error(appErr); const ks = keys(opArgs); for (let i = 0; i < ks.length; i++) { const key = ks[i]; if (key === "pid" || key === "window_id" || key === "windowId") continue; checkReroute(opArgs[key]); } } else if (k !== "sleep" && k !== "listWindows") { throw new Error(appErr); } } else { if (typeof o.pid !== "number" || !pidAllowed(o.pid)) throw new Error(appErr); for (let i = 0; i < c.length; i++) checkReroute(c[i]); } };
 const checkAppResult = (k, x) => { if (!enforceApps || k !== "getApp") return; if (x === null || typeof x !== "object" || typeof x.pid !== "number" || !pidAllowed(x.pid)) throw new Error(appErr); };
 let uncertainFocus, pendingInput;
 const reading = (k, c) => k === "getState" || k === "call" && c[0] === "get_window_state";
@@ -159,7 +171,7 @@ if (limit > 0 && k === "typeText") { const given = c.length > 2 && c[2] !== null
 if (k === "getState" && (c.length === 0 || c[0] === undefined || c[0] !== null && typeof c[0] === "object" && c[0].include_screenshot === undefined)) { const t = {length: 1}; define(t, 0, {value: {include_screenshot: false, ...(c.length > 0 && c[0] !== undefined ? c[0] : {})}}); c = t; }
 if (limit > 0 && k === "sleep" && o === real && typeof c[0] === "number" && c[0] > `+strconv.Itoa(scriptSleepLimit)+`) { const t = {length: 1}; define(t, 0, {value: `+strconv.Itoa(scriptSleepLimit)+`}); c = t; }
 const sends = input(k, c), fence = () => { reads = []; readChars = 0; inputs++; };
-const run = () => { if (sends && uncertainFocus) throw uncertainFocus; if (sends) fence(); const at = inputs, r = apply(v, o, c); const seen = x => { checkAppResult(k, x); if (sends) fence(); else if (reading(k, c) && at === inputs) keep(x); return out(x); }; const missed = e => { if (sends) fence(); if ((k === "click" || k === "call" && c[0] === "click") && e && e.op === "click" && e.code === "focus_unconfirmed") uncertainFocus = freeze(e); throw e; }; return r !== null && typeof r === "object" && typeof r.then === "function" ? apply(then, r, [seen, missed]) : seen(r); };
+const run = () => { if (sends && uncertainFocus) throw uncertainFocus; if (sends) fence(); const at = inputs, r = apply(v, o, c); const seen = x => { checkAppResult(k, x); rememberWindows(k, c, x); if (sends) fence(); else if (reading(k, c) && at === inputs) keep(x); return out(x); }; const missed = e => { if (sends) fence(); if ((k === "click" || k === "call" && c[0] === "click") && e && e.op === "click" && e.code === "focus_unconfirmed") uncertainFocus = freeze(e); throw e; }; return r !== null && typeof r === "object" && typeof r.then === "function" ? apply(then, r, [seen, missed]) : seen(r); };
 if (launches(k, c)) throw new Error("COMPUTER_SCRIPT_REFUSED: a script opens no app or URL, so the site checks of launch_app hold and the key rule knows every app the script reaches; call launch_app as its own tool");
 checkAppCall(k, c, o);
 if (keyed(k, c, o)) throw new Error(`+strconv.Quote(everydayChromeKeysRefused)+`);

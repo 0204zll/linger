@@ -41,6 +41,7 @@ type userChromeSession struct {
 	output              string
 	inUse               bool
 	idle                *time.Timer
+	idleGen             uint64
 	disconnectedByOwner atomic.Bool
 }
 
@@ -66,6 +67,7 @@ func (m *Manager) checkoutUserChrome(ctx context.Context, op *operation, chrome 
 	existing := m.userChromeSessions[key]
 	if existing != nil && !existing.inUse && !existing.client.closed() && !existing.client.isRelayClosed() {
 		existing.inUse = true
+		existing.idleGen++
 		if existing.idle != nil {
 			existing.idle.Stop()
 		}
@@ -133,7 +135,9 @@ func (m *Manager) releaseUserChrome(session *userChromeSession, healthy bool) er
 	session.inUse = false
 	shared := m.userChromeSessions[session.key] == session
 	if healthy && shared && !m.closingUserChrome {
-		session.idle = time.AfterFunc(userChromeIdle, func() { m.expireUserChrome(session) })
+		session.idleGen++
+		gen := session.idleGen
+		session.idle = time.AfterFunc(userChromeIdle, func() { m.expireUserChromeGen(session, gen) })
 		m.mu.Unlock()
 		return nil
 	}
@@ -144,9 +148,9 @@ func (m *Manager) releaseUserChrome(session *userChromeSession, healthy bool) er
 	return session.close()
 }
 
-func (m *Manager) expireUserChrome(session *userChromeSession) {
+func (m *Manager) expireUserChromeGen(session *userChromeSession, gen uint64) {
 	m.mu.Lock()
-	if session.inUse || m.userChromeSessions[session.key] != session {
+	if session.inUse || session.idleGen != gen || m.userChromeSessions[session.key] != session {
 		m.mu.Unlock()
 		return
 	}
@@ -222,13 +226,6 @@ func (m *Manager) closeDetachedOwnerUserChrome(detached detachedUserChromeSessio
 		// settles the action journal via dropBrowserSession.
 		_ = session.client.close()
 	}
-}
-
-// stopOwnerUserChrome terminates every everyday-Chrome session for owner,
-// both idle and in-use, so disconnecting from Web or Chrome takes effect
-// immediately instead of letting an active task keep driving Chrome.
-func (m *Manager) stopOwnerUserChrome(owner string) {
-	m.closeDetachedOwnerUserChrome(m.detachOwnerUserChrome(owner))
 }
 
 func (m *Manager) ownerDisconnectGeneration(owner string) uint64 {

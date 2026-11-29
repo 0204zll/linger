@@ -163,4 +163,14 @@ func TestWorkspacePreviewRewritesAndServesWorkspaceFilesOnly(t *testing.T) {
 			t.Fatalf("bad URL %q: err=%v, want errNotSent", bad, err)
 		}
 	}
+
+	// 6. file:// is still rejected when WorkingDirectory is empty.
+	emptyOp := &operation{spec: provider.OperationSpec{}, cancel: func() {}}
+	fileArgs := json.RawMessage(`{"url":"file:///etc/passwd"}`)
+	if _, err := emptyOp.rewriteWorkspaceFileNavigate("browser_navigate", fileArgs); !errors.Is(err, errNotSent) {
+		t.Fatalf("empty WorkingDirectory file:// err=%v, want errNotSent", err)
+	}
+	if got, err := emptyOp.rewriteWorkspaceFileNavigate("browser_navigate", httpArgs); err != nil || string(got) != string(httpArgs) {
+		t.Fatalf("empty WorkingDirectory https passthrough: got=%s err=%v", got, err)
+	}
 }

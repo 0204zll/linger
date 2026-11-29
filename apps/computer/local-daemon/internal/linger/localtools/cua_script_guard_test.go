@@ -260,7 +260,7 @@ func TestScriptGuardEnforcesApprovedAppsAndBlocksReroutesInAJSEngine(t *testing.
 		guardHarness,
 		`getApp(target) { return Promise.resolve(new App("a", target && target.pid, target && target.windowId)); },`,
 		`getApp(target) { if (target === "Google Chrome") return Promise.resolve(new App("Google Chrome", 10, 1)); if (target === "MissingPID") return Promise.resolve(new App("MissingPID")); return Promise.resolve(new App("a", target && target.pid, target && target.windowId)); },
-  listWindows(a) { log.push("listWindows:" + JSON.stringify(a)); return Promise.resolve([]); },`,
+  listWindows(a) { log.push("listWindows:" + JSON.stringify(a)); return Promise.resolve([{pid: 10, window_id: 77}, {pid: 999, window_id: 888}]); },`,
 		1,
 	)
 	if err := os.WriteFile(harness, []byte(appHarness), 0o600); err != nil {
@@ -268,6 +268,7 @@ func TestScriptGuardEnforcesApprovedAppsAndBlocksReroutesInAJSEngine(t *testing.
 	}
 	allow := &scriptAppAllowlist{
 		PIDs:    []int{10, 11},
+		Windows: []int{42},
 		Bundles: []string{"com.google.chrome"},
 		Names:   []string{"google chrome", "missingpid"},
 	}
@@ -279,12 +280,33 @@ func TestScriptGuardEnforcesApprovedAppsAndBlocksReroutesInAJSEngine(t *testing.
 		{"unknown cua helper blocked", `const b = await cua.box(); return b.inner.app.click({});`, "threw:COMPUTER_APP_NOT_APPROVED", "raw:"},
 		{"getApp missing pid fails closed", `return await cua.getApp("MissingPID");`, "threw:COMPUTER_APP_NOT_APPROVED", "raw:"},
 		{"unapproved getApp name", `return await cua.getApp("Terminal");`, "threw:COMPUTER_APP_NOT_APPROVED", "raw:"},
+		{"getApp approved windowId allowed", `const app = await cua.getApp({pid: 10, windowId: 42}); return app.click({role: "AXButton", name: "OK"});`, `"clicked"`, ""},
+		{"getApp unapproved windowId blocked", `return await cua.getApp({pid: 10, windowId: 999});`, "threw:COMPUTER_APP_NOT_APPROVED", "raw:"},
+		{"getApp unapproved window_id blocked", `return await cua.getApp({pid: 10, window_id: 999});`, "threw:COMPUTER_APP_NOT_APPROVED", "raw:"},
+		{"getApp desktop scope blocked", `return await cua.getApp({pid: 10, scope: "desktop"});`, "threw:COMPUTER_APP_NOT_APPROVED", "raw:"},
 		{"reroute typeText via pid", `const app = await cua.getApp({pid: 10}); return app.typeText("ls", {pid: 999});`, "threw:COMPUTER_APP_NOT_APPROVED", "type:"},
 		{"reroute typeText via app", `const app = await cua.getApp({pid: 10}); return app.typeText("ls", {app: "Terminal"});`, "threw:COMPUTER_APP_NOT_APPROVED", "type:"},
 		{"reroute getState via pid", `const app = await cua.getApp({pid: 10}); return await app.getState({pid: 999});`, "threw:COMPUTER_APP_NOT_APPROVED", "state:"},
 		{"reroute click via window_id", `const app = await cua.getApp({pid: 10}); return app.click({window_id: 999});`, "threw:COMPUTER_APP_NOT_APPROVED", "raw:"},
+		{"reroute click via scope", `const app = await cua.getApp({pid: 10}); return app.click({scope: "desktop"});`, "threw:COMPUTER_APP_NOT_APPROVED", "raw:"},
+		{"reroute click via camelCase bundleId", `const app = await cua.getApp({pid: 10}); return app.click({bundleId: "com.apple.Terminal"});`, "threw:COMPUTER_APP_NOT_APPROVED", "raw:"},
+		{"getApp unapproved camelCase bundleId", `return await cua.getApp({pid: 10, bundleId: "com.apple.Terminal"});`, "threw:COMPUTER_APP_NOT_APPROVED", "raw:"},
 		{"cua.call unapproved pid", `return await cua.call("click", {pid: 999});`, "threw:COMPUTER_APP_NOT_APPROVED", "call:"},
 		{"cua.call approved pid", `return await cua.call("click", {pid: 10});`, `call:click:{\"pid\":10}`, ""},
+		{"cua.call approved pid with approved window_id", `return await cua.call("get_window_state", {pid: 10, window_id: 42});`, `call:get_window_state:{\"pid\":10,\"window_id\":42}`, ""},
+		{"cua.call approved pid with unapproved window_id blocked", `return await cua.call("get_window_state", {pid: 10, window_id: 999});`, "threw:COMPUTER_APP_NOT_APPROVED", "call:"},
+		{"cua.call approved pid with unapproved camelCase windowId blocked", `return await cua.call("click", {pid: 10, windowId: 999});`, "threw:COMPUTER_APP_NOT_APPROVED", "call:"},
+		{"cua.call learns approved window_id from listWindows", `await cua.listWindows({}); return await cua.call("get_window_state", {pid: 10, window_id: 77});`, `call:get_window_state:{\"pid\":10,\"window_id\":77}`, ""},
+		{"cua.call does not learn unapproved pid window from listWindows", `await cua.listWindows({}); return await cua.call("get_window_state", {pid: 10, window_id: 888});`, "threw:COMPUTER_APP_NOT_APPROVED", "call:"},
+		{"cua.call desktop scope blocked even with approved pid", `return await cua.call("move_cursor", {pid: 10, scope: "desktop"});`, "threw:COMPUTER_APP_NOT_APPROVED", "call:"},
+		{"cua.call zoom blocked even with approved pid", `return await cua.call("zoom", {pid: 10, x: 0, y: 0, width: 100, height: 100});`, "threw:COMPUTER_APP_NOT_APPROVED", "call:"},
+		{"cua.call get_desktop_state blocked even with approved pid", `return await cua.call("get_desktop_state", {pid: 10});`, "threw:COMPUTER_APP_NOT_APPROVED", "call:"},
+		{"cua.call clipboard_read blocked even with approved pid", `return await cua.call("clipboard_read", {pid: 10});`, "threw:COMPUTER_APP_NOT_APPROVED", "call:"},
+		{"cua.call clipboard_write blocked even with approved pid", `return await cua.call("clipboard_write", {pid: 10, text: "x"});`, "threw:COMPUTER_APP_NOT_APPROVED", "call:"},
+		{"cua.call run_actions blocked even with approved pid", `return await cua.call("run_actions", {pid: 10, actions: []});`, "threw:COMPUTER_APP_NOT_APPROVED", "call:"},
+		{"cua.call list_apps blocked even with approved pid", `return await cua.call("list_apps", {pid: 10});`, "threw:COMPUTER_APP_NOT_APPROVED", "call:"},
+		{"cua.call camelCase bundleId blocked", `return await cua.call("click", {pid: 10, bundleId: "com.apple.Terminal"});`, "threw:COMPUTER_APP_NOT_APPROVED", "call:"},
+		{"cua.call nested unapproved pid blocked", `return await cua.call("click", {pid: 10, element: {pid: 999}});`, "threw:COMPUTER_APP_NOT_APPROVED", "call:"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			script := filepath.Join(dir, "script.js")

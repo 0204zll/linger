@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import CoreMedia
+import Darwin
 import Foundation
 import ScreenCaptureKit
 
@@ -15,6 +16,7 @@ import ScreenCaptureKit
 //
 // Emits JSON-line notifications to stdout:
 //   {"stopped_by_user": 12345, "pid": 420, "bundle_id": "com.apple.Notes"}
+//   {"stopped": 12345, "pid": 420, "bundle_id": "com.apple.Notes"}
 //
 // Holding an SCStream per controlled window displays macOS's native multi-window
 // ScreenCaptureKit popover with left/right switching, crisp previews, per-window
@@ -35,7 +37,7 @@ private func emitJSON(_ payload: [String: Any]) {
         return
     }
     line.append("\n")
-    FileHandle.standardOutput.write(Data(line.utf8))
+    try? FileHandle.standardOutput.write(contentsOf: Data(line.utf8))
 }
 
 private struct OverlayPalette {
@@ -593,6 +595,11 @@ private final class WindowShareManager: @unchecked Sendable {
             if let overlay = current.overlay {
                 DispatchQueue.main.async { overlay.close() }
             }
+            emitJSON([
+                "stopped": windowID,
+                "pid": current.pid,
+                "bundle_id": current.bundleID,
+            ])
         }
     }
 
@@ -601,7 +608,9 @@ private final class WindowShareManager: @unchecked Sendable {
             guard let self else { return }
             var pid = 0
             var bundleID = ""
+            var matched = false
             if let current = self.streamsByWindowID[windowID], current.token == token {
+                matched = true
                 pid = current.pid
                 bundleID = current.bundleID
                 self.streamsByWindowID.removeValue(forKey: windowID)
@@ -615,12 +624,19 @@ private final class WindowShareManager: @unchecked Sendable {
                     "pid": pid,
                     "bundle_id": bundleID,
                 ])
+            } else if matched {
+                emitJSON([
+                    "stopped": windowID,
+                    "pid": pid,
+                    "bundle_id": bundleID,
+                ])
             }
         }
     }
 }
 
 if #available(macOS 14.0, *) {
+    signal(SIGPIPE, SIG_IGN)
     // Initialize the CoreGraphics / AppKit WindowServer connection on the main
     // thread before ScreenCaptureKit touches CGS (prevents CGS_REQUIRE_INIT
     // SIGABRT) while keeping the helper hidden from the Dock and Cmd+Tab.

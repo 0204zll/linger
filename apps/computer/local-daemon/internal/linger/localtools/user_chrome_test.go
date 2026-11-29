@@ -691,8 +691,9 @@ func TestExpiredEverydayChromeWithUnconfirmedStopStaysForRetries(t *testing.T) {
 	m.mu.Lock()
 	session.inUse = false
 	m.userChromeSessions[session.key] = session
+	gen := session.idleGen
 	m.mu.Unlock()
-	m.expireUserChrome(session)
+	m.expireUserChromeGen(session, gen)
 	if len(m.userChromeSessions) != 0 || len(m.userChromeStray) != 1 {
 		t.Fatalf("an expired session with an unconfirmed stop was dropped: shared=%d stray=%d", len(m.userChromeSessions), len(m.userChromeStray))
 	}

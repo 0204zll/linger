@@ -51,7 +51,7 @@ func (m *Manager) releaseIdleCua(client *mcpClient, servicePID int, permitted bo
 	if client.closed() {
 		return client.close()
 	}
-	client.observe = nil
+	client.setObserve(nil)
 	m.mu.Lock()
 	if m.closingCua || m.idleCua != nil {
 		m.mu.Unlock()
@@ -129,16 +129,15 @@ func (c *cuaSession) closeAndPool() error {
 	permitted := c.permitted
 	servicePID := c.servicePID
 	client := c.client
-	c.mu.Unlock()
 	if !poolable {
+		c.mu.Unlock()
 		return client.close()
 	}
-	if releaseErr := c.op.manager.releaseIdleCua(client, servicePID, permitted); releaseErr != nil {
-		return errors.Join(err, releaseErr)
-	}
-	c.mu.Lock()
 	c.pooled = true
 	c.client = nil
 	c.mu.Unlock()
+	if releaseErr := c.op.manager.releaseIdleCua(client, servicePID, permitted); releaseErr != nil {
+		return errors.Join(err, releaseErr)
+	}
 	return nil
 }

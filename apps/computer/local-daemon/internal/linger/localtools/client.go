@@ -91,6 +91,24 @@ func (c *mcpClient) setOnClose(fn func()) {
 	c.mu.Unlock()
 }
 
+func (c *mcpClient) setObserve(fn func(params any, result json.RawMessage)) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.observe = fn
+	c.mu.Unlock()
+}
+
+func (c *mcpClient) getObserve() func(params any, result json.RawMessage) {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.observe
+}
+
 func startClient(ctx context.Context, command string, args []string, cwd string, env []string) (*mcpClient, error) {
 	return startClientWith(ctx, process.Run, command, args, cwd, env)
 }
@@ -251,8 +269,10 @@ func (c *mcpClient) request(ctx context.Context, method string, params any) (jso
 		if len(response.Result) == 0 {
 			return nil, errors.Join(errOutcomeUnknown, errors.New("missing local MCP response"))
 		}
-		if c.observe != nil && method == "tools/call" {
-			c.observe(params, response.Result)
+		if method == "tools/call" {
+			if observe := c.getObserve(); observe != nil {
+				observe(params, response.Result)
+			}
 		}
 		return response.Result, nil
 	case <-ctx.Done():

@@ -13,8 +13,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -193,16 +195,18 @@ func TestBrowserPairingTicketLifecycleAndSingleUse(t *testing.T) {
 		t.Fatalf("expected PROFILE_MISMATCH, got %s", rec.Body.String())
 	}
 
-	// Wrong relay_url -> RELAY_MISMATCH.
-	wrongRelay, _ := json.Marshal(map[string]any{
-		"ticket":          ticket.Ticket,
-		"installation_id": "install-1",
-		"relay_url":       "ws://127.0.0.1:9999/extension",
-	})
-	rec = httptest.NewRecorder()
-	bridge.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/browser/ticket/verify", bytes.NewReader(wrongRelay)))
-	if !strings.Contains(rec.Body.String(), `"RELAY_MISMATCH"`) {
-		t.Fatalf("expected RELAY_MISMATCH, got %s", rec.Body.String())
+	// Wrong or omitted relay_url -> RELAY_MISMATCH.
+	for _, badRelay := range []string{"ws://127.0.0.1:9999/extension", ""} {
+		wrongRelay, _ := json.Marshal(map[string]any{
+			"ticket":          ticket.Ticket,
+			"installation_id": "install-1",
+			"relay_url":       badRelay,
+		})
+		rec = httptest.NewRecorder()
+		bridge.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/browser/ticket/verify", bytes.NewReader(wrongRelay)))
+		if !strings.Contains(rec.Body.String(), `"RELAY_MISMATCH"`) {
+			t.Fatalf("relay_url=%q: expected RELAY_MISMATCH, got %s", badRelay, rec.Body.String())
+		}
 	}
 
 	// Correct verify succeeds once.
@@ -1151,7 +1155,7 @@ func TestBrowserPairingApproveAndVerifyLifecycle(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 		if got := m.ownerDisconnectGeneration(owner); got != genBefore+1 {
-			t.Fatalf("expected stopOwnerUserChrome to increment disconnect gen from %d to %d, got %d", genBefore, genBefore+1, got)
+			t.Fatalf("expected detachOwnerUserChrome to increment disconnect gen from %d to %d, got %d", genBefore, genBefore+1, got)
 		}
 		resolved, err := preboundOp.resolveUserChrome(t.Context())
 		if err != nil || resolved == nil || resolved.GrantID != newGrant {
@@ -1463,5 +1467,373 @@ func TestVerifyPairedConnectionReplacementAtomicallyBumpsDisconnectGen(t *testin
 		if got := m.ownerDisconnectGeneration(owner); got != genBefore+1 {
 			t.Fatalf("iter %d expected ownerDisconnectGen=%d, got %d", iter, genBefore+1, got)
 		}
+	}
+}
+
+func TestBridgeEventsReplacementDrainsBufferedEvents(t *testing.T) {
+	stateDir := t.TempDir()
+	homeDir := t.TempDir()
+	m := newPairingTestManager(t, stateDir, homeDir, "comp-drain", "Drain Mac")
+	bridge := m.BrowserBridgeHandler()
+
+	// Register an existing subscriber with a buffered attach_relay event that has
+	// not been read yet (simulating a subscribe refresh racing with verify).
+	oldEvents := registerTestSubscriber(m, "inst-drain", "grant-1")
+	oldEvents <- map[string]any{
+		"event":       "attach_relay",
+		"grant_id":    "grant-1",
+		"ticket":      "tkt-buffered",
+		"relay_url":   "ws://127.0.0.1:41234/extension",
+		"computer_id": "comp-drain",
+	}
+
+	srv := httptest.NewServer(bridge)
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	body, _ := json.Marshal(map[string]any{
+		"installation_id": "inst-drain",
+		"grant_ids":       []string{"grant-1"},
+		"file_access":     true,
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/browser/extension-events", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatalf("subscribe replacement request failed: %v", err)
+	}
+	defer resp.Body.Close()
+
+	lineCh := make(chan string, 1)
+	go func() {
+		buf := make([]byte, 4096)
+		n, _ := resp.Body.Read(buf)
+		lineCh <- string(buf[:n])
+	}()
+	select {
+	case line := <-lineCh:
+		if !strings.Contains(line, `"attach_relay"`) || !strings.Contains(line, `"tkt-buffered"`) {
+			t.Fatalf("expected drained attach_relay event on replacement stream, got %q", line)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for drained attach_relay event on replacement stream")
+	}
+}
+
+func TestUserChromeIdleGenIgnoresStaleTimer(t *testing.T) {
+	m, err := New(Options{StateDirectory: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	client, _ := newFakePooledClient(t)
+	t.Cleanup(func() { _ = client.close() })
+
+	session := &userChromeSession{
+		key:     "seat-key",
+		owner:   "tenant-1\x00owner-1",
+		profile: "Default",
+		seat:    "Default\x00agent-1",
+		client:  client,
+		inUse:   true,
+	}
+	m.mu.Lock()
+	m.userChromeSessions = map[string]*userChromeSession{session.key: session}
+	m.mu.Unlock()
+
+	if err := m.releaseUserChrome(session, true); err != nil {
+		t.Fatalf("first release: %v", err)
+	}
+	m.mu.Lock()
+	staleGen := session.idleGen
+	session.inUse = true
+	session.idleGen++
+	if session.idle != nil {
+		session.idle.Stop()
+	}
+	m.mu.Unlock()
+
+	if err := m.releaseUserChrome(session, true); err != nil {
+		t.Fatalf("second release: %v", err)
+	}
+	// A stale timer firing from the first release must not evict the session.
+	m.expireUserChromeGen(session, staleGen)
+
+	m.mu.Lock()
+	kept := m.userChromeSessions[session.key]
+	if session.idle != nil {
+		session.idle.Stop()
+	}
+	delete(m.userChromeSessions, session.key)
+	m.mu.Unlock()
+	if kept != session {
+		t.Fatal("stale idle timer evicted a re-released userChromeSession")
+	}
+	if client.closed() {
+		t.Fatal("stale idle timer closed client of a re-released userChromeSession")
+	}
+}
+
+func TestNativeMessagingHostSubscribeHandoffPreservesHealthyStreamAndOrdering(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix control socket test")
+	}
+	homeDir := t.TempDir()
+	stateDir, err := os.MkdirTemp("/tmp", "linger-nm-ho-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(stateDir) })
+
+	m := newPairingTestManager(t, stateDir, homeDir, "comp-ho", "Handoff Mac")
+	baseBridge := m.BrowserBridgeHandler()
+
+	var (
+		failNextSubscribe atomic.Bool
+		reqMu             sync.Mutex
+		requestedGrants   []string
+		grant1ArrivedOnce sync.Once
+		grant1Arrived     = make(chan struct{})
+		releaseGrant1Once sync.Once
+		releaseGrant1     = make(chan struct{})
+	)
+	snapshotRequestedGrants := func() []string {
+		reqMu.Lock()
+		defer reqMu.Unlock()
+		return append([]string(nil), requestedGrants...)
+	}
+	wrappedBridge := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/browser/extension-events" {
+			body, readErr := io.ReadAll(r.Body)
+			if readErr != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+
+			var req struct {
+				GrantIDs []string `json:"grant_ids"`
+			}
+			_ = json.Unmarshal(body, &req)
+			firstGrant := ""
+			if len(req.GrantIDs) > 0 {
+				firstGrant = req.GrantIDs[0]
+			}
+			reqMu.Lock()
+			requestedGrants = append(requestedGrants, firstGrant)
+			reqMu.Unlock()
+
+			if failNextSubscribe.CompareAndSwap(true, false) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			if firstGrant == "grant-1" {
+				grant1ArrivedOnce.Do(func() { close(grant1Arrived) })
+				select {
+				case <-releaseGrant1:
+				case <-r.Context().Done():
+					return
+				}
+			}
+		}
+		baseBridge.ServeHTTP(w, r)
+	})
+
+	srv, err := control.New(stateDir, stubControlController{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.SetBrowserBridge(wrappedBridge)
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Close(context.Background()) })
+
+	unreg, err := RegisterNativeHostDaemon(homeDir, stateDir, "comp-ho", "Handoff Mac", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(unreg)
+
+	type attemptOutcome struct {
+		token     uint64
+		connected bool
+	}
+	settledCh := make(chan attemptOutcome, 16)
+	waitSettled := func() attemptOutcome {
+		t.Helper()
+		select {
+		case res := <-settledCh:
+			return res
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for native messaging subscribe attempt to settle")
+			return attemptOutcome{}
+		}
+	}
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	hostCtx, cancelHost := context.WithCancel(t.Context())
+	hostDone := make(chan error, 1)
+	go func() {
+		hostDone <- runNativeMessagingHost(hostCtx, inR, outW, homeDir, func(_ string, token uint64, connected bool) {
+			settledCh <- attemptOutcome{token: token, connected: connected}
+		})
+	}()
+	t.Cleanup(func() {
+		releaseGrant1Once.Do(func() { close(releaseGrant1) })
+		cancelHost()
+		_ = inW.Close()
+		_ = outR.Close()
+		<-hostDone
+	})
+
+	waitForSubscriber := func(wantGrant string) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			m.pairing.mu.Lock()
+			matched := false
+			if len(m.pairing.subscribers) == 1 {
+				for _, sub := range m.pairing.subscribers {
+					if slices.Equal(sub.grantIDs, []string{wantGrant}) {
+						matched = true
+					}
+				}
+			}
+			m.pairing.mu.Unlock()
+			if matched {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		m.pairing.mu.Lock()
+		defer m.pairing.mu.Unlock()
+		t.Fatalf("timed out waiting for single subscriber with grant %q (count=%d)", wantGrant, len(m.pairing.subscribers))
+	}
+
+	// 1. Establish initial healthy subscribe stream.
+	writeNativeTestFrame(t, inW, map[string]any{
+		"type":            "subscribe",
+		"installation_id": "inst-ho",
+		"grant_ids":       []string{"grant-0"},
+		"file_access":     true,
+	})
+	if res := waitSettled(); !res.connected {
+		t.Fatalf("expected initial subscribe to connect, got %+v", res)
+	}
+	waitForSubscriber("grant-0")
+
+	// 2. A failing replacement subscribe (503) must settle cleanly and NOT kill
+	// the healthy stream.
+	failNextSubscribe.Store(true)
+	writeNativeTestFrame(t, inW, map[string]any{
+		"type":            "subscribe",
+		"installation_id": "inst-ho",
+		"grant_ids":       []string{"grant-fail"},
+		"file_access":     true,
+	})
+	if res := waitSettled(); res.connected {
+		t.Fatalf("expected 503 replacement subscribe not to connect, got %+v", res)
+	}
+	waitForSubscriber("grant-0")
+
+	conn0 := &browserConnection{GrantID: "grant-0", InstallationID: "inst-ho", ExtensionKind: browserExtensionLinger}
+	ticket0, cleanup0 := m.registerLaunchTicket(conn0, "Agent Zero")
+	defer cleanup0()
+	m.pairing.mu.Lock()
+	pushed0 := m.pushAttachRelayLocked("inst-ho", ticket0, "ws://127.0.0.1:41000/extension")
+	m.pairing.mu.Unlock()
+	if !pushed0 {
+		t.Fatal("healthy stream was dropped after failed replacement subscribe")
+	}
+	evt0 := readNativeTestFrame(t, outR)
+	if evt0["event"] != "attach_relay" || evt0["relay_url"] != "ws://127.0.0.1:41000/extension" {
+		t.Fatalf("unexpected event on preserved stream: %+v", evt0)
+	}
+
+	// 3. Rapid overlapping subscribe burst must serialize/coalesce while an
+	// earlier handoff is in flight: intermediate subscribes must be skipped
+	// without dialing, only grant-final may supersede grant-1, and push delivery
+	// must stay live once every attempt in the burst has settled.
+	writeNativeTestFrame(t, inW, map[string]any{
+		"type":            "subscribe",
+		"installation_id": "inst-ho",
+		"grant_ids":       []string{"grant-1"},
+		"file_access":     true,
+	})
+	select {
+	case <-grant1Arrived:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for grant-1 subscribe to reach daemon")
+	}
+	for _, gid := range []string{"grant-2", "grant-3", "grant-4", "grant-final"} {
+		writeNativeTestFrame(t, inW, map[string]any{
+			"type":            "subscribe",
+			"installation_id": "inst-ho",
+			"grant_ids":       []string{gid},
+			"file_access":     true,
+		})
+	}
+	// A synchronous ping guarantees the host stdin loop has processed all four
+	// queued subscribes and updated latestToken to grant-final before grant-1
+	// completes its HTTP response.
+	writeNativeTestFrame(t, inW, map[string]any{"type": "ping"})
+	if reply := readNativeTestFrame(t, outR); reply["ok"] != true {
+		t.Fatalf("unexpected ping reply while burst queued: %+v", reply)
+	}
+
+	releaseGrant1Once.Do(func() { close(releaseGrant1) })
+
+	// Wait deterministically for all 5 burst attempts (grant-1..grant-final) to
+	// settle so no goroutine from the burst can execute later.
+	var (
+		burstResults   [5]attemptOutcome
+		connectedCount int
+		minToken       uint64
+		maxToken       uint64
+	)
+	for i := range burstResults {
+		res := waitSettled()
+		burstResults[i] = res
+		if res.connected {
+			connectedCount++
+		}
+		if i == 0 || res.token < minToken {
+			minToken = res.token
+		}
+		if res.token > maxToken {
+			maxToken = res.token
+		}
+	}
+	if connectedCount != 2 {
+		t.Fatalf("expected exactly grant-1 and grant-final to connect, got %+v", burstResults)
+	}
+	for _, res := range burstResults {
+		wantConnected := res.token == minToken || res.token == maxToken
+		if res.connected != wantConnected {
+			t.Fatalf("unexpected burst outcome %+v (minToken=%d maxToken=%d all=%+v)", res, minToken, maxToken, burstResults)
+		}
+	}
+	if got, want := snapshotRequestedGrants(), []string{"grant-0", "grant-fail", "grant-1", "grant-final"}; !slices.Equal(got, want) {
+		t.Fatalf("unexpected subscribe request sequence: got %v want %v", got, want)
+	}
+	waitForSubscriber("grant-final")
+
+	connFinal := &browserConnection{GrantID: "grant-final", InstallationID: "inst-ho", ExtensionKind: browserExtensionLinger}
+	ticketFinal, cleanupFinal := m.registerLaunchTicket(connFinal, "Agent Final")
+	defer cleanupFinal()
+	m.pairing.mu.Lock()
+	pushedFinal := m.pushAttachRelayLocked("inst-ho", ticketFinal, "ws://127.0.0.1:41099/extension")
+	m.pairing.mu.Unlock()
+	if !pushedFinal {
+		t.Fatal("expected active subscriber after subscribe burst")
+	}
+	evtFinal := readNativeTestFrame(t, outR)
+	if evtFinal["event"] != "attach_relay" || evtFinal["relay_url"] != "ws://127.0.0.1:41099/extension" || evtFinal["grant_id"] != "grant-final" {
+		t.Fatalf("unexpected event after subscribe burst: %+v", evtFinal)
 	}
 }

@@ -512,10 +512,12 @@ fi
 
 rm -f "$launcher"
 # linger-computer only dispatches to environment launchers; drop it with the last one.
+removed_dispatcher=0
 remaining_launcher="$(grep -Flx "$launcher_marker" "$bin_directory"/linger-computer-* 2>/dev/null | head -n 1 || true)"
 if [[ -z "$remaining_launcher" ]] && [[ -f "$dispatcher" ]] && [[ ! -L "$dispatcher" ]] &&
   grep -Fqx '# linger-computer-dispatcher-v1' "$dispatcher"; then
   rm -f "$dispatcher"
+  removed_dispatcher=1
 fi
 rm -rf "$data_root/lib"
 find "$data_root" -mindepth 1 -maxdepth 1 -type d \( -name 'lib-*' -o -name 'deps-*' -o -name '.bundle.*' -o -name '.deps.*' \) -exec rm -rf {} + 2>/dev/null || true
@@ -530,13 +532,17 @@ reconcile_native_messaging_hosts() {
   local surviving=""
   local registry_dir="$HOME/.linger/browser-native-hosts"
   if [[ -d "$registry_dir" ]]; then
-    local record candidate
+    local record candidate record_state
     for record in "$registry_dir"/*.json; do
-      [[ -f "$record" ]] || continue
+      [[ -f "$record" && ! -L "$record" ]] || continue
       candidate="$(sed -n 's/.*"executable"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$record" | head -n 1)"
-      if [[ -n "$candidate" && "$candidate" != "$launcher" && "$candidate" != "$dispatcher" && "$candidate" != "$data_root/"* && -f "$candidate" && -x "$candidate" ]]; then
+      record_state="$(sed -n 's/.*"state_directory"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$record" | head -n 1)"
+      if [[ "$record_state" == "$data_root" || "$record_state" == "$data_root/"* || "$candidate" == "$launcher" || "$candidate" == "$data_root/"* ]] || { (( removed_dispatcher == 1 )) && [[ "$candidate" == "$dispatcher" ]]; }; then
+        rm -f "$record"
+        continue
+      fi
+      if [[ -z "$surviving" && -n "$candidate" && -f "$candidate" && -x "$candidate" ]]; then
         surviving="$candidate"
-        break
       fi
     done
   fi
@@ -566,22 +572,21 @@ reconcile_native_messaging_hosts() {
     manifest="$dir/$manifest_name"
     [[ -f "$manifest" && ! -L "$manifest" ]] || continue
     current_path="$(sed -n 's/.*"path"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$manifest" | head -n 1)"
-    case "$current_path" in
-      "$launcher"|"$dispatcher"|"$data_root/"*)
-        if [[ -n "$surviving" ]]; then
-          local escaped_surviving
-          escaped_surviving="$(printf '%s' "$surviving" | sed 's/[&|\\]/\\&/g')"
-          local tmp_manifest="${manifest}.tmp.$$"
-          if sed "s|\"path\"[[:space:]]*:[[:space:]]*\"[^\"]*\"|\"path\": \"$escaped_surviving\"|" "$manifest" > "$tmp_manifest"; then
-            mv -f "$tmp_manifest" "$manifest"
-          else
-            rm -f "$tmp_manifest"
-          fi
+    if [[ "$current_path" == "$launcher" || "$current_path" == "$data_root/"* ]] || { (( removed_dispatcher == 1 )) && [[ "$current_path" == "$dispatcher" ]]; }; then
+      if [[ -n "$surviving" ]]; then
+        local escaped_surviving
+        escaped_surviving="$(printf '%s' "$surviving" | sed 's/[&|\\]/\\&/g')"
+        local tmp_manifest="${manifest}.tmp.$$"
+        if sed "s|\"path\"[[:space:]]*:[[:space:]]*\"[^\"]*\"|\"path\": \"$escaped_surviving\"|" "$manifest" > "$tmp_manifest"; then
+          chmod 0600 "$tmp_manifest"
+          mv -f "$tmp_manifest" "$manifest"
         else
-          rm -f "$manifest"
+          rm -f "$tmp_manifest"
         fi
-        ;;
-    esac
+      else
+        rm -f "$manifest"
+      fi
+    fi
   done
 }
 reconcile_native_messaging_hosts

@@ -16,9 +16,10 @@ import (
 )
 
 type windowShareStoppedEvent struct {
-	WindowID uint32
-	PID      int
-	BundleID string
+	WindowID      uint32
+	PID           int
+	BundleID      string
+	StoppedByUser bool
 }
 
 type watchedWindow struct {
@@ -286,40 +287,74 @@ func (w *windowShareWatcher) readLoop(stdout io.Reader, cmd *exec.Cmd, done chan
 	for scanner.Scan() {
 		var event struct {
 			StoppedByUser uint32 `json:"stopped_by_user"`
+			Stopped       uint32 `json:"stopped"`
 			PID           int    `json:"pid"`
 			BundleID      string `json:"bundle_id"`
 		}
-		if json.Unmarshal(scanner.Bytes(), &event) == nil && event.StoppedByUser != 0 {
-			w.mu.Lock()
-			stored, hadStored := w.watched[event.StoppedByUser]
-			delete(w.watched, event.StoppedByUser)
-			cb := w.onStopped
-			w.mu.Unlock()
-			pid := event.PID
-			bundleID := event.BundleID
-			if hadStored {
-				if pid == 0 {
-					pid = stored.pid
-				}
-				if bundleID == "" {
-					bundleID = stored.bundleID
-				}
+		if json.Unmarshal(scanner.Bytes(), &event) != nil {
+			continue
+		}
+		windowID := event.StoppedByUser
+		stoppedByUser := true
+		if windowID == 0 {
+			windowID = event.Stopped
+			stoppedByUser = false
+		}
+		if windowID == 0 {
+			continue
+		}
+		w.mu.Lock()
+		stored, hadStored := w.watched[windowID]
+		delete(w.watched, windowID)
+		cb := w.onStopped
+		w.mu.Unlock()
+		pid := event.PID
+		bundleID := event.BundleID
+		if hadStored {
+			if pid == 0 {
+				pid = stored.pid
 			}
-			slog.Info("computer.window_share.stopped_by_user", "window_id", event.StoppedByUser, "pid", pid, "bundle_id", bundleID)
-			if cb != nil {
-				cb(windowShareStoppedEvent{
-					WindowID: event.StoppedByUser,
-					PID:      pid,
-					BundleID: bundleID,
-				})
+			if bundleID == "" {
+				bundleID = stored.bundleID
 			}
+		}
+		if stoppedByUser {
+			slog.Info("computer.window_share.stopped_by_user", "window_id", windowID, "pid", pid, "bundle_id", bundleID)
+		} else {
+			slog.Debug("computer.window_share.stopped", "window_id", windowID, "pid", pid, "bundle_id", bundleID)
+		}
+		if cb != nil {
+			cb(windowShareStoppedEvent{
+				WindowID:      windowID,
+				PID:           pid,
+				BundleID:      bundleID,
+				StoppedByUser: stoppedByUser,
+			})
 		}
 	}
 	_ = cmd.Wait()
 	w.mu.Lock()
+	var orphaned []watchedWindow
+	var cb func(windowShareStoppedEvent)
 	if w.cmd == cmd {
 		w.cmd, w.stdin, w.done = nil, nil, nil
+		if !w.closed {
+			cb = w.onStopped
+			for _, entry := range w.watched {
+				orphaned = append(orphaned, entry)
+			}
+		}
 		clear(w.watched)
 	}
 	w.mu.Unlock()
+	if cb != nil {
+		for _, entry := range orphaned {
+			cb(windowShareStoppedEvent{
+				WindowID:      entry.windowID,
+				PID:           entry.pid,
+				BundleID:      entry.bundleID,
+				StoppedByUser: false,
+			})
+		}
+	}
 }

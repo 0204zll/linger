@@ -1,6 +1,7 @@
 package localtools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -38,12 +39,110 @@ type cachedAppIdentity struct {
 	appName  string
 }
 
+type cachedWindowOwner struct {
+	pid       int
+	expiresAt time.Time
+}
+
 var (
-	pidAppCacheMu sync.Mutex
-	pidAppCache   = map[pidStartKey]cachedAppIdentity{}
+	pidAppCacheMu      sync.Mutex
+	pidAppCache        = map[pidStartKey]cachedAppIdentity{}
+	windowOwnerCacheMu sync.Mutex
+	windowOwnerCache   = map[int]cachedWindowOwner{}
 )
 
-const maxPIDAppCacheEntries = 512
+const (
+	maxPIDAppCacheEntries      = 512
+	maxWindowOwnerCacheEntries = 512
+	windowOwnerCacheTTL        = 15 * time.Second
+)
+
+// lookupWindowOwnerPID queries macOS CoreGraphics for the owning PID of
+// CGWindowID windowID without requiring Screen Recording or Accessibility.
+var lookupWindowOwnerPID = func(ctx context.Context, windowID int) (ownerPID int, found bool, err error) {
+	if runtime.GOOS != "darwin" || windowID <= 0 {
+		return 0, false, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, macLookupTimeout)
+	defer cancel()
+	script := fmt.Sprintf(
+		`ObjC.import('CoreGraphics'); const raw = $.CGWindowListCopyWindowInfo($.kCGWindowListOptionIncludingWindow, %d); const list = raw ? (ObjC.deepUnwrap(ObjC.castRefToObject(raw)) || []) : []; list.length > 0 && Number(list[0].kCGWindowOwnerPID) > 0 ? String(Number(list[0].kCGWindowOwnerPID)) : '';`,
+		windowID,
+	)
+	out, execErr := exec.CommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", script).Output()
+	if execErr != nil {
+		return 0, false, execErr
+	}
+	trimmed := strings.TrimSpace(string(out))
+	if trimmed == "" {
+		return 0, false, nil
+	}
+	pid, parseErr := strconv.Atoi(trimmed)
+	if parseErr != nil || pid <= 0 {
+		return 0, false, parseErr
+	}
+	return pid, true, nil
+}
+
+// lookupPIDWindowIDs queries macOS CoreGraphics for every CGWindowID currently
+// owned by any PID in pids.
+var lookupPIDWindowIDs = func(ctx context.Context, pids []int) []int {
+	if runtime.GOOS != "darwin" || len(pids) == 0 {
+		return nil
+	}
+	pidParts := make([]string, 0, len(pids))
+	for _, pid := range pids {
+		if pid > 0 {
+			pidParts = append(pidParts, strconv.Itoa(pid))
+		}
+	}
+	if len(pidParts) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, macLookupTimeout)
+	defer cancel()
+	script := fmt.Sprintf(
+		`ObjC.import('CoreGraphics'); const allow = new Set([%s]); const raw = $.CGWindowListCopyWindowInfo($.kCGWindowListOptionAll, 0); const list = raw ? (ObjC.deepUnwrap(ObjC.castRefToObject(raw)) || []) : []; const out = []; for (const w of list) { if (allow.has(Number(w.kCGWindowOwnerPID)) && Number(w.kCGWindowNumber) > 0) out.push(Number(w.kCGWindowNumber)); } JSON.stringify(out);`,
+		strings.Join(pidParts, ","),
+	)
+	out, execErr := exec.CommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", script).Output()
+	if execErr != nil {
+		return nil
+	}
+	var ids []int
+	if json.Unmarshal(bytes.TrimSpace(out), &ids) != nil {
+		return nil
+	}
+	return ids
+}
+
+func windowOwnerPID(ctx context.Context, windowID int) (ownerPID int, found bool, err error) {
+	if windowID <= 0 {
+		return 0, false, nil
+	}
+	now := time.Now()
+	windowOwnerCacheMu.Lock()
+	if cached, hit := windowOwnerCache[windowID]; hit && now.Before(cached.expiresAt) {
+		windowOwnerCacheMu.Unlock()
+		return cached.pid, cached.pid > 0, nil
+	}
+	windowOwnerCacheMu.Unlock()
+
+	ownerPID, found, err = lookupWindowOwnerPID(ctx, windowID)
+	if err != nil || !found || ownerPID <= 0 {
+		return ownerPID, found, err
+	}
+	windowOwnerCacheMu.Lock()
+	if len(windowOwnerCache) >= maxWindowOwnerCacheEntries {
+		windowOwnerCache = map[int]cachedWindowOwner{}
+	}
+	windowOwnerCache[windowID] = cachedWindowOwner{
+		pid:       ownerPID,
+		expiresAt: now.Add(windowOwnerCacheTTL),
+	}
+	windowOwnerCacheMu.Unlock()
+	return ownerPID, true, nil
+}
 
 // lookupPIDStart returns the process start timestamp (`ps -p <pid> -o lstart=`)
 // so the PID -> bundle ID cache cannot be poisoned by PID reuse.
@@ -402,6 +501,9 @@ func (op *operation) resolveRunActionsTarget(ctx context.Context, payload map[st
 	)
 	inspect := func(step map[string]any) *permission.Desktop {
 		target := op.resolveStepAppTarget(ctx, step)
+		if target != nil && target.DenyReason != "" {
+			return target
+		}
 		if target == nil || strings.TrimSpace(target.BundleID) == "" {
 			unresolvedCount++
 			return nil
@@ -434,14 +536,8 @@ func (op *operation) resolveRunActionsTarget(ctx context.Context, payload map[st
 		}
 	}
 	if readStep, ok := payload["read"].(map[string]any); ok && len(readStep) > 0 {
-		if _, hasPID := readStep["pid"]; hasPID {
-			if protected := inspect(readStep); protected != nil {
-				return protected
-			}
-		} else if _, hasToken := readStep["element_token"]; hasToken {
-			if protected := inspect(readStep); protected != nil {
-				return protected
-			}
+		if protected := inspect(readStep); protected != nil {
+			return protected
 		}
 	}
 	if unresolvedCount > 0 {
@@ -479,7 +575,13 @@ func (op *operation) resolveRunScriptTarget(ctx context.Context, payload map[str
 		unapprovedByID  = map[string]bool{}
 	)
 	record := func(target *permission.Desktop) *permission.Desktop {
-		if target == nil || strings.TrimSpace(target.BundleID) == "" {
+		if target == nil {
+			return nil
+		}
+		if target.DenyReason != "" {
+			return target
+		}
+		if strings.TrimSpace(target.BundleID) == "" {
 			return nil
 		}
 		if permission.IsProtectedMacApp(target.BundleID) {
@@ -500,10 +602,16 @@ func (op *operation) resolveRunScriptTarget(ctx context.Context, payload map[str
 	}
 
 	if scriptArgs, ok := payload["args"].(map[string]any); ok {
-		if protected := record(op.resolveStepAppTarget(ctx, scriptArgs)); protected != nil {
+		if protected := record(op.resolveStepAppTargetWithOptions(ctx, scriptArgs, true)); protected != nil {
 			return protected
 		}
 		if bundle, _ := scriptArgs["bundle_id"].(string); strings.TrimSpace(bundle) != "" {
+			appName, _ := scriptArgs["app"].(string)
+			if protected := record(&permission.Desktop{BundleID: strings.TrimSpace(bundle), App: strings.TrimSpace(appName)}); protected != nil {
+				return protected
+			}
+		}
+		if bundle, _ := scriptArgs["bundleId"].(string); strings.TrimSpace(bundle) != "" {
 			appName, _ := scriptArgs["app"].(string)
 			if protected := record(&permission.Desktop{BundleID: strings.TrimSpace(bundle), App: strings.TrimSpace(appName)}); protected != nil {
 				return protected
@@ -517,7 +625,15 @@ func (op *operation) resolveRunScriptTarget(ctx context.Context, payload map[str
 			}
 		}
 	}
-	if scriptBody, _ := payload["script"].(string); scriptBody != "" {
+	scriptBody, _ := payload["script"].(string)
+	if strings.TrimSpace(scriptBody) == "" {
+		if path, _ := payload["script_file"].(string); strings.TrimSpace(path) != "" {
+			if loaded, err := permission.SkillScript(path); err == nil {
+				scriptBody = loaded
+			}
+		}
+	}
+	if scriptBody != "" {
 		for _, match := range scriptGetAppLiteral.FindAllStringSubmatch(scriptBody, -1) {
 			if len(match) != 2 {
 				continue
@@ -563,18 +679,123 @@ func (op *operation) resolveRunScriptTarget(ctx context.Context, payload map[str
 	return nil
 }
 
+func positiveIntFields(step map[string]any, keys ...string) []int {
+	var out []int
+	for _, key := range keys {
+		raw, ok := step[key]
+		if !ok || raw == nil {
+			continue
+		}
+		var parsed int
+		switch v := raw.(type) {
+		case float64:
+			if v > 0 && v == float64(int(v)) {
+				parsed = int(v)
+			}
+		case int:
+			if v > 0 {
+				parsed = v
+			}
+		case int64:
+			if v > 0 {
+				parsed = int(v)
+			}
+		case json.Number:
+			if n, err := v.Int64(); err == nil && n > 0 {
+				parsed = int(n)
+			}
+		case string:
+			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
+				parsed = n
+			}
+		}
+		if parsed > 0 && !slices.Contains(out, parsed) {
+			out = append(out, parsed)
+		}
+	}
+	return out
+}
+
+func hasNonEmptyField(step map[string]any, keys ...string) bool {
+	for _, key := range keys {
+		raw, ok := step[key]
+		if !ok || raw == nil {
+			continue
+		}
+		if s, ok := raw.(string); ok {
+			if strings.TrimSpace(s) != "" {
+				return true
+			}
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 func (op *operation) resolveStepAppTarget(ctx context.Context, step map[string]any) *permission.Desktop {
+	return op.resolveStepAppTargetWithOptions(ctx, step, false)
+}
+
+func (op *operation) resolveStepAppTargetWithOptions(ctx context.Context, step map[string]any, allowAppHints bool) *permission.Desktop {
 	if step == nil {
 		return nil
 	}
-	pid := 0
-	if rawPID, ok := step["pid"].(float64); ok && rawPID > 0 {
-		pid = int(rawPID)
+	if !allowAppHints {
+		if rawScope, ok := step["scope"]; ok && rawScope != nil {
+			scopeStr, isStr := rawScope.(string)
+			if !isStr || (strings.TrimSpace(scopeStr) != "" && !strings.EqualFold(strings.TrimSpace(scopeStr), "window")) {
+				return &permission.Desktop{
+					DenyReason: "COMPUTER_TARGET_REQUIRED: macOS computer tools are window-scoped; omit scope and target an approved app by pid (and optional window_id).",
+				}
+			}
+		}
+		if hasNonEmptyField(step, "app", "bundle_id", "bundleId", "target") {
+			return &permission.Desktop{
+				DenyReason: "COMPUTER_TARGET_REQUIRED: target macOS window actions by pid (and optional window_id or element_token), not by app, bundle_id, or target.",
+			}
+		}
 	}
-	if pid == 0 {
-		if token, ok := step["element_token"].(string); ok && token != "" {
-			if key, found := op.reads.window(token); found && key.pid > 0 {
+	pid := 0
+	if pids := positiveIntFields(step, "pid"); len(pids) > 0 {
+		pid = pids[0]
+	}
+	if token, ok := step["element_token"].(string); ok && token != "" {
+		if key, found := op.reads.window(token); found && key.pid > 0 {
+			if pid > 0 && int(key.pid) != pid {
+				return &permission.Desktop{
+					DenyReason: fmt.Sprintf("COMPUTER_WINDOW_MISMATCH: element_token belongs to pid %d, not pid %d.", key.pid, pid),
+				}
+			}
+			if pid == 0 {
 				pid = int(key.pid)
+			}
+		}
+	}
+	for _, windowID := range positiveIntFields(step, "window_id", "windowId") {
+		if pid > 0 && op.reads.hasWindow(int64(pid), int64(windowID)) {
+			continue
+		}
+		ownerPID, found, err := windowOwnerPID(ctx, windowID)
+		if err != nil {
+			return &permission.Desktop{
+				DenyReason: fmt.Sprintf("COMPUTER_WINDOW_MISMATCH: could not verify owner app for window_id %d.", windowID),
+			}
+		}
+		if found && ownerPID > 0 {
+			if pid > 0 && ownerPID != pid {
+				return &permission.Desktop{
+					DenyReason: fmt.Sprintf("COMPUTER_WINDOW_MISMATCH: window_id %d belongs to pid %d, not pid %d.", windowID, ownerPID, pid),
+				}
+			}
+			if pid == 0 {
+				pid = ownerPID
+			}
+			continue
+		}
+		if pid == 0 {
+			return &permission.Desktop{
+				DenyReason: fmt.Sprintf("COMPUTER_TARGET_REQUIRED: cannot verify owning macOS app for window_id %d; pass pid from list_windows.", windowID),
 			}
 		}
 	}
@@ -609,11 +830,12 @@ func (op *operation) approvedComputerAppSet() map[string]bool {
 	return set
 }
 
-// scriptAppAllowlist bounds which running macOS PIDs, bundle identifiers, and
-// app display names a run_script body may target via cua.getApp, cua.call, or
-// app method reroutes.
+// scriptAppAllowlist bounds which running macOS PIDs, window IDs, bundle
+// identifiers, and app display names a run_script body may target via
+// cua.getApp, cua.call, or app method reroutes.
 type scriptAppAllowlist struct {
 	PIDs    []int
+	Windows []int
 	Bundles []string
 	Names   []string
 }
@@ -688,6 +910,19 @@ func (op *operation) buildScriptAppAllowlist(ctx context.Context, args json.RawM
 		if target := op.resolveAppTarget(ctx, "run_script", args); target != nil && target.DenyReason == "" && target.BundleID != "" {
 			addBundle(target.BundleID, target.App)
 		}
+	}
+	seenWin := map[int]bool{}
+	addWindow := func(wid int) {
+		if wid > 0 && !seenWin[wid] {
+			seenWin[wid] = true
+			allow.Windows = append(allow.Windows, wid)
+		}
+	}
+	for _, wid := range op.reads.windowIDsForPIDs(seenPID) {
+		addWindow(wid)
+	}
+	for _, wid := range lookupPIDWindowIDs(ctx, allow.PIDs) {
+		addWindow(wid)
 	}
 	return allow
 }

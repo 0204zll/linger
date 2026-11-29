@@ -33,7 +33,10 @@ var (
 	ErrClosed = errors.New("UI runtime is closed")
 	// ErrCleanupUnconfirmed prevents replacing a child whose cleanup is unknown.
 	ErrCleanupUnconfirmed = errors.New("UI runtime child cleanup is unconfirmed")
-	errFrameTooLarge      = errors.New("UI protocol frame exceeds byte limit")
+	// ErrNoAutoContext marks a dispatched tool failure for which the guest
+	// runtime must not issue an automatic post-failure observation read.
+	ErrNoAutoContext = errors.New("UI auto-context suppressed")
+	errFrameTooLarge = errors.New("UI protocol frame exceeds byte limit")
 )
 
 // Limits bound execution and protocol resources. RSSMiB is a supervised
@@ -252,7 +255,11 @@ func (r *Runtime) Exec(hardCtx, schedulingCtx context.Context, code string) (res
 				return result, err
 			}
 			if callErr != nil {
-				err = c.send(hard, map[string]any{"type": "reply", "execution": execution, "id": msg.ID, "error": callErr.Error()}, r.opts.Limits.MaxProtocolBytes)
+				reply := map[string]any{"type": "reply", "execution": execution, "id": msg.ID, "error": callErr.Error()}
+				if errors.Is(callErr, ErrNoAutoContext) {
+					reply["no_auto_context"] = true
+				}
+				err = c.send(hard, reply, r.opts.Limits.MaxProtocolBytes)
 			} else {
 				if len(value) == 0 {
 					value = json.RawMessage("null")

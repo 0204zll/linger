@@ -727,3 +727,30 @@ func (w *windowReads) rowsFor(pid, window int64) map[int]string {
 	}
 	return out
 }
+
+// hasWindow reports whether (pid, window) was already observed in this Operation.
+func (w *windowReads) hasWindow(pid, window int64) bool {
+	if pid <= 0 || window <= 0 {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	_, ok := w.windows[windowKey{pid: pid, window: window}]
+	return ok
+}
+
+// windowIDsForPIDs returns every observed window ID whose owning PID is in pids.
+func (w *windowReads) windowIDsForPIDs(pids map[int]bool) []int {
+	if len(pids) == 0 {
+		return nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var ids []int
+	for key := range w.windows {
+		if key.window > 0 && pids[int(key.pid)] {
+			ids = append(ids, int(key.window))
+		}
+	}
+	return ids
+}

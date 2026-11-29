@@ -945,7 +945,11 @@ func TestClassifyUIEscalationMatrix(t *testing.T) {
 		{"unsupported modality", errUIModalityUnsupported, "", "use_different_tool"},
 		{"permission required", nil, "COMPUTER_PERMISSION_REQUIRED", "ask_user"},
 		{"permission timeout", nil, "COMPUTER_PERMISSION_TIMEOUT", "ask_user"},
+		{"app not approved", nil, "COMPUTER_APP_NOT_APPROVED", "ask_user"},
 		{"desktop locked", nil, "COMPUTER_DESKTOP_LOCKED", "ask_user"},
+		{"window mismatch", nil, "COMPUTER_WINDOW_MISMATCH", "retry"},
+		{"multi app batch", nil, "COMPUTER_MULTI_APP_BATCH", "retry"},
+		{"multi app script", nil, "COMPUTER_MULTI_APP_SCRIPT", "retry"},
 		{"browser connection required", nil, "BROWSER_CONNECTION_REQUIRED", "ask_user"},
 		{"browser disconnected", errors.New("UI tool failed: BROWSER_DISCONNECTED: closed"), "", "ask_user"},
 		{"review denied", errUIReviewDenied, "", "ask_user"},
@@ -1117,4 +1121,67 @@ func TestUntrustedSnapshotTextCannotHijackUIErrorEscalation(t *testing.T) {
 
 	check("uncoded click error", "uncoded", "retry", "")
 	check("structured driver code preferred", "structured_stale", "retry", "COMPUTER_STALE_SNAPSHOT")
+}
+
+type staticVerdictRequester struct {
+	verdict permission.Verdict
+	calls   atomic.Int32
+}
+
+func (r *staticVerdictRequester) Request(_ string, _ map[string]any, respond func(json.RawMessage) error) error {
+	r.calls.Add(1)
+	raw, _ := json.Marshal(r.verdict)
+	return respond(raw)
+}
+
+func (r *staticVerdictRequester) Forget(string) {}
+
+func TestReviewDenialSuppressesAutoViewContextAndPreservesAskUser(t *testing.T) {
+	var stateCalls atomic.Int32
+	f := newUIRuntimeDriverFixture(t, true, "computer", []string{"get_window_state", "click"}, func(_ context.Context, name string, _ json.RawMessage) (json.RawMessage, error) {
+		if name == "get_window_state" {
+			stateCalls.Add(1)
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=7 pid=10 snapshot_id=s00000001\n[1] AXButton \"Go\""}]}`), nil
+		}
+		return uiTextResult("clicked"), nil
+	})
+	requester := &staticVerdictRequester{
+		verdict: permission.Verdict{
+			Decision: permission.NeedsApproval,
+			Message:  "Waiting for owner approval in the room.",
+		},
+	}
+	reviewer := &permission.Reviewer{Requester: requester}
+	clear, err := f.set.RegisterToolReviewer(reviewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear()
+
+	raw := f.execute(t, `const v = await ui.window(10, 7).observe(); await v.click("AXButton", "Go");`)
+	var reply struct {
+		IsError    bool `json:"isError"`
+		Structured struct {
+			Error      string `json:"error"`
+			Escalation string `json:"escalation"`
+		} `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(raw, &reply); err != nil {
+		t.Fatalf("unmarshal %s: %v", raw, err)
+	}
+	if !reply.IsError {
+		t.Fatalf("expected error on review denial, got %s", raw)
+	}
+	if stateCalls.Load() != 1 {
+		t.Fatalf("get_window_state calls = %d, want 1 (auto-context must not fire after review denial)", stateCalls.Load())
+	}
+	if requester.calls.Load() != 1 {
+		t.Fatalf("permission reviewer calls = %d, want 1", requester.calls.Load())
+	}
+	if strings.Contains(reply.Structured.Error, "Current view after failure:") {
+		t.Fatalf("unexpected auto-context appended to review denial: %q", reply.Structured.Error)
+	}
+	if reply.Structured.Escalation != "ask_user" {
+		t.Fatalf("escalation = %q, want ask_user (error=%q)", reply.Structured.Escalation, reply.Structured.Error)
+	}
 }

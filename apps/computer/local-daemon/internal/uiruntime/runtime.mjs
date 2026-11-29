@@ -206,6 +206,11 @@ const bridgeBytecode = compiler.compile(`(() => {
     'COMPUTER_BROWSER_REFUSED',
     'COMPUTER_KEYS_REFUSED',
     'COMPUTER_HOME_PAGE_ONLY',
+    'COMPUTER_APP_NOT_APPROVED',
+    'COMPUTER_WINDOW_MISMATCH',
+    'COMPUTER_MULTI_APP_BATCH',
+    'COMPUTER_MULTI_APP_SCRIPT',
+    'COMPUTER_TARGET_REQUIRED',
     'BROWSER_UNAVAILABLE',
     'BROWSER_DISCONNECTED',
     'BROWSER_TOKEN_REJECTED',
@@ -215,6 +220,7 @@ const bridgeBytecode = compiler.compile(`(() => {
   const structuredErrorCodePattern = /\\b(?:COMPUTER|BROWSER|UI|FILE_URL)_[A-Z0-9_]+\\b/g;
   const shouldAttachAutoContext = err => {
     if (!active || completed || failure) return false;
+    if (err && typeof err === 'object' && err.__noAutoContext === true) return false;
     const msg = typeof err === 'string' ? err : errorText(err);
     if (!msg) return false;
     const codes = msg.match(structuredErrorCodePattern);
@@ -749,8 +755,13 @@ const bridgeBytecode = compiler.compile(`(() => {
       const message = parse(text), item = pending.get(message.id);
       if (!item) throw new Error('Unknown UI reply');
       pending.delete(message.id);
-      if (typeof message.error === 'string') item.reject(new Error(message.error));
-      else item.resolve(message.value);
+      if (typeof message.error === 'string') {
+        const err = new Error(message.error);
+        if (message.no_auto_context === true) err.__noAutoContext = true;
+        item.reject(err);
+      } else {
+        item.resolve(message.value);
+      }
     },
     drain() {
       if (failure) return stringify({ type: 'done', error: failure, output: outputs });

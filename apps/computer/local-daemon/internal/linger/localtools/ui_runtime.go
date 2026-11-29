@@ -412,12 +412,12 @@ var (
 )
 
 type classifiedUIError struct {
-	err      error
-	sentinel error
+	err       error
+	sentinels []error
 }
 
 func (e classifiedUIError) Error() string   { return e.err.Error() }
-func (e classifiedUIError) Unwrap() []error { return []error{e.err, e.sentinel} }
+func (e classifiedUIError) Unwrap() []error { return append([]error{e.err}, e.sentinels...) }
 
 const autoViewContextMarker = "\nCurrent view after failure:\n"
 
@@ -463,6 +463,7 @@ func classifyUIEscalation(err error, code string) string {
 			code == "COMPUTER_INPUT_PARTIAL":
 			return "stop"
 		case strings.HasPrefix(code, "COMPUTER_PERMISSION_"),
+			code == "COMPUTER_APP_NOT_APPROVED",
 			code == "COMPUTER_DESKTOP_LOCKED",
 			code == "COMPUTER_SESSION_NONINTERACTIVE",
 			code == "COMPUTER_USER_TOOK_OVER",
@@ -497,7 +498,10 @@ func classifyUIEscalation(err error, code string) string {
 			code == "COMPUTER_TARGET_UNREADABLE",
 			code == "COMPUTER_WINDOW_NOT_FOUND",
 			code == "COMPUTER_WINDOW_AMBIGUOUS",
+			code == "COMPUTER_WINDOW_MISMATCH",
 			code == "COMPUTER_WINDOW_OFF_SPACE",
+			code == "COMPUTER_MULTI_APP_BATCH",
+			code == "COMPUTER_MULTI_APP_SCRIPT",
 			code == "COMPUTER_VIEW_UNAVAILABLE",
 			code == "COMPUTER_TAB_CHANGED":
 			return "retry"
@@ -620,9 +624,9 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	stop()
 	if err != nil {
 		if ctx.Err() == nil && extractUIErrorCode(err.Error()) == "" {
-			return nil, classifiedUIError{err: err, sentinel: errUIReviewDenied}
+			return nil, classifiedUIError{err: err, sentinels: []error{errUIReviewDenied, uiruntime.ErrNoAutoContext}}
 		}
-		return nil, err
+		return nil, classifiedUIError{err: err, sentinels: []error{uiruntime.ErrNoAutoContext}}
 	}
 	if err = schedulingError(ctx); err != nil {
 		return nil, err
@@ -638,7 +642,7 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 			return nil, err
 		}
 		u.markUnknown(index, write)
-		return nil, classifiedUIError{err: fmt.Errorf("COMPUTER_ACTION_UNKNOWN: UI tool outcome is unknown; do not replay: %w", err), sentinel: errUnknownActionOutcome}
+		return nil, classifiedUIError{err: fmt.Errorf("COMPUTER_ACTION_UNKNOWN: UI tool outcome is unknown; do not replay: %w", err), sentinels: []error{errUnknownActionOutcome}}
 	}
 	var envelope struct {
 		IsError bool `json:"isError"`
@@ -650,7 +654,7 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	}
 	if json.Unmarshal(result, &envelope) != nil || envelope.Content == nil {
 		u.markUnknown(index, write)
-		return nil, classifiedUIError{err: errors.New("COMPUTER_ACTION_UNKNOWN: UI tool returned an invalid result; outcome unknown"), sentinel: errUnknownActionOutcome}
+		return nil, classifiedUIError{err: errors.New("COMPUTER_ACTION_UNKNOWN: UI tool returned an invalid result; outcome unknown"), sentinels: []error{errUnknownActionOutcome}}
 	}
 	var structured struct {
 		Outcome string `json:"outcome"`
@@ -660,7 +664,7 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	coordinate := name == "browser_mouse_click_xy"
 	if structured.Outcome == "unknown" || (coordinate && structured.Outcome != "confirmed" && structured.Outcome != "not_dispatched") {
 		u.markUnknown(index, write)
-		return nil, classifiedUIError{err: errors.New("COMPUTER_ACTION_UNKNOWN: UI tool outcome is unknown; inspect the current state"), sentinel: errUnknownActionOutcome}
+		return nil, classifiedUIError{err: errors.New("COMPUTER_ACTION_UNKNOWN: UI tool outcome is unknown; inspect the current state"), sentinels: []error{errUnknownActionOutcome}}
 	}
 	if coordinate && structured.Outcome == "confirmed" && envelope.IsError {
 		// The driver finished input before the post-action observation failed.

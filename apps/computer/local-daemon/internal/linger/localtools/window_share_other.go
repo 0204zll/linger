@@ -3,9 +3,10 @@
 package localtools
 
 type windowShareStoppedEvent struct {
-	WindowID uint32
-	PID      int
-	BundleID string
+	WindowID      uint32
+	PID           int
+	BundleID      string
+	StoppedByUser bool
 }
 
 type windowShareWatcher struct{}
