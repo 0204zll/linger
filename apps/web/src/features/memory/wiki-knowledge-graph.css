@@ -147,10 +147,42 @@
   min-height: 0;
 }
 
+/* Contents opens and closes like the primary rail: width only, on the shared
+   emphasized timing. The list keeps its width while the column moves, so its
+   labels never rewrap mid-animation. */
 .wiki-graph-daily-toc {
-  flex: 0 0 180px;
+  flex: 0 0 auto;
+  width: 180px;
+  overflow: hidden;
+  transition: width var(--app-emphasized-duration) var(--app-emphasized-curve);
+}
+
+.wiki-graph-daily-toc[data-open="false"] {
+  width: 0;
+}
+
+.wiki-graph-daily-toc-list {
+  width: 180px;
+  height: 100%;
   overflow-y: auto;
   padding: 8px 8px 24px 12px;
+}
+
+/* The report scrolls without a visible bar, in the contents and the text. */
+.wiki-graph-daily-toc-list,
+.wiki-graph-daily-content {
+  scrollbar-width: none;
+}
+
+.wiki-graph-daily-toc-list::-webkit-scrollbar,
+.wiki-graph-daily-content::-webkit-scrollbar {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wiki-graph-daily-toc {
+    transition: none;
+  }
 }
 
 .wiki-graph-daily-toc button {

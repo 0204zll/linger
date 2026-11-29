@@ -117,31 +117,38 @@ export function WikiGraphDailyPanel({
       }
     >
       <div className="wiki-graph-daily-reading">
-        {tocOpen && headings.length > 0 ? (
+        {headings.length > 0 ? (
+          // Stays mounted so its width can slide; closed, it is inert and
+          // hidden from assistive technology.
           <nav
+            aria-hidden={!tocOpen}
             aria-label={t(isDaily ? m.dailyContents : m.weeklyContents)}
-            className="wiki-graph-daily-toc workspace-scrollbar"
+            className="wiki-graph-daily-toc"
+            data-open={tocOpen}
+            inert={!tocOpen}
           >
-            {headings.map((heading) => (
-              <button
-                key={heading.id}
-                type="button"
-                style={{
-                  paddingLeft: 12 + (heading.level - minHeadingLevel) * 12,
-                }}
-                aria-current={
-                  activeHeading === heading.id ? "location" : undefined
-                }
-                onClick={() => jumpToHeading(heading)}
-              >
-                {heading.text}
-              </button>
-            ))}
+            <div className="wiki-graph-daily-toc-list">
+              {headings.map((heading) => (
+                <button
+                  key={heading.id}
+                  type="button"
+                  style={{
+                    paddingLeft: 12 + (heading.level - minHeadingLevel) * 12,
+                  }}
+                  aria-current={
+                    activeHeading === heading.id ? "location" : undefined
+                  }
+                  onClick={() => jumpToHeading(heading)}
+                >
+                  {heading.text}
+                </button>
+              ))}
+            </div>
           </nav>
         ) : null}
         <div
           ref={contentRef}
-          className="wiki-graph-daily-content workspace-scrollbar"
+          className="wiki-graph-daily-content"
           onClickCapture={anchors.openAnchor}
           onKeyDownCapture={(event) => {
             if (event.key === "Enter") anchors.openAnchor(event);
