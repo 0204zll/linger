@@ -125,7 +125,10 @@ type Manager struct {
 	paceMu   sync.Mutex
 	paceLast time.Time
 	// computerUseMu guards computerUseWindows, tracking the desktop windows
-	// currently operated by active Operations.
+	// currently operated by active Operations. Lock-order invariant: never
+	// acquire op.cuaMu while holding computerUseMu, because windowShareWatcher
+	// readLoop callbacks acquire computerUseMu and watcher close waits for
+	// readLoop to exit.
 	computerUseMu      sync.Mutex
 	computerUseWindows map[*operation]map[uint32]activeComputerUseWindow
 	// routeMu guards persisted per-owner Domain Route Memory.
@@ -244,9 +247,13 @@ type operation struct {
 	// Guarded by mu.
 	lastBrowserURL string
 	botWallSites   map[string]bool
-	// cuaMu serializes the first Cua open. cuaUnconfirmed means a failed
-	// open left a client whose cleanup is unconfirmed; it stays in cua for
-	// close and blocks any second client.
+	// cuaMu guards cua reads, replacements, and clears (ensureCua, close,
+	// computerEvidence, StopComputerUseApp, and StopAllComputerUse) as well as
+	// cuaUnconfirmed. Lock-order invariant: never acquire cuaMu while holding
+	// manager.computerUseMu, and never wait on windowShareWatcher.close() while
+	// holding cuaMu. cuaUnconfirmed means a failed open left a client whose
+	// cleanup is unconfirmed; it stays in cua for close and blocks any second
+	// client.
 	cuaMu          sync.Mutex
 	cuaUnconfirmed bool
 	unknown        bool
@@ -492,6 +499,14 @@ func (m *Manager) discoverCatalog(ctx context.Context, op *operation) (*toolCata
 // closes its client; if that cleanup is unconfirmed, the client stays in
 // op.cua for op.close and later calls fail instead of opening a second one.
 func (op *operation) ensureCua(ctx context.Context) (*cuaSession, error) {
+	// Close any replaced window-share watcher after releasing cuaMu so its
+	// readLoop callback cannot deadlock with StopComputerUseApp/StopAllComputerUse.
+	var oldWatcher *windowShareWatcher
+	defer func() {
+		if oldWatcher != nil {
+			oldWatcher.close()
+		}
+	}()
 	op.cuaMu.Lock()
 	defer op.cuaMu.Unlock()
 	if op.cuaUnconfirmed {
@@ -522,9 +537,7 @@ func (op *operation) ensureCua(ctx context.Context) (*cuaSession, error) {
 		return nil, errors.Join(err, closeErr)
 	}
 	if previous := op.cua; previous != nil {
-		if previous.windowShare != nil {
-			previous.windowShare.close()
-		}
+		oldWatcher = previous.windowShare
 		// A session replacing one whose driver stopped keeps the app it
 		// brought forward, so a user who switched apps meanwhile has still
 		// taken over.
@@ -839,11 +852,18 @@ func (op *operation) close() error {
 		if !proxyOwnedByPool {
 			op.closeErr = errors.Join(op.closeErr, op.closeNativeProxy())
 		}
-		if op.cua != nil {
-			if cuaErr := op.cua.closeAndPool(); cuaErr != nil {
+		op.cuaMu.Lock()
+		cua := op.cua
+		op.cuaMu.Unlock()
+		if cua != nil {
+			if cuaErr := cua.closeAndPool(); cuaErr != nil {
 				op.closeErr = errors.Join(op.closeErr, cuaErr)
-			} else if op.cua.isPooled() {
-				op.cua = nil
+			} else if cua.isPooled() {
+				op.cuaMu.Lock()
+				if op.cua == cua {
+					op.cua = nil
+				}
+				op.cuaMu.Unlock()
 			}
 		}
 		op.closeErr = errors.Join(op.closeErr, op.closeLinux())
@@ -855,7 +875,10 @@ func (op *operation) close() error {
 		op.mu.Lock()
 		unknown := op.unknown
 		op.mu.Unlock()
-		if unknown && (op.cua == nil && op.linux == nil || op.closeErr != nil) {
+		op.cuaMu.Lock()
+		cuaNil := op.cua == nil
+		op.cuaMu.Unlock()
+		if unknown && (cuaNil && op.linux == nil || op.closeErr != nil) {
 			op.closeErr = errors.Join(op.closeErr, mcpproxy.ErrCleanupUnconfirmed)
 		}
 		if op.closeErr == nil {

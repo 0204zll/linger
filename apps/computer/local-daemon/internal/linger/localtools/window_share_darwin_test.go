@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -417,5 +419,169 @@ done
 	watcher.mu.Unlock()
 	if remaining != 0 {
 		t.Fatalf("watched entries after helper crash = %d, want 0", remaining)
+	}
+}
+
+func TestEnsureCuaReplaceDoesNotDeadlockWithStopComputerUseAndReadLoop(t *testing.T) {
+	for _, stopMode := range []string{"stop_all", "stop_app"} {
+		t.Run(stopMode, func(t *testing.T) {
+			m, err := New(Options{StateDirectory: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = m.Close() })
+
+			scriptPath := filepath.Join(t.TempDir(), "fake-window-share.sh")
+			script := `#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *watch*42*)
+      printf '{"stopped":42,"pid":101,"bundle_id":"com.apple.Notes"}\n'
+      ;;
+  esac
+done
+`
+			if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			var canceled atomic.Bool
+			op := &operation{manager: m, cancel: func() { canceled.Store(true) }}
+			cbEntered := make(chan struct{}, 1)
+			releaseCB := make(chan struct{})
+			var releaseOnce sync.Once
+			release := func() { releaseOnce.Do(func() { close(releaseCB) }) }
+			t.Cleanup(release)
+
+			watcher := newWindowShareWatcher(scriptPath, func(event windowShareStoppedEvent) {
+				select {
+				case cbEntered <- struct{}{}:
+				default:
+				}
+				<-releaseCB
+				m.removeComputerUseWindow(op, event.WindowID)
+			})
+			t.Cleanup(watcher.close)
+
+			m.recordComputerUseWindow(op, 101, "com.apple.Notes", "Notes", 42)
+			watcher.watchWindow(42, 101, "Notes", "com.apple.Notes")
+			select {
+			case <-cbEntered:
+			case <-time.After(3 * time.Second):
+				t.Fatal("timed out waiting for window-share readLoop callback")
+			}
+
+			op.cua = &cuaSession{
+				op:          op,
+				lost:        true,
+				windowShare: watcher,
+			}
+
+			stopDone := make(chan struct{})
+			m.openCuaSession = func(_ context.Context, _ *operation) (*cuaSession, []tool, error) {
+				go func() {
+					defer close(stopDone)
+					if stopMode == "stop_all" {
+						m.StopAllComputerUse()
+					} else {
+						m.StopComputerUseApp("com.apple.Notes", 101)
+					}
+				}()
+				// Deterministically wait until the stop goroutine has entered
+				// computerUseMu (either holding it while blocked on op.cuaMu, or
+				// after clearing computerUseWindows and releasing it).
+				deadline := time.Now().Add(3 * time.Second)
+				for time.Now().Before(deadline) {
+					if !m.computerUseMu.TryLock() {
+						break
+					}
+					empty := len(m.computerUseWindows) == 0
+					m.computerUseMu.Unlock()
+					if empty {
+						break
+					}
+					runtime.Gosched()
+				}
+				release()
+				return &cuaSession{op: op}, nil, nil
+			}
+
+			ensureDone := make(chan error, 1)
+			go func() {
+				_, ensureErr := op.ensureCua(context.Background())
+				ensureDone <- ensureErr
+			}()
+
+			select {
+			case ensureErr := <-ensureDone:
+				if ensureErr != nil {
+					t.Fatalf("ensureCua failed: %v", ensureErr)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatalf("deadlock in ensureCua during concurrent %s", stopMode)
+			}
+			select {
+			case <-stopDone:
+			case <-time.After(3 * time.Second):
+				t.Fatalf("deadlock in %s during concurrent ensureCua", stopMode)
+			}
+			if !canceled.Load() {
+				t.Fatalf("expected %s to cancel the matched operation", stopMode)
+			}
+			if apps := m.ActiveComputerUseApps(); len(apps) != 0 {
+				t.Fatalf("ActiveComputerUseApps after %s = %+v, want empty", stopMode, apps)
+			}
+			watcher.mu.Lock()
+			closed := watcher.closed
+			watcher.mu.Unlock()
+			if !closed {
+				t.Fatalf("expected replaced windowShareWatcher to be closed after ensureCua")
+			}
+		})
+	}
+}
+
+func TestStopAllComputerUseConcurrentWithOperationCloseHasNoRace(t *testing.T) {
+	m, err := New(Options{StateDirectory: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+
+	scriptPath := filepath.Join(t.TempDir(), "fake-window-share.sh")
+	if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\nwhile IFS= read -r _; do :; done\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	client, _ := newFakePooledClient(t)
+	watcher := newWindowShareWatcher(scriptPath, nil)
+	op := &operation{
+		manager: m,
+		cancel:  func() {},
+	}
+	op.cua = &cuaSession{
+		op:          op,
+		client:      client,
+		servicePID:  123,
+		permitted:   true,
+		windowShare: watcher,
+	}
+	m.recordComputerUseWindow(op, 101, "com.apple.Notes", "Notes", 42)
+	watcher.watchWindow(42, 101, "Notes", "com.apple.Notes")
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		m.StopAllComputerUse()
+	}()
+	go func() {
+		defer wg.Done()
+		_ = op.close()
+	}()
+	wg.Wait()
+
+	if apps := m.ActiveComputerUseApps(); len(apps) != 0 {
+		t.Fatalf("ActiveComputerUseApps after concurrent stop/close = %+v, want empty", apps)
 	}
 }

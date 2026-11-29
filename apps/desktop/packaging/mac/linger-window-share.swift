@@ -605,32 +605,22 @@ private final class WindowShareManager: @unchecked Sendable {
 
     private func handleStopped(windowID: UInt32, token: UUID, byUser: Bool) {
         queue.async { [weak self] in
-            guard let self else { return }
-            var pid = 0
-            var bundleID = ""
-            var matched = false
-            if let current = self.streamsByWindowID[windowID], current.token == token {
-                matched = true
-                pid = current.pid
-                bundleID = current.bundleID
-                self.streamsByWindowID.removeValue(forKey: windowID)
-                if let overlay = current.overlay {
-                    DispatchQueue.main.async { overlay.close() }
-                }
+            guard let self,
+                  let current = self.streamsByWindowID[windowID],
+                  current.token == token else {
+                return
             }
-            if byUser {
-                emitJSON([
-                    "stopped_by_user": windowID,
-                    "pid": pid,
-                    "bundle_id": bundleID,
-                ])
-            } else if matched {
-                emitJSON([
-                    "stopped": windowID,
-                    "pid": pid,
-                    "bundle_id": bundleID,
-                ])
+            let pid = current.pid
+            let bundleID = current.bundleID
+            self.streamsByWindowID.removeValue(forKey: windowID)
+            if let overlay = current.overlay {
+                DispatchQueue.main.async { overlay.close() }
             }
+            emitJSON([
+                byUser ? "stopped_by_user" : "stopped": windowID,
+                "pid": pid,
+                "bundle_id": bundleID,
+            ])
         }
     }
 }

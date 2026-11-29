@@ -191,11 +191,7 @@ func (m *Manager) StopComputerUseApp(bundleID string, pid int) {
 	if normalizedBundle == "" && pid <= 0 {
 		return
 	}
-	type target struct {
-		watcher *windowShareWatcher
-		cancel  func()
-	}
-	var targets []target
+	var matchedOps []*operation
 	m.computerUseMu.Lock()
 	for op, windows := range m.computerUseWindows {
 		matched := false
@@ -209,22 +205,22 @@ func (m *Manager) StopComputerUseApp(bundleID string, pid int) {
 			delete(m.computerUseWindows, op)
 		}
 		if matched {
-			var watcher *windowShareWatcher
-			op.cuaMu.Lock()
-			if op.cua != nil {
-				watcher = op.cua.windowShare
-			}
-			op.cuaMu.Unlock()
-			targets = append(targets, target{watcher: watcher, cancel: op.cancel})
+			matchedOps = append(matchedOps, op)
 		}
 	}
 	m.computerUseMu.Unlock()
-	for _, item := range targets {
-		if item.watcher != nil {
-			item.watcher.stopApp(bundleID, pid)
+	for _, op := range matchedOps {
+		var watcher *windowShareWatcher
+		op.cuaMu.Lock()
+		if op.cua != nil {
+			watcher = op.cua.windowShare
 		}
-		if item.cancel != nil {
-			item.cancel()
+		op.cuaMu.Unlock()
+		if watcher != nil {
+			watcher.stopApp(bundleID, pid)
+		}
+		if op.cancel != nil {
+			op.cancel()
 		}
 	}
 }
@@ -235,29 +231,25 @@ func (m *Manager) StopAllComputerUse() {
 	if m == nil {
 		return
 	}
-	type target struct {
-		watcher *windowShareWatcher
-		cancel  func()
-	}
-	var targets []target
 	m.computerUseMu.Lock()
+	matchedOps := make([]*operation, 0, len(m.computerUseWindows))
 	for op := range m.computerUseWindows {
+		matchedOps = append(matchedOps, op)
+	}
+	clear(m.computerUseWindows)
+	m.computerUseMu.Unlock()
+	for _, op := range matchedOps {
 		var watcher *windowShareWatcher
 		op.cuaMu.Lock()
 		if op.cua != nil {
 			watcher = op.cua.windowShare
 		}
 		op.cuaMu.Unlock()
-		targets = append(targets, target{watcher: watcher, cancel: op.cancel})
-	}
-	clear(m.computerUseWindows)
-	m.computerUseMu.Unlock()
-	for _, item := range targets {
-		if item.watcher != nil {
-			item.watcher.stopAll()
+		if watcher != nil {
+			watcher.stopAll()
 		}
-		if item.cancel != nil {
-			item.cancel()
+		if op.cancel != nil {
+			op.cancel()
 		}
 	}
 }
