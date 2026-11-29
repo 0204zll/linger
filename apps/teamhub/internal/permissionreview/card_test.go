@@ -121,3 +121,65 @@ func TestCardCarriesTheFullCallAndItsEvidence(t *testing.T) {
 		t.Fatalf("desktop card=%+v", desktop)
 	}
 }
+
+func TestComputerAppCardCarriesPerAppMetadata(t *testing.T) {
+	t.Parallel()
+	card := ComputerAppCard(
+		Action{Surface: "computer", Tool: "mcp__computer__get_window_state", Input: `{"pid":42}`},
+		Evidence{Desktop: &DesktopEvidence{BundleID: "com.apple.Safari", App: "Safari", WindowTitle: "Docs"}},
+		"/work",
+		"Nova",
+		"computer_1",
+	)
+	if card.Kind != "gui" || card.Title != "Allow Nova to control Safari" || !strings.Contains(card.Rationale, "Window-only capture") {
+		t.Fatalf("card=%+v", card)
+	}
+	if card.ComputerApp == nil || card.ComputerApp.BundleID != "com.apple.Safari" || card.ComputerApp.AppName != "Safari" ||
+		card.ComputerApp.ComputerID != "computer_1" || !card.ComputerApp.CanRemember {
+		t.Fatalf("computer_app=%+v", card.ComputerApp)
+	}
+
+	noComputer := ComputerAppCard(
+		Action{Surface: "computer", Tool: "mcp__computer__click"},
+		Evidence{Desktop: &DesktopEvidence{BundleID: "com.apple.Notes"}},
+		"",
+		"",
+		"",
+	)
+	if noComputer.Title != "Allow this Agent to control com.apple.Notes" || noComputer.ComputerApp == nil || noComputer.ComputerApp.CanRemember {
+		t.Fatalf("no-computer card=%+v", noComputer)
+	}
+}
+
+func TestComputerAppCardBuildsDedicatedIsolatedAntiBotBrowserCopy(t *testing.T) {
+	t.Parallel()
+	card := ComputerAppCard(
+		Action{Surface: "computer", Tool: "mcp__computer__launch_app", Input: `{"agent_browser":true,"urls":["https://www.example.com/"]}`},
+		Evidence{Desktop: &DesktopEvidence{BundleID: IsolatedAntiBotBrowserBundleID, App: "Linger Anti-Bot Browser"}},
+		"/work",
+		"Nova",
+		"computer_1",
+	)
+	wantTitle := "Allow Nova to use Linger Anti-Bot Browser"
+	wantRationale := "To avoid anti-bot blocks without disrupting your current browser or window switching, Nova will open a dedicated clean browser window with no debugging flags. Sign in once and your session stays saved locally."
+	if card.Kind != "gui" || card.Title != wantTitle || card.Rationale != wantRationale {
+		t.Fatalf("isolated browser card=%+v", card)
+	}
+	if card.ComputerApp == nil || card.ComputerApp.BundleID != IsolatedAntiBotBrowserBundleID || card.ComputerApp.AppName != "Linger Anti-Bot Browser" ||
+		card.ComputerApp.ComputerID != "computer_1" || !card.ComputerApp.CanRemember {
+		t.Fatalf("computer_app=%+v", card.ComputerApp)
+	}
+
+	fallback := ComputerAppCard(
+		Action{Surface: "computer", Tool: "mcp__computer__launch_app"},
+		Evidence{Desktop: &DesktopEvidence{BundleID: strings.ToUpper(IsolatedAntiBotBrowserBundleID)}},
+		"",
+		"",
+		"",
+	)
+	if fallback.Title != "Allow this Agent to use Linger Anti-Bot Browser" ||
+		!strings.Contains(fallback.Rationale, "dedicated clean browser window with no debugging flags") ||
+		fallback.ComputerApp == nil || fallback.ComputerApp.AppName != "Linger Anti-Bot Browser" || fallback.ComputerApp.CanRemember {
+		t.Fatalf("fallback isolated browser card=%+v", fallback)
+	}
+}

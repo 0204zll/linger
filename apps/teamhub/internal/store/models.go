@@ -845,6 +845,20 @@ type LocalComputer struct {
 	OwnerActorID          string             `json:"owner_actor_id"`
 }
 
+type LocalComputerAppGrant struct {
+	ID           string             `json:"id"`
+	TenantID     string             `json:"tenant_id"`
+	ComputerID   string             `json:"computer_id"`
+	OwnerActorID string             `json:"owner_actor_id"`
+	AgentActorID string             `json:"agent_actor_id"`
+	BundleID     string             `json:"bundle_id"`
+	AppName      string             `json:"app_name"`
+	Status       string             `json:"status"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	RevokedAt    pgtype.Timestamptz `json:"revoked_at"`
+}
+
 type LocalComputerEnrollment struct {
 	EnrollmentID           string             `json:"enrollment_id"`
 	TenantID               string             `json:"tenant_id"`

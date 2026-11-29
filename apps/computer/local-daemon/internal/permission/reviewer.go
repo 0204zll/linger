@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"sync"
 	"time"
 )
@@ -37,6 +39,13 @@ type Reviewer struct {
 	// what the Agent has seen, such as following a link of its page, and
 	// runs without review. It is nil when the Run has no local tools.
 	LocalAllowed func(tool, input string) bool
+	// ResolveComputerTarget resolves the macOS application target (bundle_id,
+	// app, window_title) for a computer tool call. When non-nil, per-app
+	// gating applies to all app-targeted computer tools.
+	ResolveComputerTarget func(ctx context.Context, tool, input string) *Desktop
+	// ApprovedComputerApps seeds bundle IDs already granted for this Run.
+	// Runtime approvals in this Run are added live under mu.
+	ApprovedComputerApps map[string]bool
 	// Now is the clock of verdict reuse; nil means time.Now.
 	Now func() time.Time
 	// ScriptScope is the ScriptScope of the Run's Agent and Context; a Skill
@@ -49,6 +58,59 @@ type Reviewer struct {
 	reuse map[string]time.Time
 }
 
+// ApproveComputerApp records bundleID as approved for the remainder of this Run.
+func (r *Reviewer) ApproveComputerApp(bundleID string) {
+	bundleID = strings.TrimSpace(bundleID)
+	if r == nil || bundleID == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.ApprovedComputerApps == nil {
+		r.ApprovedComputerApps = map[string]bool{}
+	}
+	r.ApprovedComputerApps[strings.ToLower(bundleID)] = true
+}
+
+// ComputerAppApproved reports whether bundleID is approved for this Run.
+func (r *Reviewer) ComputerAppApproved(bundleID string) bool {
+	bundleID = strings.TrimSpace(bundleID)
+	if r == nil || bundleID == "" {
+		return false
+	}
+	lower := strings.ToLower(bundleID)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.ApprovedComputerApps[bundleID] || r.ApprovedComputerApps[lower] {
+		return true
+	}
+	for granted := range r.ApprovedComputerApps {
+		if strings.EqualFold(granted, bundleID) {
+			return true
+		}
+	}
+	return false
+}
+
+// ApprovedComputerAppList returns a snapshot of approved bundle IDs for this Run.
+func (r *Reviewer) ApprovedComputerAppList() []string {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.ApprovedComputerApps) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(r.ApprovedComputerApps))
+	for bundleID, allowed := range r.ApprovedComputerApps {
+		if allowed {
+			out = append(out, bundleID)
+		}
+	}
+	return out
+}
+
 // Review allows the Daemon's own read-only tools, local calls that follow
 // what the Agent has seen, the read-only and TeamHub commands the Runtime
 // rules could not match, and a desktop navigation step whose shape the judge
@@ -56,9 +118,58 @@ type Reviewer struct {
 // everything else. Every failure answers Unavailable: the Runtime must not
 // run a call nobody judged.
 func (r *Reviewer) Review(ctx context.Context, request Request) Verdict {
-	if ReadOnlyLocalTool(request.Action.Tool, request.Action.Input) ||
-		r.LocalAllowed != nil && r.LocalAllowed(request.Action.Tool, request.Action.Input) {
-		return Verdict{Decision: Allow}
+	var computerTarget *Desktop
+	perAppComputerGate := false
+	if strings.HasPrefix(request.Action.Tool, "mcp__computer__") {
+		if AppAgnosticComputerReadTool(request.Action.Tool) {
+			return Verdict{Decision: Allow}
+		}
+		if (request.Action.Tool == "mcp__computer__ui_exec" || request.Action.Tool == "mcp__computer__ui_reset") &&
+			r.LocalAllowed != nil && r.LocalAllowed(request.Action.Tool, request.Action.Input) {
+			return Verdict{Decision: Allow}
+		}
+		if r.ResolveComputerTarget != nil {
+			perAppComputerGate = true
+			computerTarget = r.ResolveComputerTarget(ctx, request.Action.Tool, request.Action.Input)
+			if computerTarget != nil && computerTarget.DenyReason != "" {
+				return Verdict{Decision: Deny, Message: computerTarget.DenyReason}
+			}
+			if computerTarget != nil && strings.TrimSpace(computerTarget.BundleID) != "" {
+				if IsProtectedMacApp(computerTarget.BundleID) {
+					name := computerTarget.App
+					if name == "" {
+						name = computerTarget.BundleID
+					}
+					return Verdict{
+						Decision: Deny,
+						Message:  fmt.Sprintf("Access to %s (%s) is blocked by system privacy policy. Ask the user to perform this step directly.", name, computerTarget.BundleID),
+					}
+				}
+				if r.ComputerAppApproved(computerTarget.BundleID) {
+					if strings.HasSuffix(request.Action.Tool, "run_script") {
+						if request.Evidence == nil {
+							var input map[string]any
+							if json.Unmarshal([]byte(request.Action.Input), &input) == nil {
+								request.Evidence = RunScriptEvidence(request.Action.Tool, input)
+							}
+						}
+						if request.Evidence != nil && len(request.Evidence.Missing) > 0 {
+							return Verdict{Decision: Deny, Message: strings.Join(request.Evidence.Missing, "; ")}
+						}
+						recordApprovedScript(r.ScriptScope, request, r.now())
+					}
+					return Verdict{Decision: Allow}
+				}
+			}
+		}
+	}
+	// When per-app macOS gating is active, an unresolved app target must fail
+	// closed to TeamHub review rather than falling through to read-only allows.
+	if !perAppComputerGate {
+		if ReadOnlyLocalTool(request.Action.Tool, request.Action.Input) ||
+			r.LocalAllowed != nil && r.LocalAllowed(request.Action.Tool, request.Action.Input) {
+			return Verdict{Decision: Allow}
+		}
 	}
 	if request.Action.Tool == "Bash" && SystemPrivacyUI(request.Action.Command) {
 		return Verdict{Decision: Deny, Message: SystemPrivacyUIMessage}
@@ -86,11 +197,27 @@ func (r *Reviewer) Review(ctx context.Context, request Request) Verdict {
 		}
 	}
 	reuseKey, reusable := GUIReuseKey(request.Action.Tool, request.Action.Input)
-	if reusable && r.reused(reuseKey) {
+	if !perAppComputerGate && reusable && r.reused(reuseKey) {
 		return Verdict{Decision: Allow}
 	}
-	if r.LocalEvidence != nil && request.Evidence == nil && LocalWriteTool(request.Action.Tool, request.Action.Input) {
+	if r.LocalEvidence != nil && request.Evidence == nil && (LocalWriteTool(request.Action.Tool, request.Action.Input) || perAppComputerGate) {
 		request.Evidence = r.LocalEvidence(ctx, request.Action.Tool, request.Action.Input)
+	}
+	if computerTarget != nil && computerTarget.BundleID != "" {
+		if request.Evidence == nil {
+			request.Evidence = &Evidence{}
+		}
+		if request.Evidence.Desktop == nil ||
+			(request.Evidence.Desktop.BundleID != "" && !strings.EqualFold(request.Evidence.Desktop.BundleID, computerTarget.BundleID)) {
+			request.Evidence.Desktop = &Desktop{}
+		}
+		request.Evidence.Desktop.BundleID = computerTarget.BundleID
+		if computerTarget.App != "" {
+			request.Evidence.Desktop.App = computerTarget.App
+		}
+		if computerTarget.WindowTitle != "" {
+			request.Evidence.Desktop.WindowTitle = computerTarget.WindowTitle
+		}
 	}
 	request.Environment = r.Environment
 	encoded, err := json.Marshal(request)
@@ -135,6 +262,11 @@ func (r *Reviewer) Review(ctx context.Context, request Request) Verdict {
 			r.remember(reuseKey, verdict.Decision)
 		}
 		if verdict.Decision == Allow {
+			// Cache only task-scoped approvals locally; persistent "always"
+			// grants re-check TeamHub so revocations take effect immediately.
+			if computerTarget != nil && computerTarget.BundleID != "" && verdict.ApprovalScope == "task" {
+				r.ApproveComputerApp(computerTarget.BundleID)
+			}
 			recordApprovedScript(r.ScriptScope, request, r.now())
 		}
 		return verdict

@@ -70,9 +70,12 @@ type OperationSpec struct {
 	LocalEvidence func(ctx context.Context, tool, input string) *permission.Evidence
 	// LocalAllowed reports whether a local browser or desktop call runs
 	// without review.
-	LocalAllowed         func(tool, input string) bool
-	RegisterToolReviewer func(*permission.Reviewer) (func(), error)
-	ClaudeSkillNames     []string
+	LocalAllowed func(tool, input string) bool
+	// ResolveComputerTarget resolves the macOS application target for a
+	// computer tool call before permission review.
+	ResolveComputerTarget func(ctx context.Context, tool, input string) *permission.Desktop
+	RegisterToolReviewer  func(*permission.Reviewer) (func(), error)
+	ClaudeSkillNames      []string
 	// ContextSkillDigest identifies the Skill packages of the Context View
 	// the Daemon published into the workspace.
 	ContextSkillDigest      string
@@ -187,6 +190,7 @@ func (e Executor) PrepareProvider(ctx context.Context, spec OperationSpec) (Resu
 	spec.TrustedLocalMCPTools = nil
 	spec.LocalEvidence = nil
 	spec.LocalAllowed = nil
+	spec.ResolveComputerTarget = nil
 	spec.RegisterToolReviewer = nil
 	execution, err := e.Start(ctx, spec, func(context.Context, protocol.Event) error { return nil })
 	if err != nil {
@@ -567,7 +571,7 @@ func (e Executor) Start(ctx context.Context, spec OperationSpec, emit EmitFunc) 
 		}
 		var reviewer *permission.Reviewer
 		if spec.ReviewsPermissions() {
-			reviewer = &permission.Reviewer{Requester: bridge, TeamHubCommands: teamhubCommands, ScriptScope: permission.ScriptScope(spec.AgentID, spec.ScopeID), LocalEvidence: spec.LocalEvidence, LocalAllowed: spec.LocalAllowed, Environment: permission.Environment{
+			reviewer = &permission.Reviewer{Requester: bridge, TeamHubCommands: teamhubCommands, ScriptScope: permission.ScriptScope(spec.AgentID, spec.ScopeID), LocalEvidence: spec.LocalEvidence, LocalAllowed: spec.LocalAllowed, ResolveComputerTarget: spec.ResolveComputerTarget, Environment: permission.Environment{
 				RuntimeVersion: spec.CodexVersion, Platform: runtime.GOOS, Workspace: spec.WorkingDirectory,
 			}}
 		}

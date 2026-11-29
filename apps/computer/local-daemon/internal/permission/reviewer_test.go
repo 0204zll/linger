@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -279,5 +282,198 @@ func TestReviewerEvaluatesPowerShellSeparately(t *testing.T) {
 		if got := Surface("PowerShell", command); got != want {
 			t.Errorf("Surface(PowerShell, %q) = %q, want %q", command, got, want)
 		}
+	}
+}
+
+func TestReviewerPerAppComputerGate(t *testing.T) {
+	requester := newFakeRequester()
+	targets := map[string]*Desktop{
+		`{"pid":1}`: {BundleID: "com.apple.systempreferences", App: "System Settings"},
+		`{"pid":2}`: {BundleID: "com.apple.Notes", App: "Notes", WindowTitle: "Inbox"},
+		`{"pid":3}`: {BundleID: "com.apple.Safari", App: "Safari", WindowTitle: "Docs"},
+		`{"pid":4}`: {BundleID: "com.apple.TextEdit", App: "TextEdit", WindowTitle: "Draft"},
+		`{"pid":5}`: {DenyReason: "COMPUTER_MULTI_APP_BATCH: split batch"},
+	}
+	reviewer := &Reviewer{
+		Requester:            requester,
+		ApprovedComputerApps: map[string]bool{"com.apple.notes": true},
+		ResolveComputerTarget: func(_ context.Context, _ string, input string) *Desktop {
+			return targets[input]
+		},
+	}
+
+	// App-agnostic reads always allow without review.
+	for _, tool := range []string{"mcp__computer__list_windows", "mcp__computer__check_permissions"} {
+		if verdict := reviewer.Review(context.Background(), Request{Action: Action{Tool: tool, Input: `{}`}}); verdict.Decision != Allow {
+			t.Fatalf("%s: got %+v", tool, verdict)
+		}
+	}
+
+	// Protected macOS privacy apps are hard-denied locally.
+	if verdict := reviewer.Review(context.Background(), Request{Action: Action{Tool: "mcp__computer__click", Input: `{"pid":1}`}}); verdict.Decision != Deny || !strings.Contains(verdict.Message, "com.apple.systempreferences") {
+		t.Fatalf("protected app verdict = %+v", verdict)
+	}
+
+	// Host-local DenyReason (for example mixed-app batch) is denied immediately.
+	if verdict := reviewer.Review(context.Background(), Request{Action: Action{Tool: "mcp__computer__run_actions", Input: `{"pid":5}`}}); verdict.Decision != Deny || !strings.Contains(verdict.Message, "COMPUTER_MULTI_APP_BATCH") {
+		t.Fatalf("deny reason verdict = %+v", verdict)
+	}
+
+	// Already-approved bundle allows immediately without calling TeamHub.
+	if verdict := reviewer.Review(context.Background(), Request{Action: Action{Tool: "mcp__computer__click", Input: `{"pid":2}`}}); verdict.Decision != Allow {
+		t.Fatalf("approved app verdict = %+v", verdict)
+	}
+	if len(requester.requests) != 0 {
+		t.Fatalf("unexpected review requests: %v", requester.requests)
+	}
+
+	// Unresolved app targets on darwin fail closed to TeamHub review even for
+	// tools that would otherwise be read-only (get_window_state, scroll, clipboard_read).
+	unresolvedCh := review(reviewer, Request{Action: Action{Tool: "mcp__computer__get_window_state", Input: `{"pid":999}`}})
+	unresolvedID := <-requester.sent
+	requester.answer(t, unresolvedID, `{"decision":"needs_approval","message":"approval required"}`)
+	if got := <-unresolvedCh; got.Decision != NeedsApproval {
+		t.Fatalf("unresolved target verdict = %+v, want NeedsApproval", got)
+	}
+
+	// Single-use ("once") or legacy empty approval_scope allows this call only
+	// and must NOT cache the app in ApprovedComputerApps.
+	onceCh := review(reviewer, Request{Action: Action{Tool: "mcp__computer__click", Input: `{"pid":4}`}})
+	onceID := <-requester.sent
+	requester.answer(t, onceID, `{"decision":"allow","approval_scope":"once"}`)
+	if got := <-onceCh; got.Decision != Allow {
+		t.Fatalf("once allow verdict = %+v", got)
+	}
+	if reviewer.ComputerAppApproved("com.apple.TextEdit") {
+		t.Fatal("once approval must not cache TextEdit as task-approved")
+	}
+
+	legacyCh := review(reviewer, Request{Action: Action{Tool: "mcp__computer__click", Input: `{"pid":4}`}})
+	legacyID := <-requester.sent
+	requester.answer(t, legacyID, `{"decision":"allow"}`)
+	if got := <-legacyCh; got.Decision != Allow {
+		t.Fatalf("legacy allow verdict = %+v", got)
+	}
+	if reviewer.ComputerAppApproved("com.apple.TextEdit") {
+		t.Fatal("legacy empty-scope allow must not cache TextEdit as task-approved")
+	}
+
+	// Persistent "always" approvals allow this call without caching locally,
+	// so revoking the grant in TeamHub takes effect on the very next call.
+	alwaysCh := review(reviewer, Request{Action: Action{Tool: "mcp__computer__click", Input: `{"pid":4}`}})
+	alwaysID := <-requester.sent
+	requester.answer(t, alwaysID, `{"decision":"allow","approval_scope":"always"}`)
+	if got := <-alwaysCh; got.Decision != Allow {
+		t.Fatalf("always allow verdict = %+v", got)
+	}
+	if reviewer.ComputerAppApproved("com.apple.TextEdit") {
+		t.Fatal("always approval must not cache TextEdit locally so revocation is immediate")
+	}
+
+	// Explicit task approval caches bundle_id for subsequent calls.
+	verdictCh := review(reviewer, Request{Action: Action{Tool: "mcp__computer__get_window_state", Input: `{"pid":3}`}})
+	id := <-requester.sent
+	payload := requester.requests[id]
+	evidence := payload["evidence"].(map[string]any)
+	desktop := evidence["desktop"].(map[string]any)
+	if desktop["bundle_id"] != "com.apple.Safari" || desktop["app"] != "Safari" || desktop["window_title"] != "Docs" {
+		t.Fatalf("desktop evidence = %v", desktop)
+	}
+	requester.answer(t, id, `{"decision":"allow","approval_scope":"task"}`)
+	if got := <-verdictCh; got.Decision != Allow {
+		t.Fatalf("safari allow verdict = %+v", got)
+	}
+
+	if !reviewer.ComputerAppApproved("com.apple.Safari") {
+		t.Fatal("expected Safari to be cached as approved")
+	}
+	if verdict := reviewer.Review(context.Background(), Request{Action: Action{Tool: "mcp__computer__click", Input: `{"pid":3}`}}); verdict.Decision != Allow {
+		t.Fatalf("cached safari verdict = %+v", verdict)
+	}
+	if len(requester.requests) != 5 {
+		t.Fatalf("expected 5 total review requests, got %d", len(requester.requests))
+	}
+}
+
+func TestReviewerPerAppOrchestrationBatchEvidenceAndScriptBinding(t *testing.T) {
+	requester := newFakeRequester()
+	skillDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# Skill\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scriptPath := filepath.Join(skillDir, "read.js")
+	scriptBody := "return 42;"
+	if err := os.WriteFile(scriptPath, []byte(scriptBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scope := ScriptScope("agent-1", "ctx-1")
+	now := time.Unix(1_700_000_000, 0)
+	reviewer := &Reviewer{
+		Requester:            requester,
+		ScriptScope:          scope,
+		Now:                  func() time.Time { return now },
+		ApprovedComputerApps: map[string]bool{"com.apple.notes": true},
+		LocalAllowed: func(tool, _ string) bool {
+			return tool == "mcp__computer__ui_exec" || tool == "mcp__computer__ui_reset"
+		},
+		LocalEvidence: func(_ context.Context, _ string, _ string) *Evidence {
+			return &Evidence{
+				Desktop: &Desktop{
+					BundleID:    "com.apple.Notes",
+					App:         "Notes",
+					WindowTitle: "Inbox",
+					Targets:     []DesktopTarget{{Token: "s1:1", Role: "AXButton", Name: "Old"}},
+				},
+			}
+		},
+		ResolveComputerTarget: func(_ context.Context, tool, _ string) *Desktop {
+			if tool == "mcp__computer__run_script" {
+				return &Desktop{BundleID: "com.apple.Notes", App: "Notes"}
+			}
+			return &Desktop{BundleID: "com.apple.Safari", App: "Safari", WindowTitle: "Checkout"}
+		},
+	}
+
+	// Orchestration wrappers stay locally allowed even under per-app gating.
+	for _, tool := range []string{"mcp__computer__ui_exec", "mcp__computer__ui_reset"} {
+		if verdict := reviewer.Review(context.Background(), Request{Action: Action{Tool: tool, Input: `{}`}}); verdict.Decision != Allow {
+			t.Fatalf("%s verdict = %+v, want Allow", tool, verdict)
+		}
+	}
+	if len(requester.requests) != 0 {
+		t.Fatalf("orchestration wrappers reached TeamHub: %v", requester.requests)
+	}
+
+	// Cached app approval still binds run_script's script_file so execution
+	// passes TakeApprovedScript.
+	scriptInput, err := json.Marshal(map[string]any{"script_file": scriptPath, "args": map[string]any{"pid": 2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verdict := reviewer.Review(context.Background(), Request{Action: Action{
+		Tool:  "mcp__computer__run_script",
+		Input: string(scriptInput),
+	}}); verdict.Decision != Allow {
+		t.Fatalf("cached run_script verdict = %+v, want Allow", verdict)
+	}
+	if err := TakeApprovedScript(scope, scriptPath, scriptBody, map[string]any{"pid": float64(2)}, now.Add(time.Second)); err != nil {
+		t.Fatalf("TakeApprovedScript after cached app allow failed: %v", err)
+	}
+
+	// Batch targeting approved Notes + unapproved Safari overwrites stale
+	// Notes desktop evidence with Safari so the approval card matches the
+	// unapproved target app.
+	batchCh := review(reviewer, Request{Action: Action{Tool: "mcp__computer__run_actions", Input: `{"actions":[{"pid":2},{"pid":3}]}`}})
+	id := <-requester.sent
+	desktop := requester.requests[id]["evidence"].(map[string]any)["desktop"].(map[string]any)
+	if desktop["bundle_id"] != "com.apple.Safari" || desktop["app"] != "Safari" || desktop["window_title"] != "Checkout" {
+		t.Fatalf("stale desktop evidence leaked into batch review: %v", desktop)
+	}
+	if _, hasTargets := desktop["targets"]; hasTargets {
+		t.Fatalf("stale targets leaked from Notes into Safari review: %v", desktop)
+	}
+	requester.answer(t, id, `{"decision":"deny","message":"denied"}`)
+	if got := <-batchCh; got.Decision != Deny {
+		t.Fatalf("batch verdict = %+v", got)
 	}
 }

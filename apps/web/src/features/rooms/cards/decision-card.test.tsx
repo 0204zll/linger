@@ -821,4 +821,156 @@ describe("DecisionCard", () => {
       screen.queryByRole("button", { name: "Always allow Linear" }),
     ).not.toBeInTheDocument();
   });
+
+  it("renders a 3-button per-app desktop approval card with Window-only capture badge", () => {
+    const appCard = (
+      overrides: Partial<DecisionMessageCard> = {},
+      canRemember = true,
+    ): DecisionMessageCard => ({
+      card_type: "personal_notice",
+      decision_id: "decision_app_1",
+      decision_owner: {
+        display_name: "Leo",
+        id: "actor_leo",
+        kind: "human",
+      },
+      intent: "decision_requested",
+      kind: "runtime_permission",
+      requester: {
+        display_name: "Nova",
+        id: "actor_nova",
+        kind: "agent",
+      },
+      runtime_permission: {
+        computer_app: {
+          app_name: "Safari",
+          bundle_id: "com.apple.Safari",
+          can_remember: canRemember,
+          computer_id: "computer_1",
+        },
+        input: '{"pid":42}',
+        kind: "gui",
+        rationale:
+          "Window-only capture. Approving lets Nova read and interact with windows belonging to Safari.",
+        title: "Allow Nova to control Safari",
+        tool: "mcp__computer__get_window_state",
+      },
+      status: "pending",
+      title: "Allow Nova to control Safari",
+      version: 1,
+      ...overrides,
+    });
+
+    const { onDecision, unmount } = renderCard(appCard());
+    expect(screen.getByText("Window-only capture")).toBeVisible();
+    const actions = screen.getByRole("group", { name: "Approval actions" });
+    expect(actions).toHaveClass("flex", "flex-col", "w-full");
+    expect(actions).not.toHaveClass("grid");
+    const taskButton = screen.getByRole("button", {
+      name: "Allow for this task",
+    });
+    const alwaysButton = screen.getByRole("button", {
+      name: "Always allow Safari",
+    });
+    const denyButton = screen.getByRole("button", { name: "Don't allow" });
+    expect(taskButton).toBeVisible();
+    expect(alwaysButton).toBeVisible();
+    expect(denyButton).toBeVisible();
+    expect(taskButton).toHaveClass("w-full");
+    expect(alwaysButton).toHaveClass("w-full");
+    expect(denyButton).toHaveClass("w-full");
+    expect(
+      screen.queryByRole("button", { name: "Add a reason" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("textbox", { name: "Reason for denying" }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(taskButton);
+    expect(onDecision).toHaveBeenCalledWith({
+      approvalScope: "task",
+      decision: "approve",
+      expectedVersion: 1,
+      feedback: undefined,
+      messageId: "message_1",
+      remember: undefined,
+      requestId: "decision_app_1",
+    });
+    unmount();
+
+    const { onDecision: onDenyDecision, unmount: unmountDeny } =
+      renderCard(appCard());
+    fireEvent.click(screen.getByRole("button", { name: "Don't allow" }));
+    expect(onDenyDecision).toHaveBeenCalledWith({
+      approvalScope: undefined,
+      decision: "deny",
+      expectedVersion: 1,
+      feedback: undefined,
+      messageId: "message_1",
+      remember: undefined,
+      requestId: "decision_app_1",
+    });
+    unmountDeny();
+
+    const { onDecision: onAlwaysDecision, unmount: unmountAlways } =
+      renderCard(appCard());
+    fireEvent.click(
+      screen.getByRole("button", { name: "Always allow Safari" }),
+    );
+    expect(onAlwaysDecision).toHaveBeenCalledWith({
+      approvalScope: "always",
+      decision: "approve",
+      expectedVersion: 1,
+      feedback: undefined,
+      messageId: "message_1",
+      remember: undefined,
+      requestId: "decision_app_1",
+    });
+    unmountAlways();
+
+    const { unmount: unmountSettled } = renderCard(
+      appCard({
+        answer: { approval_scope: "always", decision: "approve" },
+        expires_at: "2026-12-01T00:00:00Z",
+        status: "approved",
+      }),
+    );
+    expect(screen.getByText("Always allowed")).toBeVisible();
+    unmountSettled();
+
+    const { unmount: unmountTask } = renderCard(
+      appCard({
+        answer: { approval_scope: "task", decision: "approve" },
+        status: "approved",
+      }),
+    );
+    expect(screen.getByText("Allowed for this task")).toBeVisible();
+    unmountTask();
+
+    const { unmount: unmountOnce } = renderCard(
+      appCard({
+        answer: { approval_scope: "once", decision: "approve" },
+        status: "approved",
+      }),
+    );
+    expect(screen.getByText("Allowed once")).toBeVisible();
+    unmountOnce();
+
+    const { unmount: unmountLegacy } = renderCard(
+      appCard({
+        answer: { decision: "approve" },
+        status: "approved",
+      }),
+    );
+    expect(screen.getByText("Allowed once")).toBeVisible();
+    unmountLegacy();
+
+    renderCard(appCard({}, false));
+    expect(
+      screen.queryByRole("button", { name: "Always allow Safari" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Add a reason" }),
+    ).not.toBeInTheDocument();
+  });
 });

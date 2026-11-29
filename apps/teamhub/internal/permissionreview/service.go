@@ -37,6 +37,7 @@ type Judge interface {
 type Cards interface {
 	CreateDecision(ctx context.Context, roomID, agentManagementID, idempotencyKey string, requestHash []byte, command typedcard.DecisionCommand) (typedcard.CreateResult, error)
 	ConsumeRuntimePermission(ctx context.Context, contextKey, digest string) (string, error)
+	ClaimRuntimeComputerTaskApproval(ctx context.Context, contextKey, bundleID, runID string) (string, error)
 }
 
 // Service answers one permission review. In order it consumes a matching
@@ -67,6 +68,7 @@ type ReviewInput struct {
 // Outcome is the verdict the Runtime acts on.
 type Outcome struct {
 	Decision      Decision
+	ApprovalScope string
 	Message       string
 	InteractionID string
 }
@@ -81,6 +83,23 @@ const (
 )
 
 func (s *Service) Review(ctx context.Context, input ReviewInput) (Outcome, error) {
+	if isComputerAppReview(input) && s.Pool != nil && s.Cards != nil {
+		authority, err := s.loadAuthority(ctx, input)
+		if err != nil {
+			return Outcome{}, err
+		}
+		digest := ComputerActionDigest(input.Action, input.Evidence, authority.computerID)
+		input.Action.Digest = digest
+		return s.reviewComputerApp(ctx, input, authority, digest)
+	}
+	if input.Action.Surface == "computer" && strings.EqualFold(input.Environment.Platform, "darwin") &&
+		(input.Evidence.Desktop == nil || strings.TrimSpace(input.Evidence.Desktop.BundleID) == "") &&
+		s.Judge == nil {
+		return Outcome{
+			Decision: DecisionDeny,
+			Message:  "COMPUTER_TARGET_REQUIRED: could not identify the target macOS application for this action; pass pid or element_token from a window read.",
+		}, nil
+	}
 	if s.Judge == nil {
 		// No judge model is configured: the review is off and the Runtime's
 		// own rules decide alone, as they did before the review existed.
@@ -188,11 +207,25 @@ func ActionDigest(action Action, evidence Evidence) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
+// ComputerActionDigest binds a computer-app action digest to its target
+// computer and normalized macOS bundle identifier so PID reuse cannot spend a
+// single-use approval on a different application.
+func ComputerActionDigest(action Action, evidence Evidence, computerID string) string {
+	base := ActionDigest(action, evidence)
+	bundleID := ""
+	if evidence.Desktop != nil {
+		bundleID = strings.ToLower(strings.TrimSpace(evidence.Desktop.BundleID))
+	}
+	sum := sha256.Sum256([]byte(base + "\x00" + strings.TrimSpace(computerID) + "\x00" + bundleID))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
 type authority struct {
 	tenantID          string
 	agentActorID      string
 	agentManagementID string
 	agentName         string
+	computerID        string
 	sponsorActorID    string
 	sponsorName       string
 	kind              string
@@ -208,7 +241,7 @@ func (s *Service) loadAuthority(ctx context.Context, input ReviewInput) (authori
 	// for a meta, and the Task's origin Room (the creating meta's Room) for an
 	// alter_ego. The sponsor's current direct Room is the fallback.
 	err := s.Pool.QueryRow(ctx, `SELECT context.tenant_id, context.agent_actor_id, context.agent_management_id,
- agent.display_name, registration.created_by_actor_id, sponsor.display_name, context.context_kind,
+ agent.display_name, coalesce(registration.computer_id, ''), registration.created_by_actor_id, sponsor.display_name, context.context_kind,
  CASE
    WHEN context.context_kind='meta' THEN context.room_id
    WHEN context.context_kind='alter_ego' THEN (SELECT link.room_id FROM work_item_room_links link
@@ -223,7 +256,7 @@ func (s *Service) loadAuthority(ctx context.Context, input ReviewInput) (authori
  JOIN actors sponsor ON sponsor.id=registration.created_by_actor_id AND sponsor.tenant_id=context.tenant_id
  WHERE context.context_key=$1 AND context.terminal_reason IS NULL`,
 		input.ContextKey, input.RunID).Scan(&a.tenantID, &a.agentActorID, &a.agentManagementID, &a.agentName,
-		&a.sponsorActorID, &a.sponsorName, &a.kind, &roomID, &running)
+		&a.computerID, &a.sponsorActorID, &a.sponsorName, &a.kind, &roomID, &running)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return authority{}, ErrConflict
 	}
@@ -383,11 +416,107 @@ func (s *Service) priorDecisions(ctx context.Context, contextKey, digest string)
 	return priors, rows.Err()
 }
 
+func isComputerAppReview(input ReviewInput) bool {
+	return input.Action.Surface == "computer" &&
+		input.Evidence.Desktop != nil &&
+		strings.TrimSpace(input.Evidence.Desktop.BundleID) != ""
+}
+
+// reviewComputerApp enforces per-app desktop grants without invoking the LLM
+// judge: a live persistent grant or an active task approval allows with an
+// explicit scope so the daemon can cache it; a single-use approval ("once" or
+// legacy omitted scope) allows only this call; otherwise one per-app card is
+// opened or reused while pending.
+func (s *Service) reviewComputerApp(ctx context.Context, input ReviewInput, a authority, digest string) (Outcome, error) {
+	bundleID := strings.ToLower(strings.TrimSpace(input.Evidence.Desktop.BundleID))
+	if a.computerID != "" {
+		var granted bool
+		if err := s.Pool.QueryRow(ctx, `SELECT EXISTS(
+			SELECT 1 FROM local_computer_app_grants
+			WHERE tenant_id=$1 AND computer_id=$2 AND agent_actor_id=$3
+			  AND lower(bundle_id)=lower($4) AND status='active'
+		)`, a.tenantID, a.computerID, a.agentActorID, bundleID).Scan(&granted); err != nil {
+			return Outcome{}, err
+		}
+		if granted {
+			return Outcome{Decision: DecisionAllow, ApprovalScope: "always"}, nil
+		}
+	}
+	if a.kind == "alter_ego" {
+		var taskApproved bool
+		if err := s.Pool.QueryRow(ctx, `SELECT EXISTS(
+			SELECT 1 FROM decisions d
+			WHERE d.kind='runtime_permission'
+			  AND d.request->>'context_key'=$1
+			  AND lower(d.view->'computer_app'->>'bundle_id')=lower($2)
+			  AND d.status IN ('approved','consumed')
+			  AND d.answer->>'approval_scope' = 'task'
+			  AND (d.expires_at IS NULL OR d.expires_at>clock_timestamp())
+			  AND NOT EXISTS (
+				SELECT 1 FROM decisions newer
+				WHERE newer.kind='runtime_permission'
+				  AND newer.request->>'context_key'=$1
+				  AND lower(newer.view->'computer_app'->>'bundle_id')=lower($2)
+				  AND newer.status='denied'
+				  AND newer.decided_at > d.decided_at
+			  )
+		)`, input.ContextKey, bundleID).Scan(&taskApproved); err != nil {
+			return Outcome{}, err
+		}
+		if taskApproved {
+			return Outcome{Decision: DecisionAllow, ApprovalScope: "task"}, nil
+		}
+	} else if strings.TrimSpace(input.RunID) != "" {
+		// Meta Room contexts span unrelated runs, and a permission card may be
+		// decided after the asking Run ends so its approval notice wakes a new
+		// Run. Bind an approved "task" decision to the first Run that claims it
+		// so the resumed Run succeeds without leaking to later unrelated Runs.
+		claimed, err := s.Cards.ClaimRuntimeComputerTaskApproval(ctx, input.ContextKey, bundleID, input.RunID)
+		if err != nil {
+			return Outcome{}, err
+		}
+		if claimed != "" {
+			return Outcome{Decision: DecisionAllow, ApprovalScope: "task", InteractionID: claimed}, nil
+		}
+	}
+	// Single-use ("once") or legacy approvals without approval_scope allow
+	// only this exact retried action and do not promote to task-wide approval.
+	consumed, err := s.Cards.ConsumeRuntimePermission(ctx, input.ContextKey, digest)
+	if err != nil {
+		return Outcome{}, err
+	}
+	if consumed != "" {
+		return Outcome{Decision: DecisionAllow, ApprovalScope: "once", InteractionID: consumed}, nil
+	}
+	var pending string
+	err = s.Pool.QueryRow(ctx, `SELECT decision.id FROM decisions decision
+ JOIN rooms room ON room.id=decision.room_id AND room.deletion_started_at IS NULL
+ JOIN active_room_members approver ON approver.room_id=decision.room_id AND approver.actor_id=decision.decider_actor_id
+ WHERE decision.kind='runtime_permission'
+   AND decision.request->>'context_key'=$1
+   AND lower(decision.view->'computer_app'->>'bundle_id')=lower($2)
+   AND decision.status='pending'
+   AND (decision.expires_at IS NULL OR decision.expires_at>clock_timestamp())
+ ORDER BY decision.created_at DESC LIMIT 1`, input.ContextKey, bundleID).Scan(&pending)
+	if err == nil {
+		return Outcome{Decision: DecisionNeedsApproval, InteractionID: pending, Message: fmt.Sprintf(approvalMessage, pending)}, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return Outcome{}, err
+	}
+	card := ComputerAppCard(input.Action, input.Evidence, input.Environment.Workspace, a.agentName, a.computerID)
+	return s.openCardWithView(ctx, input, a, digest, card)
+}
+
 func (s *Service) openCard(ctx context.Context, input ReviewInput, a authority, digest string, verdict Verdict) (Outcome, error) {
+	card := Card(input.Action, input.Evidence, input.Environment.Workspace, verdict.Rationale)
+	return s.openCardWithView(ctx, input, a, digest, card)
+}
+
+func (s *Service) openCardWithView(ctx context.Context, input ReviewInput, a authority, digest string, card typedcard.RuntimePermissionCard) (Outcome, error) {
 	if a.cardRoomID == "" {
 		return Outcome{Decision: DecisionUnavailable, Message: unavailableMessage}, nil
 	}
-	card := Card(input.Action, input.Evidence, input.Environment.Workspace, verdict.Rationale)
 	binding, _ := json.Marshal(map[string]any{
 		"context_key": input.ContextKey, "execution_run_ref": input.RunID, "operation_id": input.OperationID,
 		"request_id": input.RequestID, "kind": typedcard.RuntimePermissionKind,

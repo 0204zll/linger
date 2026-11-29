@@ -477,6 +477,19 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   for their stored subject. The request response returns the permission groups
   used to select that subject. CLI `--wait` checks the same Computer and
   subject throughout polling.
+- Per-app macOS Computer Use runtime permission cards (`internal/permissionreview`,
+  `internal/typedcard`) support three approval scopes: `once` (single-use per
+  `ComputerActionDigest`), `task` (covers all Runs of an `alter_ego` Task, or in
+  a Meta Room is atomically bound on first use to one Run via
+  `ClaimRuntimeComputerTaskApproval` so an approval decided after the asking Run
+  ends covers the resumed Run without leaking to later unrelated Runs), and
+  `always` (persisted in `local_computer_app_grants` after verifying Computer
+  ownership in `local_computers`). Computer owners inspect and revoke active
+  persistent app grants via
+  `GET /v0/tenants/{tenantId}/local-computers/{computerId}/app-grants` and
+  `DELETE /v0/tenants/{tenantId}/local-computers/{computerId}/app-grants/{grantId}`
+  (`internal/app/handlers_local_computer_app_grants.go`,
+  `internal/typedcard/local_computer_app_grants.go`).
 - Delegated Connected App grants (`external_connection_agent_grants.write_policy`)
   enforce a 3-tier confirmation model (`internal/agentconnectedapps/access.go`):
   known reads (`readTools`, Composio `readOnlyHint` without destructive

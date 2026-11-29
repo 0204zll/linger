@@ -59,6 +59,18 @@ type RuntimePermissionCard struct {
 	// Screenshot describes the image stored beside the card. The projection
 	// adds the URL only the decision owner can read.
 	Screenshot *RuntimePermissionScreenshot `json:"screenshot,omitempty"`
+	// ComputerApp is set when the card approves window-scoped control of one
+	// macOS desktop application rather than a single tool call.
+	ComputerApp *RuntimePermissionComputerApp `json:"computer_app,omitempty"`
+}
+
+// RuntimePermissionComputerApp identifies the desktop application a per-app
+// runtime permission card grants window-scoped control over.
+type RuntimePermissionComputerApp struct {
+	BundleID    string `json:"bundle_id"`
+	AppName     string `json:"app_name"`
+	ComputerID  string `json:"computer_id"`
+	CanRemember bool   `json:"can_remember"`
 }
 
 // RuntimePermissionScreenshot describes the screenshot stored beside a card.
@@ -133,10 +145,86 @@ func (s *Service) ConsumeRuntimePermission(ctx context.Context, contextKey, dige
 	err = tx.QueryRow(ctx, `UPDATE decisions SET status='consumed', finished_at=clock_timestamp()
  WHERE id=(SELECT id FROM decisions
    WHERE kind='runtime_permission' AND request->>'context_key'=$1 AND request->>'action_digest'=$2
-     AND status='approved' AND expires_at>clock_timestamp()
+     AND status='approved' AND coalesce(answer->>'approval_scope','') IN ('','once') AND expires_at>clock_timestamp()
    ORDER BY decided_at LIMIT 1 FOR UPDATE SKIP LOCKED)
  RETURNING id, tenant_id, requested_by_actor_id, message_id`, contextKey, digest).Scan(&decisionID, &tenantID, &agentID, &messageID)
 	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if err := messagecreation.AdvanceCards(ctx, store.New(tx), tenantID, agentID, []string{messageID}); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", err
+	}
+	return decisionID, nil
+}
+
+// ClaimRuntimeComputerTaskApproval binds an approved, unexpired task-scoped
+// computer-app permission decision for contextKey and bundleID to runID, or
+// reuses one already claimed by runID. Claiming on first use lets a meta-Room
+// approval decided after the asking Run ends cover the resumed Run without
+// leaking to later unrelated Runs in the same Room.
+func (s *Service) ClaimRuntimeComputerTaskApproval(ctx context.Context, contextKey, bundleID, runID string) (string, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+	findClaimed := func() (string, error) {
+		var id string
+		err := tx.QueryRow(ctx, `SELECT id FROM decisions
+ WHERE kind='runtime_permission'
+   AND request->>'context_key'=$1
+   AND lower(view->'computer_app'->>'bundle_id')=lower($2)
+   AND status='consumed'
+   AND answer->>'approval_scope'='task'
+   AND (expires_at IS NULL OR expires_at>clock_timestamp())
+   AND (
+     result->>'claimed_run_id'=$3
+     OR (coalesce(result->>'claimed_run_id','')='' AND request->'runtime'->>'execution_run_ref'=$3)
+   )
+ ORDER BY decided_at DESC LIMIT 1`, contextKey, bundleID, runID).Scan(&id)
+		return id, err
+	}
+	if decisionID, err := findClaimed(); err == nil {
+		return decisionID, nil
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	var decisionID, tenantID, agentID, messageID string
+	err = tx.QueryRow(ctx, `UPDATE decisions
+ SET status='consumed',
+     finished_at=clock_timestamp(),
+     result=coalesce(result, '{}'::jsonb) || jsonb_build_object('claimed_run_id', $3::text)
+ WHERE id=(SELECT d.id FROM decisions d
+   WHERE d.kind='runtime_permission'
+     AND d.request->>'context_key'=$1
+     AND lower(d.view->'computer_app'->>'bundle_id')=lower($2)
+     AND d.status='approved'
+     AND d.answer->>'approval_scope'='task'
+     AND (d.expires_at IS NULL OR d.expires_at>clock_timestamp())
+     AND NOT EXISTS (
+       SELECT 1 FROM decisions newer
+       WHERE newer.kind='runtime_permission'
+         AND newer.request->>'context_key'=$1
+         AND lower(newer.view->'computer_app'->>'bundle_id')=lower($2)
+         AND newer.status='denied'
+         AND newer.decided_at > d.decided_at
+     )
+   ORDER BY d.decided_at DESC LIMIT 1 FOR UPDATE)
+   AND status='approved'
+ RETURNING id, tenant_id, requested_by_actor_id, message_id`, contextKey, bundleID, runID).Scan(&decisionID, &tenantID, &agentID, &messageID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// Another concurrent tool call in the same Run may have just claimed it.
+		if claimedID, findErr := findClaimed(); findErr == nil {
+			return claimedID, nil
+		} else if !errors.Is(findErr, pgx.ErrNoRows) {
+			return "", findErr
+		}
 		return "", nil
 	}
 	if err != nil {
@@ -207,6 +295,9 @@ func requireRuntimeRun(ctx context.Context, tx pgx.Tx, data []byte) error {
 func runtimePermissionNoticeText(decisionID string, view RuntimePermissionCard, status, comment string) string {
 	switch status {
 	case "approved", "consumed":
+		if view.ComputerApp != nil && view.ComputerApp.AppName != "" {
+			return fmt.Sprintf("Approval %s was granted for %s (%s). Continue your task and retry the action now.", decisionID, view.ComputerApp.AppName, view.ComputerApp.BundleID)
+		}
 		return fmt.Sprintf("Approval %s was granted: %s\nRetry that call once with exactly the same arguments; this approval covers only that one call.", decisionID, view.Title)
 	case "denied":
 		return deniedNotice(fmt.Sprintf("Approval %s was denied: %s", decisionID, view.Title), comment)

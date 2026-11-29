@@ -1967,6 +1967,7 @@ components:
             tokens name in the Agent's latest read of that window.
           properties:
             app: { type: string, maxLength: 256 }
+            bundle_id: { type: string, maxLength: 256 }
             window_title: { type: string, maxLength: 1024 }
             targets:
               type: array
@@ -2009,6 +2010,10 @@ components:
           type: string
           enum: [allow, needs_approval, deny, unavailable]
           description: unavailable means the judge failed; the Runtime must not run the call.
+        approval_scope:
+          type: string
+          enum: [once, task, always]
+          description: Scope of an allow decision for per-app desktop approvals. Absent or once allows only this call.
         message:
           type: string
           description: Text shown to the Runtime model when the call does not run. Empty for allow.

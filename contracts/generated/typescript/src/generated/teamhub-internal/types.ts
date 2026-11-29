@@ -1789,6 +1789,7 @@ export interface components {
       /** @description The window a desktop action targets and the elements its element tokens name in the Agent's latest read of that window. */
       desktop?: {
         app?: string;
+        bundle_id?: string;
         window_title?: string;
         targets?: {
           token: string;
@@ -1825,6 +1826,11 @@ export interface components {
        * @enum {string}
        */
       decision: "allow" | "needs_approval" | "deny" | "unavailable";
+      /**
+       * @description Scope of an allow decision for per-app desktop approvals. Absent or once allows only this call.
+       * @enum {string}
+       */
+      approval_scope?: "once" | "task" | "always";
       /** @description Text shown to the Runtime model when the call does not run. Empty for allow. */
       message: string;
       /** @description The approval card, for needs_approval. */

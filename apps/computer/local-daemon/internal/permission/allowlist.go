@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 )
 
@@ -27,7 +28,6 @@ var readOnlyLocalTools = map[string]bool{
 	"mcp__browser__browser_navigate_back":    true,
 	"mcp__computer__list_windows":            true,
 	"mcp__computer__get_window_state":        true,
-	"mcp__computer__get_desktop_state":       true,
 	"mcp__computer__clipboard_read":          true,
 	"mcp__computer__scroll":                  true,
 	"mcp__computer__move_cursor":             true,
@@ -37,13 +37,57 @@ var readOnlyLocalTools = map[string]bool{
 	"mcp__computer__report_blocker":          true,
 }
 
+// appAgnosticComputerReadTools are computer tools that inspect no specific
+// application's window contents and always run without per-app approval.
+var appAgnosticComputerReadTools = map[string]bool{
+	"mcp__computer__list_windows":      true,
+	"mcp__computer__check_permissions": true,
+	"mcp__computer__report_blocker":    true,
+}
+
+// AppAgnosticComputerReadTool reports whether tool is an app-agnostic desktop
+// read that needs no per-app grant.
+func AppAgnosticComputerReadTool(tool string) bool {
+	return appAgnosticComputerReadTools[tool]
+}
+
+// ProtectedMacAppBundleIDs are macOS privacy/security system applications that
+// Agents are never permitted to inspect or control.
+var ProtectedMacAppBundleIDs = map[string]bool{
+	"com.apple.systempreferences":      true,
+	"com.apple.keychainaccess":         true,
+	"com.apple.SecurityAgent":          true,
+	"com.apple.UserNotificationCenter": true,
+}
+
+// IsProtectedMacApp reports whether bundleID belongs to a hard-denied macOS
+// privacy or security system app (matched case-insensitively).
+func IsProtectedMacApp(bundleID string) bool {
+	bundleID = strings.TrimSpace(bundleID)
+	if bundleID == "" {
+		return false
+	}
+	if ProtectedMacAppBundleIDs[bundleID] {
+		return true
+	}
+	for protected := range ProtectedMacAppBundleIDs {
+		if strings.EqualFold(protected, bundleID) {
+			return true
+		}
+	}
+	return false
+}
+
 // ReadOnlyLocalToolNames lists the names in readOnlyLocalTools, for adapters
 // that declare them to their Runtime and for tests that keep the list in step
 // with the local tool catalog.
 func ReadOnlyLocalToolNames() []string {
-	names := make([]string, 0, len(readOnlyLocalTools))
+	names := make([]string, 0, len(readOnlyLocalTools)+1)
 	for name := range readOnlyLocalTools {
 		names = append(names, name)
+	}
+	if runtime.GOOS != "darwin" {
+		names = append(names, "mcp__computer__get_desktop_state")
 	}
 	return names
 }
@@ -53,6 +97,9 @@ func ReadOnlyLocalToolNames() []string {
 func ReadOnlyLocalTool(tool, input string) bool {
 	if readOnlyLocalTools[tool] {
 		return true
+	}
+	if tool == "mcp__computer__get_desktop_state" {
+		return runtime.GOOS != "darwin"
 	}
 	if tool == "mcp__browser__browser_tabs" {
 		// Listing tabs and switching to an open one change nothing; opening
@@ -90,10 +137,10 @@ type TeamHubCommand struct {
 // without review: the manifest's "allow" commands (reads, TeamHub's own
 // collaboration writes, and connector writes nobody else sees) and its
 // "confirm" commands, whose write waits for the sponsor's TeamHub
-// confirmation card when it needs approval (connector writes; Agent creation
-// and changes). "judge" commands, including the generic app
-// tool, are reviewed. A missing or invalid manifest returns no commands, so
-// every TeamHub command is judged instead of guessed.
+// confirmation card when it needs approval (connector writes, including the
+// generic app execute tool, and Agent creation and changes). Any remaining
+// "judge" commands are reviewed. A missing or invalid manifest returns no
+// commands, so every TeamHub command is judged instead of guessed.
 func TeamHubAllowedCommands(cliDirectory string) ([]TeamHubCommand, error) {
 	if cliDirectory == "" {
 		return nil, nil

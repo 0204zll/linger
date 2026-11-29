@@ -56,6 +56,55 @@ func Card(action Action, evidence Evidence, workspace, rationale string) typedca
 	return card
 }
 
+// IsolatedAntiBotBrowserBundleID is the virtual bundle identifier for Linger's
+// dedicated clean anti-bot browser so it shares the per-app approval and grant
+// workflow. Keep byte-identical with
+// apps/computer/local-daemon/internal/linger/localtools/cua_app_target.go.
+const (
+	IsolatedAntiBotBrowserBundleID = "com.heylinger.isolated-antibot-browser"
+	isolatedAntiBotBrowserAppName  = "Linger Anti-Bot Browser"
+)
+
+// ComputerAppCard builds a per-app runtime permission card for window-scoped
+// macOS desktop control. It replaces action-by-action prompts with a single
+// application approval for the task or permanently on this Computer.
+func ComputerAppCard(action Action, evidence Evidence, workspace, agentName, computerID string) typedcard.RuntimePermissionCard {
+	bundleID := ""
+	appName := ""
+	if evidence.Desktop != nil {
+		bundleID = strings.TrimSpace(evidence.Desktop.BundleID)
+		appName = strings.TrimSpace(evidence.Desktop.App)
+	}
+	isIsolatedBrowser := strings.EqualFold(bundleID, IsolatedAntiBotBrowserBundleID)
+	if appName == "" {
+		if isIsolatedBrowser {
+			appName = isolatedAntiBotBrowserAppName
+		} else {
+			appName = bundleID
+		}
+	}
+	agentLabel := strings.TrimSpace(agentName)
+	if agentLabel == "" {
+		agentLabel = "this Agent"
+	}
+	rationale := "Window-only capture. Approving lets " + agentLabel + " read and interact with windows belonging to " + appName + "."
+	title := "Allow " + agentLabel + " to control " + appName
+	if isIsolatedBrowser {
+		rationale = "To avoid anti-bot blocks without disrupting your current browser or window switching, " + agentLabel + " will open a dedicated clean browser window with no debugging flags. Sign in once and your session stays saved locally."
+		title = "Allow " + agentLabel + " to use " + appName
+	}
+	card := Card(action, evidence, workspace, rationale)
+	card.Kind = "gui"
+	card.Title = truncateRunes(title, maxCardTitle)
+	card.ComputerApp = &typedcard.RuntimePermissionComputerApp{
+		BundleID:    bundleID,
+		AppName:     appName,
+		ComputerID:  strings.TrimSpace(computerID),
+		CanRemember: strings.TrimSpace(computerID) != "",
+	}
+	return card
+}
+
 // Title names the action in a few words, from the call and host evidence only:
 // "Edit deploy/values.yaml", "Run scripts/clean.sh", `Click "Merge" · GitLab
 // (git.example.com)`. Text the Agent wrote about its own call (a browser

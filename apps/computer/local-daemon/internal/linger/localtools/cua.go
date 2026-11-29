@@ -133,6 +133,9 @@ func (m *Manager) openCua(ctx context.Context, op *operation) (*cuaSession, []to
 		if !cuaTools[item.Name] && (item.Name != "run_script" || runtime.GOOS != "darwin") {
 			continue
 		}
+		if runtime.GOOS == "darwin" && item.Name == "get_desktop_state" {
+			continue
+		}
 		if runtime.GOOS == "windows" && windowsHiddenTools[item.Name] {
 			continue
 		}
@@ -445,7 +448,7 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 		if err != nil {
 			return nil, err
 		}
-		if err := scriptArguments(ctx, arguments, c.reviewScope(), scriptInputs, chrome); err != nil {
+		if err := scriptArguments(ctx, arguments, c.reviewScope(), scriptInputs, chrome, c.op.buildScriptAppAllowlist(ctx, args)); err != nil {
 			return nil, err
 		}
 	}
@@ -1062,7 +1065,11 @@ func (c *cuaSession) startSession(ctx context.Context, scope string) error {
 	if started {
 		return nil
 	}
-	result, err := c.client.request(ctx, "tools/call", map[string]any{"name": "start_session", "arguments": map[string]any{"session": label, "capture_scope": scope}})
+	captureScope := scope
+	if runtime.GOOS == "darwin" {
+		captureScope = "window"
+	}
+	result, err := c.client.request(ctx, "tools/call", map[string]any{"name": "start_session", "arguments": map[string]any{"session": label, "capture_scope": captureScope}})
 	if err != nil {
 		return err
 	}
