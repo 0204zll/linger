@@ -18,7 +18,7 @@
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.5.2",
-    "@playwright/mcp": "0.0.83",
+    "@playwright/mcp": "0.0.86",
     "quickjs-wasi": "3.6.2"
   },
   "devDependencies": {

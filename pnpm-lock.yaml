@@ -11,7 +11,7 @@ patchedDependencies:
   '@hocuspocus/server@4.3.0': c6b938c4b952964ade14a2e8099774cb3f489c06a7522ed2264f158b14387b70
   '@livekit/agents@1.7.1': c1651800465e39667c14c64075eeced2c5433543e71a59f7721aa72d5f72c895
   deepagents@1.12.0: 7a922549743b0a521c959c1d7400ddb6cad1ca8c43c7692e2dc8847bd3f2ea25
-  playwright-core@1.64.0-alpha-1790635538000: 8a5442baf82e296d097fb09632d4adee45cbd46b8089f47c18345ad10177c3f2
+  playwright-core@1.66.0-alpha-2026-11-18: 95f12f9cc1fe543ba5fe6196a3910d39249d572c0045569571cab36d0931bcee
 
 importers:
 
@@ -118,10 +118,10 @@ importers:
     dependencies:
       '@earendil-works/pi-coding-agent':
         specifier: 1.5.2
-        version: 1.5.2(@aws-sdk/credential-provider-node@3.972.85)(@modelcontextprotocol/sdk@1.30.0(@cfworker/json-schema@4.1.1))(@smithy/signature-v4@5.7.4)(ws@8.22.0)(zod@4.4.3)
+        version: 1.5.2(@aws-sdk/credential-provider-node@3.972.85)(@modelcontextprotocol/sdk@1.30.0(@cfworker/json-schema@4.1.1))(@smithy/signature-v4@5.7.4)(supports-color@10.2.2)(ws@8.22.0)(zod@4.4.3)
       '@playwright/mcp':
-        specifier: 0.0.83
-        version: 0.0.83
+        specifier: 0.0.86
+        version: 0.0.86
       quickjs-wasi:
         specifier: 3.6.2
         version: 3.6.2
@@ -435,7 +435,7 @@ importers:
         version: link:../../contracts/generated/typescript
       '@livekit/agents':
         specifier: 1.7.1
-        version: 1.7.1(patch_hash=385866550b874ed2031bc8c42dee77e0640e895900484da8c2ee94b0a4f24332)(@aws-sdk/credential-provider-node@3.972.85)(@livekit/rtc-node@0.13.34)(@smithy/signature-v4@5.7.4)(@types/node@26.0.1)(typescript@6.0.3)(zod@4.4.3)
+        version: 1.7.1(patch_hash=c1651800465e39667c14c64075eeced2c5433543e71a59f7721aa72d5f72c895)(@aws-sdk/credential-provider-node@3.972.85)(@livekit/rtc-node@0.13.34)(@smithy/signature-v4@5.7.4)(@types/node@26.0.1)(typescript@6.0.3)(zod@4.4.3)
       '@livekit/local-inference':
         specifier: 0.2.7
         version: 0.2.7
@@ -2589,9 +2589,9 @@ packages:
   '@pinojs/redact@0.4.0':
     resolution: {integrity: sha512-k2ENnmBugE/rzQfEcdWHcCY+/FM3VLzH9cYEsbdsoqrvzAKRhUZeRNhAZvB8OitQJ1TBed3yqWtdjzS6wJKBwg==}
 
-  '@playwright/mcp@0.0.83':
-    resolution: {integrity: sha512-oNcl+Ae2/IAjhfPeP46BfIkSakfmprY+aOtkv5MjrQ4lPav4/yNtPhL0iq8SlIM90oApWgBDUxaNKvktazUKOg==}
-    engines: {node: '>=18'}
+  '@playwright/mcp@0.0.86':
+    resolution: {integrity: sha512-4SL9OSINmik3+EObCYJIxH8BkhcqqGU6CM8XIgztW015iBVR9WR6Q0xF180Ery+xuEVyyK5r6nC2bOg3zjgCoA==}
+    engines: {node: '>=20'}
     hasBin: true
 
   '@playwright/test@1.61.1':
@@ -6378,8 +6378,8 @@ packages:
     engines: {node: '>=18'}
     hasBin: true
 
-  playwright-core@1.64.0-alpha-1790635538000:
-    resolution: {integrity: sha512-pNwaXirhXMRLaRQs4NQ18EpTdtDoFwyPH9FOaaDC7YXG4hpwE2xmwCic/1srbuExVQC7zT9LJSJpDBAru+Vo9A==}
+  playwright-core@1.66.0-alpha-2026-11-18:
+    resolution: {integrity: sha512-VQ60tKPjqhf/3tHJGKuQ8Qn6e28Ziorhpmh4DGBZThgQp5geZeyKmuoJF2o/OwQBs5K7LNkhxNbOclBoAicqPg==}
     engines: {node: '>=20'}
     hasBin: true
 
@@ -6388,8 +6388,8 @@ packages:
     engines: {node: '>=18'}
     hasBin: true
 
-  playwright@1.64.0-alpha-1790635538000:
-    resolution: {integrity: sha512-/5XDUMxpOd/9AojJtWDFIRV3EJZNQ0AwvK69wgt3CPzy8wTgiBG9pX45VfxtqtvIRGwfWzMhrvawNKreG69Snw==}
+  playwright@1.66.0-alpha-2026-11-18:
+    resolution: {integrity: sha512-otQ+PFujQwUSpcLjoZ1zocwpEEF/5WhsBKaOuZeRhJ3ifjyRJJskKeosaw55WYdJzwlmfugK7OMX/tey1ExhWQ==}
     engines: {node: '>=20'}
     hasBin: true
 
@@ -8529,7 +8529,7 @@ snapshots:
 
   '@earendil-works/pi-agent-core@1.5.2(@aws-sdk/credential-provider-node@3.972.85)(@modelcontextprotocol/sdk@1.30.0(@cfworker/json-schema@4.1.1))(@smithy/signature-v4@5.7.4)(undici@8.12.3)(ws@8.22.0)(zod@4.4.3)':
     dependencies:
-      '@earendil-works/pi-ai': 1.5.2(@aws-sdk/credential-provider-node@3.972.85)(@modelcontextprotocol/sdk@1.30.0(@cfworker/json-schema@4.1.1))(@smithy/signature-v4@5.7.4)(undici@8.12.3)(ws@8.22.0)(zod@4.4.3)
+      '@earendil-works/pi-ai': 1.5.2(@aws-sdk/credential-provider-node@3.972.85)(@modelcontextprotocol/sdk@1.30.0(@cfworker/json-schema@4.1.1))(@smithy/signature-v4@5.7.4)(supports-color@10.2.2)(undici@8.12.3)(ws@8.22.0)(zod@4.4.3)
       '@earendil-works/pi-schema': 1.5.2
     transitivePeerDependencies:
       - '@aws-sdk/credential-provider-node'
@@ -8544,7 +8544,7 @@ snapshots:
       - ws
       - zod
 
-  '@earendil-works/pi-ai@1.5.2(@aws-sdk/credential-provider-node@3.972.85)(@modelcontextprotocol/sdk@1.30.0(@cfworker/json-schema@4.1.1))(@smithy/signature-v4@5.7.4)(undici@8.12.3)(ws@8.22.0)(zod@4.4.3)':
+  '@earendil-works/pi-ai@1.5.2(@aws-sdk/credential-provider-node@3.972.85)(@modelcontextprotocol/sdk@1.30.0(@cfworker/json-schema@4.1.1))(@smithy/signature-v4@5.7.4)(supports-color@10.2.2)(undici@8.12.3)(ws@8.22.0)(zod@4.4.3)':
     dependencies:
       '@anthropic-ai/sdk': 0.129.0(zod@4.4.3)
       '@aws-sdk/client-bedrock-runtime': 3.1127.0
@@ -8552,8 +8552,8 @@ snapshots:
       '@earendil-works/pi-telemetry': 1.5.2
       '@google/genai': 2.21.0(@modelcontextprotocol/sdk@1.30.0(@cfworker/json-schema@4.1.1))
       '@smithy/node-http-handler': 4.12.1
-      http-proxy-agent: 9.1.0
-      https-proxy-agent: 9.1.0
+      http-proxy-agent: 9.1.0(supports-color@10.2.2)
+      https-proxy-agent: 9.1.0(supports-color@10.2.2)
       openai: 7.19.0(@aws-sdk/credential-provider-node@3.972.85)(@smithy/signature-v4@5.7.4)(undici@8.12.3)(ws@8.22.0)(zod@4.4.3)
       partial-json: 0.1.7
     transitivePeerDependencies:
@@ -8573,10 +8573,10 @@ snapshots:
     dependencies:
       quickjs-wasi: 3.6.2
 
-  '@earendil-works/pi-coding-agent@1.5.2(@aws-sdk/credential-provider-node@3.972.85)(@modelcontextprotocol/sdk@1.30.0(@cfworker/json-schema@4.1.1))(@smithy/signature-v4@5.7.4)(ws@8.22.0)(zod@4.4.3)':
+  '@earendil-works/pi-coding-agent@1.5.2(@aws-sdk/credential-provider-node@3.972.85)(@modelcontextprotocol/sdk@1.30.0(@cfworker/json-schema@4.1.1))(@smithy/signature-v4@5.7.4)(supports-color@10.2.2)(ws@8.22.0)(zod@4.4.3)':
     dependencies:
       '@earendil-works/pi-agent-core': 1.5.2(@aws-sdk/credential-provider-node@3.972.85)(@modelcontextprotocol/sdk@1.30.0(@cfworker/json-schema@4.1.1))(@smithy/signature-v4@5.7.4)(undici@8.12.3)(ws@8.22.0)(zod@4.4.3)
-      '@earendil-works/pi-ai': 1.5.2(@aws-sdk/credential-provider-node@3.972.85)(@modelcontextprotocol/sdk@1.30.0(@cfworker/json-schema@4.1.1))(@smithy/signature-v4@5.7.4)(undici@8.12.3)(ws@8.22.0)(zod@4.4.3)
+      '@earendil-works/pi-ai': 1.5.2(@aws-sdk/credential-provider-node@3.972.85)(@modelcontextprotocol/sdk@1.30.0(@cfworker/json-schema@4.1.1))(@smithy/signature-v4@5.7.4)(supports-color@10.2.2)(undici@8.12.3)(ws@8.22.0)(zod@4.4.3)
       '@earendil-works/pi-codemode': 1.5.2
       '@earendil-works/pi-mcp': 1.5.2
       '@earendil-works/pi-tui': 1.5.2
@@ -9180,7 +9180,7 @@ snapshots:
 
   '@lifeomic/attempt@3.1.0': {}
 
-  '@livekit/agents@1.7.1(patch_hash=385866550b874ed2031bc8c42dee77e0640e895900484da8c2ee94b0a4f24332)(@aws-sdk/credential-provider-node@3.972.85)(@livekit/rtc-node@0.13.34)(@smithy/signature-v4@5.7.4)(@types/node@26.0.1)(typescript@6.0.3)(zod@4.4.3)':
+  '@livekit/agents@1.7.1(patch_hash=c1651800465e39667c14c64075eeced2c5433543e71a59f7721aa72d5f72c895)(@aws-sdk/credential-provider-node@3.972.85)(@livekit/rtc-node@0.13.34)(@smithy/signature-v4@5.7.4)(@types/node@26.0.1)(typescript@6.0.3)(zod@4.4.3)':
     dependencies:
       '@bufbuild/protobuf': 1.10.1
       '@livekit/av': 10.0.0
@@ -9816,10 +9816,10 @@ snapshots:
 
   '@pinojs/redact@0.4.0': {}
 
-  '@playwright/mcp@0.0.83':
+  '@playwright/mcp@0.0.86':
     dependencies:
-      playwright: 1.64.0-alpha-1790635538000
-      playwright-core: 1.64.0-alpha-1790635538000(patch_hash=8a5442baf82e296d097fb09632d4adee45cbd46b8089f47c18345ad10177c3f2)
+      playwright: 1.66.0-alpha-2026-11-18
+      playwright-core: 1.66.0-alpha-2026-11-18(patch_hash=95f12f9cc1fe543ba5fe6196a3910d39249d572c0045569571cab36d0931bcee)
 
   '@playwright/test@1.61.1':
     dependencies:
@@ -12488,7 +12488,7 @@ snapshots:
       statuses: 2.0.2
       toidentifier: 1.0.1
 
-  http-proxy-agent@9.1.0:
+  http-proxy-agent@9.1.0(supports-color@10.2.2):
     dependencies:
       agent-base: 9.0.0
       debug: 4.4.3(supports-color@10.2.2)
@@ -12504,7 +12504,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  https-proxy-agent@9.1.0:
+  https-proxy-agent@9.1.0(supports-color@10.2.2):
     dependencies:
       agent-base: 9.0.0
       debug: 4.4.3(supports-color@10.2.2)
@@ -14188,7 +14188,7 @@ snapshots:
 
   playwright-core@1.61.1: {}
 
-  playwright-core@1.64.0-alpha-1790635538000(patch_hash=8a5442baf82e296d097fb09632d4adee45cbd46b8089f47c18345ad10177c3f2): {}
+  playwright-core@1.66.0-alpha-2026-11-18(patch_hash=95f12f9cc1fe543ba5fe6196a3910d39249d572c0045569571cab36d0931bcee): {}
 
   playwright@1.61.1:
     dependencies:
@@ -14196,9 +14196,9 @@ snapshots:
     optionalDependencies:
       fsevents: 2.3.2
 
-  playwright@1.64.0-alpha-1790635538000:
+  playwright@1.66.0-alpha-2026-11-18:
     dependencies:
-      playwright-core: 1.64.0-alpha-1790635538000(patch_hash=8a5442baf82e296d097fb09632d4adee45cbd46b8089f47c18345ad10177c3f2)
+      playwright-core: 1.66.0-alpha-2026-11-18(patch_hash=95f12f9cc1fe543ba5fe6196a3910d39249d572c0045569571cab36d0931bcee)
 
   pluralize@8.0.0: {}
 

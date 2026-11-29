@@ -26,7 +26,7 @@ import yauzl from "yauzl";
 const execFileAsync = promisify(execFile);
 const computerRoot = fileURLToPath(new URL("../", import.meta.url));
 export const COMPUTER_TOOL_VERSIONS = Object.freeze({
-  playwright: "0.0.83",
+  playwright: "0.0.86",
   pi: "1.5.2",
   cua: "0.35.4",
   quickjs: "3.6.2",
@@ -447,10 +447,12 @@ async function assetFiles(root, relative = "") {
   return files;
 }
 
-// The pnpm patch keeps focus emulation on CDP connections and emits
-// viewportObservation + inlineGenericRows metadata; without it Agents cannot
-// work in background tabs or verify viewport/pointer-row observations. An
-// install that skipped the patch would still bundle, so check the staged file.
+// The pnpm patch keeps focus emulation on CDP connections, routes extension
+// relay handshakes over the Daemon callback, and emits viewportObservation +
+// inlineGenericRows metadata; without it Agents cannot work in background tabs,
+// attach to the Linger extension without stealing focus, or verify
+// viewport/pointer-row observations. An install that skipped the patch would
+// still bundle, so check the staged file.
 async function assertPlaywrightPatched(root, packages) {
   const core = packages.filter(({ name }) => name === "playwright-core");
   if (core.length === 0) throw new Error("Playwright core was not staged");
@@ -462,6 +464,12 @@ async function assertPlaywrightPatched(root, packages) {
     if (!bundle.includes("// Linger: keep focus emulation on every CDP"))
       throw new Error(
         `${relative}/lib/coreBundle.js lacks the focus emulation patch`,
+      );
+    if (
+      !bundle.includes("// Linger: deliver the relay endpoint over the Daemon")
+    )
+      throw new Error(
+        `${relative}/lib/coreBundle.js lacks the extension relay callback patch`,
       );
     if (!bundle.includes("viewportObservation"))
       throw new Error(

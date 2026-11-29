@@ -1,7 +1,8 @@
 diff --git a/lib/coreBundle.js b/lib/coreBundle.js
+index 038572b..aae5983 100644
 --- a/lib/coreBundle.js
 +++ b/lib/coreBundle.js
-@@ -38891,7 +38891,11 @@
+@@ -39489,7 +39489,11 @@ var init_crPage = __esm({
            const skipDefaultOverrides = browserOptions.noDefaults && this._crPage._browserContext === this._crPage._browserContext._browser._defaultContext;
            if (this._crPage._browserContext.needsPlaywrightBinding())
              promises2.push(this.exposePlaywrightBinding());
@@ -14,7 +15,7 @@ diff --git a/lib/coreBundle.js b/lib/coreBundle.js
              promises2.push(this._client.send("Emulation.setFocusEmulationEnabled", { enabled: true }));
            const options = this._crPage._browserContext._options;
            if (options.bypassCSP)
-@@ -65610,6 +65614,11 @@
+@@ -66439,6 +66443,11 @@ function defineTabTool(tool) {
      ...tool,
      handle: async (context, params2, response2, signal) => {
        const tab2 = await context.ensureTab();
@@ -23,10 +24,10 @@ diff --git a/lib/coreBundle.js b/lib/coreBundle.js
 +          throw new Error("Browser viewport observation expired or belongs to another tab");
 +        response2.viewportTab = tab2;
 +      }
-       const modalStates = tab2.modalStates().map((state) => state.type);
-       if (tool.clearsModalState && !modalStates.includes(tool.clearsModalState))
-         response2.addError(`Error: The tool "${tool.schema.name}" can only be used when there is related modal state present.`);
-@@ -66328,6 +66337,12 @@
+       const modalStates = tab2.modalStates();
+       if (tool.clearsModalState && !modalStates.some((state) => state.type === tool.clearsModalState)) {
+         response2.addError(context.config.skillMode ? `${response2.commandName ?? "This command"} requires an open ${tool.clearsModalState === "dialog" ? "dialog" : "file chooser"}.` : `Error: The tool "${tool.schema.name}" can only be used when there is related modal state present.`);
+@@ -67102,6 +67111,12 @@ var init_tab = __esm({
          const p = page;
          this._disposables = [
            eventsHelper.addEventListener(p, "console", (event) => this._handleConsoleMessage(messageToConsoleMessage(event))),
@@ -37,13 +38,12 @@ diff --git a/lib/coreBundle.js b/lib/coreBundle.js
 +            }
 +          }),
            eventsHelper.addEventListener(p, "pageerror", (error) => this._handleConsoleMessage(pageErrorToConsoleMessage(error))),
+           eventsHelper.addEventListener(p, "error", (error) => this.logError(error)),
            eventsHelper.addEventListener(p, "request", (request2) => this._handleRequest(request2)),
-           eventsHelper.addEventListener(p, "response", (response2) => this._handleResponse(response2)),
-@@ -66669,6 +66684,64 @@
-         } finally {
+@@ -67483,6 +67498,64 @@ var init_tab = __esm({
            this.off(TabEvents.modalState, listener);
          }
-+      }
+       }
 +      viewportSession() {
 +        // The extension routes commands on the existing page session only.
 +        const page = this.page._connection.toImpl(this.page);
@@ -101,10 +101,11 @@ diff --git a/lib/coreBundle.js b/lib/coreBundle.js
 +          }
 +        }
 +        return captured.metrics === await this.viewportMetrics();
-       }
++      }
        async waitForCompletion(callback) {
          await this._initializedPromise;
-@@ -67332,6 +67405,7 @@
+         await this._raceAgainstModalStates(() => waitForCompletion(this, callback));
+@@ -68231,6 +68304,7 @@ var init_response = __esm({
          ];
          return {
            content,
@@ -112,7 +113,7 @@ diff --git a/lib/coreBundle.js b/lib/coreBundle.js
            ...this._isClose ? { isClose: true } : {},
            ...isError4 ? { isError: true } : {}
          };
-@@ -67386,7 +67460,22 @@
+@@ -68285,7 +68359,22 @@ var init_response = __esm({
          const ariaFormat = this._includeSnapshot === "none" ? "none" : this._json && !snapshotToFile ? "json" : "text";
          const updateWebMCP = this._includeSnapshot !== "none";
          const logRelativeTo = this._context.config.filePaths === "absolute" ? void 0 : this._clientWorkspace;
@@ -136,7 +137,7 @@ diff --git a/lib/coreBundle.js b/lib/coreBundle.js
          const tabHeaders = await Promise.all(this._context.tabs().map((tab2) => tab2.headerSnapshot()));
          if (this._includeSnapshot !== "none" || tabHeaders.some((header) => header.changed)) {
            if (tabHeaders.length !== 1)
-@@ -67547,6 +67636,7 @@
+@@ -68454,6 +68543,7 @@ var init_browserBackend = __esm({
          this._idleTimer?.poke();
          const json = !!rawArguments._meta?.json;
          const formatError = (message) => ({
@@ -144,7 +145,7 @@ diff --git a/lib/coreBundle.js b/lib/coreBundle.js
            content: [{ type: "text", text: json ? JSON.stringify({ isError: true, error: message }, null, 2) : `### Error
  ${message}` }],
            isError: true
-@@ -67582,13 +67672,23 @@
+@@ -68495,13 +68585,23 @@ ${z5.prettifyError(error)}`);
            await handle(parsedArguments, response2);
            for (const reason of context.drainPendingUnhandledRejections())
              response2.addError(formatRejectionReason(reason));
@@ -157,19 +158,19 @@ diff --git a/lib/coreBundle.js b/lib/coreBundle.js
 +            responseObject = await response2.serialize();
            this._sessionLog?.logResponse(name, parsedArguments, responseObject);
          } catch (error) {
-           const messages = [String(error), ...context.drainPendingUnhandledRejections().map(formatRejectionReason)];
+           const message = context.config.skillMode && error instanceof Error ? error.message : String(error);
+           const messages = [message, ...context.drainPendingUnhandledRejections().filter((reason) => reason !== error).map(formatRejectionReason)];
            responseObject = formatError(messages.join("\n\n"));
-         } finally {
-           context.setRunningTool(void 0);
-+        }
+         }
 +        if (name === "browser_mouse_click_xy") {
 +          // Independent of serialize()/addError: record only what the input callback proved.
 +          const outcome = response2.viewportClicked ? "confirmed" : response2.viewportClickStarted ? "unknown" : "not_dispatched";
 +          responseObject.structuredContent = { outcome };
-         }
++        }
          if (this._disconnected || responseObject.isClose) {
            delete responseObject.isClose;
-@@ -68531,28 +68631,37 @@
+           await this.dispose();
+@@ -69492,28 +69592,37 @@ var init_mouse = __esm({
          title: "Click",
          description: "Click mouse button at a given position",
          inputSchema: z16.object({
@@ -224,7 +225,7 @@ diff --git a/lib/coreBundle.js b/lib/coreBundle.js
        }
      });
      mouseDrag = defineTabTool({
-@@ -69260,6 +69369,7 @@
+@@ -70227,6 +70336,7 @@ var init_screenshot = __esm({
      init_snapshot();
      z23 = require("./utilsBundle").z;
      screenshotSchema = optionalElementSchema.extend({
@@ -232,7 +233,7 @@ diff --git a/lib/coreBundle.js b/lib/coreBundle.js
        type: z23.enum(["png", "jpeg", "webp"]).optional().describe("Image format for the screenshot. If unset, inferred from the filename extension, otherwise png."),
        filename: z23.string().optional().describe("File name to save the screenshot to. Relative file names are resolved against the workspace root. If not specified, the screenshot is saved into the output directory as `page-{timestamp}.{png|jpeg|webp}`."),
        fullPage: z23.boolean().optional().describe("When true, takes a screenshot of the full scrollable page, instead of the currently visible viewport. Cannot be used with element screenshots."),
-@@ -69287,7 +69397,17 @@
+@@ -70254,7 +70364,17 @@ var init_screenshot = __esm({
          };
          const screenshotTargetLabel = params2.target ? params2.element || "element" : params2.fullPage ? "full page" : "viewport";
          const target = params2.target ? await tab2.targetLocator({ element: params2.element, target: params2.target }) : null;
@@ -250,3 +251,61 @@ diff --git a/lib/coreBundle.js b/lib/coreBundle.js
          const resolvedFile = await response2.resolveClientOutputFile({ prefix: target ? "element" : "page", ext: fileType, suggestedFilename: params2.filename }, `Screenshot of ${screenshotTargetLabel}`);
          response2.addCode(`// Screenshot ${screenshotTargetLabel} and save it as ${resolvedFile.relativeName}`);
          if (target)
+@@ -76100,7 +76220,30 @@ var init_cdpRelay = __esm({
+       }
+       async establishExtensionConnection(clientName, tabGroup) {
+         debugLogger3("Establishing extension connection");
+-        await this._openConnectPageInBrowser(clientName, tabGroup);
++        // Linger: deliver the relay endpoint over the Daemon callback so an
++        // online Linger extension attaches in the background without opening
++        // connect.html or stealing Chrome focus.
++        let handledByCallback = false;
++        if (process.env.LINGER_EXTENSION_RELAY_CALLBACK) {
++          const response = await fetch(process.env.LINGER_EXTENSION_RELAY_CALLBACK, {
++            method: "POST",
++            headers: { "content-type": "application/json" },
++            body: JSON.stringify({
++              mcpRelayUrl: this.extensionEndpoint(),
++              clientName,
++              protocolVersion: this._protocolVersion,
++              token: this._token
++            })
++          });
++          if (!response.ok) {
++            const payload = await response.json().catch(() => ({}));
++            throw new Error(payload.error || `Linger extension relay callback failed (${response.status})`);
++          }
++          const payload = await response.json().catch(() => ({}));
++          handledByCallback = Boolean(payload.handled);
++        }
++        if (!handledByCallback)
++          await this._openConnectPageInBrowser(clientName, tabGroup);
+         debugLogger3("Waiting for incoming extension connection");
+         const deadline = this._token ? monotonicTime() + extensionConnectionTimeout : 0;
+         const { timedOut } = await raceAgainstDeadline(() => this._extensionReady, deadline);
+@@ -76112,7 +76255,8 @@ var init_cdpRelay = __esm({
+       }
+       async _openConnectPageInBrowser(clientName, tabGroup) {
+         const mcpRelayEndpoint = `${this._wsHost}${this._extensionPath}`;
+-        const url3 = new URL(`chrome-extension://${playwrightExtensionId}/connect.html`);
++        const extensionId = process.env.LINGER_EXTENSION_ID || playwrightExtensionId;
++        const url3 = new URL(`chrome-extension://${extensionId}/connect.html`);
+         url3.searchParams.set("mcpRelayUrl", mcpRelayEndpoint);
+         const client = {
+           name: clientName,
+@@ -76175,6 +76319,15 @@ var init_cdpRelay = __esm({
+             if (!this._extensionReady.isDone())
+               this._extensionReady.reject(new Error(`Extension disconnected before initialization: ${reason}`));
+             this._closeCDPConnection(`Extension disconnected: ${reason}`);
++            // Linger: notify the Daemon when the Chrome extension closes its
++            // relay so stale single-use-ticket Playwright children are evicted.
++            if (process.env.LINGER_EXTENSION_RELAY_CALLBACK && this._token) {
++              void fetch(`${process.env.LINGER_EXTENSION_RELAY_CALLBACK}/closed`, {
++                method: "POST",
++                headers: { "content-type": "application/json" },
++                body: JSON.stringify({ token: this._token, reason: String(reason || "") })
++              }).catch(() => {});
++            }
+           }
+         });
+       }
