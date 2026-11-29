@@ -1669,7 +1669,7 @@
               "const": "execute"
             },
             "action": {
-              "enum": ["status", "configure", "disconnect"]
+              "enum": ["status", "configure", "disconnect", "skip"]
             },
             "profile": {
               "$ref": "#/$defs/BrowserProfile"
@@ -1701,7 +1701,7 @@
               "const": "executed"
             },
             "action": {
-              "enum": ["status", "configure", "disconnect"]
+              "enum": ["status", "configure", "disconnect", "skip"]
             },
             "status": {
               "$ref": "#/$defs/BrowserConnectionStatus"
@@ -1731,7 +1731,7 @@
               "const": "executed"
             },
             "action": {
-              "enum": ["status", "configure", "disconnect"]
+              "enum": ["status", "configure", "disconnect", "skip"]
             },
             "error": {
               "$ref": "#/$defs/AgentRunnerError"

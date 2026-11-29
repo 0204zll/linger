@@ -644,6 +644,9 @@ func (a *App) registerCollaboration(runtimeState *agentruntimestate.Service) {
 	a.agents = agentregistry.New(a.pool, a.artifacts, a.collaboration, a.agentManagement, a.logger)
 	runtimeState.OnLocalComputerOnline(a.agents.EnsureAnotherMe)
 	a.typedCards.SetConnectionAuthorizer(a.externalSources)
+	if a.localComputers != nil {
+		a.typedCards.SetBrowserConnectionSkipper(localBrowserConnectionSkipper{localComputers: a.localComputers})
+	}
 	a.typedCards.SetOnboarding(a.collaboration.WriteOnboardingHandoff, a.onboardingConnections)
 	a.registerDecisionExecutors()
 }

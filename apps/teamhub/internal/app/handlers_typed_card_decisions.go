@@ -7,6 +7,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/collaboration"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/roomagent"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/typedcard"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/workitem"
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
@@ -48,6 +49,10 @@ func (a *App) decideDecision(c *gin.Context) {
 	result, err := a.typedCards.DecideDecision(c.Request.Context(), currentPrincipal(c).Session.AccountID,
 		c.Param("decisionId"), command)
 	if a.writeTypedCardError(c, err) {
+		return
+	}
+	if isLocalBrowserConnectionError(err) {
+		a.writeLocalBrowserConnectionError(c, roomagent.LocalBrowserConnectionSkip, err)
 		return
 	}
 	// A sources card's uploads fail as they do on ordinary message creation.

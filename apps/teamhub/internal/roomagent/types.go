@@ -102,6 +102,9 @@ const (
 	LocalBrowserConnectionStatusAction LocalBrowserConnectionAction = "status"
 	LocalBrowserConnectionConfigure    LocalBrowserConnectionAction = "configure"
 	LocalBrowserConnectionDisconnect   LocalBrowserConnectionAction = "disconnect"
+	// LocalBrowserConnectionSkip records that the owner chose to skip connecting
+	// everyday Chrome and use the built-in local browser.
+	LocalBrowserConnectionSkip LocalBrowserConnectionAction = "skip"
 )
 
 // LocalBrowserConnectionCommand reads or changes which browser the owner's Agents drive.

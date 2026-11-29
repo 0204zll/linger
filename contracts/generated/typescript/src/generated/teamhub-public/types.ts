@@ -1379,7 +1379,7 @@ export interface paths {
     put?: never;
     /**
      * Answer a pending decision card.
-     * @description Only the card's decision owner may decide, except that any member may decide a room_creation an Agent visible to the whole workspace asked for. A caller who is not a member of the card's Room gets 404; a member who may not decide gets 403. A decision that is no longer pending, has expired, or whose card version differs gets 409, and so does an answer to a Runtime question whose Run has ended. TeamHub runs what an approval allows once, after this request returns, and tells the requesting Agent the result; a room_creation creates its Room in this request. A connection_auth approval names the Connection the Human chose and ends authorizing until its OAuth completes. An AnotherMe sources card's answer becomes the Human's own Message in the same request; its uploads fail as message creation does. A repeated submission carries a stale card version and gets 409.
+     * @description Only the card's decision owner may decide, except that any member may decide a room_creation an Agent visible to the whole workspace asked for. A caller who is not a member of the card's Room gets 404; a member who may not decide gets 403. A decision that is no longer pending, has expired, or whose card version differs gets 409, and so does an answer to a Runtime question whose Run has ended. TeamHub runs what an approval allows once, after this request returns, and tells the requesting Agent the result; a room_creation creates its Room in this request. A connection_auth approval names the Connection the Human chose and ends authorizing until its OAuth completes. An AnotherMe sources card's answer becomes the Human's own Message in the same request; its uploads fail as message creation does. Skipping a browser_connection card persists the owner's built-in browser preference on the Local Computer before settling the card; a failed skip keeps the card pending and returns 404 LOCAL_COMPUTER_NOT_FOUND, 409 BROWSER_CONNECTION_UNSUPPORTED, 502 BROWSER_CONNECTION_FAILED (or a Computer failure code in BrowserConnectionErrorCode), or 503 LOCAL_COMPUTER_OFFLINE / BROWSER_CONNECTION_TIMEOUT. A repeated submission carries a stale card version and gets 409.
      */
     post: operations["decideDecision"];
     delete?: never;
@@ -5805,7 +5805,7 @@ export interface components {
       | "computer_permission"
       | "search_key";
     /**
-     * @description For connector_write and agent_change, approved and executing mean TeamHub is running the approved request, and unknown means a run stopped midway and may have taken effect; TeamHub does not run it again. A question or AnotherMe setup card ends answered. An approved runtime_permission lets the Agent retry that one call until expires_at, and ends consumed once it does. An approved connection_auth is authorizing until the OAuth it started completes (succeeded), fails, or expires. A provider_key ends answered when someone saves a Composio key, denied when its Human declines. A browser_connection ends answered when its owner connects, denied when they decline. A room_creation ends succeeded with its Room created, or denied. A computer_permission ends answered once every permission it asks for is granted, denied when its owner declines. A search_key ends answered when someone saves any web search key, denied when its Human declines.
+     * @description For connector_write and agent_change, approved and executing mean TeamHub is running the approved request, and unknown means a run stopped midway and may have taken effect; TeamHub does not run it again. A question or AnotherMe setup card ends answered. An approved runtime_permission lets the Agent retry that one call until expires_at, and ends consumed once it does. An approved connection_auth is authorizing until the OAuth it started completes (succeeded), fails, or expires. A provider_key ends answered when someone saves a Composio key, denied when its Human declines. A browser_connection ends answered when its owner connects or skips to the built-in browser, denied when they decline. A room_creation ends succeeded with its Room created, or denied. A computer_permission ends answered once every permission it asks for is granted, denied when its owner declines. A search_key ends answered when someone saves any web search key, denied when its Human declines.
      * @enum {string}
      */
     DecisionStatus:
@@ -5836,7 +5836,7 @@ export interface components {
     AttachmentUploadToken: string;
     DecisionAnswer: {
       /**
-       * @description approve or deny for connector_write, agent_change, runtime_permission, connection_auth and room_creation; deny or connected (recorded by TeamHub once the owner connects Chrome) for browser_connection; deny or configured (recorded by TeamHub once a Composio key is saved) for provider_key and search_key (with the backend whose key was saved); deny or granted (recorded by TeamHub once the Computer reports every permission granted) for computer_permission; submit for question; connected or skipped for profile_setup_apps; done or skipped for profile_setup_sources.
+       * @description approve or deny for connector_write, agent_change, runtime_permission, connection_auth and room_creation; deny, skipped, or connected (recorded by TeamHub once the owner connects Chrome) for browser_connection; deny or configured (recorded by TeamHub once a Composio key is saved) for provider_key and search_key (with the backend whose key was saved); deny or granted (recorded by TeamHub once the Computer reports every permission granted) for computer_permission; submit for question; connected or skipped for profile_setup_apps; done or skipped for profile_setup_sources.
        * @enum {string}
        */
       decision:
@@ -6542,6 +6542,36 @@ export interface components {
       };
       links?: string[];
       attachment_upload_ids?: components["schemas"]["AttachmentUploadToken"][];
+    };
+    /**
+     * @description error.code returned when forwarding a browser connection action (including skipping a browser_connection decision card) to a Local Computer fails. LOCAL_COMPUTER_NOT_FOUND (404): the Computer is not found for this owner. BROWSER_CONNECTION_UNSUPPORTED (409): the Computer must be upgraded before browser connection management works. BROWSER_CONNECTION_FAILED (502): the Computer could not complete or save the browser preference; known Computer failure codes (BROWSER_TOKEN_REJECTED, BROWSER_EXTENSION_UNAVAILABLE, BROWSER_UNAVAILABLE, BROWSER_BUSY, BROWSER_CONNECTION_INVALID, INVALID_BROWSER_TOKEN) are also returned with 502. LOCAL_COMPUTER_OFFLINE, BROWSER_CONNECTION_TIMEOUT, and BROWSER_CONNECTION_UNAVAILABLE are returned with 503.
+     * @enum {string}
+     */
+    BrowserConnectionErrorCode:
+      | "LOCAL_COMPUTER_NOT_FOUND"
+      | "LOCAL_COMPUTER_OFFLINE"
+      | "BROWSER_CONNECTION_UNSUPPORTED"
+      | "BROWSER_CONNECTION_TIMEOUT"
+      | "BROWSER_CONNECTION_FAILED"
+      | "BROWSER_CONNECTION_UNAVAILABLE"
+      | "BROWSER_TOKEN_REJECTED"
+      | "BROWSER_EXTENSION_UNAVAILABLE"
+      | "BROWSER_UNAVAILABLE"
+      | "BROWSER_BUSY"
+      | "BROWSER_CONNECTION_INVALID"
+      | "INVALID_BROWSER_TOKEN";
+    /** @description The common error body with error.code narrowed to BrowserConnectionErrorCode. */
+    BrowserConnectionError: {
+      code: components["schemas"]["BrowserConnectionErrorCode"];
+      /** @description Human-readable summary safe to display; clients branch on code, not message. */
+      message: string;
+      request_id: string;
+      details?: components["schemas"]["ErrorDetail"][];
+      /** @default false */
+      retryable: boolean;
+    };
+    BrowserConnectionErrorResponse: {
+      error: components["schemas"]["BrowserConnectionError"];
     };
     /** @enum {string} */
     RoomEventType:
@@ -8898,6 +8928,24 @@ export interface components {
       };
       content: {
         "application/json": components["schemas"]["ErrorResponse"];
+      };
+    };
+    /** @description The Local Computer rejected or failed to persist the browser connection action (BROWSER_CONNECTION_FAILED or a Computer browser failure code from BrowserConnectionErrorCode). */
+    BrowserConnectionBadGateway: {
+      headers: {
+        [name: string]: unknown;
+      };
+      content: {
+        "application/json": components["schemas"]["BrowserConnectionErrorResponse"];
+      };
+    };
+    /** @description The Local Computer is offline or did not finish the browser connection action in time (LOCAL_COMPUTER_OFFLINE, BROWSER_CONNECTION_TIMEOUT, or BROWSER_CONNECTION_UNAVAILABLE). */
+    BrowserConnectionServiceUnavailable: {
+      headers: {
+        [name: string]: unknown;
+      };
+      content: {
+        "application/json": components["schemas"]["BrowserConnectionErrorResponse"];
       };
     };
     /** @description TeamHub or the voice provider refused the key; error.code is one of VoiceProviderKeyErrorCode. */
@@ -11324,6 +11372,8 @@ export interface operations {
       403: components["responses"]["Forbidden"];
       404: components["responses"]["NotFound"];
       409: components["responses"]["Conflict"];
+      502: components["responses"]["BrowserConnectionBadGateway"];
+      503: components["responses"]["BrowserConnectionServiceUnavailable"];
     };
   };
   getDecisionScreenshot: {

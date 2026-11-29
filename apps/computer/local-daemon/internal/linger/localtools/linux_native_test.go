@@ -57,7 +57,7 @@ func TestNativeLinuxKeepsEverydayChromeUnsupported(t *testing.T) {
 	if manager.journal == nil {
 		t.Fatal("native Linux desktop input has no action journal")
 	}
-	if status := manager.browserStatus(nil); status.State != browserUnsupported {
+	if status := manager.browserStatus("", "", nil); status.State != browserUnsupported {
 		t.Fatalf("browser status = %q", status.State)
 	}
 }

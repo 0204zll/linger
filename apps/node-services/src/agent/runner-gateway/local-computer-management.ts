@@ -276,7 +276,7 @@ export interface LocalBrowserConnectionCommand {
   readonly tenantId: string;
   readonly ownerActorId: string;
   readonly computerId: string;
-  readonly action: "status" | "configure" | "disconnect";
+  readonly action: "status" | "configure" | "disconnect" | "skip";
   readonly profile?: string;
   readonly extensionToken?: string;
   readonly signal?: AbortSignal;

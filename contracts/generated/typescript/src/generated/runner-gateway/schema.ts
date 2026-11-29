@@ -1678,7 +1678,7 @@ export const runnerGatewayEnvelopeSchema = {
               const: "execute",
             },
             action: {
-              enum: ["status", "configure", "disconnect"],
+              enum: ["status", "configure", "disconnect", "skip"],
             },
             profile: {
               $ref: "#/$defs/BrowserProfile",
@@ -1711,7 +1711,7 @@ export const runnerGatewayEnvelopeSchema = {
               const: "executed",
             },
             action: {
-              enum: ["status", "configure", "disconnect"],
+              enum: ["status", "configure", "disconnect", "skip"],
             },
             status: {
               $ref: "#/$defs/BrowserConnectionStatus",
@@ -1741,7 +1741,7 @@ export const runnerGatewayEnvelopeSchema = {
               const: "executed",
             },
             action: {
-              enum: ["status", "configure", "disconnect"],
+              enum: ["status", "configure", "disconnect", "skip"],
             },
             error: {
               $ref: "#/$defs/AgentRunnerError",

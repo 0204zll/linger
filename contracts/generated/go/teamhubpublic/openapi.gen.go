@@ -488,6 +488,54 @@ func (e AnotherMePlacementBlockerReason) Valid() bool {
 	}
 }
 
+// Defines values for BrowserConnectionErrorCode.
+const (
+	BrowserConnectionErrorBrowserBusy           BrowserConnectionErrorCode = "BROWSER_BUSY"
+	BrowserConnectionErrorBrowserUnavailable    BrowserConnectionErrorCode = "BROWSER_UNAVAILABLE"
+	BrowserConnectionErrorExtensionUnavailable  BrowserConnectionErrorCode = "BROWSER_EXTENSION_UNAVAILABLE"
+	BrowserConnectionErrorFailed                BrowserConnectionErrorCode = "BROWSER_CONNECTION_FAILED"
+	BrowserConnectionErrorInvalid               BrowserConnectionErrorCode = "BROWSER_CONNECTION_INVALID"
+	BrowserConnectionErrorInvalidToken          BrowserConnectionErrorCode = "INVALID_BROWSER_TOKEN"
+	BrowserConnectionErrorLocalComputerNotFound BrowserConnectionErrorCode = "LOCAL_COMPUTER_NOT_FOUND"
+	BrowserConnectionErrorLocalComputerOffline  BrowserConnectionErrorCode = "LOCAL_COMPUTER_OFFLINE"
+	BrowserConnectionErrorTimeout               BrowserConnectionErrorCode = "BROWSER_CONNECTION_TIMEOUT"
+	BrowserConnectionErrorTokenRejected         BrowserConnectionErrorCode = "BROWSER_TOKEN_REJECTED"
+	BrowserConnectionErrorUnavailable           BrowserConnectionErrorCode = "BROWSER_CONNECTION_UNAVAILABLE"
+	BrowserConnectionErrorUnsupported           BrowserConnectionErrorCode = "BROWSER_CONNECTION_UNSUPPORTED"
+)
+
+// Valid indicates whether the value is a known member of the BrowserConnectionErrorCode enum.
+func (e BrowserConnectionErrorCode) Valid() bool {
+	switch e {
+	case BrowserConnectionErrorBrowserBusy:
+		return true
+	case BrowserConnectionErrorBrowserUnavailable:
+		return true
+	case BrowserConnectionErrorExtensionUnavailable:
+		return true
+	case BrowserConnectionErrorFailed:
+		return true
+	case BrowserConnectionErrorInvalid:
+		return true
+	case BrowserConnectionErrorInvalidToken:
+		return true
+	case BrowserConnectionErrorLocalComputerNotFound:
+		return true
+	case BrowserConnectionErrorLocalComputerOffline:
+		return true
+	case BrowserConnectionErrorTimeout:
+		return true
+	case BrowserConnectionErrorTokenRejected:
+		return true
+	case BrowserConnectionErrorUnavailable:
+		return true
+	case BrowserConnectionErrorUnsupported:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for BrowserConnectionStatusBrowser.
 const (
 	BrowserConnectionBrowserChrome BrowserConnectionStatusBrowser = "chrome"
@@ -5661,6 +5709,27 @@ type BrowserConnectionDecisionView struct {
 	ComputerId string `json:"computer_id"`
 }
 
+// BrowserConnectionError The common error body with error.code narrowed to BrowserConnectionErrorCode.
+type BrowserConnectionError struct {
+	// Code error.code returned when forwarding a browser connection action (including skipping a browser_connection decision card) to a Local Computer fails. LOCAL_COMPUTER_NOT_FOUND (404): the Computer is not found for this owner. BROWSER_CONNECTION_UNSUPPORTED (409): the Computer must be upgraded before browser connection management works. BROWSER_CONNECTION_FAILED (502): the Computer could not complete or save the browser preference; known Computer failure codes (BROWSER_TOKEN_REJECTED, BROWSER_EXTENSION_UNAVAILABLE, BROWSER_UNAVAILABLE, BROWSER_BUSY, BROWSER_CONNECTION_INVALID, INVALID_BROWSER_TOKEN) are also returned with 502. LOCAL_COMPUTER_OFFLINE, BROWSER_CONNECTION_TIMEOUT, and BROWSER_CONNECTION_UNAVAILABLE are returned with 503.
+	Code    BrowserConnectionErrorCode `json:"code"`
+	Details *[]ErrorDetail             `json:"details,omitempty"`
+
+	// Message Human-readable summary safe to display; clients branch on code, not message.
+	Message   string `json:"message"`
+	RequestId string `json:"request_id"`
+	Retryable *bool  `json:"retryable,omitempty"`
+}
+
+// BrowserConnectionErrorCode error.code returned when forwarding a browser connection action (including skipping a browser_connection decision card) to a Local Computer fails. LOCAL_COMPUTER_NOT_FOUND (404): the Computer is not found for this owner. BROWSER_CONNECTION_UNSUPPORTED (409): the Computer must be upgraded before browser connection management works. BROWSER_CONNECTION_FAILED (502): the Computer could not complete or save the browser preference; known Computer failure codes (BROWSER_TOKEN_REJECTED, BROWSER_EXTENSION_UNAVAILABLE, BROWSER_UNAVAILABLE, BROWSER_BUSY, BROWSER_CONNECTION_INVALID, INVALID_BROWSER_TOKEN) are also returned with 502. LOCAL_COMPUTER_OFFLINE, BROWSER_CONNECTION_TIMEOUT, and BROWSER_CONNECTION_UNAVAILABLE are returned with 503.
+type BrowserConnectionErrorCode string
+
+// BrowserConnectionErrorResponse defines model for BrowserConnectionErrorResponse.
+type BrowserConnectionErrorResponse struct {
+	// Error The common error body with error.code narrowed to BrowserConnectionErrorCode.
+	Error BrowserConnectionError `json:"error"`
+}
+
 // BrowserConnectionStatus The browser that browser tools of this owner's Agents drive on one Local Computer. It never contains the Playwright Extension token.
 type BrowserConnectionStatus struct {
 	Browser *BrowserConnectionStatusBrowser `json:"browser,omitempty"`
@@ -6021,7 +6090,7 @@ type DecisionAnswer struct {
 	// ConnectionId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	ConnectionId *Id `json:"connection_id,omitempty"`
 
-	// Decision approve or deny for connector_write, agent_change, runtime_permission, connection_auth and room_creation; deny or connected (recorded by TeamHub once the owner connects Chrome) for browser_connection; deny or configured (recorded by TeamHub once a Composio key is saved) for provider_key and search_key (with the backend whose key was saved); deny or granted (recorded by TeamHub once the Computer reports every permission granted) for computer_permission; submit for question; connected or skipped for profile_setup_apps; done or skipped for profile_setup_sources.
+	// Decision approve or deny for connector_write, agent_change, runtime_permission, connection_auth and room_creation; deny, skipped, or connected (recorded by TeamHub once the owner connects Chrome) for browser_connection; deny or configured (recorded by TeamHub once a Composio key is saved) for provider_key and search_key (with the backend whose key was saved); deny or granted (recorded by TeamHub once the Computer reports every permission granted) for computer_permission; submit for question; connected or skipped for profile_setup_apps; done or skipped for profile_setup_sources.
 	Decision DecisionAnswerDecision `json:"decision"`
 
 	// Links Absolute http(s) URLs a profile_setup_sources "done" answer shares; trimmed and deduplicated by TeamHub.
@@ -6031,7 +6100,7 @@ type DecisionAnswer struct {
 	Remember *bool `json:"remember,omitempty"`
 }
 
-// DecisionAnswerDecision approve or deny for connector_write, agent_change, runtime_permission, connection_auth and room_creation; deny or connected (recorded by TeamHub once the owner connects Chrome) for browser_connection; deny or configured (recorded by TeamHub once a Composio key is saved) for provider_key and search_key (with the backend whose key was saved); deny or granted (recorded by TeamHub once the Computer reports every permission granted) for computer_permission; submit for question; connected or skipped for profile_setup_apps; done or skipped for profile_setup_sources.
+// DecisionAnswerDecision approve or deny for connector_write, agent_change, runtime_permission, connection_auth and room_creation; deny, skipped, or connected (recorded by TeamHub once the owner connects Chrome) for browser_connection; deny or configured (recorded by TeamHub once a Composio key is saved) for provider_key and search_key (with the backend whose key was saved); deny or granted (recorded by TeamHub once the Computer reports every permission granted) for computer_permission; submit for question; connected or skipped for profile_setup_apps; done or skipped for profile_setup_sources.
 type DecisionAnswerDecision string
 
 // DecisionAnswerValue A radio or checkbox answer names option ids. Any other value is the Human's own written answer, which every option question accepts, so a checkbox answer holds up to 20 options and one written answer.
@@ -6154,7 +6223,7 @@ type DecisionRequestedMessageCard struct {
 	// SearchKey The view of a search_key decision: the web search backend the card shows. origin is requested when the Agent's command named it, and suggested when the command named none and nothing was usable, so TeamHub picked the first backend in its order that still needs a key. reason says why: no key is saved (missing), the provider refused the saved one (rejected), or the keyless You.com searches are used up (free_limit). The Human may add a key for any other backend instead; saving any web search key answers the card configured with that backend.
 	SearchKey *SearchKeyDecisionView `json:"search_key,omitempty"`
 
-	// Status For connector_write and agent_change, approved and executing mean TeamHub is running the approved request, and unknown means a run stopped midway and may have taken effect; TeamHub does not run it again. A question or AnotherMe setup card ends answered. An approved runtime_permission lets the Agent retry that one call until expires_at, and ends consumed once it does. An approved connection_auth is authorizing until the OAuth it started completes (succeeded), fails, or expires. A provider_key ends answered when someone saves a Composio key, denied when its Human declines. A browser_connection ends answered when its owner connects, denied when they decline. A room_creation ends succeeded with its Room created, or denied. A computer_permission ends answered once every permission it asks for is granted, denied when its owner declines. A search_key ends answered when someone saves any web search key, denied when its Human declines.
+	// Status For connector_write and agent_change, approved and executing mean TeamHub is running the approved request, and unknown means a run stopped midway and may have taken effect; TeamHub does not run it again. A question or AnotherMe setup card ends answered. An approved runtime_permission lets the Agent retry that one call until expires_at, and ends consumed once it does. An approved connection_auth is authorizing until the OAuth it started completes (succeeded), fails, or expires. A provider_key ends answered when someone saves a Composio key, denied when its Human declines. A browser_connection ends answered when its owner connects or skips to the built-in browser, denied when they decline. A room_creation ends succeeded with its Room created, or denied. A computer_permission ends answered once every permission it asks for is granted, denied when its owner declines. A search_key ends answered when someone saves any web search key, denied when its Human declines.
 	Status DecisionStatus `json:"status"`
 
 	// Title What the card asks; a question card's prompt.
@@ -6162,7 +6231,7 @@ type DecisionRequestedMessageCard struct {
 	Version int64  `json:"version"`
 }
 
-// DecisionStatus For connector_write and agent_change, approved and executing mean TeamHub is running the approved request, and unknown means a run stopped midway and may have taken effect; TeamHub does not run it again. A question or AnotherMe setup card ends answered. An approved runtime_permission lets the Agent retry that one call until expires_at, and ends consumed once it does. An approved connection_auth is authorizing until the OAuth it started completes (succeeded), fails, or expires. A provider_key ends answered when someone saves a Composio key, denied when its Human declines. A browser_connection ends answered when its owner connects, denied when they decline. A room_creation ends succeeded with its Room created, or denied. A computer_permission ends answered once every permission it asks for is granted, denied when its owner declines. A search_key ends answered when someone saves any web search key, denied when its Human declines.
+// DecisionStatus For connector_write and agent_change, approved and executing mean TeamHub is running the approved request, and unknown means a run stopped midway and may have taken effect; TeamHub does not run it again. A question or AnotherMe setup card ends answered. An approved runtime_permission lets the Agent retry that one call until expires_at, and ends consumed once it does. An approved connection_auth is authorizing until the OAuth it started completes (succeeded), fails, or expires. A provider_key ends answered when someone saves a Composio key, denied when its Human declines. A browser_connection ends answered when its owner connects or skips to the built-in browser, denied when they decline. A room_creation ends succeeded with its Room created, or denied. A computer_permission ends answered once every permission it asks for is granted, denied when its owner declines. A search_key ends answered when someone saves any web search key, denied when its Human declines.
 type DecisionStatus string
 
 // DirectRoomOpenRequest defines model for DirectRoomOpenRequest.
@@ -11047,6 +11116,12 @@ type BadGateway = ErrorResponse
 
 // BadRequest defines model for BadRequest.
 type BadRequest = ErrorResponse
+
+// BrowserConnectionBadGateway defines model for BrowserConnectionBadGateway.
+type BrowserConnectionBadGateway = BrowserConnectionErrorResponse
+
+// BrowserConnectionServiceUnavailable defines model for BrowserConnectionServiceUnavailable.
+type BrowserConnectionServiceUnavailable = BrowserConnectionErrorResponse
 
 // Conflict defines model for Conflict.
 type Conflict = ErrorResponse

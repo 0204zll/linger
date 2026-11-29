@@ -459,10 +459,24 @@ func normalizeDecisionAnswer(kind string, view []byte, command DecisionAnswerCom
 			return decisionAnswer{}, "", ErrInvalid
 		}
 		return decisionAnswer{Decision: command.Decision, ConnectionID: command.ConnectionID}, "denied", nil
-	case DecisionKindProviderKey, DecisionKindBrowserConnection, DecisionKindComputerPermission, DecisionKindSearchKey:
-		// Only a saved Composio or web search key, the owner's own
-		// connection, or the Computer's report that every permission is
-		// granted answers the card otherwise.
+	case DecisionKindBrowserConnection:
+		// Connecting answers the card from the Computer confirmation path.
+		// From the card itself, the owner can decline once ("deny") or skip and
+		// remember to use Linger's built-in local browser ("skipped").
+		if command.Comment != "" {
+			return decisionAnswer{}, "", ErrInvalid
+		}
+		switch command.Decision {
+		case "deny":
+			return decisionAnswer{Decision: "deny"}, "denied", nil
+		case "skipped":
+			return decisionAnswer{Decision: "skipped"}, "answered", nil
+		default:
+			return decisionAnswer{}, "", ErrInvalid
+		}
+	case DecisionKindProviderKey, DecisionKindComputerPermission, DecisionKindSearchKey:
+		// Only a saved Composio or web search key, or the Computer's report
+		// that every permission is granted answers the card otherwise.
 		if command.Decision != "deny" || command.Comment != "" {
 			return decisionAnswer{}, "", ErrInvalid
 		}
@@ -525,6 +539,11 @@ func (s *Service) DecideDecision(
 ) (CreateResult, error) {
 	if command.ExpectedVersion < 1 {
 		return CreateResult{}, ErrInvalid
+	}
+	if command.Decision == "skipped" && s.browserSkipper != nil {
+		if err := s.skipBrowserConnectionBeforeDecision(ctx, s.pool, accountID, decisionID, command); err != nil {
+			return CreateResult{}, err
+		}
 	}
 	return s.decideCard(ctx, &decisionAnswerStep{
 		service: s, id: decisionID, command: command, accountID: accountID,
@@ -970,7 +989,7 @@ func decisionNoticeText(decisionID string, decision decisionRecord) (string, err
 		}
 		return providerKeyNoticeText(decisionID, view, decision.Status, decision.AlterEgoTaskID.Valid), nil
 	case DecisionKindBrowserConnection:
-		return browserConnectionNoticeText(decisionID, decision.Status, decision.AlterEgoTaskID.Valid), nil
+		return browserConnectionNoticeText(decisionID, decision.Status, answer, decision.AlterEgoTaskID.Valid), nil
 	case DecisionKindComputerPermission:
 		var view computerPermissionView
 		if err := json.Unmarshal(decision.View, &view); err != nil {

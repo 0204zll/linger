@@ -45,6 +45,12 @@ func (g *HTTPGateway) ConnectLocalBrowser(ctx context.Context, command LocalBrow
 		if err == nil {
 			status, code, body = response.JSON200, response.StatusCode(), firstError(response.JSON502, response.JSON503)
 		}
+	case LocalBrowserConnectionSkip:
+		var response *nodeservicesinternal.SkipLocalComputerBrowserConnectionResponse
+		response, err = g.browserClient.SkipLocalComputerBrowserConnectionWithResponse(ctx, command.TenantID, command.OwnerActorID, command.ComputerID)
+		if err == nil {
+			status, code, body = response.JSON200, response.StatusCode(), firstError(response.JSON502, response.JSON503)
+		}
 	default:
 		return LocalBrowserConnectionStatus{}, errors.New("unknown browser connection action")
 	}

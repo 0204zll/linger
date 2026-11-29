@@ -58,6 +58,9 @@ export interface LocalComputerRouteHandlers {
   disconnectLocalComputerBrowserConnection(
     context: Context,
   ): Promise<Response> | Response;
+  skipLocalComputerBrowserConnection(
+    context: Context,
+  ): Promise<Response> | Response;
   getLocalComputerPermissions(context: Context): Promise<Response> | Response;
   actOnLocalComputerPermission(context: Context): Promise<Response> | Response;
   actOnLocalComputerModels(context: Context): Promise<Response> | Response;
@@ -196,6 +199,8 @@ export const createLocalComputerRouteHandlers = (options: {
     ),
   disconnectLocalComputerBrowserConnection: (context) =>
     browserConnection(options, context, "disconnect"),
+  skipLocalComputerBrowserConnection: (context) =>
+    browserConnection(options, context, "skip"),
   getLocalComputerPermissions: (context) =>
     computerPermissions(options, context, { action: "status" }),
   actOnLocalComputerPermission: async (context) =>
@@ -714,6 +719,23 @@ const computerPermissions = async (
   } catch (error) {
     throw computerPermissionRequestError(error);
   }
+};
+
+/**
+ * Mounts the browser connection skip route next to the generated Agent
+ * management routes, which do not own this path yet.
+ */
+export const registerLocalComputerBrowserSkipRoute = (
+  app: Hono,
+  handlers: Pick<
+    LocalComputerRouteHandlers,
+    "skipLocalComputerBrowserConnection"
+  >,
+): void => {
+  const path =
+    "/v1/tenants/:tenantId/owners/:ownerActorId/local-computers/:computerId/browser-connection/skip";
+  app.post(path, handlers.skipLocalComputerBrowserConnection);
+  app.all(path, (context) => methodNotAllowed(context, "POST"));
 };
 
 /**

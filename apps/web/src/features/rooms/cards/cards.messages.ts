@@ -228,6 +228,8 @@ export const cardsMessages = defineMessages("cards", {
   // A browser connection.
   labelBrowserConnection: "Browser connection requested",
   everydayChrome: "Everyday Chrome",
+  skipAndRemember: "Skip and remember",
+  skippedBuiltInBrowser: "Skipped · built-in browser",
   browserConnectionFailed: "Failed: the connection did not complete",
 
   // A system permission of a Computer.
@@ -265,6 +267,7 @@ export const cardsMessages = defineMessages("cards", {
   noticeAllowedForTask: "{who} allowed “{title}” for this task",
   noticeAlwaysAllowed: "{who} always allowed “{title}”",
   noticeConnectedChrome: "{who} connected Chrome",
+  noticeSkippedChrome: "{who} skipped Chrome and chose the built-in browser",
   noticeAddedComposioKey: "{who} added the Composio API key",
   noticeAddedSearchKey: "{who} added a {backend} key",
   noticeAddedSearchKeyInstead:

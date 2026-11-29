@@ -40,6 +40,28 @@ func TestHTTPGatewayConfiguresOwnedLocalBrowser(t *testing.T) {
 	}
 }
 
+func TestHTTPGatewaySkipsOwnedLocalBrowser(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/tenants/tenant_1/owners/actor_owner/local-computers/computer_1/browser-connection/skip" {
+			t.Fatalf("request=%s %s", r.Method, r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"mode":"isolated","state":"isolated","platform":"darwin"}`))
+	}))
+	t.Cleanup(server.Close)
+	gateway, err := NewHTTPGateway(server.URL, "service-secret", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := gateway.ConnectLocalBrowser(context.Background(), LocalBrowserConnectionCommand{
+		TenantID: "tenant_1", OwnerActorID: "actor_owner", ComputerID: "computer_1",
+		Action: LocalBrowserConnectionSkip,
+	})
+	if err != nil || status.State != "isolated" || status.Mode != "isolated" {
+		t.Fatalf("status=%+v err=%v", status, err)
+	}
+}
+
 func TestHTTPGatewayMapsLocalBrowserConnectionFailures(t *testing.T) {
 	for _, test := range []struct {
 		status int

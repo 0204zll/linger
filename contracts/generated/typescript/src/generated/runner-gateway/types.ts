@@ -92,7 +92,7 @@ export type CapabilitySkillsScan = LocalSkillCommandIdentity & {
 export type Timestamp = string;
 export type CapabilityBrowserConnect = LocalSkillCommandIdentity & {
   type: "execute";
-  action: "status" | "configure" | "disconnect";
+  action: "status" | "configure" | "disconnect" | "skip";
   profile?: BrowserProfile;
   /**
    * Playwright Extension token, only with configure. The daemon stores it privately and never returns it.
@@ -540,14 +540,14 @@ export type CapabilitySkillsFailed = LocalSkillCommandIdentity & {
 };
 export type CapabilityBrowserConnected = LocalSkillCommandIdentity & {
   type: "executed";
-  action: "status" | "configure" | "disconnect";
+  action: "status" | "configure" | "disconnect" | "skip";
   status: BrowserConnectionStatus;
   kind: "browser_connect";
   outcome: "succeeded";
 };
 export type CapabilityBrowserFailed = LocalSkillCommandIdentity & {
   type: "executed";
-  action: "status" | "configure" | "disconnect";
+  action: "status" | "configure" | "disconnect" | "skip";
   error: AgentRunnerError;
   kind: "browser_connect";
   outcome: "failed";

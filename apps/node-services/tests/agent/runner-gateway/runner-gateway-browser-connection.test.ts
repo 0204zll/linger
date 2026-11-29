@@ -174,6 +174,34 @@ describe("Runner Gateway browser connection", () => {
         extensionToken: token,
       }),
     ).rejects.toBeInstanceOf(LocalBrowserConnectionError);
+
+    const skipping = gateway.connectLocalBrowser({
+      ...target,
+      action: "skip",
+    });
+    const skipRequest = await command();
+    expect(skipRequest.action).toBe("skip");
+    expect(skipRequest).not.toHaveProperty("extension_token");
+    const isolated: BrowserConnectionStatus = {
+      mode: "isolated",
+      state: "isolated",
+      platform: "darwin",
+    };
+    await connection.receive({
+      type: "executed",
+      kind: "browser_connect",
+      outcome: "succeeded",
+      protocol_version: skipRequest.protocol_version,
+      command_id: skipRequest.command_id,
+      runner_id: skipRequest.runner_id,
+      tenant_id: skipRequest.tenant_id,
+      owner_actor_id: skipRequest.owner_actor_id,
+      connection_epoch: skipRequest.connection_epoch,
+      expires_at: skipRequest.expires_at,
+      action: "skip",
+      status: isolated,
+    });
+    await expect(skipping).resolves.toEqual(isolated);
   });
 
   it("maps offline, foreign owners, and missing capability before sending", async () => {

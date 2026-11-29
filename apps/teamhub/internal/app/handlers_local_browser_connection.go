@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"regexp"
@@ -10,6 +11,25 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/roomagent"
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
+
+type localBrowserConnectionSkipper struct {
+	localComputers roomagent.LocalComputerManagement
+}
+
+func (s localBrowserConnectionSkipper) SkipLocalBrowserConnection(ctx context.Context, tenantID, ownerActorID, computerID string) error {
+	_, err := s.localComputers.ConnectLocalBrowser(ctx, roomagent.LocalBrowserConnectionCommand{
+		Action: roomagent.LocalBrowserConnectionSkip, TenantID: tenantID, OwnerActorID: ownerActorID, ComputerID: computerID,
+	})
+	return err
+}
+
+func isLocalBrowserConnectionError(err error) bool {
+	return errors.Is(err, roomagent.ErrLocalComputerNotFound) ||
+		errors.Is(err, roomagent.ErrLocalComputerOffline) ||
+		errors.Is(err, roomagent.ErrLocalBrowserUnsupported) ||
+		errors.Is(err, roomagent.ErrLocalBrowserConnectionTimeout) ||
+		errors.Is(err, roomagent.ErrLocalBrowserConnectionFailed)
+}
 
 const browserExtensionTokenPrefix = "PLAYWRIGHT_MCP_EXTENSION_TOKEN=" //nolint:gosec // G101: the variable name prefix, not a credential
 
@@ -89,6 +109,10 @@ func (a *App) writeLocalBrowserConnectionError(c *gin.Context, action roomagent.
 				a.writeError(c, http.StatusBadGateway, typed.Code, message)
 				return
 			}
+		}
+		if action == roomagent.LocalBrowserConnectionSkip {
+			a.writeError(c, http.StatusBadGateway, "BROWSER_CONNECTION_FAILED", "Local Computer could not save your browser preference")
+			return
 		}
 		a.writeError(c, http.StatusBadGateway, "BROWSER_CONNECTION_FAILED", "Local Computer could not connect your browser")
 	default:

@@ -262,8 +262,23 @@ func (op *operation) resolveUserChrome(ctx context.Context) (*browserConnection,
 		return nil, errUserChromeRejected
 	case connection == nil && op.userChrome == nil:
 		if op.chromeRequired {
+			if op.manager.isBrowserConnectionSkipped(op.spec.TenantID, op.spec.OwnerActorID) {
+				op.chromeRequired = false
+				return nil, nil
+			}
 			return nil, errUserChromeRequired
 		}
+		return nil, nil
+	case connection == nil && op.manager.isBrowserConnectionSkipped(op.spec.TenantID, op.spec.OwnerActorID):
+		// The owner skipped Chrome after a broken token: end the rejected
+		// relay and continue on the built-in local CDP browser.
+		if err := op.dropBrowserSession(); err != nil {
+			return nil, err
+		}
+		op.userChrome = nil
+		op.userChromeVerified = false
+		op.userChromeRejected.Store(false)
+		op.chromeRequired = false
 		return nil, nil
 	// Each configure writes a new ConfiguredAt, even with the same token;
 	// a verdict on the old one does not.

@@ -79,7 +79,7 @@ func (m *Manager) CallLiveBrowser(ctx context.Context, tenantID, ownerID, agentI
 		if op.userChrome != nil && op.userChrome.State == browserTokenInvalid {
 			op.userChromeRejected.Store(true)
 		}
-		op.chromeRequired = op.userChrome == nil && m.everydayChrome()
+		op.chromeRequired = op.userChrome == nil && m.everydayChromeForOwner(tenantID, ownerID)
 		catalog, err := m.toolCatalog(ctx, op)
 		if err != nil {
 			return nil, errors.Join(err, op.close())

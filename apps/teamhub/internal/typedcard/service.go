@@ -35,8 +35,9 @@ type CreateResult struct {
 }
 
 type Service struct {
-	pool        *pgxpool.Pool
-	connections ConnectionAuthorizer
+	pool           *pgxpool.Pool
+	connections    ConnectionAuthorizer
+	browserSkipper BrowserConnectionSkipper
 	// onboardingHandoff and onboardingConnections tell AnotherMe what its
 	// setup cards collected; the app installs them.
 	onboardingHandoff     OnboardingHandoffWriter

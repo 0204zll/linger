@@ -627,8 +627,8 @@ components:
         connection_auth is authorizing until the OAuth it started completes
         (succeeded), fails, or expires. A provider_key ends answered when
         someone saves a Composio key, denied when its Human declines. A
-        browser_connection ends answered when its owner connects, denied when
-        they decline. A room_creation
+        browser_connection ends answered when its owner connects or skips to the
+        built-in browser, denied when they decline. A room_creation
         ends succeeded with its Room created, or denied. A computer_permission
         ends answered once every permission it asks for is granted, denied when
         its owner declines. A search_key ends answered when someone saves any
@@ -677,9 +677,10 @@ components:
             ]
           description: >-
             approve or deny for connector_write, agent_change,
-            runtime_permission, connection_auth and room_creation; deny or
-            connected (recorded by TeamHub once the owner connects Chrome) for
-            browser_connection; deny or configured (recorded by TeamHub once
+            runtime_permission, connection_auth and room_creation; deny,
+            skipped, or connected (recorded by TeamHub once the owner connects
+            Chrome) for browser_connection; deny or configured (recorded by
+            TeamHub once
             a Composio key is saved) for provider_key and search_key (with the
             backend whose key was saved); deny or granted (recorded by TeamHub once
             the Computer reports every permission granted) for

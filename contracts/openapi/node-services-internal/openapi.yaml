@@ -493,6 +493,33 @@ paths:
           $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
       security:
         - agentManagementBearer: []
+  /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/browser-connection/skip:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+      - $ref: "#/components/parameters/OwnerActorId"
+      - $ref: "#/components/parameters/ComputerId"
+    post:
+      summary: Remember that this owner skipped everyday Chrome and use the built-in local browser
+      operationId: skipLocalComputerBrowserConnection
+      responses:
+        "200":
+          description: Current browser connection status without the extension token.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/browser-connection.yaml#/components/schemas/BrowserConnectionStatus
+        "401":
+          $ref: ../components/common.yaml#/components/responses/Unauthenticated
+        "404":
+          $ref: ../components/common.yaml#/components/responses/NotFound
+        "409":
+          $ref: ../components/common.yaml#/components/responses/Conflict
+        "502":
+          $ref: ../components/common.yaml#/components/responses/BadGateway
+        "503":
+          $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
+      security:
+        - agentManagementBearer: []
   /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/permissions:
     parameters:
       - $ref: "#/components/parameters/TenantId"

@@ -88,3 +88,93 @@ components:
           maxLength: 4096
         profile:
           $ref: "#/components/schemas/BrowserProfile"
+    BrowserConnectionErrorCode:
+      description: >-
+        error.code returned when forwarding a browser connection action
+        (including skipping a browser_connection decision card) to a Local
+        Computer fails. LOCAL_COMPUTER_NOT_FOUND (404): the Computer is not
+        found for this owner. BROWSER_CONNECTION_UNSUPPORTED (409): the
+        Computer must be upgraded before browser connection management works.
+        BROWSER_CONNECTION_FAILED (502): the Computer could not complete or
+        save the browser preference; known Computer failure codes
+        (BROWSER_TOKEN_REJECTED, BROWSER_EXTENSION_UNAVAILABLE,
+        BROWSER_UNAVAILABLE, BROWSER_BUSY, BROWSER_CONNECTION_INVALID,
+        INVALID_BROWSER_TOKEN) are also returned with 502.
+        LOCAL_COMPUTER_OFFLINE, BROWSER_CONNECTION_TIMEOUT, and
+        BROWSER_CONNECTION_UNAVAILABLE are returned with 503.
+      type: string
+      enum:
+        - LOCAL_COMPUTER_NOT_FOUND
+        - LOCAL_COMPUTER_OFFLINE
+        - BROWSER_CONNECTION_UNSUPPORTED
+        - BROWSER_CONNECTION_TIMEOUT
+        - BROWSER_CONNECTION_FAILED
+        - BROWSER_CONNECTION_UNAVAILABLE
+        - BROWSER_TOKEN_REJECTED
+        - BROWSER_EXTENSION_UNAVAILABLE
+        - BROWSER_UNAVAILABLE
+        - BROWSER_BUSY
+        - BROWSER_CONNECTION_INVALID
+        - INVALID_BROWSER_TOKEN
+      x-enum-varnames:
+        - BrowserConnectionErrorLocalComputerNotFound
+        - BrowserConnectionErrorLocalComputerOffline
+        - BrowserConnectionErrorUnsupported
+        - BrowserConnectionErrorTimeout
+        - BrowserConnectionErrorFailed
+        - BrowserConnectionErrorUnavailable
+        - BrowserConnectionErrorTokenRejected
+        - BrowserConnectionErrorExtensionUnavailable
+        - BrowserConnectionErrorBrowserUnavailable
+        - BrowserConnectionErrorBrowserBusy
+        - BrowserConnectionErrorInvalid
+        - BrowserConnectionErrorInvalidToken
+    BrowserConnectionError:
+      description: The common error body with error.code narrowed to BrowserConnectionErrorCode.
+      type: object
+      additionalProperties: false
+      required: [code, message, request_id]
+      properties:
+        code:
+          $ref: "#/components/schemas/BrowserConnectionErrorCode"
+        message:
+          type: string
+          minLength: 1
+          description: Human-readable summary safe to display; clients branch on code, not message.
+        request_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        details:
+          type: array
+          items:
+            $ref: "./common.yaml#/components/schemas/ErrorDetail"
+        retryable:
+          type: boolean
+          default: false
+    BrowserConnectionErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/BrowserConnectionError"
+  responses:
+    BrowserConnectionBadGateway:
+      description: >-
+        The Local Computer rejected or failed to persist the browser connection
+        action (BROWSER_CONNECTION_FAILED or a Computer browser failure code
+        from BrowserConnectionErrorCode).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/BrowserConnectionErrorResponse"
+    BrowserConnectionServiceUnavailable:
+      description: >-
+        The Local Computer is offline or did not finish the browser connection
+        action in time (LOCAL_COMPUTER_OFFLINE, BROWSER_CONNECTION_TIMEOUT, or
+        BROWSER_CONNECTION_UNAVAILABLE).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/BrowserConnectionErrorResponse"

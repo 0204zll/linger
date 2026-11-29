@@ -3,7 +3,6 @@ package localtools
 import (
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -259,68 +258,4 @@ func findUserChrome(env []string, requested string) (userChromeInstall, error) {
 		}
 	}
 	return userChromeInstall{}, &BrowserCommandError{"BROWSER_EXTENSION_UNAVAILABLE", "install the Playwright Extension in Chrome, then copy its token", false}
-}
-
-// defaultBrowserNote names a non-Chromium default browser. Its sign-ins cannot
-// be reused; browser tools keep the dedicated Agent Chrome.
-func defaultBrowserNote(env []string) string {
-	name := defaultBrowserName(env)
-	if name == "" || name == "chrome" || name == "chromium" {
-		return ""
-	}
-	return "The default browser (" + name + ") cannot be connected; Agents use their own Chrome, which does not have the user's sign-ins."
-}
-
-func defaultBrowserName(env []string) string {
-	switch runtime.GOOS {
-	case "darwin":
-		home := environmentValue(env, "HOME")
-		if home == "" {
-			return ""
-		}
-		output, err := exec.Command("/usr/bin/plutil", "-convert", "json", "-o", "-", filepath.Join(home, "Library/Preferences/com.apple.LaunchServices/com.apple.launchservices.secure.plist")).Output()
-		if err != nil {
-			return ""
-		}
-		var handlers struct {
-			LSHandlers []struct {
-				Scheme string `json:"LSHandlerURLScheme"`
-				Role   string `json:"LSHandlerRoleAll"`
-			} `json:"LSHandlers"`
-		}
-		if json.Unmarshal(output, &handlers) != nil {
-			return ""
-		}
-		for _, handler := range handlers.LSHandlers {
-			if handler.Scheme == "https" {
-				return browserFamily(handler.Role)
-			}
-		}
-	case "windows":
-		return browserFamily(windowsDefaultBrowserProgID())
-	}
-	return ""
-}
-
-func browserFamily(identifier string) string {
-	value := strings.ToLower(identifier)
-	switch {
-	case value == "":
-		return ""
-	case strings.Contains(value, "chrome"):
-		return "chrome"
-	case strings.Contains(value, "chromium"):
-		return "chromium"
-	case strings.Contains(value, "safari"):
-		return "Safari"
-	case strings.Contains(value, "firefox"):
-		return "Firefox"
-	case strings.Contains(value, "edge"), strings.HasPrefix(value, "msedge"):
-		return "Microsoft Edge"
-	case strings.Contains(value, "brave"):
-		return "Brave"
-	case strings.Contains(value, "arc"):
-		return "Arc"
-	}
-	return identifier
 }

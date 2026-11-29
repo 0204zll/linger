@@ -78,20 +78,51 @@ func (m *Manager) userChromeSupported() bool {
 	return m.journal != nil && !m.noEverydayChrome
 }
 
-// everydayChrome reports that the user's default browser is an installed
-// Google Chrome, so browser tasks belong in it rather than in the Agent profile.
-// An unknown default keeps the Agent profile: Safari often records no handler.
+// everydayChrome reports whether Google Chrome is installed on this native
+// desktop and can be connected through the Playwright Extension.
 func (m *Manager) everydayChrome() bool {
-	if !m.userChromeSupported() {
-		return false
-	}
-	name := defaultBrowserName(m.env)
-	return (name == "chrome" || name == "chromium") && chromeExecutable(m.env) != ""
+	return m.userChromeSupported() && chromeExecutable(m.env) != ""
+}
+
+// everydayChromeForOwner reports whether browser calls for this owner should
+// ask to connect their installed Chrome instead of falling back immediately
+// to the built-in local CDP browser.
+func (m *Manager) everydayChromeForOwner(tenantID, ownerActorID string) bool {
+	return tenantID != "" && ownerActorID != "" && m.everydayChrome() && !m.isBrowserConnectionSkipped(tenantID, ownerActorID)
 }
 
 func (m *Manager) browserConnectionPath(tenantID, ownerActorID string) string {
 	sum := sha256.Sum256([]byte(tenantID + "\x00" + ownerActorID))
 	return filepath.Join(m.options.StateDirectory, "computer-tools", "browser-connections", hex.EncodeToString(sum[:])+".json")
+}
+
+func (m *Manager) browserSkipPath(tenantID, ownerActorID string) string {
+	sum := sha256.Sum256([]byte(tenantID + "\x00" + ownerActorID))
+	return filepath.Join(m.options.StateDirectory, "computer-tools", "browser-connections", hex.EncodeToString(sum[:])+".skip")
+}
+
+// isBrowserConnectionSkipped reports whether this owner chose to skip
+// connecting everyday Chrome and use the built-in local CDP browser.
+func (m *Manager) isBrowserConnectionSkipped(tenantID, ownerActorID string) bool {
+	if tenantID == "" || ownerActorID == "" || m.options.StateDirectory == "" {
+		return false
+	}
+	_, err := os.Stat(m.browserSkipPath(tenantID, ownerActorID))
+	return err == nil
+}
+
+func (m *Manager) setBrowserConnectionSkippedLocked(tenantID, ownerActorID string, skipped bool) error {
+	if m.options.StateDirectory == "" {
+		return nil
+	}
+	path := m.browserSkipPath(tenantID, ownerActorID)
+	if skipped {
+		return privatefs.WriteFile(path, []byte("skipped\n"), false)
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func (m *Manager) loadBrowserConnection(tenantID, ownerActorID string) (*browserConnection, error) {
@@ -138,19 +169,22 @@ func (m *Manager) markBrowserConnection(connection *browserConnection, state, me
 	_ = m.storeBrowserConnection(current)
 }
 
-func (m *Manager) browserStatus(connection *browserConnection) BrowserStatus {
+func (m *Manager) browserStatus(tenantID, ownerActorID string, connection *browserConnection) BrowserStatus {
 	status := BrowserStatus{Mode: "isolated", State: browserIsolated, Platform: runtime.GOOS}
 	if !m.userChromeSupported() {
 		status.State = browserUnsupported
-		status.Message = "This Computer has no everyday browser to connect; Agents use their own browser without the user's sign-ins."
+		status.Message = "This Computer has no everyday browser to connect; Agents use the built-in local CDP browser without the user's sign-ins."
 		return status
 	}
 	if connection == nil {
-		if m.everydayChrome() {
+		switch {
+		case m.everydayChromeForOwner(tenantID, ownerActorID):
 			status.State = browserNotConnected
-			status.Message = "Chrome is the everyday browser. Agents wait for the user to connect it before using a browser."
-		} else if note := defaultBrowserNote(m.env); note != "" {
-			status.Message = note
+			status.Message = "Google Chrome is installed. Agents wait for the user to connect it, or to skip and use the built-in local CDP browser."
+		case m.isBrowserConnectionSkipped(tenantID, ownerActorID):
+			status.Message = "Chrome connection was skipped. Agents use the built-in local CDP browser without the user's sign-ins."
+		default:
+			status.Message = "Google Chrome is not installed; Agents use the built-in local CDP browser without the user's sign-ins."
 		}
 		return status
 	}
@@ -177,7 +211,7 @@ func (m *Manager) BrowserConnection(ctx context.Context, tenantID, ownerActorID,
 		return BrowserStatus{}, &BrowserCommandError{"BROWSER_CONNECTION_TIMEOUT", "the Computer was busy with another browser connection; try again", true}
 	}
 	if action != "status" && !m.userChromeSupported() {
-		return m.browserStatus(nil), &BrowserCommandError{"BROWSER_CONNECTION_UNSUPPORTED", "this Computer cannot connect an everyday browser", false}
+		return m.browserStatus(tenantID, ownerActorID, nil), &BrowserCommandError{"BROWSER_CONNECTION_UNSUPPORTED", "this Computer cannot connect an everyday browser", false}
 	}
 	switch action {
 	case "status":
@@ -185,7 +219,7 @@ func (m *Manager) BrowserConnection(ctx context.Context, tenantID, ownerActorID,
 		if err != nil {
 			return BrowserStatus{}, &BrowserCommandError{"BROWSER_CONNECTION_INVALID", err.Error(), false}
 		}
-		return m.browserStatus(connection), nil
+		return m.browserStatus(tenantID, ownerActorID, connection), nil
 	case "disconnect":
 		// An idle relay of an earlier task stays connected to the Chrome
 		// the owner disconnects: stop it too.
@@ -195,7 +229,23 @@ func (m *Manager) BrowserConnection(ctx context.Context, tenantID, ownerActorID,
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return BrowserStatus{}, err
 		}
-		return m.browserStatus(nil), nil
+		return m.browserStatus(tenantID, ownerActorID, nil), nil
+	case "skip":
+		existing, err := m.loadBrowserConnection(tenantID, ownerActorID)
+		if err == nil && existing != nil && existing.State == browserConnected {
+			// A concurrent configure already connected everyday Chrome; never
+			// wipe its verified token or write a skip marker over it.
+			return m.browserStatus(tenantID, ownerActorID, existing), nil
+		}
+		owner := browserOwner(tenantID, ownerActorID)
+		m.closeIdleUserChrome(func(s *userChromeSession) bool { return s.owner == owner })
+		if err := os.Remove(m.browserConnectionPath(tenantID, ownerActorID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return BrowserStatus{}, err
+		}
+		if err := m.setBrowserConnectionSkippedLocked(tenantID, ownerActorID, true); err != nil {
+			return BrowserStatus{}, err
+		}
+		return m.browserStatus(tenantID, ownerActorID, nil), nil
 	case "configure":
 	default:
 		return BrowserStatus{}, &BrowserCommandError{"INVALID_REQUEST", "unknown browser connection action", false}
@@ -231,7 +281,10 @@ func (m *Manager) BrowserConnection(ctx context.Context, tenantID, ownerActorID,
 	if err := m.storeBrowserConnection(connection); err != nil {
 		return BrowserStatus{}, err
 	}
-	return m.browserStatus(connection), nil
+	if err := m.setBrowserConnectionSkippedLocked(tenantID, ownerActorID, false); err != nil {
+		return BrowserStatus{}, err
+	}
+	return m.browserStatus(tenantID, ownerActorID, connection), nil
 }
 
 // verifyUserChrome lists tabs through a short-lived Playwright child. That

@@ -9,7 +9,9 @@ import {
 import { describe, expect, it, vi } from "vitest";
 
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
+import { getTranslation } from "@/i18n/language";
 
+import { cardNoticeLines, settledCardNotice } from "./card-notice";
 import { DecisionCard, type DecisionMessageCard } from "./decision-card";
 import { createTeamHubApi } from "@/features/teamhub/teamhub-api";
 import { fetchDouble } from "@/features/teamhub/teamhub-client-test-support";
@@ -134,6 +136,21 @@ describe("Browser connection card", () => {
     );
   });
 
+  it("skips and remembers with a skipped decision", async () => {
+    const { decision } = setup();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Skip and remember" }),
+    );
+    await waitFor(() =>
+      expect(decision).toHaveBeenCalledWith({
+        decision: "skipped",
+        expectedVersion: 1,
+        messageId: "message-1",
+        requestId: "browser-1",
+      }),
+    );
+  });
+
   it("shows other members the box without actions or copy", async () => {
     setup(card, "bob");
     expect(
@@ -147,6 +164,11 @@ describe("Browser connection card", () => {
 
   it.each([
     [connected, "Connected", "text-app-success"],
+    [
+      { ...connected, status: "answered", answer: { decision: "skipped" } },
+      "Skipped · built-in browser",
+      "text-app-muted",
+    ],
     [
       { ...connected, status: "denied", answer: { decision: "deny" } },
       "Not connected",
@@ -170,4 +192,22 @@ describe("Browser connection card", () => {
       expect(screen.queryByRole("button")).not.toBeInTheDocument();
     },
   );
+
+  it("renders a distinct system notice for skipped vs connected Chrome", () => {
+    const lineText = (settled: Card) => {
+      const notice = settledCardNotice(settled, "alice");
+      expect(notice).not.toBeNull();
+      return cardNoticeLines(notice!, getTranslation())
+        .map((line) => line.parts.map((part) => part.text).join(""))
+        .join("\n");
+    };
+    expect(lineText(connected)).toBe("You connected Chrome");
+    expect(
+      lineText({
+        ...connected,
+        status: "answered",
+        answer: { decision: "skipped" },
+      }),
+    ).toBe("You skipped Chrome and chose the built-in browser");
+  });
 });

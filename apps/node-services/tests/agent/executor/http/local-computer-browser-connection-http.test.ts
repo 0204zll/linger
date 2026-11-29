@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createLocalComputerRouteHandlers,
   LocalComputerHttpError,
+  registerLocalComputerBrowserSkipRoute,
 } from "../../../../src/agent/executor/http/local-computer-http.js";
 import {
   LocalBrowserConnectionError,
@@ -46,6 +47,7 @@ const createApp = (
     "/v1/tenants/:tenantId/owners/:ownerActorId/local-computers/:computerId/browser-connection",
     handlers.disconnectLocalComputerBrowserConnection,
   );
+  registerLocalComputerBrowserSkipRoute(app, handlers);
   app.onError((error, context) =>
     error instanceof LocalComputerHttpError
       ? context.json({ code: error.errorCode }, error.status)
@@ -96,16 +98,20 @@ describe("Agent Management browser connection routes", () => {
     expect(connect).not.toHaveBeenCalled();
   });
 
-  it("sends status and disconnect without a token", async () => {
+  it("sends status, disconnect, and skip without a token", async () => {
     const connect = vi.fn(
       async (_command: LocalBrowserConnectionCommand) => status,
     );
     const app = createApp(connect);
     expect((await app.request(path)).status).toBe(200);
     expect((await app.request(path, { method: "DELETE" })).status).toBe(200);
+    expect((await app.request(`${path}/skip`, { method: "POST" })).status).toBe(
+      200,
+    );
     expect(connect.mock.calls.map(([command]) => command.action)).toEqual([
       "status",
       "disconnect",
+      "skip",
     ]);
     for (const [command] of connect.mock.calls) {
       expect(command).not.toHaveProperty("extensionToken");

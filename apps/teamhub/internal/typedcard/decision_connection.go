@@ -112,6 +112,49 @@ func (s *Service) SetConnectionAuthorizer(authorizer ConnectionAuthorizer) {
 	s.connections = authorizer
 }
 
+// BrowserConnectionSkipper persists an owner's choice to skip connecting
+// everyday Chrome on a Local Computer before the waiting Agent wakes up.
+type BrowserConnectionSkipper interface {
+	SkipLocalBrowserConnection(ctx context.Context, tenantID, ownerActorID, computerID string) error
+}
+
+// SetBrowserConnectionSkipper installs the Local Computer skip hook.
+func (s *Service) SetBrowserConnectionSkipper(skipper BrowserConnectionSkipper) {
+	s.browserSkipper = skipper
+}
+
+func (s *Service) skipBrowserConnectionBeforeDecision(
+	ctx context.Context,
+	db store.DBTX,
+	accountID, decisionID string,
+	command DecisionAnswerCommand,
+) error {
+	if strings.TrimSpace(command.Comment) != "" || command.ConnectionID != "" || command.Remember || command.ApprovalScope != "" || len(command.Answers) > 0 ||
+		len(command.Links) > 0 || len(command.AttachmentUploadIDs) > 0 {
+		return nil
+	}
+	authority, err := store.New(db).GetDecisionAuthority(ctx, store.GetDecisionAuthorityParams{
+		AccountID: accountID, DecisionID: decisionID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if authority.Kind != DecisionKindBrowserConnection ||
+		authority.CallerActorID != authority.DeciderActorID ||
+		authority.CardVersion != command.ExpectedVersion ||
+		!authority.Open {
+		return nil
+	}
+	var view connectionView
+	if err := json.Unmarshal(authority.View, &view); err != nil || view.ComputerID == "" {
+		return ErrInvalid
+	}
+	return s.browserSkipper.SkipLocalBrowserConnection(ctx, authority.TenantID, authority.DeciderActorID, view.ComputerID)
+}
+
 // lockDecisionRoom takes the membership locks before card rows, matching Room
 // mutations.
 func lockDecisionRoom(ctx context.Context, tx pgx.Tx, roomID string) error {
@@ -586,21 +629,26 @@ func providerKeyNoticeText(decisionID string, view connectionView, status string
 }
 
 // browserConnectionNoticeText tells the waiting Agent what the owner did.
-func browserConnectionNoticeText(decisionID, status string, alterEgo bool) string {
+func browserConnectionNoticeText(decisionID, status string, answer decisionAnswer, alterEgo bool) string {
+	skipped := status == "answered" && answer.Decision == "skipped"
 	if alterEgo {
-		switch status {
-		case "answered":
+		switch {
+		case skipped:
+			return "The Sponsor chose to skip connecting their Chrome and use Linger's built-in browser. Continue the browser task now."
+		case status == "answered":
 			return "The Sponsor connected their everyday Chrome. Continue the browser task now."
-		case "expired":
+		case status == "expired":
 			return "The everyday Chrome connection request expired before the Sponsor connected it. Do not retry browser tools for this task; continue without it and say what you could not finish in your final reply."
 		default:
 			return "The Sponsor declined to connect their everyday Chrome. Do not retry browser tools for this task; continue without it and say what you could not finish in your final reply."
 		}
 	}
-	switch status {
-	case "answered":
+	switch {
+	case skipped:
+		return "Human interaction " + decisionID + " resolved: the user chose to skip connecting their Chrome and use Linger's built-in browser. Continue the browser task now."
+	case status == "answered":
 		return "Human interaction " + decisionID + " resolved: the user connected their everyday Chrome. Continue the browser task now."
-	case "expired":
+	case status == "expired":
 		return "Human interaction " + decisionID + " expired: the user did not connect their everyday Chrome. Do not retry browser tools for this task; tell them what you could not finish."
 	default:
 		return "Human interaction " + decisionID + " resolved: the user declined to connect their everyday Chrome. Do not retry browser tools for this task; tell them what you could not finish."

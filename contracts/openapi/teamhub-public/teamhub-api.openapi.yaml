@@ -2042,7 +2042,12 @@ paths:
         room_creation creates its Room in this request. A connection_auth approval names the
         Connection the Human chose and ends authorizing until its OAuth completes. An
         AnotherMe sources card's answer becomes the Human's own Message in the same request; its
-        uploads fail as message creation does. A repeated submission carries a stale card version
+        uploads fail as message creation does. Skipping a browser_connection card persists the
+        owner's built-in browser preference on the Local Computer before settling the card; a
+        failed skip keeps the card pending and returns 404 LOCAL_COMPUTER_NOT_FOUND, 409
+        BROWSER_CONNECTION_UNSUPPORTED, 502 BROWSER_CONNECTION_FAILED (or a Computer failure code
+        in BrowserConnectionErrorCode), or 503 LOCAL_COMPUTER_OFFLINE /
+        BROWSER_CONNECTION_TIMEOUT. A repeated submission carries a stale card version
         and gets 409.
       requestBody:
         required: true
@@ -2067,6 +2072,10 @@ paths:
           $ref: '../components/common.yaml#/components/responses/NotFound'
         '409':
           $ref: '../components/common.yaml#/components/responses/Conflict'
+        '502':
+          $ref: '../components/browser-connection.yaml#/components/responses/BrowserConnectionBadGateway'
+        '503':
+          $ref: '../components/browser-connection.yaml#/components/responses/BrowserConnectionServiceUnavailable'
   /v0/decisions/{decisionId}/screenshot:
     parameters:
       - $ref: '#/components/parameters/DecisionId'

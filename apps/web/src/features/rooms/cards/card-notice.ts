@@ -130,7 +130,11 @@ export function cardNoticeLines(
           : line(cardsMessages.noticeAllowedOnce, { title, who }),
       ];
     case "browser_connection":
-      return [line(cardsMessages.noticeConnectedChrome, { who })];
+      return [
+        card.answer?.decision === "skipped"
+          ? line(cardsMessages.noticeSkippedChrome, { who })
+          : line(cardsMessages.noticeConnectedChrome, { who }),
+      ];
     case "provider_key":
       return [line(cardsMessages.noticeAddedComposioKey, { who })];
     case "search_key": {

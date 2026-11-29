@@ -285,7 +285,7 @@ func (m *Manager) Bind(ctx context.Context, spec provider.OperationSpec, identit
 	if op.userChrome != nil && op.userChrome.State == browserTokenInvalid {
 		op.userChromeRejected.Store(true)
 	}
-	op.chromeRequired = op.userChrome == nil && m.everydayChrome()
+	op.chromeRequired = op.userChrome == nil && m.everydayChromeForOwner(spec.TenantID, spec.OwnerActorID)
 	catalog, err := m.toolCatalog(ctx, op)
 	if err != nil {
 		return errors.Join(err, op.close())
