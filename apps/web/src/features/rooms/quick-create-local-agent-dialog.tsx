@@ -371,18 +371,22 @@ export function QuickCreateLocalAgentDialog({
               ))}
             </SettingSelect>
             {selectedComputer?.status === "offline" || cliInstallAvailable ? (
-              <div className="flex items-center justify-between gap-3 pb-1 pl-[calc(7rem+0.75rem)]">
+              // One line under the value, starting where the value's text
+              // does: what happens while offline, then the way to add
+              // another computer.
+              <p className="flex flex-wrap items-center gap-x-2 gap-y-1 pb-1 pl-[calc(7rem+1.5rem+1px)] text-xs text-app-muted">
                 {selectedComputer?.status === "offline" ? (
-                  <p className="text-xs text-app-muted" role="status">
+                  <span role="status">
                     {t(createAgentMessages.offlineComputerHint)}
-                  </p>
-                ) : (
-                  <span />
-                )}
+                  </span>
+                ) : null}
+                {selectedComputer?.status === "offline" &&
+                cliInstallAvailable ? (
+                  <span aria-hidden="true">·</span>
+                ) : null}
                 {cliInstallAvailable ? (
-                  <Button
-                    size="compact"
-                    tone="ghost"
+                  <button
+                    className="inline-flex items-center gap-1 rounded-sm text-app-info hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     onClick={() =>
                       setConnection({
                         knownIds: new Set(
@@ -392,14 +396,13 @@ export function QuickCreateLocalAgentDialog({
                         ),
                       })
                     }
+                    type="button"
                   >
-                    <span className="inline-flex items-center gap-1.5 text-app-info">
-                      <Icon icon={Add01Icon} size={14} />{" "}
-                      {t(createAgentMessages.connectNewComputer)}
-                    </span>
-                  </Button>
+                    <Icon icon={Add01Icon} size={12} />
+                    {t(createAgentMessages.connectNewComputer)}
+                  </button>
                 ) : null}
-              </div>
+              </p>
             ) : null}
             {selectedComputer ? (
               <>
