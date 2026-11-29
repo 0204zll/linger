@@ -13,7 +13,10 @@ import {
   type UserMemoryRevision,
   type UserMemoryStore,
 } from "../../src/memory/user-memory.js";
-import type { ModelChainCallRequest } from "../../src/runtime-model-call.js";
+import type {
+  ModelCall,
+  ModelChainCallRequest,
+} from "../../src/runtime-model-call.js";
 import { stubModelCall } from "../model-call-stub.js";
 
 const subjectKey = "agent_alice";
@@ -181,6 +184,9 @@ describe("runDayRead", () => {
       "day-read/2",
     ]);
     expect(requests.map((request) => request.effort)).toEqual(["low", "low"]);
+    expect(requests.map((request) => request.timeoutMs)).toEqual([
+      900_000, 900_000,
+    ]);
     expect(requests[0]!.instructions).toContain(
       "the memory.md edits, then the Daily report",
     );
@@ -207,6 +213,36 @@ describe("runDayRead", () => {
       "utf8",
     );
     expect(report).toContain("Planned the move to Berlin.");
+  });
+
+  it("routes a large conversation to a standalone Daily with the same deadline", async ({
+    onTestFinished,
+  }) => {
+    const memoryRoot = await fs.mkdtemp(path.join(os.tmpdir(), "day-read-"));
+    onTestFinished(() => fs.rm(memoryRoot, { recursive: true, force: true }));
+    const collection = dayCollection(memoryRoot);
+    collection.sessionFiles[0]!.content += "x".repeat(400_000);
+    const offline = new Error("model offline");
+    const call = vi.fn<ModelCall["call"]>().mockRejectedValue(offline);
+    setMemoryModelCall(() => stubModelCall({ call }));
+
+    await expect(
+      runDayRead(
+        {
+          date,
+          memoryRoot,
+          memorySubjectKey: subjectKey,
+          subject,
+          concurrency: 1,
+        },
+        collection,
+        memoryStore().store,
+      ),
+    ).rejects.toBe(offline);
+    expect(call).toHaveBeenCalledOnce();
+    const [request] = call.mock.calls[0]!;
+    expect(request.schemaName).toBe("memory_update");
+    expect(request.timeoutMs).toBe(900_000);
   });
 
   it("puts the day's edits onto a memory.md version written meanwhile", async () => {
