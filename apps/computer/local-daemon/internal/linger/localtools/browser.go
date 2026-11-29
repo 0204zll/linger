@@ -56,13 +56,6 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 		return nil, err
 	}
 	requestedURL := requestedNavigateURL(name, args)
-	if requestedURL != "" {
-		if site := siteOf(requestedURL); site != "" {
-			if rec, ok := op.manager.domainRouteRecordFor(op.spec.TenantID, op.spec.OwnerActorID, requestedURL); ok && domainRouteShouldShortCircuit(rec) {
-				return nil, fmt.Errorf("COMPUTER_ROUTE_HUMANLIKE: %s is remembered for the zero-CDP humanlike-browse channel; do not use browser tools on this domain. Open its home page directly with ui.computer.launch_app({agent_browser: true, urls: [%q]}): %w", site, homeURLFor(requestedURL), errNotSent)
-			}
-		}
-	}
 	op.manager.retryCleanup()
 	// Calls of one task take turns from here on: switching to the owner's
 	// Chrome below ends the session an earlier call may still be using.
@@ -76,9 +69,21 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 		return nil, err
 	}
 	isUserChrome = chrome != nil
+	if requestedURL != "" {
+		if site := siteOf(requestedURL); site != "" {
+			if rec, ok := op.manager.domainRouteRecordFor(op.spec.TenantID, op.spec.OwnerActorID, requestedURL); ok && domainRouteShouldShortCircuitForChannel(rec, chrome != nil) {
+				return nil, fmt.Errorf("COMPUTER_ROUTE_HUMANLIKE: %s is remembered for the zero-CDP humanlike-browse channel; do not use browser tools on this domain. Open its home page directly with ui.computer.launch_app({agent_browser: true, urls: [%q]}): %w", site, homeURLFor(requestedURL), errNotSent)
+			}
+		}
+	}
+	if chrome != nil && op.browser != nil && (op.browser.closed() || op.browser.isRelayClosed()) {
+		if err := op.dropBrowserSession(); err != nil {
+			return nil, err
+		}
+	}
 	seat := ""
 	if chrome != nil {
-		if seat, err = op.holdUserChromeProfile(ctx, chrome.Profile); err != nil {
+		if seat, err = op.holdUserChromeProfile(ctx, chrome); err != nil {
 			return nil, err
 		}
 	}
@@ -197,9 +202,16 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 // which later tasks of the same Agent reuse.
 // A rejected token fails the call: it never falls back to the Agent profile.
 func (op *operation) userChromeCall(ctx context.Context, chrome *browserConnection, name string, args json.RawMessage, confirmed *bool) (json.RawMessage, error) {
-	if data := chromeUserDataDirectory(op.manager.env); name == "browser_file_upload" && uploadsFiles(args) && data != "" && extensionFileAccessOff(filepath.Join(data, chrome.Profile)) {
-		*confirmed = true
-		return nil, errUserChromeFileAccess
+	if name == "browser_file_upload" && uploadsFiles(args) {
+		if chrome.effectiveExtensionKind() == browserExtensionLinger {
+			if op.manager.lingerFileAccessOff(chrome) {
+				*confirmed = true
+				return nil, lingerFileAccessError(chrome.effectiveLingerExtensionID(op.manager.env))
+			}
+		} else if data := chromeUserDataDirectory(op.manager.env); data != "" && extensionFileAccessOff(filepath.Join(data, chrome.Profile)) {
+			*confirmed = true
+			return nil, errUserChromeFileAccess
+		}
 	}
 	var err error
 	if op.browser == nil {
@@ -208,17 +220,78 @@ func (op *operation) userChromeCall(ctx context.Context, chrome *browserConnecti
 			op.browser, op.userChromeSession = session.client, session
 		}
 		if err != nil {
+			if errors.Is(err, errUserChromeDisconnected) {
+				op.userChromeRejected.Store(true)
+			}
 			*confirmed = !errors.Is(err, mcpproxy.ErrCleanupUnconfirmed)
 			return nil, err
 		}
 	}
 	result, err := op.requestBrowser(ctx, name, args)
-	*confirmed = !errors.Is(err, errOutcomeUnknown)
+	outcomeUnknown := errors.Is(err, errOutcomeUnknown)
+	*confirmed = !outcomeUnknown
+	if op.userChromeSession != nil && op.userChromeSession.disconnectedByOwner.Load() {
+		op.userChromeRejected.Store(true)
+		dropErr := op.dropBrowserSession()
+		// Action journal tracks whether the child process cleaned up; keep
+		// errOutcomeUnknown in the returned error so MCP reports outcome=unknown.
+		*confirmed = dropErr == nil
+		// If the tool call already returned a completed result before the
+		// disconnect arrived, preserve that receipt so callers do not retry
+		// an already-applied side effect; the next call sees the disconnect.
+		if err == nil && toolResultError(result) == nil {
+			return result, nil
+		}
+		if outcomeUnknown {
+			return nil, errors.Join(errUserChromeDisconnected, err, dropErr)
+		}
+		return nil, errors.Join(errUserChromeDisconnected, dropErr)
+	}
+	if op.browser != nil {
+		if reason := op.browser.rejectionReason(); reason != "" {
+			if reason == "grant_revoked" || reason == "profile_mismatch" {
+				op.userChromeRejected.Store(true)
+				if chrome.effectiveExtensionKind() == browserExtensionLinger {
+					op.manager.markBrowserConnection(chrome, browserTokenInvalid, "The Linger Chrome extension rejected the session; reconnect Chrome.")
+				}
+				dropErr := op.dropBrowserSession()
+				*confirmed = dropErr == nil
+				if outcomeUnknown {
+					return nil, errors.Join(errUserChromeRejected, err, dropErr)
+				}
+				return nil, errors.Join(errUserChromeRejected, dropErr)
+			}
+			// Transient extension failures (e.g. Chrome restarting or no open
+			// window yet) drop only the relay without invalidating the grant.
+			dropErr := op.dropBrowserSession()
+			*confirmed = dropErr == nil
+			if outcomeUnknown {
+				return nil, errors.Join(errUserChromeTransient, err, dropErr)
+			}
+			return nil, errors.Join(errUserChromeTransient, dropErr)
+		}
+		if op.browser.isRelayClosed() {
+			// The Chrome extension WebSocket closed (user clicked Stop or
+			// Chrome restarted). Evict this single-use-ticket Playwright child
+			// now so the next call spawns a fresh relay instead of retrying a
+			// consumed ticket, while preserving this call's receipt/outcome.
+			dropErr := op.dropBrowserSession()
+			if dropErr != nil {
+				*confirmed = false
+				return result, errors.Join(err, dropErr)
+			}
+		}
+	}
 	failure := err
 	if failure == nil {
 		failure = toolResultError(result)
 	}
 	if failure != nil && strings.Contains(failure.Error(), "did not connect within") {
+		if chrome.effectiveExtensionKind() == browserExtensionLinger {
+			dropErr := op.dropBrowserSession()
+			*confirmed = dropErr == nil
+			return nil, errors.Join(errUserChromeTransient, dropErr)
+		}
 		op.userChromeRejected.Store(true)
 		op.manager.markBrowserConnection(chrome, browserTokenInvalid, "The Playwright Extension rejected the saved token; reconnect the browser.")
 		// Free the profile now: the owner's reconnect must not find it busy.
@@ -237,6 +310,13 @@ func (op *operation) userChromeCall(ctx context.Context, chrome *browserConnecti
 }
 
 var errUserChromeFileAccess = errors.New("BROWSER_FILE_ACCESS_DISABLED: the user's Chrome does not let the Playwright Extension read local files, so no file was attached. Ask the user to open chrome://extensions/?id=" + playwrightExtensionID + " and turn on Allow access to file URLs. Chrome then reloads the extension, which closes the file chooser, and saves the setting a few seconds later. After the user confirms, wait a few seconds, click the upload control again, and call browser_file_upload")
+
+func lingerFileAccessError(extensionID string) error {
+	if extensionID == "" {
+		extensionID = PrimaryLingerExtensionID()
+	}
+	return errors.New("BROWSER_FILE_ACCESS_DISABLED: the user's Chrome does not let the Linger Chrome extension read local files, so no file was attached. Ask the user to open chrome://extensions/?id=" + extensionID + " and turn on Allow access to file URLs. Chrome then reloads the extension, which closes the file chooser. After the user confirms, wait a few seconds, click the upload control again, and call browser_file_upload")
+}
 
 // uploadsFiles reports whether browser_file_upload arguments name files; a
 // call without paths only cancels the file chooser.
@@ -264,7 +344,7 @@ func (op *operation) holdBrowserCalls(ctx context.Context) (func(), error) {
 // Chrome profile for the rest of the task and returns the seat. It waits
 // outside the browser lane: another task of the same Agent may hold the seat
 // and wait for that lane.
-func (op *operation) holdUserChromeProfile(ctx context.Context, profile string) (string, error) {
+func (op *operation) holdUserChromeProfile(ctx context.Context, chrome *browserConnection) (string, error) {
 	op.profileMu.Lock()
 	defer op.profileMu.Unlock()
 	if op.releaseProfile != nil {
@@ -275,7 +355,7 @@ func (op *operation) holdUserChromeProfile(ctx context.Context, profile string) 
 		ctx, cancel = context.WithTimeoutCause(ctx, liveProfileWait, errBrowserBusy)
 		defer cancel()
 	}
-	seat := userChromeSeat(op.manager.env, profile, op.spec.AgentID)
+	seat := userChromeSeatForConnection(op.manager.env, chrome, op.spec.AgentID)
 	release, err := op.manager.acquireChromeProfile(ctx, seat)
 	if err != nil {
 		return "", err
@@ -287,32 +367,46 @@ func (op *operation) holdUserChromeProfile(ctx context.Context, profile string) 
 var errUserChromeRequired = errors.New("BROWSER_CONNECTION_REQUIRED: the user has not connected their everyday Chrome. Run `teamhub browser connect` to post a connection card for them in this chat, then end your turn; the card result wakes you when they connect or decline. Do not use another browser or tool instead, and never ask for the token in a message")
 
 // resolveUserChrome returns the owner's connection for this call. It rereads
-// the saved connection whenever this Operation has none or holds a rejected
-// one, so a task continues once the owner connects through the chat card.
+// the saved connection whenever this Operation has none, holds a rejected one,
+// or observes a newer owner disconnect/replacement generation.
 func (op *operation) resolveUserChrome(ctx context.Context) (*browserConnection, error) {
 	op.connectMu.Lock()
 	defer op.connectMu.Unlock()
+	owner := browserOwner(op.spec.TenantID, op.spec.OwnerActorID)
 	rejected := op.userChromeRejected.Load()
+	disconnected := false
 	if op.userChrome != nil && !rejected {
-		return op.userChrome, nil
+		if op.manager.ownerDisconnectGeneration(owner) == op.userChromeDisconnectGen {
+			return op.userChrome, nil
+		}
+		// The owner disconnected or replaced their browser connection after
+		// this Operation cached op.userChrome (even before its first browser
+		// call). Drop any active session and re-read the authoritative state.
+		op.userChromeRejected.Store(true)
+		rejected = true
+		disconnected = true
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	op.manager.browserMu.Lock()
+	gen := op.manager.ownerDisconnectGeneration(owner)
 	connection, err := op.manager.loadBrowserConnection(op.spec.TenantID, op.spec.OwnerActorID)
+	skipped := op.manager.isBrowserConnectionSkipped(op.spec.TenantID, op.spec.OwnerActorID)
+	op.manager.browserMu.Unlock()
 	switch {
 	case err != nil:
 		return nil, errUserChromeRejected
 	case connection == nil && op.userChrome == nil:
 		if op.chromeRequired {
-			if op.manager.isBrowserConnectionSkipped(op.spec.TenantID, op.spec.OwnerActorID) {
+			if skipped {
 				op.chromeRequired = false
 				return nil, nil
 			}
 			return nil, errUserChromeRequired
 		}
 		return nil, nil
-	case connection == nil && op.manager.isBrowserConnectionSkipped(op.spec.TenantID, op.spec.OwnerActorID):
+	case connection == nil && skipped:
 		// The owner skipped Chrome after a broken token: end the rejected
 		// relay and continue on the built-in local CDP browser.
 		if err := op.dropBrowserSession(); err != nil {
@@ -325,8 +419,13 @@ func (op *operation) resolveUserChrome(ctx context.Context) (*browserConnection,
 		return nil, nil
 	// Each configure writes a new ConfiguredAt, even with the same token;
 	// a verdict on the old one does not.
+	case connection == nil && disconnected:
+		if dropErr := op.dropBrowserSession(); dropErr != nil {
+			return nil, errors.Join(errUserChromeDisconnected, dropErr)
+		}
+		return nil, errUserChromeDisconnected
 	case connection == nil, connection.State == browserTokenInvalid,
-		rejected && !connection.ConfiguredAt.After(op.userChrome.ConfiguredAt):
+		rejected && op.userChrome != nil && !connection.ConfiguredAt.After(op.userChrome.ConfiguredAt):
 		return nil, errUserChromeRejected
 	}
 	// The owner connected: end the session this Operation ran before, either
@@ -339,6 +438,7 @@ func (op *operation) resolveUserChrome(ctx context.Context) (*browserConnection,
 	op.userChromeRejected.Store(false)
 	op.chromeRequired = false
 	op.userChrome = connection
+	op.userChromeDisconnectGen = gen
 	return connection, nil
 }
 

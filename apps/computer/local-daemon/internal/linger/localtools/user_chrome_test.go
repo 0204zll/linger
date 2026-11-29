@@ -1139,34 +1139,40 @@ func TestConnectedUserChromeNotOverBlockedByNonBotWallLaunchAppRoute(t *testing.
 	if err := m.storeBrowserConnection(conn); err != nil {
 		t.Fatal(err)
 	}
-	// Exploratory launch_app without prior bot wall must NOT block connected User Chrome.
-	if err := m.RecordDomainRoute("tenant", "owner", "https://docs.example.com/", domainRouteHumanlike, "launch_app"); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	op := &operation{
-		manager: m,
-		spec:    provider.OperationSpec{AgentID: "agent-1", TenantID: "tenant", OwnerActorID: "owner", WorkingDirectory: t.TempDir()},
-	}
-	_, err := op.nativeBrowserCall(ctx, "browser_navigate", json.RawMessage(`{"url":"https://docs.example.com/page"}`))
-	if err != nil && strings.Contains(err.Error(), "COMPUTER_ROUTE_HUMANLIKE") {
-		t.Fatalf("non-bot-wall launch_app route over-blocked connected User Chrome: %v", err)
-	}
-
-	// Bot-wall and explicit user_authorized upgrade routes MUST still short-circuit even with connected User Chrome.
+	// Exploratory launch_app and earlier local-CDP bot_wall:* records must NOT
+	// block connected User Chrome.
 	for _, tc := range []struct {
 		url, reason string
 	}{
+		{"https://docs.example.com/page", "launch_app"},
 		{"https://shop.example.org/item", "bot_wall:cloudflare"},
-		{"https://tickets.example.net/seat", "user_authorized"},
 	} {
 		if err := m.RecordDomainRoute("tenant", "owner", tc.url, domainRouteHumanlike, tc.reason); err != nil {
 			t.Fatal(err)
 		}
-		_, err := op.nativeBrowserCall(t.Context(), "browser_navigate", json.RawMessage(`{"url":"`+tc.url+`"}`))
-		if !errors.Is(err, errNotSent) || !strings.Contains(err.Error(), "COMPUTER_ROUTE_HUMANLIKE") {
-			t.Fatalf("%s route did not short-circuit connected User Chrome: %v", tc.reason, err)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		op := &operation{
+			manager: m,
+			spec:    provider.OperationSpec{AgentID: "agent-1", TenantID: "tenant", OwnerActorID: "owner", WorkingDirectory: t.TempDir()},
 		}
+		_, err := op.nativeBrowserCall(ctx, "browser_navigate", json.RawMessage(`{"url":"`+tc.url+`"}`))
+		if err != nil && strings.Contains(err.Error(), "COMPUTER_ROUTE_HUMANLIKE") {
+			t.Fatalf("%s route over-blocked connected User Chrome: %v", tc.reason, err)
+		}
+	}
+
+	// Explicit post-bot-wall user_authorized upgrade routes MUST still
+	// short-circuit connected User Chrome.
+	if err := m.RecordDomainRoute("tenant", "owner", "https://tickets.example.net/seat", domainRouteHumanlike, "user_authorized"); err != nil {
+		t.Fatal(err)
+	}
+	op := &operation{
+		manager: m,
+		spec:    provider.OperationSpec{AgentID: "agent-1", TenantID: "tenant", OwnerActorID: "owner", WorkingDirectory: t.TempDir()},
+	}
+	_, err := op.nativeBrowserCall(t.Context(), "browser_navigate", json.RawMessage(`{"url":"https://tickets.example.net/seat"}`))
+	if !errors.Is(err, errNotSent) || !strings.Contains(err.Error(), "COMPUTER_ROUTE_HUMANLIKE") {
+		t.Fatalf("user_authorized route did not short-circuit connected User Chrome: %v", err)
 	}
 }

@@ -765,16 +765,37 @@ func (CapabilitySkillsScanned) RequiredFields() []string {
 	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "scan_id", "runtime_type", "items", "kind", "outcome"}
 }
 
+// BrowserPairingState mirrors the BrowserPairingState schema shape.
+type BrowserPairingState struct {
+	State     string `json:"state"`
+	RequestID string `json:"request_id,omitempty"`
+	Code      string `json:"code,omitempty"`
+	ExpiresAt string `json:"expires_at,omitempty"`
+	ErrorCode string `json:"error_code,omitempty"`
+	Message   string `json:"message,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a BrowserPairingState.
+func (BrowserPairingState) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a BrowserPairingState must carry.
+func (BrowserPairingState) RequiredFields() []string { return []string{"state"} }
+
 // BrowserConnectionStatus mirrors the BrowserConnectionStatus schema shape.
 type BrowserConnectionStatus struct {
-	Mode         string `json:"mode"`
-	State        string `json:"state"`
-	Platform     string `json:"platform"`
-	Browser      string `json:"browser,omitempty"`
-	Profile      string `json:"profile,omitempty"`
-	ConfiguredAt string `json:"configured_at,omitempty"`
-	VerifiedAt   string `json:"verified_at,omitempty"`
-	Message      string `json:"message,omitempty"`
+	Mode               string               `json:"mode"`
+	State              string               `json:"state"`
+	Platform           string               `json:"platform"`
+	Browser            string               `json:"browser,omitempty"`
+	Extension          string               `json:"extension,omitempty"`
+	Profile            string               `json:"profile,omitempty"`
+	ConfiguredAt       string               `json:"configured_at,omitempty"`
+	VerifiedAt         string               `json:"verified_at,omitempty"`
+	Message            string               `json:"message,omitempty"`
+	PairingSupported   *bool                `json:"pairing_supported,omitempty"`
+	ExtensionInstalled *bool                `json:"extension_installed,omitempty"`
+	FileAccessAllowed  *bool                `json:"file_access_allowed,omitempty"`
+	Pairing            *BrowserPairingState `json:"pairing,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a BrowserConnectionStatus.

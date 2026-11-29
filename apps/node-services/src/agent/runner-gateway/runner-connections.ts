@@ -541,6 +541,7 @@ export class RunnerConnections {
               "antigravity_usage_provider",
               "local_models_admission_v2",
               "local_model_loading_status",
+              "browser_pairing",
             ],
           }
         : {}),

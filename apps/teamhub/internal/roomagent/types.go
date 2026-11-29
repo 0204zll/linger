@@ -98,13 +98,16 @@ type LocalComputerManagement interface {
 // LocalBrowserConnectionAction selects how a browser connection command changes the Computer.
 type LocalBrowserConnectionAction string
 
+// LocalBrowserConnectionAction values select the browser connection operation.
 const (
 	LocalBrowserConnectionStatusAction LocalBrowserConnectionAction = "status"
 	LocalBrowserConnectionConfigure    LocalBrowserConnectionAction = "configure"
 	LocalBrowserConnectionDisconnect   LocalBrowserConnectionAction = "disconnect"
 	// LocalBrowserConnectionSkip records that the owner chose to skip connecting
 	// everyday Chrome and use the built-in local browser.
-	LocalBrowserConnectionSkip LocalBrowserConnectionAction = "skip"
+	LocalBrowserConnectionSkip          LocalBrowserConnectionAction = "skip"
+	LocalBrowserConnectionStartPairing  LocalBrowserConnectionAction = "start_pairing"
+	LocalBrowserConnectionCancelPairing LocalBrowserConnectionAction = "cancel_pairing"
 )
 
 // LocalBrowserConnectionCommand reads or changes which browser the owner's Agents drive.
@@ -128,10 +131,19 @@ func (e *LocalBrowserConnectionError) Is(target error) bool {
 	return target == ErrLocalBrowserConnectionFailed
 }
 
+// LocalBrowserPairingState is the asynchronous Chrome extension pairing state
+// reported by a Local Computer.
+type LocalBrowserPairingState struct {
+	State, RequestID, Code, ErrorCode, Message string
+	ExpiresAt                                  *time.Time
+}
+
 // LocalBrowserConnectionStatus is the Computer-reported browser state without any token.
 type LocalBrowserConnectionStatus struct {
-	Mode, State, Platform, Browser, Profile, Message string
-	ConfiguredAt, VerifiedAt                         *time.Time
+	Mode, State, Platform, Browser, Extension, Profile, Message string
+	ConfiguredAt, VerifiedAt                                    *time.Time
+	PairingSupported, ExtensionInstalled, FileAccessAllowed     *bool
+	Pairing                                                     *LocalBrowserPairingState
 }
 
 type LocalSkillScanCommand struct {

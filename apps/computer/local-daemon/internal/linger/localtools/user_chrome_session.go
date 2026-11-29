@@ -7,6 +7,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
@@ -30,19 +32,20 @@ type userChromeSession struct {
 	// holds. A seat keeps one relay, so a session of the same seat under
 	// another key, or of an owner who disconnects, stops while idle; when the
 	// extension keeps one client the seat is the whole profile.
-	owner      string
-	profile    string
-	seat       string
-	client     *mcpClient
-	directory  string
-	socketsDir string
-	output     string
-	inUse      bool
-	idle       *time.Timer
+	owner               string
+	profile             string
+	seat                string
+	client              *mcpClient
+	directory           string
+	socketsDir          string
+	output              string
+	inUse               bool
+	idle                *time.Timer
+	disconnectedByOwner atomic.Bool
 }
 
 func userChromeKey(op *operation, chrome *browserConnection) string {
-	sum := sha256.Sum256([]byte(op.spec.TenantID + "\x00" + op.spec.OwnerActorID + "\x00" + op.spec.AgentID + "\x00" + chrome.Profile + "\x00" + chrome.Token + "\x00" + op.spec.WorkingDirectory))
+	sum := sha256.Sum256([]byte(op.spec.TenantID + "\x00" + op.spec.OwnerActorID + "\x00" + op.spec.AgentID + "\x00" + chrome.Profile + "\x00" + chrome.identityKey() + "\x00" + op.spec.WorkingDirectory))
 	return hex.EncodeToString(sum[:16])
 }
 
@@ -50,12 +53,18 @@ func userChromeKey(op *operation, chrome *browserConnection) string {
 // reusing an idle one from an earlier task when it is still running.
 func (m *Manager) checkoutUserChrome(ctx context.Context, op *operation, chrome *browserConnection) (*userChromeSession, error) {
 	key := userChromeKey(op, chrome)
+	owner := browserOwner(op.spec.TenantID, op.spec.OwnerActorID)
+	expectedDisconnectGen := op.userChromeDisconnectGen
 	m.mu.Lock()
+	if m.closingUserChrome || m.ownerDisconnectGen[owner] != expectedDisconnectGen {
+		m.mu.Unlock()
+		return nil, errUserChromeDisconnected
+	}
 	if m.userChromeSessions == nil {
 		m.userChromeSessions = map[string]*userChromeSession{}
 	}
 	existing := m.userChromeSessions[key]
-	if existing != nil && !existing.inUse && !existing.client.closed() {
+	if existing != nil && !existing.inUse && !existing.client.closed() && !existing.client.isRelayClosed() {
 		existing.inUse = true
 		if existing.idle != nil {
 			existing.idle.Stop()
@@ -79,7 +88,7 @@ func (m *Manager) checkoutUserChrome(ctx context.Context, op *operation, chrome 
 	seat := op.chromeSeat
 	op.profileMu.Unlock()
 	m.closeIdleUserChrome(func(s *userChromeSession) bool { return s.seat == seat })
-	session := &userChromeSession{key: key, inUse: true, owner: browserOwner(op.spec.TenantID, op.spec.OwnerActorID), profile: chrome.Profile, seat: seat,
+	session := &userChromeSession{key: key, inUse: true, owner: owner, profile: chrome.Profile, seat: seat,
 		directory: filepath.Join(m.options.StateDirectory, "computer-tools", "user-chrome", key),
 		output:    filepath.Join(op.spec.WorkingDirectory, ".linger", "browser-output", key)}
 	if err := privatefs.EnsureDir(session.directory); err != nil {
@@ -104,6 +113,11 @@ func (m *Manager) checkoutUserChrome(ctx context.Context, op *operation, chrome 
 		return nil, err
 	}
 	m.mu.Lock()
+	if m.closingUserChrome || m.ownerDisconnectGen[owner] != expectedDisconnectGen {
+		m.mu.Unlock()
+		_ = session.close()
+		return nil, errUserChromeDisconnected
+	}
 	if m.userChromeSessions[key] == nil {
 		m.userChromeSessions[key] = session
 	}
@@ -158,6 +172,100 @@ func (m *Manager) closeIdleUserChrome(match func(*userChromeSession) bool) {
 	m.mu.Unlock()
 	for _, session := range idle {
 		m.closeStrayUserChrome(session)
+	}
+}
+
+type detachedUserChromeSessions struct {
+	idle   []*userChromeSession
+	active []*userChromeSession
+}
+
+// detachOwnerUserChrome increments owner's disconnect generation and removes
+// every idle and active everyday-Chrome session for owner from the shared map
+// under m.mu without blocking on child process teardown. Callers holding
+// m.browserMu call this before releasing m.browserMu so concurrent Bind and
+// resolveUserChrome calls never pair a newly persisted connection with an old
+// disconnect generation, then call closeDetachedOwnerUserChrome after unlocking.
+func (m *Manager) detachOwnerUserChrome(owner string) detachedUserChromeSessions {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ownerDisconnectGen == nil {
+		m.ownerDisconnectGen = map[string]uint64{}
+	}
+	m.ownerDisconnectGen[owner]++
+	var detached detachedUserChromeSessions
+	for key, session := range m.userChromeSessions {
+		if session.owner != owner {
+			continue
+		}
+		if session.idle != nil {
+			session.idle.Stop()
+		}
+		session.disconnectedByOwner.Store(true)
+		delete(m.userChromeSessions, key)
+		if session.inUse {
+			detached.active = append(detached.active, session)
+		} else {
+			detached.idle = append(detached.idle, session)
+		}
+	}
+	return detached
+}
+
+func (m *Manager) closeDetachedOwnerUserChrome(detached detachedUserChromeSessions) {
+	for _, session := range detached.idle {
+		m.closeStrayUserChrome(session)
+	}
+	for _, session := range detached.active {
+		// Closing the Playwright child immediately aborts the in-flight tool
+		// call; the owning Operation still cleans up its directories and
+		// settles the action journal via dropBrowserSession.
+		_ = session.client.close()
+	}
+}
+
+// stopOwnerUserChrome terminates every everyday-Chrome session for owner,
+// both idle and in-use, so disconnecting from Web or Chrome takes effect
+// immediately instead of letting an active task keep driving Chrome.
+func (m *Manager) stopOwnerUserChrome(owner string) {
+	m.closeDetachedOwnerUserChrome(m.detachOwnerUserChrome(owner))
+}
+
+func (m *Manager) ownerDisconnectGeneration(owner string) uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.ownerDisconnectGen[owner]
+}
+
+// evictUserChromeClient retires an idle Playwright child whose Chrome extension
+// WebSocket closed so the next call spawns a fresh single-use-ticket relay
+// instead of trying to reuse a closed relay.
+func (m *Manager) evictUserChromeClient(client *mcpClient) {
+	if client == nil {
+		return
+	}
+	client.setRelayClosed()
+	m.mu.Lock()
+	var evicted *userChromeSession
+	for key, session := range m.userChromeSessions {
+		if session.client != client {
+			continue
+		}
+		if session.inUse {
+			// Active calls drop the session once the in-flight RPC settles so
+			// outcomeUnknown classification is never corrupted.
+			break
+		}
+		if session.idle != nil {
+			session.idle.Stop()
+		}
+		delete(m.userChromeSessions, key)
+		evicted = session
+		break
+	}
+	m.mu.Unlock()
+	if evicted != nil {
+		m.closeStrayUserChrome(evicted)
 	}
 }
 
@@ -225,9 +333,9 @@ func (s *userChromeSession) close() error {
 	return nil
 }
 
-// startUserChromeBrowser connects through the Playwright Extension in the
-// user's Chrome. Playwright opens Chrome when it is not running; the Agent
-// works in its own tab, and the extension shows that the tab is controlled.
+// startUserChromeBrowser connects through the Linger or Playwright Extension
+// in the user's Chrome. Playwright opens Chrome when it is not running; the
+// Agent works in its own tab, and the extension shows that the tab is controlled.
 func (m *Manager) startUserChromeBrowser(ctx context.Context, chrome *browserConnection, launch playwrightLaunch) (*mcpClient, error) {
 	// Without an explicit path Playwright falls back to its own channel lookup,
 	// whose failure carries only prose; check the standard location here.
@@ -237,10 +345,63 @@ func (m *Manager) startUserChromeBrowser(ctx context.Context, chrome *browserCon
 	}
 	launch.config = map[string]any{}
 	launch.args = []string{"--extension", "--profile-dir-name", chrome.Profile, "--executable-path", executable}
-	launch.secrets = []string{"PLAYWRIGHT_MCP_EXTENSION_TOKEN=" + chrome.Token}
 	// The relay starts a stopped Chrome detached. Owning only the relay keeps
 	// that Chrome open after the task, including outside the Windows job.
 	launch.run = process.RunDirectChild
+
+	if chrome.effectiveExtensionKind() == browserExtensionLinger {
+		ticket, cleanupTicket := m.registerLaunchTicket(chrome, "Linger Agent")
+		callbackURL, closeCallback, err := m.startRelayCallbackServer(ticket)
+		if err != nil {
+			cleanupTicket()
+			return nil, err
+		}
+		var cleanupOnce sync.Once
+		cleanup := func() {
+			cleanupOnce.Do(func() {
+				closeCallback()
+				cleanupTicket()
+			})
+		}
+		launch.secrets = []string{
+			"PLAYWRIGHT_MCP_EXTENSION_TOKEN=" + ticket.Ticket,
+			"PLAYWRIGHT_MCP_BACKGROUND=1",
+			"PLAYWRIGHT_MCP_SESSION_NAME=Linger",
+			"PLAYWRIGHT_MCP_SESSION_COLOR=purple",
+			"LINGER_EXTENSION_ID=" + chrome.effectiveLingerExtensionID(m.env),
+			"LINGER_EXTENSION_RELAY_CALLBACK=" + callbackURL,
+		}
+		client, err := m.startPlaywright(ctx, launch)
+		if err != nil {
+			cleanup()
+			return client, err
+		}
+		client.setOnClose(cleanup)
+		go func() {
+			for {
+				select {
+				case reason := <-ticket.Rejected:
+					client.setRejectionReason(reason)
+					_ = client.close()
+					cleanup()
+					return
+				case <-ticket.RelayClosed:
+					m.evictUserChromeClient(client)
+					// Stay until the child exits so a subsequent rejection or
+					// close still runs cleanup deterministically.
+					<-client.exited
+					cleanup()
+					return
+				case <-client.exited:
+					cleanup()
+					return
+				}
+			}
+		}()
+		return client, nil
+	}
+
+	launch.secrets = []string{"PLAYWRIGHT_MCP_EXTENSION_TOKEN=" + chrome.Token}
 	return m.startPlaywright(ctx, launch)
 }
 

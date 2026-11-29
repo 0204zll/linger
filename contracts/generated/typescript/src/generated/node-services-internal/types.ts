@@ -262,6 +262,28 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/browser-connection/pairing": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Start asynchronous Linger Chrome extension pairing on an owned Local Computer */
+    post: operations["startLocalComputerBrowserPairing"];
+    /** Cancel a pending Linger Chrome extension pairing request on an owned Local Computer */
+    delete: operations["cancelLocalComputerBrowserPairing"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/permissions": {
     parameters: {
       query?: never;
@@ -1798,9 +1820,24 @@ export interface components {
       model_id: string;
       context_window: number;
     };
+    /**
+     * @description Which browser extension backs this user Chrome connection.
+     * @enum {string}
+     */
+    BrowserConnectionExtension: "playwright" | "linger";
     /** @description A Chrome profile directory name inside the user's Chrome data directory. */
     BrowserProfile: string;
-    /** @description The browser that browser tools of this owner's Agents drive on one Local Computer. It never contains the Playwright Extension token. */
+    /** @description Status of an in-flight asynchronous Chrome extension pairing request. */
+    BrowserPairingState: {
+      /** @enum {string} */
+      state: "pending" | "verifying" | "failed" | "expired" | "cancelled";
+      request_id?: string;
+      code?: string;
+      expires_at?: components["schemas"]["Timestamp"];
+      error_code?: string;
+      message?: string;
+    };
+    /** @description The browser that browser tools of this owner's Agents drive on one Local Computer. It never contains any extension credential. */
     BrowserConnectionStatus: {
       /** @enum {string} */
       mode: "isolated" | "user_chrome";
@@ -1817,14 +1854,23 @@ export interface components {
       platform: "darwin" | "windows" | "linux";
       /** @enum {string} */
       browser?: "chrome";
+      extension?: components["schemas"]["BrowserConnectionExtension"];
       profile?: components["schemas"]["BrowserProfile"];
       configured_at?: components["schemas"]["Timestamp"];
       verified_at?: components["schemas"]["Timestamp"];
       message?: string;
+      pairing_supported?: boolean;
+      extension_installed?: boolean;
+      file_access_allowed?: boolean;
+      pairing?: components["schemas"]["BrowserPairingState"];
     };
     /** @description A normalized Playwright Extension token for the Local Computer. The Computer stores it privately and never returns it. */
     BrowserConnectionConfigureCommand: {
       extension_token: string;
+      profile?: components["schemas"]["BrowserProfile"];
+    };
+    /** @description Optional Chrome profile hint when starting asynchronous extension pairing. */
+    BrowserPairingStartRequest: {
       profile?: components["schemas"]["BrowserProfile"];
     };
     /**
@@ -2857,6 +2903,69 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Current browser connection status without the extension token. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["BrowserConnectionStatus"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      502: components["responses"]["BadGateway"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  startLocalComputerBrowserPairing: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        "application/json": components["schemas"]["BrowserPairingStartRequest"];
+      };
+    };
+    responses: {
+      /** @description Current browser connection status including the pending pairing code. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["BrowserConnectionStatus"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      502: components["responses"]["BadGateway"];
+      503: components["responses"]["ServiceUnavailable"];
+    };
+  };
+  cancelLocalComputerBrowserPairing: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        ownerActorId: components["parameters"]["OwnerActorId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Current browser connection status after cancelling pairing. */
       200: {
         headers: {
           [name: string]: unknown;

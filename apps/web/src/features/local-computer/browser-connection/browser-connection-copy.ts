@@ -4,6 +4,9 @@ import type { Translate } from "@/i18n/language";
 
 import { computersMessages } from "../computers.messages";
 
+export const LINGER_EXTENSION_URL =
+  "https://chromewebstore.google.com/detail/linger/iimfdanpgnpccnaobfpiiofkegjeckjh";
+
 export const PLAYWRIGHT_EXTENSION_URL =
   "https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm";
 
@@ -92,6 +95,14 @@ export function browserConnectionErrorMessage(
       return t(computersMessages.browserBusy);
     case "BROWSER_CONNECTION_INVALID":
       return t(computersMessages.browserConnectionDamaged);
+    case "BROWSER_PAIRING_EXPIRED":
+      return t(computersMessages.browserPairingExpired);
+    case "BROWSER_PAIRING_UNSUPPORTED":
+      return t(computersMessages.browserOutdated);
+    case "BROWSER_DISCONNECTED":
+      return t(computersMessages.browserDisconnected);
+    case "BROWSER_PROFILE_MISMATCH":
+      return t(computersMessages.browserProfileMismatch);
     case "BROWSER_CONNECTION_FAILED":
       return t(computersMessages.browserConnectFailed);
     default:

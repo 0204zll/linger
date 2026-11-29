@@ -52,3 +52,83 @@ func TestBrowserCommandStopsAtItsExpiry(t *testing.T) {
 		t.Fatalf("another owner reached the browser records: %+v", stream.events)
 	}
 }
+
+type pairingBrowserConnections struct {
+	status localtools.BrowserStatus
+}
+
+func (p *pairingBrowserConnections) BrowserConnection(_ context.Context, _, _, _, _, _ string) (localtools.BrowserStatus, error) {
+	return p.status, nil
+}
+
+func TestBrowserCommandStripsPairingFieldsForLegacyAgentService(t *testing.T) {
+	supported := true
+	installed := true
+	fileAccess := false
+	rich := localtools.BrowserStatus{
+		Mode:               "isolated",
+		State:              "not_connected",
+		Platform:           "darwin",
+		Extension:          "linger",
+		PairingSupported:   &supported,
+		ExtensionInstalled: &installed,
+		FileAccessAllowed:  &fileAccess,
+		Pairing: &localtools.BrowserPairingStatus{
+			State:     "pending",
+			RequestID: "pair-1",
+			Code:      "4821",
+		},
+	}
+	expires := time.Now().Add(time.Minute).UTC().Truncate(time.Second)
+	payload, _ := json.Marshal(map[string]any{
+		"runner_id": "computer", "tenant_id": "tenant", "owner_actor_id": "owner",
+		"expires_at": expires, "action": "status",
+	})
+
+	legacy := &Daemon{
+		computerID:         "computer",
+		browserConnections: &pairingBrowserConnections{status: rich},
+		owners:             []ComputerOwner{{TenantID: "tenant", OwnerActorID: "owner"}},
+	}
+	legacyStream := &browserEventStream{}
+	if err := legacy.handleBrowserCommand(t.Context(), legacyStream, protocol.Command{
+		Type: protocol.CommandCapabilityBrowserConnect, RunnerID: "computer", Payload: payload,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var legacyEnvelope struct {
+		Status map[string]any `json:"status"`
+	}
+	if err := json.Unmarshal(legacyStream.events[0].Payload, &legacyEnvelope); err != nil {
+		t.Fatal(err)
+	}
+	for _, stripped := range []string{"extension", "pairing_supported", "extension_installed", "file_access_allowed", "pairing"} {
+		if _, present := legacyEnvelope.Status[stripped]; present {
+			t.Fatalf("legacy Agent Service received unsupported status field %q: %+v", stripped, legacyEnvelope.Status)
+		}
+	}
+
+	modern := &Daemon{
+		computerID:         "computer",
+		browserConnections: &pairingBrowserConnections{status: rich},
+		owners:             []ComputerOwner{{TenantID: "tenant", OwnerActorID: "owner"}},
+	}
+	modern.browserPairing.Store(true)
+	modernStream := &browserEventStream{}
+	if err := modern.handleBrowserCommand(t.Context(), modernStream, protocol.Command{
+		Type: protocol.CommandCapabilityBrowserConnect, RunnerID: "computer", Payload: payload,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var modernEnvelope struct {
+		Status map[string]any `json:"status"`
+	}
+	if err := json.Unmarshal(modernStream.events[0].Payload, &modernEnvelope); err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{"extension", "pairing_supported", "extension_installed", "file_access_allowed", "pairing"} {
+		if _, present := modernEnvelope.Status[expected]; !present {
+			t.Fatalf("modern Agent Service missing status field %q: %+v", expected, modernEnvelope.Status)
+		}
+	}
+}

@@ -40,7 +40,7 @@ runs:
         case "$APP" in
           teamhub) is_go=true node=false install=false ;;
           computer-go | desktop | contracts) is_go=true node=true install=true ;;
-          packages | teamhub-cli | installer) is_go=false node=true install=true ;;
+          packages | teamhub-cli | chrome-extension | installer) is_go=false node=true install=true ;;
           *)
             echo "::error::Unknown app: $APP"
             exit 1

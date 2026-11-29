@@ -188,6 +188,9 @@ type Daemon struct {
 	// antigravityUsageProvider holds whether the current Agent Service declared
 	// serviceFeatureAntigravityUsageProvider in its welcome.
 	antigravityUsageProvider atomic.Bool
+	// browserPairing holds whether the current Agent Service declared
+	// serviceFeatureBrowserPairing in its welcome.
+	browserPairing atomic.Bool
 	// authorityRevision counts, under admissionMu, the commands that can change
 	// what an accepted Operation may start with: Registration snapshots, Agent
 	// Runner commands and Context commands. A start whose revision is unchanged

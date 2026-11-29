@@ -92,33 +92,37 @@ const skillPackageProbeRetryMax = 10 * time.Minute
 // App aggregates the Human API, PostgreSQL, Artifact Storage, the SSE Broker, and the optional Room Agent worker.
 // Callers must call Close before the process exits, so long-lived connections and background workers stop before the connection pool closes.
 type App struct {
-	draining                 atomic.Bool
-	closeOnce                sync.Once
-	closeDone                chan struct{}
-	cfg                      config.Config
-	pool                     *pgxpool.Pool
-	queries                  *store.Queries
-	handler                  http.Handler
-	logger                   *slog.Logger
-	broker                   *realtime.Broker
-	roomPresence             roomPresenceThrottle
-	realtimeListener         *realtime.Listener
-	streamsDone              context.Context
-	stopStreams              context.CancelFunc
-	workerContext            context.Context
-	stopWorkers              context.CancelFunc
-	workerWG                 sync.WaitGroup
-	riverClient              *river.Client[pgx.Tx]
-	artifacts                artifactstore.ObjectStore
-	documentPreviews         *document.PreviewService
-	documentRuntime          *roomdocument.HTTPRuntime
-	documentTextNormalizer   documenttext.Normalizer
-	wikiDispatch             *document.WikiRefreshDispatcher
-	personalInsightsGenerate bool
-	signingKey               []byte
-	agentManagement          roomagent.AgentManagement
-	localComputers           roomagent.LocalComputerManagement
-	voiceMedia               voicemedia.Plane
+	draining                  atomic.Bool
+	closeOnce                 sync.Once
+	closeDone                 chan struct{}
+	cfg                       config.Config
+	pool                      *pgxpool.Pool
+	queries                   *store.Queries
+	handler                   http.Handler
+	logger                    *slog.Logger
+	broker                    *realtime.Broker
+	roomPresence              roomPresenceThrottle
+	realtimeListener          *realtime.Listener
+	streamsDone               context.Context
+	stopStreams               context.CancelFunc
+	workerContext             context.Context
+	stopWorkers               context.CancelFunc
+	workerWG                  sync.WaitGroup
+	riverClient               *river.Client[pgx.Tx]
+	artifacts                 artifactstore.ObjectStore
+	documentPreviews          *document.PreviewService
+	documentRuntime           *roomdocument.HTTPRuntime
+	documentTextNormalizer    documenttext.Normalizer
+	wikiDispatch              *document.WikiRefreshDispatcher
+	personalInsightsGenerate  bool
+	signingKey                []byte
+	agentManagement           roomagent.AgentManagement
+	localComputers            roomagent.LocalComputerManagement
+	settleBrowserConnections  func(ctx context.Context, tenantID, ownerActorID, computerID string) error
+	browserPairingWatchMu     sync.Mutex
+	browserPairingWatchSeq    uint64
+	browserPairingWatchCancel map[string]browserPairingWatchEntry
+	voiceMedia                voicemedia.Plane
 	// voiceKeys resolves the Soniox and xAI keys at each use.
 	voiceKeys        *voicekey.Service
 	voiceLocalASRURL string
@@ -645,7 +649,7 @@ func (a *App) registerCollaboration(runtimeState *agentruntimestate.Service) {
 	runtimeState.OnLocalComputerOnline(a.agents.EnsureAnotherMe)
 	a.typedCards.SetConnectionAuthorizer(a.externalSources)
 	if a.localComputers != nil {
-		a.typedCards.SetBrowserConnectionSkipper(localBrowserConnectionSkipper{localComputers: a.localComputers})
+		a.typedCards.SetBrowserConnectionSkipper(localBrowserConnectionSkipper{app: a})
 	}
 	a.typedCards.SetOnboarding(a.collaboration.WriteOnboardingHandoff, a.onboardingConnections)
 	a.registerDecisionExecutors()

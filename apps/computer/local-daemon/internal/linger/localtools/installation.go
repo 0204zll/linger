@@ -83,7 +83,7 @@ func Installed(executable string) (*Installation, error) {
 			Size int64  `json:"size_bytes"`
 		} `json:"assets"`
 	}
-	if json.Unmarshal(data, &manifest) != nil || manifest.Version != 1 || manifest.Versions.Playwright != "0.0.83" || manifest.Versions.Pi != "1.5.2" || manifest.Versions.Cua != "0.35.4" || manifest.Versions.QuickJS != "3.6.2" || manifest.Playwright != "node_modules/@playwright/mcp/cli.js" || manifest.Pi != "extensions/pi-mcp.mjs" || manifest.PiEntry != piEntry(executable) || (manifest.Cua != "" && manifest.Cua != cuaEntry(executable)) {
+	if json.Unmarshal(data, &manifest) != nil || manifest.Version != 1 || manifest.Versions.Playwright != "0.0.86" || manifest.Versions.Pi != "1.5.2" || manifest.Versions.Cua != "0.35.4" || manifest.Versions.QuickJS != "3.6.2" || manifest.Playwright != "node_modules/@playwright/mcp/cli.js" || manifest.Pi != "extensions/pi-mcp.mjs" || manifest.PiEntry != piEntry(executable) || (manifest.Cua != "" && manifest.Cua != cuaEntry(executable)) {
 		return nil, errors.New("managed Computer tool manifest is invalid")
 	}
 	seen := map[string]bool{}

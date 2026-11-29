@@ -240,7 +240,8 @@
         "local_voice_asr",
         "local_models_storage",
         "local_models_admission_v2",
-        "local_model_loading_status"
+        "local_model_loading_status",
+        "browser_pairing"
       ]
     },
     "ReasoningEffort": {
@@ -1607,8 +1608,41 @@
         }
       ]
     },
+    "BrowserPairingState": {
+      "description": "Status of an in-flight asynchronous Chrome extension pairing request.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state"],
+      "properties": {
+        "state": {
+          "enum": ["pending", "verifying", "failed", "expired", "cancelled"]
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "code": {
+          "type": "string",
+          "pattern": "^[0-9]{4}$"
+        },
+        "expires_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "error_code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        }
+      }
+    },
     "BrowserConnectionStatus": {
-      "description": "The browser that browser tools of this owner's Agents drive on this Computer. It never contains the extension token.",
+      "description": "The browser that browser tools of this owner's Agents drive on this Computer. It never contains any extension credential.",
       "type": "object",
       "additionalProperties": false,
       "required": ["mode", "state", "platform"],
@@ -1633,6 +1667,9 @@
         "browser": {
           "enum": ["chrome"]
         },
+        "extension": {
+          "enum": ["playwright", "linger"]
+        },
         "profile": {
           "$ref": "#/$defs/BrowserProfile"
         },
@@ -1646,6 +1683,18 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 500
+        },
+        "pairing_supported": {
+          "type": "boolean"
+        },
+        "extension_installed": {
+          "type": "boolean"
+        },
+        "file_access_allowed": {
+          "type": "boolean"
+        },
+        "pairing": {
+          "$ref": "#/$defs/BrowserPairingState"
         }
       }
     },
@@ -1669,7 +1718,14 @@
               "const": "execute"
             },
             "action": {
-              "enum": ["status", "configure", "disconnect", "skip"]
+              "enum": [
+                "status",
+                "configure",
+                "disconnect",
+                "skip",
+                "start_pairing",
+                "cancel_pairing"
+              ]
             },
             "profile": {
               "$ref": "#/$defs/BrowserProfile"
@@ -1701,7 +1757,14 @@
               "const": "executed"
             },
             "action": {
-              "enum": ["status", "configure", "disconnect", "skip"]
+              "enum": [
+                "status",
+                "configure",
+                "disconnect",
+                "skip",
+                "start_pairing",
+                "cancel_pairing"
+              ]
             },
             "status": {
               "$ref": "#/$defs/BrowserConnectionStatus"
@@ -1731,7 +1794,14 @@
               "const": "executed"
             },
             "action": {
-              "enum": ["status", "configure", "disconnect", "skip"]
+              "enum": [
+                "status",
+                "configure",
+                "disconnect",
+                "skip",
+                "start_pairing",
+                "cancel_pairing"
+              ]
             },
             "error": {
               "$ref": "#/$defs/AgentRunnerError"

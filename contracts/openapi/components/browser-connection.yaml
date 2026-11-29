@@ -4,10 +4,55 @@ components:
       description: A Chrome profile directory name inside the user's Chrome data directory.
       type: string
       pattern: "^(Default|Profile [1-9][0-9]{0,3}|Guest Profile)$"
+    BrowserConnectionExtension:
+      description: Which browser extension backs this user Chrome connection.
+      type: string
+      enum: [playwright, linger]
+      x-enum-varnames:
+        [BrowserConnectionExtensionPlaywright, BrowserConnectionExtensionLinger]
+    BrowserPairingState:
+      description: Status of an in-flight asynchronous Chrome extension pairing request.
+      type: object
+      additionalProperties: false
+      required: [state]
+      properties:
+        state:
+          type: string
+          enum: [pending, verifying, failed, expired, cancelled]
+          x-enum-varnames:
+            - BrowserPairingStatePending
+            - BrowserPairingStateVerifying
+            - BrowserPairingStateFailed
+            - BrowserPairingStateExpired
+            - BrowserPairingStateCancelled
+        request_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        code:
+          type: string
+          pattern: "^[0-9]{4}$"
+        expires_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+        error_code:
+          type: string
+          minLength: 1
+          maxLength: 64
+        message:
+          type: string
+          minLength: 1
+          maxLength: 500
+    BrowserPairingStartRequest:
+      description: Optional Chrome profile hint when starting asynchronous extension pairing.
+      type: object
+      additionalProperties: false
+      properties:
+        profile:
+          $ref: "#/components/schemas/BrowserProfile"
     BrowserConnectionStatus:
       description: >-
         The browser that browser tools of this owner's Agents drive on one Local
-        Computer. It never contains the Playwright Extension token.
+        Computer. It never contains any extension credential.
       type: object
       additionalProperties: false
       required: [mode, state, platform]
@@ -48,6 +93,8 @@ components:
           type: string
           enum: [chrome]
           x-enum-varnames: [BrowserConnectionBrowserChrome]
+        extension:
+          $ref: "#/components/schemas/BrowserConnectionExtension"
         profile:
           $ref: "#/components/schemas/BrowserProfile"
         configured_at:
@@ -58,6 +105,14 @@ components:
           type: string
           minLength: 1
           maxLength: 500
+        pairing_supported:
+          type: boolean
+        extension_installed:
+          type: boolean
+        file_access_allowed:
+          type: boolean
+        pairing:
+          $ref: "#/components/schemas/BrowserPairingState"
     BrowserConnectionConfigureCommand:
       description: >-
         A normalized Playwright Extension token for the Local Computer. The

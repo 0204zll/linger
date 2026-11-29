@@ -40,6 +40,7 @@ describe("CI outputs", () => {
       "packages/service-kit/src/index.ts",
       "contracts/openapi/teamhub-agent-api/openapi.yaml",
     ],
+    "chrome-extension": ["apps/chrome-extension/src/background.ts"],
     installer: [
       "apps/linger-installer/src/main.ts",
       "packages/local-installation/src/index.ts",
@@ -93,6 +94,7 @@ describe("CI outputs", () => {
     "web",
     "packages",
     "teamhub-cli",
+    "chrome-extension",
     "installer",
     "desktop",
     "contracts",

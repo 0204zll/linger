@@ -1,5 +1,5 @@
 .PHONY: contracts-generate contracts-verify computer-release-local source-archive source-dependencies
-.PHONY: check-teamhub-cli check-installer check-desktop
+.PHONY: check-teamhub-cli check-installer check-desktop check-chrome-extension
 .PHONY: check check-planned check-heavy-lane check-web check-web-static check-web-tests
 .PHONY: check-computer check-computer-go check-computer-release check-node-services check-voice-runtime
 .PHONY: check-teamhub check-teamhub-tooling check-teamhub-integration
@@ -47,7 +47,7 @@ SCRIPT_FAST_PURE_TESTS = $(filter-out $(SCRIPT_FAST_SPAWN_TESTS),$(SCRIPT_FAST_P
 # timed tests fail when they share the CPU. BASE reaches the built-in Skill
 # immutability check inside check-teamhub.
 FAST_CHECKS := check-repository check-docs check-contracts check-packages \
-	check-voice-runtime check-teamhub-cli check-installer check-desktop \
+	check-voice-runtime check-teamhub-cli check-chrome-extension check-installer check-desktop \
 	check-teamhub check-teamhub-tooling check-scripts-fast
 HEAVY_CHECKS := check-web check-node-services check-computer
 CHECK_JOBS ?= 4
@@ -123,6 +123,12 @@ check-teamhub-cli:
 	pnpm --filter @linger/teamhub-cli lint
 	pnpm --filter @linger/teamhub-cli test
 	pnpm --filter @linger/teamhub-cli build
+
+check-chrome-extension:
+	pnpm --filter @linger/chrome-extension typecheck
+	pnpm --filter @linger/chrome-extension lint
+	pnpm --filter @linger/chrome-extension test
+	pnpm --filter @linger/chrome-extension build
 
 # check-packages covers @linger/local-installation.
 check-installer:

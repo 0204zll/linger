@@ -70,8 +70,13 @@ func (m *Manager) CallLiveBrowser(ctx context.Context, tenantID, ownerID, agentI
 		}
 		opCtx, cancel := context.WithCancel(context.Background())
 		op := &operation{manager: m, live: true, directory: directory, ctx: opCtx, cancel: cancel, label: "linger-" + rand.Text(), spec: provider.OperationSpec{TenantID: tenantID, OwnerActorID: ownerID, AgentID: agentID, WorkingDirectory: directory}, identity: mcpproxy.OperationIdentity{OperationID: sessionID}}
+		ownerKey := browserOwner(tenantID, ownerID)
 		var err error
+		m.browserMu.Lock()
+		op.userChromeDisconnectGen = m.ownerDisconnectGeneration(ownerKey)
 		op.userChrome, err = m.loadBrowserConnection(tenantID, ownerID)
+		chromeRequired := op.userChrome == nil && m.everydayChromeForOwner(tenantID, ownerID)
+		m.browserMu.Unlock()
 		if err != nil {
 			cancel()
 			return nil, err
@@ -79,7 +84,7 @@ func (m *Manager) CallLiveBrowser(ctx context.Context, tenantID, ownerID, agentI
 		if op.userChrome != nil && op.userChrome.State == browserTokenInvalid {
 			op.userChromeRejected.Store(true)
 		}
-		op.chromeRequired = op.userChrome == nil && m.everydayChromeForOwner(tenantID, ownerID)
+		op.chromeRequired = chromeRequired
 		catalog, err := m.toolCatalog(ctx, op)
 		if err != nil {
 			return nil, errors.Join(err, op.close())

@@ -244,6 +244,8 @@ export const computersMessages = defineMessages("computers", {
   extensionToken: "Extension token",
   pasteTokenFromExtension: "Paste the token from Playwright Extension",
   noExtensionYet: "No extension yet? <link>Install Playwright Extension</link>",
+  noLingerExtensionYet:
+    "No extension yet? <link>Install Linger Chrome Extension</link>",
   connectingUpToMinute: "Connecting, up to 1 minute…",
   checkingBrowserStatus: "Checking browser status…",
   browserComputerOffline:
@@ -296,4 +298,25 @@ export const computersMessages = defineMessages("computers", {
     "This Computer couldn't connect to your browser. Try again later.",
   browserConnectUnavailable:
     "Can't connect to the browser right now. Try again later.",
+  browserPairingExpired:
+    "The pairing request expired. Start again to get a new code.",
+  browserDisconnected:
+    "Chrome was disconnected. Connect Chrome again to continue.",
+  browserProfileMismatch:
+    "The Chrome profile didn't match the authorized Linger profile. Approve pairing in the active profile.",
+
+  // Pairing Chrome through the Linger Browser Bridge extension.
+  pairingCodeLabel: "Confirmation code",
+  pairingWaitingForChrome:
+    "Confirm this code in the Linger extension tab or click the Linger extension icon in Chrome.",
+  pairingVerifying: "Verifying Chrome connection…",
+  startingPairing: "Starting pairing…",
+  cancellingPairing: "Cancelling…",
+  startPairingAgain: "Try again",
+  lingerExtensionNotDetected:
+    "Linger Browser Bridge wasn't detected in Chrome yet. Install or load the extension in Chrome, then click Connect Chrome.",
+  usePlaywrightTokenInstead: "Use Playwright Extension token instead",
+  useLingerPairingInstead: "Use Linger extension pairing instead",
+  fileAccessHint:
+    'To let Agents upload local files in Chrome, enable "Allow access to file URLs" in Chrome\'s Linger extension details.',
 });

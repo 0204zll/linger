@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -178,4 +179,154 @@ func TestLaunchAppRouteHintDoesNotBlockUnconnectedBrowserNavigate(t *testing.T) 
 	if !errors.Is(err, errNotSent) || !strings.Contains(err.Error(), "COMPUTER_ROUTE_HUMANLIKE") {
 		t.Fatalf("user_authorized post-bot-wall route did not short-circuit browser_navigate: %v", err)
 	}
+}
+
+func TestDomainRouteShortCircuitRespectsChromeConnectionReadinessAndChannel(t *testing.T) {
+	if runtime.GOOS == "linux" {
+		t.Skip("everyday Chrome is not enabled on Linux")
+	}
+
+	t.Run("unconnected_installed_chrome_requires_connection_before_domain_route", func(t *testing.T) {
+		m, err := New(Options{StateDirectory: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = m.Close() })
+		m.noEverydayChrome = false
+		m.env = []string{fakeEverydayChrome(t)}
+
+		if err := m.RecordDomainRoute("tenant-a", "owner-1", "https://shop.example.com/item", domainRouteHumanlike, "bot_wall:cloudflare"); err != nil {
+			t.Fatal(err)
+		}
+		op := &operation{
+			manager:        m,
+			chromeRequired: true,
+			spec: provider.OperationSpec{
+				AgentID:          "agent-1",
+				TenantID:         "tenant-a",
+				OwnerActorID:     "owner-1",
+				WorkingDirectory: t.TempDir(),
+			},
+		}
+		_, err = op.nativeBrowserCall(t.Context(), "browser_navigate", json.RawMessage(`{"url":"https://shop.example.com/cart"}`))
+		if !errors.Is(err, errUserChromeRequired) {
+			t.Fatalf("expected BROWSER_CONNECTION_REQUIRED before domain route short-circuit, got %v", err)
+		}
+	})
+
+	t.Run("disconnected_mid_task_chrome_reports_disconnected_before_domain_route", func(t *testing.T) {
+		m, err := New(Options{StateDirectory: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = m.Close() })
+		m.noEverydayChrome = false
+		m.env = []string{fakeEverydayChrome(t)}
+
+		conn := &browserConnection{
+			TenantID:       "tenant-a",
+			OwnerActorID:   "owner-1",
+			ExtensionKind:  browserExtensionLinger,
+			ExtensionID:    LingerStoreExtensionID,
+			Profile:        "Default",
+			GrantID:        "grant-1",
+			InstallationID: "inst-1",
+			State:          browserConnected,
+			ConfiguredAt:   time.Now().UTC(),
+		}
+		if err := m.storeBrowserConnection(conn); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.RecordDomainRoute("tenant-a", "owner-1", "https://tickets.example.org/events", domainRouteHumanlike, "user_authorized"); err != nil {
+			t.Fatal(err)
+		}
+		owner := browserOwner("tenant-a", "owner-1")
+		op := &operation{
+			manager:                 m,
+			userChrome:              conn,
+			userChromeDisconnectGen: m.ownerDisconnectGeneration(owner),
+			spec: provider.OperationSpec{
+				AgentID:          "agent-1",
+				TenantID:         "tenant-a",
+				OwnerActorID:     "owner-1",
+				WorkingDirectory: t.TempDir(),
+			},
+		}
+		if _, err := m.BrowserConnection(t.Context(), "tenant-a", "owner-1", "disconnect", "", ""); err != nil {
+			t.Fatal(err)
+		}
+		_, err = op.nativeBrowserCall(t.Context(), "browser_navigate", json.RawMessage(`{"url":"https://tickets.example.org/pay"}`))
+		if !errors.Is(err, errUserChromeDisconnected) {
+			t.Fatalf("expected BROWSER_DISCONNECTED before domain route short-circuit, got %v", err)
+		}
+	})
+
+	t.Run("connected_chrome_ignores_local_cdp_bot_wall_but_honors_user_authorized", func(t *testing.T) {
+		executable, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := New(Options{
+			StateDirectory:  t.TempDir(),
+			NodePath:        executable,
+			PlaywrightEntry: fixtureEntry(t),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = m.Close() })
+		m.noEverydayChrome = false
+		m.env = append(chromeHome(t, "0.6.0_0"), "LINGER_LOCAL_TOOL_FIXTURE=image")
+
+		token := strings.Repeat("D", 43)
+		if _, err := m.BrowserConnection(t.Context(), "tenant-a", "owner-1", "configure", "Default", token); err != nil {
+			t.Fatalf("configure failed: %v", err)
+		}
+		owner := browserOwner("tenant-a", "owner-1")
+		m.browserMu.Lock()
+		gen := m.ownerDisconnectGeneration(owner)
+		conn, err := m.loadBrowserConnection("tenant-a", "owner-1")
+		m.browserMu.Unlock()
+		if err != nil || conn == nil {
+			t.Fatalf("loadBrowserConnection failed: conn=%+v err=%v", conn, err)
+		}
+
+		if err := m.RecordDomainRoute("tenant-a", "owner-1", "https://shop.example.com/item", domainRouteHumanlike, "bot_wall:cloudflare"); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.RecordDomainRoute("tenant-a", "owner-1", "https://tickets.example.org/events", domainRouteHumanlike, "user_authorized"); err != nil {
+			t.Fatal(err)
+		}
+
+		opDir := t.TempDir()
+		opCtx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		op := &operation{
+			manager:                 m,
+			ctx:                     opCtx,
+			cancel:                  cancel,
+			directory:               opDir,
+			label:                   "linger-channel-route",
+			userChrome:              conn,
+			userChromeDisconnectGen: gen,
+			spec: provider.OperationSpec{
+				AgentID:          "agent-1",
+				TenantID:         "tenant-a",
+				OwnerActorID:     "owner-1",
+				WorkingDirectory: opDir,
+			},
+		}
+		t.Cleanup(func() { _ = op.close() })
+
+		// Connected Chrome must NOT be blocked by an earlier local-CDP bot_wall:* record.
+		if _, err := op.nativeBrowserCall(t.Context(), "browser_navigate", json.RawMessage(`{"url":"https://shop.example.com/cart"}`)); err != nil {
+			t.Fatalf("expected connected Chrome to proceed despite local-CDP bot_wall record, got %v", err)
+		}
+
+		// Connected Chrome MUST still short-circuit an explicit post-bot-wall user_authorized route.
+		_, err = op.nativeBrowserCall(t.Context(), "browser_navigate", json.RawMessage(`{"url":"https://tickets.example.org/pay"}`))
+		if !errors.Is(err, errNotSent) || !strings.Contains(err.Error(), "COMPUTER_ROUTE_HUMANLIKE") {
+			t.Fatalf("expected connected Chrome to short-circuit user_authorized route, got %v", err)
+		}
+	})
 }

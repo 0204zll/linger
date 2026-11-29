@@ -267,7 +267,12 @@ func inspectBrowserMode(homeDirectory string, environment map[string]string, goo
 		}
 		return check("warn", "Neither Google Chrome nor Microsoft Edge is installed, so browser tools are unavailable; desktop and file tools are unaffected")
 	}
-	if profiles := profilesWithExtension(userData); len(profiles) > 0 {
+	for _, extensionID := range localtools.LingerExtensionIDs() {
+		if profiles := profilesWithExtension(userData, extensionID); len(profiles) > 0 {
+			return check("pass", "Google Chrome found; the Linger Browser Bridge extension is installed in "+strings.Join(profiles, ", ")+". Connect your everyday Chrome from a Room chat with Connect my browser")
+		}
+	}
+	if profiles := profilesWithExtension(userData, playwrightExtensionID); len(profiles) > 0 {
 		return check("pass", "Google Chrome found; the Playwright Extension is installed in "+strings.Join(profiles, ", ")+". Connect your everyday Chrome from a Room chat with Connect my browser")
 	}
 	return check("pass", "Google Chrome found; Agents use a dedicated Chrome profile without your sign-ins. To reuse your signed-in Chrome, choose Connect my browser in a Room chat")
@@ -282,7 +287,7 @@ func anyFile(paths []string) bool {
 	return false
 }
 
-func profilesWithExtension(root string) []string {
+func profilesWithExtension(root, extensionID string) []string {
 	if root == "" {
 		return nil
 	}
@@ -292,7 +297,7 @@ func profilesWithExtension(root string) []string {
 	}
 	var found []string
 	for _, entry := range entries {
-		if info, err := os.Stat(filepath.Join(root, entry.Name(), "Extensions", playwrightExtensionID)); err == nil && info.IsDir() {
+		if localtools.ExtensionInstalledInProfile(root, entry.Name(), extensionID) {
 			found = append(found, entry.Name())
 		}
 	}

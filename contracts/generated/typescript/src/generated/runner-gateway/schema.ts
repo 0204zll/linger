@@ -244,6 +244,7 @@ export const runnerGatewayEnvelopeSchema = {
         "local_models_storage",
         "local_models_admission_v2",
         "local_model_loading_status",
+        "browser_pairing",
       ],
     },
     ReasoningEffort: {
@@ -1614,9 +1615,43 @@ export const runnerGatewayEnvelopeSchema = {
         },
       ],
     },
+    BrowserPairingState: {
+      description:
+        "Status of an in-flight asynchronous Chrome extension pairing request.",
+      type: "object",
+      additionalProperties: false,
+      required: ["state"],
+      properties: {
+        state: {
+          enum: ["pending", "verifying", "failed", "expired", "cancelled"],
+        },
+        request_id: {
+          type: "string",
+          minLength: 1,
+          maxLength: 128,
+        },
+        code: {
+          type: "string",
+          pattern: "^[0-9]{4}$",
+        },
+        expires_at: {
+          $ref: "#/$defs/Timestamp",
+        },
+        error_code: {
+          type: "string",
+          minLength: 1,
+          maxLength: 64,
+        },
+        message: {
+          type: "string",
+          minLength: 1,
+          maxLength: 500,
+        },
+      },
+    },
     BrowserConnectionStatus: {
       description:
-        "The browser that browser tools of this owner's Agents drive on this Computer. It never contains the extension token.",
+        "The browser that browser tools of this owner's Agents drive on this Computer. It never contains any extension credential.",
       type: "object",
       additionalProperties: false,
       required: ["mode", "state", "platform"],
@@ -1641,6 +1676,9 @@ export const runnerGatewayEnvelopeSchema = {
         browser: {
           enum: ["chrome"],
         },
+        extension: {
+          enum: ["playwright", "linger"],
+        },
         profile: {
           $ref: "#/$defs/BrowserProfile",
         },
@@ -1654,6 +1692,18 @@ export const runnerGatewayEnvelopeSchema = {
           type: "string",
           minLength: 1,
           maxLength: 500,
+        },
+        pairing_supported: {
+          type: "boolean",
+        },
+        extension_installed: {
+          type: "boolean",
+        },
+        file_access_allowed: {
+          type: "boolean",
+        },
+        pairing: {
+          $ref: "#/$defs/BrowserPairingState",
         },
       },
     },
@@ -1678,7 +1728,14 @@ export const runnerGatewayEnvelopeSchema = {
               const: "execute",
             },
             action: {
-              enum: ["status", "configure", "disconnect", "skip"],
+              enum: [
+                "status",
+                "configure",
+                "disconnect",
+                "skip",
+                "start_pairing",
+                "cancel_pairing",
+              ],
             },
             profile: {
               $ref: "#/$defs/BrowserProfile",
@@ -1711,7 +1768,14 @@ export const runnerGatewayEnvelopeSchema = {
               const: "executed",
             },
             action: {
-              enum: ["status", "configure", "disconnect", "skip"],
+              enum: [
+                "status",
+                "configure",
+                "disconnect",
+                "skip",
+                "start_pairing",
+                "cancel_pairing",
+              ],
             },
             status: {
               $ref: "#/$defs/BrowserConnectionStatus",
@@ -1741,7 +1805,14 @@ export const runnerGatewayEnvelopeSchema = {
               const: "executed",
             },
             action: {
-              enum: ["status", "configure", "disconnect", "skip"],
+              enum: [
+                "status",
+                "configure",
+                "disconnect",
+                "skip",
+                "start_pairing",
+                "cancel_pairing",
+              ],
             },
             error: {
               $ref: "#/$defs/AgentRunnerError",

@@ -33,10 +33,17 @@ type ServiceStart struct {
 }
 
 type Server struct {
-	socketPath string
-	controller Controller
-	server     *http.Server
-	listener   net.Listener
+	socketPath    string
+	controller    Controller
+	browserBridge http.Handler
+	server        *http.Server
+	listener      net.Listener
+}
+
+// SetBrowserBridge mounts the local browser-extension bridge handler under
+// /browser/ on the owner-only control server.
+func (s *Server) SetBrowserBridge(handler http.Handler) {
+	s.browserBridge = handler
 }
 
 func New(stateDirectory string, controller Controller) (*Server, error) {
@@ -51,6 +58,10 @@ func New(stateDirectory string, controller Controller) (*Server, error) {
 }
 
 func (s *Server) handle(writer http.ResponseWriter, request *http.Request) {
+	if s.browserBridge != nil && strings.HasPrefix(request.URL.Path, "/browser/") {
+		s.browserBridge.ServeHTTP(writer, request)
+		return
+	}
 	if request.ContentLength > 8192 {
 		writeError(writer, http.StatusRequestEntityTooLarge, "payload_too_large", "Control request is too large")
 		return

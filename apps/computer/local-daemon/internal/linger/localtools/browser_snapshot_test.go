@@ -558,8 +558,15 @@ func TestDomainRouteMemoryPersistsAndShortCircuitsBeforeCDP(t *testing.T) {
 	if got := m2.DomainRoute("t1", "o1", "https://item.taobao.com/item.htm?id=42"); got != domainRouteHumanlike {
 		t.Fatalf("reloaded DomainRoute = %q, want %q", got, domainRouteHumanlike)
 	}
-	// Short-circuit happens BEFORE touching CDP, Playwright, or resolveUserChrome.
-	op := &operation{manager: m2, chromeRequired: true, spec: provider.OperationSpec{TenantID: "t1", OwnerActorID: "o1"}}
+	// On local CDP (chromeRequired=false), short-circuit happens BEFORE touching
+	// CDP or starting Playwright. When everyday Chrome is required and not yet
+	// connected (chromeRequired=true), resolveUserChrome reports
+	// BROWSER_CONNECTION_REQUIRED first.
+	waitingOp := &operation{manager: m2, chromeRequired: true, spec: provider.OperationSpec{TenantID: "t1", OwnerActorID: "o1"}}
+	if _, err := waitingOp.nativeBrowserCall(t.Context(), "browser_navigate", json.RawMessage(`{"url":"https://item.taobao.com/item.htm?id=42"}`)); !errors.Is(err, errUserChromeRequired) {
+		t.Fatalf("expected BROWSER_CONNECTION_REQUIRED while Chrome is unconnected, got %v", err)
+	}
+	op := &operation{manager: m2, chromeRequired: false, spec: provider.OperationSpec{TenantID: "t1", OwnerActorID: "o1"}}
 	_, err := op.nativeBrowserCall(t.Context(), "browser_navigate", json.RawMessage(`{"url":"https://item.taobao.com/item.htm?id=42"}`))
 	if !errors.Is(err, errNotSent) ||
 		!strings.Contains(err.Error(), "COMPUTER_ROUTE_HUMANLIKE") ||

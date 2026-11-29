@@ -523,6 +523,69 @@ rm -rf "$data_root/staged-upgrade"
 rm -f "$data_root/active-bundle" "$data_root/upgrade-pending" "$data_root/upgrade-failed"
 rm -rf "$install_lock"
 
+# Hand off Chrome's Native Messaging manifest to any surviving Linger
+# installation (for example Linger Desktop) before removing stale entries.
+reconcile_native_messaging_hosts() {
+  local manifest_name="com.heylinger.computer.json"
+  local surviving=""
+  local registry_dir="$HOME/.linger/browser-native-hosts"
+  if [[ -d "$registry_dir" ]]; then
+    local record candidate
+    for record in "$registry_dir"/*.json; do
+      [[ -f "$record" ]] || continue
+      candidate="$(sed -n 's/.*"executable"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$record" | head -n 1)"
+      if [[ -n "$candidate" && "$candidate" != "$launcher" && "$candidate" != "$dispatcher" && "$candidate" != "$data_root/"* && -f "$candidate" && -x "$candidate" ]]; then
+        surviving="$candidate"
+        break
+      fi
+    done
+  fi
+  local host_dirs=()
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    local app_support="$HOME/Library/Application Support"
+    host_dirs=(
+      "$app_support/Google/Chrome/NativeMessagingHosts"
+      "$app_support/Google/Chrome Beta/NativeMessagingHosts"
+      "$app_support/Google/Chrome Canary/NativeMessagingHosts"
+      "$app_support/Chromium/NativeMessagingHosts"
+      "$app_support/Microsoft Edge/NativeMessagingHosts"
+      "$app_support/BraveSoftware/Brave-Browser/NativeMessagingHosts"
+      "$app_support/Arc/User Data/NativeMessagingHosts"
+    )
+  else
+    local cfg="$HOME/.config"
+    host_dirs=(
+      "$cfg/google-chrome/NativeMessagingHosts"
+      "$cfg/chromium/NativeMessagingHosts"
+      "$cfg/microsoft-edge/NativeMessagingHosts"
+      "$cfg/BraveSoftware/Brave-Browser/NativeMessagingHosts"
+    )
+  fi
+  local dir manifest current_path
+  for dir in "${host_dirs[@]}"; do
+    manifest="$dir/$manifest_name"
+    [[ -f "$manifest" && ! -L "$manifest" ]] || continue
+    current_path="$(sed -n 's/.*"path"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$manifest" | head -n 1)"
+    case "$current_path" in
+      "$launcher"|"$dispatcher"|"$data_root/"*)
+        if [[ -n "$surviving" ]]; then
+          local escaped_surviving
+          escaped_surviving="$(printf '%s' "$surviving" | sed 's/[&|\\]/\\&/g')"
+          local tmp_manifest="${manifest}.tmp.$$"
+          if sed "s|\"path\"[[:space:]]*:[[:space:]]*\"[^\"]*\"|\"path\": \"$escaped_surviving\"|" "$manifest" > "$tmp_manifest"; then
+            mv -f "$tmp_manifest" "$manifest"
+          else
+            rm -f "$tmp_manifest"
+          fi
+        else
+          rm -f "$manifest"
+        fi
+        ;;
+    esac
+  done
+}
+reconcile_native_messaging_hosts
+
 if (( purge == 1 )); then
   rm -rf "$data_root"
   printf 'Uninstalled %s (%s) and purged its Local Computer data.\n' "$command_name" "$web_origin"

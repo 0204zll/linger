@@ -377,6 +377,7 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.dynamicReasoningEfforts.Store(slices.Contains(command.ServiceFeatures, serviceFeatureDynamicReasoningEfforts))
 	d.antigravityHistory.Store(slices.Contains(command.ServiceFeatures, serviceFeatureAntigravityHistory))
 	d.antigravityUsageProvider.Store(slices.Contains(command.ServiceFeatures, serviceFeatureAntigravityUsageProvider))
+	d.browserPairing.Store(slices.Contains(command.ServiceFeatures, serviceFeatureBrowserPairing))
 	localModels := slices.Contains(command.ServiceFeatures, serviceFeatureLocalModels)
 	localVoiceAsr := slices.Contains(command.ServiceFeatures, serviceFeatureLocalVoiceAsr)
 	if err := d.activateStreamAndReplay(ctx, stream, command.ReconcileOperationIDs, localModels, helloRev); err != nil {
@@ -563,6 +564,7 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 		d.antigravityHistory.Store(false)
 		d.antigravityUsageProvider.Store(false)
 		d.localModelLoadingStatus.Store(false)
+		d.browserPairing.Store(false)
 	}
 	if d.localModelsStream == stream {
 		d.localModelsStream = nil

@@ -3,6 +3,7 @@ apps/web/e2e/
 apps/desktop/src/
 apps/desktop/scripts/
 apps/teamhub-cli/
+apps/chrome-extension/
 apps/linger-installer/src/
 packages/document-files/
 packages/document-model/

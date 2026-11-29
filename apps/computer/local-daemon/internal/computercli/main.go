@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/computerconfig"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/localtools"
 	"golang.org/x/term"
 )
 
@@ -19,6 +20,13 @@ func Main(args []string) int {
 	slog.SetDefault(slog.New(slog.DiscardHandler))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if localtools.IsNativeMessagingInvocation(args) {
+		home := localtools.NativeHostHomeDir(os.Environ())
+		if err := localtools.RunNativeMessagingHost(ctx, os.Stdin, os.Stdout, home); err != nil {
+			return 1
+		}
+		return 0
+	}
 	return Run(ctx, args, defaultDeps())
 }
 

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,30 +37,66 @@ const (
 	browserUnsupported  = "unsupported"
 )
 
-// browserConnection is one owner's everyday Chrome on this Computer. Token is
-// a credential: only the controlled Playwright child receives it, through its
-// environment, and no status or log contains it.
+// browserConnection is one owner's everyday Chrome on this Computer. For
+// legacy Playwright Extension connections, Token is a credential passed only
+// through the controlled child's environment. For Linger extension
+// connections, GrantID and InstallationID identify the local Native Messaging
+// authorization and no long-lived token exists.
 type browserConnection struct {
-	TenantID     string    `json:"tenant_id"`
-	OwnerActorID string    `json:"owner_actor_id"`
-	Profile      string    `json:"profile"`
-	Token        string    `json:"extension_token"`
-	State        string    `json:"state"`
-	Message      string    `json:"message,omitempty"`
-	ConfiguredAt time.Time `json:"configured_at"`
-	VerifiedAt   time.Time `json:"verified_at,omitzero"`
+	TenantID          string    `json:"tenant_id"`
+	OwnerActorID      string    `json:"owner_actor_id"`
+	ExtensionKind     string    `json:"extension_kind,omitempty"`
+	ExtensionID       string    `json:"extension_id,omitempty"`
+	Profile           string    `json:"profile"`
+	Token             string    `json:"extension_token,omitempty"`
+	GrantID           string    `json:"grant_id,omitempty"`
+	InstallationID    string    `json:"installation_id,omitempty"`
+	FileAccessAllowed *bool     `json:"file_access_allowed,omitempty"`
+	State             string    `json:"state"`
+	Message           string    `json:"message,omitempty"`
+	ConfiguredAt      time.Time `json:"configured_at"`
+	VerifiedAt        time.Time `json:"verified_at,omitzero"`
+}
+
+func (c *browserConnection) effectiveExtensionKind() string {
+	if c.ExtensionKind == browserExtensionLinger {
+		return browserExtensionLinger
+	}
+	return browserExtensionPlaywright
+}
+
+func (c *browserConnection) effectiveLingerExtensionID(env []string) string {
+	if c != nil && c.ExtensionID != "" && slices.Contains(LingerExtensionIDs(), c.ExtensionID) {
+		return c.ExtensionID
+	}
+	if c != nil {
+		return installedLingerExtensionID(env, c.Profile)
+	}
+	return PrimaryLingerExtensionID()
+}
+
+func (c *browserConnection) identityKey() string {
+	if c.effectiveExtensionKind() == browserExtensionLinger {
+		return browserExtensionLinger + "\x00" + c.GrantID + "\x00" + c.InstallationID
+	}
+	return browserExtensionPlaywright + "\x00" + c.Token
 }
 
 // BrowserStatus is the token-free BrowserConnectionStatus wire object.
 type BrowserStatus struct {
-	Mode         string     `json:"mode"`
-	State        string     `json:"state"`
-	Platform     string     `json:"platform"`
-	Browser      string     `json:"browser,omitempty"`
-	Profile      string     `json:"profile,omitempty"`
-	ConfiguredAt *time.Time `json:"configured_at,omitempty"`
-	VerifiedAt   *time.Time `json:"verified_at,omitempty"`
-	Message      string     `json:"message,omitempty"`
+	Mode               string                `json:"mode"`
+	State              string                `json:"state"`
+	Platform           string                `json:"platform"`
+	Browser            string                `json:"browser,omitempty"`
+	Extension          string                `json:"extension,omitempty"`
+	Profile            string                `json:"profile,omitempty"`
+	ConfiguredAt       *time.Time            `json:"configured_at,omitempty"`
+	VerifiedAt         *time.Time            `json:"verified_at,omitempty"`
+	Message            string                `json:"message,omitempty"`
+	PairingSupported   *bool                 `json:"pairing_supported,omitempty"`
+	ExtensionInstalled *bool                 `json:"extension_installed,omitempty"`
+	FileAccessAllowed  *bool                 `json:"file_access_allowed,omitempty"`
+	Pairing            *BrowserPairingStatus `json:"pairing,omitempty"`
 }
 
 // BrowserCommandError is a user-facing, retry-classified failure.
@@ -79,7 +116,7 @@ func (m *Manager) userChromeSupported() bool {
 }
 
 // everydayChrome reports whether Google Chrome is installed on this native
-// desktop and can be connected through the Playwright Extension.
+// desktop and can be connected through the Linger or Playwright Extension.
 func (m *Manager) everydayChrome() bool {
 	return m.userChromeSupported() && chromeExecutable(m.env) != ""
 }
@@ -138,7 +175,25 @@ func (m *Manager) loadBrowserConnection(tenantID, ownerActorID string) (*browser
 	}
 	var stored browserConnection
 	if json.Unmarshal(data, &stored) != nil || stored.TenantID != tenantID || stored.OwnerActorID != ownerActorID ||
-		!extensionTokenPattern.MatchString(stored.Token) || !chromeProfilePattern.MatchString(stored.Profile) {
+		!chromeProfilePattern.MatchString(stored.Profile) {
+		return nil, errors.New("the saved browser connection is invalid; reconnect the browser")
+	}
+	switch stored.ExtensionKind {
+	case browserExtensionLinger:
+		if stored.GrantID == "" || stored.InstallationID == "" {
+			return nil, errors.New("the saved browser connection is invalid; reconnect the browser")
+		}
+		if stored.ExtensionID != "" && !slices.Contains(LingerExtensionIDs(), stored.ExtensionID) {
+			return nil, errors.New("the saved browser connection is invalid; reconnect the browser")
+		}
+	case "", browserExtensionPlaywright:
+		if !extensionTokenPattern.MatchString(stored.Token) {
+			return nil, errors.New("the saved browser connection is invalid; reconnect the browser")
+		}
+		if stored.ExtensionKind == "" {
+			stored.ExtensionKind = browserExtensionPlaywright
+		}
+	default:
 		return nil, errors.New("the saved browser connection is invalid; reconnect the browser")
 	}
 	return &stored, nil
@@ -158,8 +213,8 @@ func (m *Manager) markBrowserConnection(connection *browserConnection, state, me
 	m.browserMu.Lock()
 	defer m.browserMu.Unlock()
 	current, err := m.loadBrowserConnection(connection.TenantID, connection.OwnerActorID)
-	// A newer token replaced this one; its own verification decides its state.
-	if err != nil || current == nil || current.Token != connection.Token {
+	// A newer token or grant replaced this one; its own verification decides its state.
+	if err != nil || current == nil || current.identityKey() != connection.identityKey() {
 		return
 	}
 	current.State, current.Message = state, message
@@ -204,51 +259,91 @@ func (m *Manager) BrowserConnection(ctx context.Context, tenantID, ownerActorID,
 	if tenantID == "" || ownerActorID == "" {
 		return BrowserStatus{}, &BrowserCommandError{"INVALID_REQUEST", "browser connection owner is incomplete", false}
 	}
-	m.browserMu.Lock()
-	defer m.browserMu.Unlock()
-	// Another owner's configure may have held the records past this deadline.
-	if ctx.Err() != nil {
-		return BrowserStatus{}, &BrowserCommandError{"BROWSER_CONNECTION_TIMEOUT", "the Computer was busy with another browser connection; try again", true}
-	}
 	if action != "status" && !m.userChromeSupported() {
 		return m.browserStatus(tenantID, ownerActorID, nil), &BrowserCommandError{"BROWSER_CONNECTION_UNSUPPORTED", "this Computer cannot connect an everyday browser", false}
 	}
 	switch action {
 	case "status":
+		m.browserMu.Lock()
 		connection, err := m.loadBrowserConnection(tenantID, ownerActorID)
+		m.browserMu.Unlock()
 		if err != nil {
 			return BrowserStatus{}, &BrowserCommandError{"BROWSER_CONNECTION_INVALID", err.Error(), false}
 		}
-		return m.browserStatus(tenantID, ownerActorID, connection), nil
+		return m.browserStatusForOwner(tenantID, ownerActorID, connection), nil
+	case "start_pairing":
+		return m.startBrowserPairing(tenantID, ownerActorID, profile)
+	case "cancel_pairing":
+		return m.cancelBrowserPairing(tenantID, ownerActorID)
 	case "disconnect":
-		// An idle relay of an earlier task stays connected to the Chrome
-		// the owner disconnects: stop it too.
 		owner := browserOwner(tenantID, ownerActorID)
-		m.closeIdleUserChrome(func(s *userChromeSession) bool { return s.owner == owner })
+		// Lock browserMu before pairing.mu to match verifyPairedConnection and
+		// prevent an in-flight verification from writing back a revoked grant.
+		m.browserMu.Lock()
+		m.pairing.mu.Lock()
+		pendingGrantID := m.cancelOwnerPairingLocked(owner, "Browser was disconnected in Linger.")
+		m.pairing.mu.Unlock()
+		existing, _ := m.loadBrowserConnection(tenantID, ownerActorID)
 		err := os.Remove(m.browserConnectionPath(tenantID, ownerActorID))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			m.browserMu.Unlock()
 			return BrowserStatus{}, err
 		}
-		return m.browserStatus(tenantID, ownerActorID, nil), nil
+		// Terminate both idle and active browser sessions (and invalidate
+		// in-flight startups) atomically with the disk removal before unlocking.
+		detached := m.detachOwnerUserChrome(owner)
+		m.browserMu.Unlock()
+		if pendingGrantID != "" {
+			m.pushDisconnectGrant(pendingGrantID)
+		}
+		if existing != nil && existing.GrantID != "" && existing.GrantID != pendingGrantID {
+			m.pushDisconnectGrant(existing.GrantID)
+		}
+		m.closeDetachedOwnerUserChrome(detached)
+		return m.browserStatusForOwner(tenantID, ownerActorID, nil), nil
 	case "skip":
+		owner := browserOwner(tenantID, ownerActorID)
+		// Lock browserMu before pairing.mu to match disconnect and
+		// verifyPairedConnection.
+		m.browserMu.Lock()
 		existing, err := m.loadBrowserConnection(tenantID, ownerActorID)
 		if err == nil && existing != nil && existing.State == browserConnected {
-			// A concurrent configure already connected everyday Chrome; never
-			// wipe its verified token or write a skip marker over it.
-			return m.browserStatus(tenantID, ownerActorID, existing), nil
+			// A concurrent configure or completed pairing already connected
+			// everyday Chrome; never wipe its verified credential or write a
+			// skip marker over it.
+			m.browserMu.Unlock()
+			return m.browserStatusForOwner(tenantID, ownerActorID, existing), nil
 		}
-		owner := browserOwner(tenantID, ownerActorID)
-		m.closeIdleUserChrome(func(s *userChromeSession) bool { return s.owner == owner })
+		m.pairing.mu.Lock()
+		pendingGrantID := m.cancelOwnerPairingLocked(owner, "Browser connection was skipped in Linger.")
+		m.pairing.mu.Unlock()
 		if err := os.Remove(m.browserConnectionPath(tenantID, ownerActorID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			m.browserMu.Unlock()
 			return BrowserStatus{}, err
 		}
 		if err := m.setBrowserConnectionSkippedLocked(tenantID, ownerActorID, true); err != nil {
+			m.browserMu.Unlock()
 			return BrowserStatus{}, err
 		}
-		return m.browserStatus(tenantID, ownerActorID, nil), nil
+		detached := m.detachOwnerUserChrome(owner)
+		m.browserMu.Unlock()
+		if pendingGrantID != "" {
+			m.pushDisconnectGrant(pendingGrantID)
+		}
+		if existing != nil && existing.GrantID != "" && existing.GrantID != pendingGrantID {
+			m.pushDisconnectGrant(existing.GrantID)
+		}
+		m.closeDetachedOwnerUserChrome(detached)
+		return m.browserStatusForOwner(tenantID, ownerActorID, nil), nil
 	case "configure":
 	default:
 		return BrowserStatus{}, &BrowserCommandError{"INVALID_REQUEST", "unknown browser connection action", false}
+	}
+	m.browserMu.Lock()
+	defer m.browserMu.Unlock()
+	// Another owner's configure may have held the records past this deadline.
+	if ctx.Err() != nil {
+		return BrowserStatus{}, &BrowserCommandError{"BROWSER_CONNECTION_TIMEOUT", "the Computer was busy with another browser connection; try again", true}
 	}
 	if !extensionTokenPattern.MatchString(token) || (profile != "" && !chromeProfilePattern.MatchString(profile)) {
 		return BrowserStatus{}, &BrowserCommandError{"INVALID_BROWSER_TOKEN", "paste the token shown by the Playwright Extension", false}
@@ -268,7 +363,7 @@ func (m *Manager) BrowserConnection(ctx context.Context, tenantID, ownerActorID,
 		defer release()
 		m.closeIdleUserChrome(func(s *userChromeSession) bool { return s.profile == chrome.profile })
 	}
-	connection := &browserConnection{TenantID: tenantID, OwnerActorID: ownerActorID, Profile: chrome.profile, Token: token, State: browserConnected, ConfiguredAt: time.Now().UTC()}
+	connection := &browserConnection{TenantID: tenantID, OwnerActorID: ownerActorID, ExtensionKind: browserExtensionPlaywright, Profile: chrome.profile, Token: token, State: browserConnected, ConfiguredAt: time.Now().UTC()}
 	// The token is accepted only after the extension really connects; a
 	// rejected one is never stored, so nothing switches silently.
 	if err := m.verifyUserChrome(ctx, connection); err != nil {
@@ -278,13 +373,29 @@ func (m *Manager) BrowserConnection(ctx context.Context, tenantID, ownerActorID,
 		return BrowserStatus{}, &BrowserCommandError{"BROWSER_CONNECTION_TIMEOUT", "Chrome did not answer in time; keep Chrome open and try again", true}
 	}
 	connection.VerifiedAt = time.Now().UTC()
+	owner := browserOwner(tenantID, ownerActorID)
+	previous, _ := m.loadBrowserConnection(tenantID, ownerActorID)
+	m.pairing.mu.Lock()
+	pendingGrantID := m.cancelOwnerPairingLocked(owner, "Replaced by Playwright Extension token.")
+	m.pairing.mu.Unlock()
 	if err := m.storeBrowserConnection(connection); err != nil {
 		return BrowserStatus{}, err
 	}
 	if err := m.setBrowserConnectionSkippedLocked(tenantID, ownerActorID, false); err != nil {
 		return BrowserStatus{}, err
 	}
-	return m.browserStatus(tenantID, ownerActorID, connection), nil
+	if pendingGrantID != "" {
+		m.pushDisconnectGrant(pendingGrantID)
+	}
+	if previous != nil && previous.GrantID != "" && previous.GrantID != pendingGrantID {
+		m.pushDisconnectGrant(previous.GrantID)
+	}
+	if previous != nil && previous.identityKey() != connection.identityKey() {
+		// Invalidate any Operation that cached the replaced credential so it
+		// switches to the new authorization instead of reusing the old one.
+		m.stopOwnerUserChrome(owner)
+	}
+	return m.browserStatusForOwner(tenantID, ownerActorID, connection), nil
 }
 
 // verifyUserChrome lists tabs through a short-lived Playwright child. That
@@ -306,10 +417,17 @@ func (m *Manager) verifyUserChrome(ctx context.Context, connection *browserConne
 		if err == nil {
 			err = toolResultError(result)
 		}
+		if reason := client.rejectionReason(); reason != "" {
+			if reason == "profile_mismatch" {
+				err = &BrowserCommandError{"BROWSER_PROFILE_MISMATCH", "the Chrome profile did not match the authorized Linger profile; approve pairing in the active profile", false}
+			} else {
+				err = &BrowserCommandError{"BROWSER_TOKEN_REJECTED", "the Linger Chrome extension rejected the connection; reconnect Chrome and try again", false}
+			}
+		}
 		err = errors.Join(err, client.close())
 	}
 	if err != nil {
-		return classifyUserChromeError(err)
+		return classifyUserChromeError(err, connection.effectiveExtensionKind())
 	}
 	return nil
 }
@@ -317,7 +435,7 @@ func (m *Manager) verifyUserChrome(ctx context.Context, connection *browserConne
 // classifyUserChromeError maps Playwright's extension relay failures. The
 // relay reports a wrong token only as an unanswered connect page, so a token
 // is judged invalid after its installed extension stays silent.
-func classifyUserChromeError(err error) *BrowserCommandError {
+func classifyUserChromeError(err error, extensionKind string) *BrowserCommandError {
 	var classified *BrowserCommandError
 	if errors.As(err, &classified) {
 		return classified
@@ -325,6 +443,9 @@ func classifyUserChromeError(err error) *BrowserCommandError {
 	text := err.Error()
 	switch {
 	case strings.Contains(text, "did not connect within"):
+		if extensionKind == browserExtensionLinger {
+			return &BrowserCommandError{"BROWSER_CONNECTION_TIMEOUT", "the Linger Chrome extension did not connect in time; keep Chrome open and try again", true}
+		}
 		return &BrowserCommandError{"BROWSER_TOKEN_REJECTED", "the Playwright Extension did not accept this token; copy the current token from the extension and try again", false}
 	case errors.Is(err, context.DeadlineExceeded):
 		return &BrowserCommandError{"BROWSER_CONNECTION_TIMEOUT", "Chrome did not answer in time; keep Chrome open and try again", true}

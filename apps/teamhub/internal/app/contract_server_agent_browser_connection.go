@@ -117,10 +117,17 @@ func (a *App) requestAgentBrowserConnection(c *gin.Context) {
 // cards once their Computer confirmed the connection. A failure leaves the
 // cards for the owner to retry; it never fails the connection itself.
 func (a *App) settleBrowserConnectionCards(ctx context.Context, command roomagent.LocalBrowserConnectionCommand, status roomagent.LocalBrowserConnectionStatus) {
-	if command.Action != roomagent.LocalBrowserConnectionConfigure || status.State != "connected" || a.typedCards == nil {
+	if command.Action == roomagent.LocalBrowserConnectionDisconnect || status.State != "connected" {
 		return
 	}
-	if err := a.typedCards.SettleBrowserConnections(ctx, command.TenantID, command.OwnerActorID, command.ComputerID); err != nil {
+	settle := a.settleBrowserConnections
+	if settle == nil && a.typedCards != nil {
+		settle = a.typedCards.SettleBrowserConnections
+	}
+	if settle == nil {
+		return
+	}
+	if err := settle(ctx, command.TenantID, command.OwnerActorID, command.ComputerID); err != nil {
 		a.logger.Error("settle browser connection cards", "error", err)
 	}
 }

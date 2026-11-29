@@ -520,6 +520,63 @@ paths:
           $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
       security:
         - agentManagementBearer: []
+  /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/browser-connection/pairing:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+      - $ref: "#/components/parameters/OwnerActorId"
+      - $ref: "#/components/parameters/ComputerId"
+    post:
+      summary: Start asynchronous Linger Chrome extension pairing on an owned Local Computer
+      operationId: startLocalComputerBrowserPairing
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: ../components/browser-connection.yaml#/components/schemas/BrowserPairingStartRequest
+      responses:
+        "200":
+          description: Current browser connection status including the pending pairing code.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/browser-connection.yaml#/components/schemas/BrowserConnectionStatus
+        "400":
+          $ref: ../components/common.yaml#/components/responses/BadRequest
+        "401":
+          $ref: ../components/common.yaml#/components/responses/Unauthenticated
+        "404":
+          $ref: ../components/common.yaml#/components/responses/NotFound
+        "409":
+          $ref: ../components/common.yaml#/components/responses/Conflict
+        "502":
+          $ref: ../components/common.yaml#/components/responses/BadGateway
+        "503":
+          $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
+      security:
+        - agentManagementBearer: []
+    delete:
+      summary: Cancel a pending Linger Chrome extension pairing request on an owned Local Computer
+      operationId: cancelLocalComputerBrowserPairing
+      responses:
+        "200":
+          description: Current browser connection status after cancelling pairing.
+          content:
+            application/json:
+              schema:
+                $ref: ../components/browser-connection.yaml#/components/schemas/BrowserConnectionStatus
+        "401":
+          $ref: ../components/common.yaml#/components/responses/Unauthenticated
+        "404":
+          $ref: ../components/common.yaml#/components/responses/NotFound
+        "409":
+          $ref: ../components/common.yaml#/components/responses/Conflict
+        "502":
+          $ref: ../components/common.yaml#/components/responses/BadGateway
+        "503":
+          $ref: ../components/common.yaml#/components/responses/ServiceUnavailable
+      security:
+        - agentManagementBearer: []
   /v1/tenants/{tenantId}/owners/{ownerActorId}/local-computers/{computerId}/permissions:
     parameters:
       - $ref: "#/components/parameters/TenantId"

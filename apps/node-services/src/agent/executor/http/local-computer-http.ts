@@ -61,6 +61,12 @@ export interface LocalComputerRouteHandlers {
   skipLocalComputerBrowserConnection(
     context: Context,
   ): Promise<Response> | Response;
+  startLocalComputerBrowserPairing(
+    context: Context,
+  ): Promise<Response> | Response;
+  cancelLocalComputerBrowserPairing(
+    context: Context,
+  ): Promise<Response> | Response;
   getLocalComputerPermissions(context: Context): Promise<Response> | Response;
   actOnLocalComputerPermission(context: Context): Promise<Response> | Response;
   actOnLocalComputerModels(context: Context): Promise<Response> | Response;
@@ -201,6 +207,15 @@ export const createLocalComputerRouteHandlers = (options: {
     browserConnection(options, context, "disconnect"),
   skipLocalComputerBrowserConnection: (context) =>
     browserConnection(options, context, "skip"),
+  startLocalComputerBrowserPairing: async (context) => {
+    const raw = await context.req.text();
+    const body = raw.trim()
+      ? parseBrowserPairingStartRequest(parseOptionalJson(raw))
+      : undefined;
+    return browserConnection(options, context, "start_pairing", body);
+  },
+  cancelLocalComputerBrowserPairing: (context) =>
+    browserConnection(options, context, "cancel_pairing"),
   getLocalComputerPermissions: (context) =>
     computerPermissions(options, context, { action: "status" }),
   actOnLocalComputerPermission: async (context) =>
@@ -1084,7 +1099,7 @@ const browserConnection = async (
   },
   context: Context,
   action: LocalBrowserConnectionCommand["action"],
-  body?: { readonly extension_token: string; readonly profile?: string },
+  body?: { readonly extension_token?: string; readonly profile?: string },
 ): Promise<Response> => {
   const management = requireLocalComputerManagement(
     options.localComputerManagement,
@@ -1103,7 +1118,9 @@ const browserConnection = async (
       computerId: options.pathId(context, "computerId"),
       action,
       ...(body?.profile ? { profile: body.profile } : {}),
-      ...(body ? { extensionToken: body.extension_token } : {}),
+      ...(body?.extension_token !== undefined
+        ? { extensionToken: body.extension_token }
+        : {}),
       signal: context.req.raw.signal,
     });
     return writeJson(context, 200, status);
@@ -1111,6 +1128,20 @@ const browserConnection = async (
     throw browserConnectionRequestError(error);
   }
 };
+
+export function registerLocalComputerBrowserPairingRoutes(
+  app: Hono,
+  handlers: Pick<
+    LocalComputerRouteHandlers,
+    "startLocalComputerBrowserPairing" | "cancelLocalComputerBrowserPairing"
+  >,
+): void {
+  const path =
+    "/v1/tenants/:tenantId/owners/:ownerActorId/local-computers/:computerId/browser-connection/pairing";
+  app.post(path, handlers.startLocalComputerBrowserPairing);
+  app.delete(path, handlers.cancelLocalComputerBrowserPairing);
+  app.all(path, (context) => methodNotAllowed(context, "POST, DELETE"));
+}
 
 export const registerLocalComputerCompatibilityRoutes = (
   app: Hono,
@@ -1204,6 +1235,35 @@ const parseLocalSkillScanRequest = (value: unknown) => {
 const BROWSER_PROFILE_PATTERN =
   /^(?:Default|Profile [1-9][0-9]{0,3}|Guest Profile)$/u;
 const BROWSER_EXTENSION_TOKEN_PATTERN = /^[A-Za-z0-9_-]{20,256}$/u;
+
+const parseOptionalJson = (raw: string): unknown => {
+  try {
+    return JSON.parse(raw) as unknown;
+  } catch {
+    throw new LocalComputerHttpError(
+      400,
+      "invalid_browser_connection",
+      "Browser pairing request is invalid",
+    );
+  }
+};
+
+const parseBrowserPairingStartRequest = (value: unknown) => {
+  if (
+    !isRecord(value) ||
+    Object.keys(value).some((key) => key !== "profile") ||
+    (value.profile !== undefined &&
+      (typeof value.profile !== "string" ||
+        !BROWSER_PROFILE_PATTERN.test(value.profile)))
+  ) {
+    throw new LocalComputerHttpError(
+      400,
+      "invalid_browser_connection",
+      "Browser pairing request is invalid",
+    );
+  }
+  return value as { readonly profile?: string };
+};
 
 // Never include the request body in the error; it carries the token.
 const parseBrowserConnectionConfigureRequest = (value: unknown) => {

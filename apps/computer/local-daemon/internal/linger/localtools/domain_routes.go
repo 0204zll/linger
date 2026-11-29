@@ -62,6 +62,18 @@ func domainRouteShouldShortCircuit(rec domainRouteRecord) bool {
 	return rec.Route == domainRouteHumanlike && isForceHumanlikeReason(rec.Reason)
 }
 
+// domainRouteShouldShortCircuitForChannel scopes short-circuiting to the active
+// browser channel. Connected user Chrome never auto-persists bot_wall:* routes
+// and must not be blocked by an earlier local CDP bot_wall:* record; only an
+// explicit post-bot-wall user_authorized upgrade short-circuits connected
+// Chrome.
+func domainRouteShouldShortCircuitForChannel(rec domainRouteRecord, userChrome bool) bool {
+	if userChrome {
+		return rec.Route == domainRouteHumanlike && rec.Reason == "user_authorized"
+	}
+	return domainRouteShouldShortCircuit(rec)
+}
+
 // isRecordableDomainRoute reports whether rawURL names a public web domain
 // suitable for Domain Route Memory. Loopback hosts, .local domains, raw IP
 // literals, and single-label hostnames are never persisted.

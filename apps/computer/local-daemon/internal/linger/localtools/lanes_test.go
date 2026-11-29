@@ -493,7 +493,7 @@ func TestExtensionThatKeepsManyClientsGivesEachAgentItsOwnSeat(t *testing.T) {
 	defer func() { profileWait = previous }()
 	hold := func(m *Manager, agent string) (*operation, string, error) {
 		op := agentBrowserOp(t, m, agent)
-		seat, err := op.holdUserChromeProfile(t.Context(), "Default")
+		seat, err := op.holdUserChromeProfile(t.Context(), &browserConnection{Profile: "Default"})
 		return op, seat, err
 	}
 	m := laneManager(t, t.TempDir())

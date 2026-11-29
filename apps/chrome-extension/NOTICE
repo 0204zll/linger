@@ -1,0 +1,6 @@
+Linger Browser Bridge Chrome Extension
+
+This package includes relay, tab ownership, tab group management, and CDP policy
+patterns adapted from Microsoft Playwright's browser extension
+(https://github.com/microsoft/playwright, packages/extension), licensed under
+the Apache License, Version 2.0.

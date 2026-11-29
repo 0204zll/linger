@@ -45,6 +45,7 @@ jobs:
       web: ${{ steps.filter.outputs.web }}
       packages: ${{ steps.filter.outputs.packages }}
       teamhub-cli: ${{ steps.filter.outputs.teamhub-cli }}
+      chrome-extension: ${{ steps.filter.outputs.chrome-extension }}
       installer: ${{ steps.filter.outputs.installer }}
       desktop: ${{ steps.filter.outputs.desktop }}
       contracts: ${{ steps.filter.outputs.contracts }}
@@ -178,6 +179,19 @@ jobs:
       - uses: ./.github/actions/check
         with:
           app: teamhub-cli
+          changes-result: ${{ needs.changes.result }}
+
+  chrome_extension:
+    name: check (chrome-extension)
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) && (needs.changes.result != 'success' || needs.changes.outputs['chrome-extension'] == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/check
+        with:
+          app: chrome-extension
           changes-result: ${{ needs.changes.result }}
 
   installer:

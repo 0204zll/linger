@@ -71,6 +71,13 @@
   Daemon's Windows-only `platform` subcommand serves the Windows installer
   helper (owner-only files, process identity, owned-process cleanup); nothing
   else calls it.
+- Chrome invokes `linger-computer-daemon native-messaging` (or the sibling
+  `linger-computer native-messaging` launcher) as the Native Messaging host
+  `com.heylinger.computer`. Each running Daemon registers its control socket
+  and computer identity under `~/.linger/browser-native-hosts/` (using
+  `USERPROFILE` on Windows) and writes Chrome's `NativeMessagingHosts`
+  manifest (and HKCU registry key on Windows) so multiple local Daemons share
+  one Native Messaging host registration.
 - `scripts/` builds the development bundle, and `tests/` holds the Vitest
   checks of the bundle tools and the Runner Gateway wire against the Go
   Daemon. Do not add a second Runtime detector, Runtime executor, Gateway

@@ -1,0 +1,114 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { describe, expect, it } from "vitest";
+
+import {
+  assertAllowedCdpMethod,
+  assertAllowedNavigationUrl,
+  validateLoopbackRelayUrl,
+} from "../src/cdp-policy.js";
+import { LINGER_DEV_EXTENSION_ID } from "../src/constants.js";
+
+describe("cdp-policy", () => {
+  it("blocks cross-origin/browser-wide state methods and allows tab commands", () => {
+    for (const blocked of [
+      "Storage.getCookies",
+      "Storage.setCookies",
+      "Storage.clearCookies",
+      "Storage.clearDataForOrigin",
+      "Storage.getUsageAndQuota",
+      "Storage.getSharedStorageEntries",
+      "Network.getAllCookies",
+      "Network.setCookie",
+      "Network.setCookies",
+      "Network.deleteCookies",
+      "Network.clearBrowserCookies",
+      "Browser.grantPermissions",
+      "Target.createTarget",
+      "Target.attachToTarget",
+      "Extensions.loadUnpacked",
+      "SystemInfo.getInfo",
+    ]) {
+      expect(() => assertAllowedCdpMethod(blocked)).toThrow(/not allowed/u);
+    }
+
+    for (const allowed of [
+      "Page.navigate",
+      "Page.captureScreenshot",
+      "Runtime.evaluate",
+      "DOM.setFileInputFiles",
+      "Emulation.setFocusEmulationEnabled",
+    ]) {
+      expect(() => assertAllowedCdpMethod(allowed)).not.toThrow();
+    }
+  });
+
+  it("blocks restricted navigation schemes on Page.navigate and tabs.create", () => {
+    for (const allowed of [
+      "https://example.com/path",
+      "http://127.0.0.1:8080/",
+      "about:blank",
+    ]) {
+      expect(() => assertAllowedNavigationUrl(allowed)).not.toThrow();
+      expect(() =>
+        assertAllowedCdpMethod("Page.navigate", { url: allowed }),
+      ).not.toThrow();
+    }
+
+    for (const blocked of [
+      "chrome-extension://dlcekmdooeiimphejbclfcgfcgdamaee/manage.html",
+      "chrome://settings",
+      "edge://settings",
+      "devtools://devtools/bundled/inspector.html",
+      "file:///etc/passwd",
+      "view-source:https://example.com",
+      "javascript:alert(1)",
+    ]) {
+      expect(() => assertAllowedNavigationUrl(blocked)).toThrow(/not allowed/u);
+      expect(() =>
+        assertAllowedCdpMethod("Page.navigate", { url: blocked }),
+      ).toThrow(/not allowed/u);
+    }
+  });
+
+  it("allows only loopback WebSocket relay endpoints", () => {
+    expect(
+      validateLoopbackRelayUrl("ws://127.0.0.1:45123/extension/abc"),
+    ).toBeNull();
+    expect(
+      validateLoopbackRelayUrl("ws://[::1]:45123/extension/abc"),
+    ).toBeNull();
+    expect(validateLoopbackRelayUrl(null)).toMatch(/Missing/u);
+    expect(validateLoopbackRelayUrl("http://127.0.0.1:45123")).toMatch(
+      /protocol/u,
+    );
+    expect(validateLoopbackRelayUrl("ws://example.com:45123/ext")).toMatch(
+      /loopback/u,
+    );
+  });
+
+  it("pins a manifest public key whose deterministic Chrome extension ID matches LINGER_DEV_EXTENSION_ID", () => {
+    const manifestPath = path.join(
+      fileURLToPath(new URL("../", import.meta.url)),
+      "static/manifest.json",
+    );
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+      key: string;
+      permissions: string[];
+      host_permissions?: string[];
+    };
+    const der = Buffer.from(manifest.key, "base64");
+    const digest = createHash("sha256").update(der).digest();
+    const derived = [...digest.subarray(0, 16)]
+      .flatMap((byte) => [byte >> 4, byte & 0x0f])
+      .map((nibble) => String.fromCharCode(97 + nibble))
+      .join("");
+    expect(derived).toBe(LINGER_DEV_EXTENSION_ID);
+    expect(manifest.host_permissions).toBeUndefined();
+    expect(manifest.permissions).toContain("nativeMessaging");
+    expect(manifest.permissions).toContain("debugger");
+  });
+});

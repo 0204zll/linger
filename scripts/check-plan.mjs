@@ -78,6 +78,12 @@ export const TARGETS = [
     paths: ["contracts/"],
   },
   {
+    target: "check-chrome-extension",
+    lane: "fast",
+    ci: "chrome-extension",
+    packages: ["apps/chrome-extension"],
+  },
+  {
     target: "check-installer",
     lane: "fast",
     ci: "installer",

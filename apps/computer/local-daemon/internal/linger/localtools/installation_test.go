@@ -31,7 +31,7 @@ func TestInstalledToolsRejectCorruptOrRedirectedAssets(t *testing.T) {
 	node := filepath.Join(root, "runtime", "bin", "node")
 	_ = os.MkdirAll(filepath.Dir(node), 0o700)
 	_ = os.WriteFile(node, []byte("fixture"), 0o700)
-	manifest := map[string]any{"schema_version": 1, "versions": map[string]string{"playwright": "0.0.83", "pi": "1.5.2", "cua": "0.35.4", "quickjs": "3.6.2"}, "playwright_entry": entries[0], "pi_extension": entries[1], "pi_entry": entries[2], "assets": assets}
+	manifest := map[string]any{"schema_version": 1, "versions": map[string]string{"playwright": "0.0.86", "pi": "1.5.2", "cua": "0.35.4", "quickjs": "3.6.2"}, "playwright_entry": entries[0], "pi_extension": entries[1], "pi_entry": entries[2], "assets": assets}
 	write := func() {
 		t.Helper()
 		data, _ := json.Marshal(manifest)
@@ -111,7 +111,7 @@ func TestInstalledToolsIgnoreFileManagerMetadata(t *testing.T) {
 		}
 		assets = append(assets, map[string]any{"path": name, "size_bytes": 7})
 	}
-	manifest, err := json.Marshal(map[string]any{"schema_version": 1, "versions": map[string]string{"playwright": "0.0.83", "pi": "1.5.2", "cua": "0.35.4", "quickjs": "3.6.2"}, "playwright_entry": entries[0], "pi_extension": entries[1], "pi_entry": piBin, "assets": assets})
+	manifest, err := json.Marshal(map[string]any{"schema_version": 1, "versions": map[string]string{"playwright": "0.0.86", "pi": "1.5.2", "cua": "0.35.4", "quickjs": "3.6.2"}, "playwright_entry": entries[0], "pi_extension": entries[1], "pi_entry": piBin, "assets": assets})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestInstalledToolsFollowTheBundleDepsLinks(t *testing.T) {
 		sum := sha256.Sum256([]byte("fixture"))
 		assets = append(assets, map[string]any{"path": name, "size_bytes": 7, "sha256": hex.EncodeToString(sum[:])})
 	}
-	data, _ := json.Marshal(map[string]any{"schema_version": 1, "versions": map[string]string{"playwright": "0.0.83", "pi": "1.5.2", "cua": "0.35.4", "quickjs": "3.6.2"}, "playwright_entry": entries[0], "pi_extension": entries[1], "pi_entry": entries[2], "assets": assets})
+	data, _ := json.Marshal(map[string]any{"schema_version": 1, "versions": map[string]string{"playwright": "0.0.86", "pi": "1.5.2", "cua": "0.35.4", "quickjs": "3.6.2"}, "playwright_entry": entries[0], "pi_extension": entries[1], "pi_entry": entries[2], "assets": assets})
 	if err := os.WriteFile(filepath.Join(deps, "computer-tools", "manifest.json"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func TestWindowsInstalledToolsUseExtractedBundle(t *testing.T) {
 		}
 		assets = append(assets, map[string]any{"path": name, "size_bytes": 7})
 	}
-	manifest, err := json.Marshal(map[string]any{"schema_version": 1, "versions": map[string]string{"playwright": "0.0.83", "pi": "1.5.2", "cua": "0.35.4", "quickjs": "3.6.2"}, "playwright_entry": entries[0], "pi_extension": entries[1], "pi_entry": entries[2], "assets": assets})
+	manifest, err := json.Marshal(map[string]any{"schema_version": 1, "versions": map[string]string{"playwright": "0.0.86", "pi": "1.5.2", "cua": "0.35.4", "quickjs": "3.6.2"}, "playwright_entry": entries[0], "pi_extension": entries[1], "pi_entry": entries[2], "assets": assets})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +273,7 @@ func TestInstalledToolsInTheDesktopLayout(t *testing.T) {
 		}
 		assets = append(assets, map[string]any{"path": name, "size_bytes": 7})
 	}
-	manifest, err := json.Marshal(map[string]any{"schema_version": 1, "versions": map[string]string{"playwright": "0.0.83", "pi": "1.5.2", "cua": "0.35.4", "quickjs": "3.6.2"}, "playwright_entry": entries[0], "pi_extension": entries[1], "pi_entry": entries[2], "assets": assets})
+	manifest, err := json.Marshal(map[string]any{"schema_version": 1, "versions": map[string]string{"playwright": "0.0.86", "pi": "1.5.2", "cua": "0.35.4", "quickjs": "3.6.2"}, "playwright_entry": entries[0], "pi_extension": entries[1], "pi_entry": entries[2], "assets": assets})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +314,7 @@ func TestInstalledToolsDetectsBundledWindowsPowerShell(t *testing.T) {
 		}
 		manifest, err := json.Marshal(map[string]any{
 			"schema_version":   1,
-			"versions":         map[string]string{"playwright": "0.0.83", "pi": "1.5.2", "cua": "0.35.4", "quickjs": "3.6.2"},
+			"versions":         map[string]string{"playwright": "0.0.86", "pi": "1.5.2", "cua": "0.35.4", "quickjs": "3.6.2"},
 			"playwright_entry": entries[0], "pi_extension": entries[1], "pi_entry": entries[2], "assets": assets,
 		})
 		if err != nil {

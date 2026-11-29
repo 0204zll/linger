@@ -19,6 +19,16 @@ type Response struct {
 	Body   json.RawMessage
 }
 
+// Dial connects to the owner-only control endpoint of the Daemon owning
+// stateDirectory. Callers own closing the returned connection.
+func Dial(ctx context.Context, stateDirectory string) (net.Conn, error) {
+	dial, err := controlDialer(stateDirectory)
+	if err != nil {
+		return nil, err
+	}
+	return dial(ctx)
+}
+
 // Call sends one control request to the Daemon that owns stateDirectory. An
 // error wrapping os.ErrNotExist means no Daemon is listening.
 func Call(ctx context.Context, stateDirectory, method, requestPath string, body json.RawMessage) (Response, error) {

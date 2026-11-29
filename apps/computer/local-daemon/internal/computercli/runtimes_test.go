@@ -42,7 +42,7 @@ func TestBundledRuntimePathsForExecutableResolvesCLIInstallation(t *testing.T) {
 	}
 	manifest, err := json.Marshal(map[string]any{
 		"schema_version":   1,
-		"versions":         map[string]string{"playwright": "0.0.83", "pi": "1.5.2", "cua": "0.35.4", "quickjs": "3.6.2"},
+		"versions":         map[string]string{"playwright": "0.0.86", "pi": "1.5.2", "cua": "0.35.4", "quickjs": "3.6.2"},
 		"playwright_entry": entries[0],
 		"pi_extension":     entries[1],
 		"pi_entry":         piRel,

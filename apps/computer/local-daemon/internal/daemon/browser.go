@@ -13,6 +13,11 @@ import (
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
+// serviceFeatureBrowserPairing in runner.welcome's service_features says the
+// Agent Service accepts extended BrowserConnectionStatus fields and pairing
+// actions (start_pairing / cancel_pairing).
+const serviceFeatureBrowserPairing = "browser_pairing"
+
 // BrowserConnections owns the private everyday-browser records. Only the
 // dedicated execute browser_connect command reaches it.
 type BrowserConnections interface {
@@ -69,6 +74,16 @@ func (d *Daemon) handleBrowserCommand(ctx context.Context, stream transport.Stre
 			slog.Warn("browser connection failed", "action", request.Action, "error", err)
 			fail("BROWSER_CONNECTION_FAILED", "the browser connection could not be saved on this Computer", true)
 		default:
+			if !d.browserPairing.Load() {
+				// Older Agent Services enforce additionalProperties: false on
+				// BrowserConnectionStatus; strip pairing fields until welcomed
+				// with serviceFeatureBrowserPairing.
+				status.Extension = ""
+				status.PairingSupported = nil
+				status.ExtensionInstalled = nil
+				status.FileAccessAllowed = nil
+				status.Pairing = nil
+			}
 			result["outcome"] = wire.OutcomeSucceeded
 			result["status"] = status
 		}

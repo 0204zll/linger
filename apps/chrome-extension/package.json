@@ -1,0 +1,19 @@
+{
+  "name": "@linger/chrome-extension",
+  "version": "0.1.0",
+  "description": "Linger Chrome extension for connecting your everyday Chrome to Linger Agents.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:release": "node scripts/build.mjs --release",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint --max-warnings=0 .",
+    "test": "vitest run --config vitest.config.ts",
+    "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm build"
+  },
+  "devDependencies": {
+    "typescript": "6.0.3",
+    "vitest": "4.1.9"
+  }
+}

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createLocalComputerRouteHandlers,
   LocalComputerHttpError,
+  registerLocalComputerBrowserPairingRoutes,
   registerLocalComputerBrowserSkipRoute,
 } from "../../../../src/agent/executor/http/local-computer-http.js";
 import {
@@ -48,6 +49,7 @@ const createApp = (
     handlers.disconnectLocalComputerBrowserConnection,
   );
   registerLocalComputerBrowserSkipRoute(app, handlers);
+  registerLocalComputerBrowserPairingRoutes(app, handlers);
   app.onError((error, context) =>
     error instanceof LocalComputerHttpError
       ? context.json({ code: error.errorCode }, error.status)
@@ -145,5 +147,43 @@ describe("Agent Management browser connection routes", () => {
     }).request(path);
     expect(response.status).toBe(expectedStatus);
     expect(await response.json()).toEqual({ code });
+  });
+
+  it("forwards start_pairing and cancel_pairing requests", async () => {
+    const connect = vi.fn(
+      async (_command: LocalBrowserConnectionCommand) => status,
+    );
+    const app = createApp(connect);
+    const pairingPath = `${path}/pairing`;
+
+    const startEmpty = await app.request(pairingPath, { method: "POST" });
+    expect(startEmpty.status).toBe(200);
+    expect(startEmpty.headers.get("cache-control")).toBe("no-store");
+
+    const startWithProfile = await app.request(pairingPath, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ profile: "Profile 3" }),
+    });
+    expect(startWithProfile.status).toBe(200);
+
+    const invalidProfile = await app.request(pairingPath, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ profile: "../evil" }),
+    });
+    expect(invalidProfile.status).toBe(400);
+
+    const cancel = await app.request(pairingPath, { method: "DELETE" });
+    expect(cancel.status).toBe(200);
+
+    expect(connect.mock.calls.map(([command]) => command)).toEqual([
+      expect.objectContaining({ action: "start_pairing" }),
+      expect.objectContaining({
+        action: "start_pairing",
+        profile: "Profile 3",
+      }),
+      expect.objectContaining({ action: "cancel_pairing" }),
+    ]);
   });
 });

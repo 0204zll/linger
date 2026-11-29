@@ -197,6 +197,24 @@ func (e AgentDebugRuntimeHistorySource) Valid() bool {
 	}
 }
 
+// Defines values for BrowserConnectionExtension.
+const (
+	BrowserConnectionExtensionLinger     BrowserConnectionExtension = "linger"
+	BrowserConnectionExtensionPlaywright BrowserConnectionExtension = "playwright"
+)
+
+// Valid indicates whether the value is a known member of the BrowserConnectionExtension enum.
+func (e BrowserConnectionExtension) Valid() bool {
+	switch e {
+	case BrowserConnectionExtensionLinger:
+		return true
+	case BrowserConnectionExtensionPlaywright:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for BrowserConnectionStatusBrowser.
 const (
 	BrowserConnectionBrowserChrome BrowserConnectionStatusBrowser = "chrome"
@@ -278,6 +296,33 @@ func (e BrowserConnectionStatusState) Valid() bool {
 	case BrowserConnectionStateTokenInvalid:
 		return true
 	case BrowserConnectionStateUnsupported:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BrowserPairingStateState.
+const (
+	BrowserPairingStateCancelled BrowserPairingStateState = "cancelled"
+	BrowserPairingStateExpired   BrowserPairingStateState = "expired"
+	BrowserPairingStateFailed    BrowserPairingStateState = "failed"
+	BrowserPairingStatePending   BrowserPairingStateState = "pending"
+	BrowserPairingStateVerifying BrowserPairingStateState = "verifying"
+)
+
+// Valid indicates whether the value is a known member of the BrowserPairingStateState enum.
+func (e BrowserPairingStateState) Valid() bool {
+	switch e {
+	case BrowserPairingStateCancelled:
+		return true
+	case BrowserPairingStateExpired:
+		return true
+	case BrowserPairingStateFailed:
+		return true
+	case BrowserPairingStatePending:
+		return true
+	case BrowserPairingStateVerifying:
 		return true
 	default:
 		return false
@@ -1676,15 +1721,27 @@ type BrowserConnectionConfigureCommand struct {
 	Profile *BrowserProfile `json:"profile,omitempty"`
 }
 
-// BrowserConnectionStatus The browser that browser tools of this owner's Agents drive on one Local Computer. It never contains the Playwright Extension token.
+// BrowserConnectionExtension Which browser extension backs this user Chrome connection.
+type BrowserConnectionExtension string
+
+// BrowserConnectionStatus The browser that browser tools of this owner's Agents drive on one Local Computer. It never contains any extension credential.
 type BrowserConnectionStatus struct {
 	Browser *BrowserConnectionStatusBrowser `json:"browser,omitempty"`
 
 	// ConfiguredAt UTC timestamp in RFC 3339 format with an explicit offset.
-	ConfiguredAt *Timestamp                      `json:"configured_at,omitempty"`
-	Message      *string                         `json:"message,omitempty"`
-	Mode         BrowserConnectionStatusMode     `json:"mode"`
-	Platform     BrowserConnectionStatusPlatform `json:"platform"`
+	ConfiguredAt *Timestamp `json:"configured_at,omitempty"`
+
+	// Extension Which browser extension backs this user Chrome connection.
+	Extension          *BrowserConnectionExtension `json:"extension,omitempty"`
+	ExtensionInstalled *bool                       `json:"extension_installed,omitempty"`
+	FileAccessAllowed  *bool                       `json:"file_access_allowed,omitempty"`
+	Message            *string                     `json:"message,omitempty"`
+	Mode               BrowserConnectionStatusMode `json:"mode"`
+
+	// Pairing Status of an in-flight asynchronous Chrome extension pairing request.
+	Pairing          *BrowserPairingState            `json:"pairing,omitempty"`
+	PairingSupported *bool                           `json:"pairing_supported,omitempty"`
+	Platform         BrowserConnectionStatusPlatform `json:"platform"`
 
 	// Profile A Chrome profile directory name inside the user's Chrome data directory.
 	Profile *BrowserProfile              `json:"profile,omitempty"`
@@ -1705,6 +1762,27 @@ type BrowserConnectionStatusPlatform string
 
 // BrowserConnectionStatusState defines model for BrowserConnectionStatus.State.
 type BrowserConnectionStatusState string
+
+// BrowserPairingStartRequest Optional Chrome profile hint when starting asynchronous extension pairing.
+type BrowserPairingStartRequest struct {
+	// Profile A Chrome profile directory name inside the user's Chrome data directory.
+	Profile *BrowserProfile `json:"profile,omitempty"`
+}
+
+// BrowserPairingState Status of an in-flight asynchronous Chrome extension pairing request.
+type BrowserPairingState struct {
+	Code      *string `json:"code,omitempty"`
+	ErrorCode *string `json:"error_code,omitempty"`
+
+	// ExpiresAt UTC timestamp in RFC 3339 format with an explicit offset.
+	ExpiresAt *Timestamp               `json:"expires_at,omitempty"`
+	Message   *string                  `json:"message,omitempty"`
+	RequestId *string                  `json:"request_id,omitempty"`
+	State     BrowserPairingStateState `json:"state"`
+}
+
+// BrowserPairingStateState defines model for BrowserPairingState.State.
+type BrowserPairingStateState string
 
 // BrowserProfile A Chrome profile directory name inside the user's Chrome data directory.
 type BrowserProfile = string
@@ -3302,6 +3380,9 @@ type JudgeProactiveEventJSONRequestBody = ProactiveEventJudgeRequest
 // ConfigureLocalComputerBrowserConnectionJSONRequestBody defines body for ConfigureLocalComputerBrowserConnection for application/json ContentType.
 type ConfigureLocalComputerBrowserConnectionJSONRequestBody = BrowserConnectionConfigureCommand
 
+// StartLocalComputerBrowserPairingJSONRequestBody defines body for StartLocalComputerBrowserPairing for application/json ContentType.
+type StartLocalComputerBrowserPairingJSONRequestBody = BrowserPairingStartRequest
+
 // ActOnLocalComputerModelsJSONRequestBody defines body for ActOnLocalComputerModels for application/json ContentType.
 type ActOnLocalComputerModelsJSONRequestBody = LocalModelActionCommand
 
@@ -4330,6 +4411,14 @@ type ClientInterface interface {
 
 	ConfigureLocalComputerBrowserConnection(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ConfigureLocalComputerBrowserConnectionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// CancelLocalComputerBrowserPairing request
+	CancelLocalComputerBrowserPairing(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// StartLocalComputerBrowserPairingWithBody request with any body
+	StartLocalComputerBrowserPairingWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	StartLocalComputerBrowserPairing(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body StartLocalComputerBrowserPairingJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// SkipLocalComputerBrowserConnection request
 	SkipLocalComputerBrowserConnection(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -4980,6 +5069,42 @@ func (c *Client) ConfigureLocalComputerBrowserConnectionWithBody(ctx context.Con
 
 func (c *Client) ConfigureLocalComputerBrowserConnection(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ConfigureLocalComputerBrowserConnectionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewConfigureLocalComputerBrowserConnectionRequest(c.Server, tenantId, ownerActorId, computerId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CancelLocalComputerBrowserPairing(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCancelLocalComputerBrowserPairingRequest(c.Server, tenantId, ownerActorId, computerId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) StartLocalComputerBrowserPairingWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewStartLocalComputerBrowserPairingRequestWithBody(c.Server, tenantId, ownerActorId, computerId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) StartLocalComputerBrowserPairing(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body StartLocalComputerBrowserPairingJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewStartLocalComputerBrowserPairingRequest(c.Server, tenantId, ownerActorId, computerId, body)
 	if err != nil {
 		return nil, err
 	}
@@ -6601,6 +6726,115 @@ func NewConfigureLocalComputerBrowserConnectionRequestWithBody(server string, te
 	return req, nil
 }
 
+// NewCancelLocalComputerBrowserPairingRequest generates requests for CancelLocalComputerBrowserPairing
+func NewCancelLocalComputerBrowserPairingRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tenantId", tenantId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "ownerActorId", ownerActorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "computerId", computerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/tenants/%s/owners/%s/local-computers/%s/browser-connection/pairing", pathParam0, pathParam1, pathParam2)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewStartLocalComputerBrowserPairingRequest calls the generic StartLocalComputerBrowserPairing builder with application/json body
+func NewStartLocalComputerBrowserPairingRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body StartLocalComputerBrowserPairingJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewStartLocalComputerBrowserPairingRequestWithBody(server, tenantId, ownerActorId, computerId, "application/json", bodyReader)
+}
+
+// NewStartLocalComputerBrowserPairingRequestWithBody generates requests for StartLocalComputerBrowserPairing with any type of body
+func NewStartLocalComputerBrowserPairingRequestWithBody(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tenantId", tenantId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "ownerActorId", ownerActorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "computerId", computerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/tenants/%s/owners/%s/local-computers/%s/browser-connection/pairing", pathParam0, pathParam1, pathParam2)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewSkipLocalComputerBrowserConnectionRequest generates requests for SkipLocalComputerBrowserConnection
 func NewSkipLocalComputerBrowserConnectionRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId) (*http.Request, error) {
 	var err error
@@ -7374,6 +7608,14 @@ type ClientWithResponsesInterface interface {
 	ConfigureLocalComputerBrowserConnectionWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ConfigureLocalComputerBrowserConnectionResponse, error)
 
 	ConfigureLocalComputerBrowserConnectionWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ConfigureLocalComputerBrowserConnectionJSONRequestBody, reqEditors ...RequestEditorFn) (*ConfigureLocalComputerBrowserConnectionResponse, error)
+
+	// CancelLocalComputerBrowserPairingWithResponse request
+	CancelLocalComputerBrowserPairingWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*CancelLocalComputerBrowserPairingResponse, error)
+
+	// StartLocalComputerBrowserPairingWithBodyWithResponse request with any body
+	StartLocalComputerBrowserPairingWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*StartLocalComputerBrowserPairingResponse, error)
+
+	StartLocalComputerBrowserPairingWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body StartLocalComputerBrowserPairingJSONRequestBody, reqEditors ...RequestEditorFn) (*StartLocalComputerBrowserPairingResponse, error)
 
 	// SkipLocalComputerBrowserConnectionWithResponse request
 	SkipLocalComputerBrowserConnectionWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*SkipLocalComputerBrowserConnectionResponse, error)
@@ -8459,6 +8701,77 @@ func (r ConfigureLocalComputerBrowserConnectionResponse) ContentType() string {
 	return ""
 }
 
+type CancelLocalComputerBrowserPairingResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *BrowserConnectionStatus
+	JSON401      *Unauthenticated
+	JSON404      *NotFound
+	JSON409      *Conflict
+	JSON502      *BadGateway
+	JSON503      *ServiceUnavailable
+}
+
+// Status returns HTTPResponse.Status
+func (r CancelLocalComputerBrowserPairingResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CancelLocalComputerBrowserPairingResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CancelLocalComputerBrowserPairingResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type StartLocalComputerBrowserPairingResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *BrowserConnectionStatus
+	JSON400      *BadRequest
+	JSON401      *Unauthenticated
+	JSON404      *NotFound
+	JSON409      *Conflict
+	JSON502      *BadGateway
+	JSON503      *ServiceUnavailable
+}
+
+// Status returns HTTPResponse.Status
+func (r StartLocalComputerBrowserPairingResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r StartLocalComputerBrowserPairingResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r StartLocalComputerBrowserPairingResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type SkipLocalComputerBrowserConnectionResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -9283,6 +9596,32 @@ func (c *ClientWithResponses) ConfigureLocalComputerBrowserConnectionWithRespons
 		return nil, err
 	}
 	return ParseConfigureLocalComputerBrowserConnectionResponse(rsp)
+}
+
+// CancelLocalComputerBrowserPairingWithResponse request returning *CancelLocalComputerBrowserPairingResponse
+func (c *ClientWithResponses) CancelLocalComputerBrowserPairingWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*CancelLocalComputerBrowserPairingResponse, error) {
+	rsp, err := c.CancelLocalComputerBrowserPairing(ctx, tenantId, ownerActorId, computerId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCancelLocalComputerBrowserPairingResponse(rsp)
+}
+
+// StartLocalComputerBrowserPairingWithBodyWithResponse request with arbitrary body returning *StartLocalComputerBrowserPairingResponse
+func (c *ClientWithResponses) StartLocalComputerBrowserPairingWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*StartLocalComputerBrowserPairingResponse, error) {
+	rsp, err := c.StartLocalComputerBrowserPairingWithBody(ctx, tenantId, ownerActorId, computerId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseStartLocalComputerBrowserPairingResponse(rsp)
+}
+
+func (c *ClientWithResponses) StartLocalComputerBrowserPairingWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body StartLocalComputerBrowserPairingJSONRequestBody, reqEditors ...RequestEditorFn) (*StartLocalComputerBrowserPairingResponse, error) {
+	rsp, err := c.StartLocalComputerBrowserPairing(ctx, tenantId, ownerActorId, computerId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseStartLocalComputerBrowserPairingResponse(rsp)
 }
 
 // SkipLocalComputerBrowserConnectionWithResponse request returning *SkipLocalComputerBrowserConnectionResponse
@@ -10890,6 +11229,135 @@ func ParseConfigureLocalComputerBrowserConnectionResponse(rsp *http.Response) (*
 	}
 
 	response := &ConfigureLocalComputerBrowserConnectionResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest BrowserConnectionStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest BadGateway
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCancelLocalComputerBrowserPairingResponse parses an HTTP response from a CancelLocalComputerBrowserPairingWithResponse call
+func ParseCancelLocalComputerBrowserPairingResponse(rsp *http.Response) (*CancelLocalComputerBrowserPairingResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CancelLocalComputerBrowserPairingResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest BrowserConnectionStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest BadGateway
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseStartLocalComputerBrowserPairingResponse parses an HTTP response from a StartLocalComputerBrowserPairingWithResponse call
+func ParseStartLocalComputerBrowserPairingResponse(rsp *http.Response) (*StartLocalComputerBrowserPairingResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &StartLocalComputerBrowserPairingResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}

@@ -1182,11 +1182,14 @@ in-place `report_blocker` or user-approved upgrade without auto-persisting a
 route). Per-owner Domain Route Memory persists remembered `humanlike_browse`
 registrable domains under `computer-tools/domain-routes-<owner>.json` with a
 14-day TTL (bounded to 256 entries per owner; loopback, `.local`, and raw IP
-hosts are never stored). Subsequent `browser_navigate` calls for a remembered
-bot-wall (`bot_wall:*`) or post-bot-wall `user_authorized` domain short-circuit
-with `COMPUTER_ROUTE_HUMANLIKE` before touching CDP or starting Playwright
-(ordinary exploratory `launch_app` records remain hints and do not block
-`browser_navigate` on any channel). With
+hosts are never stored). After resolving Chrome connection readiness, subsequent
+`browser_navigate` calls short-circuit with `COMPUTER_ROUTE_HUMANLIKE` before
+touching CDP or starting Playwright for remembered `bot_wall:*` or post-bot-wall
+`user_authorized` domains on local CDP (`agent_cdp`), and only for explicit
+post-bot-wall `user_authorized` domains on connected Chrome
+(`user_chrome_extension`, so an earlier local CDP `bot_wall:*` entry never
+blocks a newly connected signed-in Chrome; ordinary exploratory `launch_app`
+records remain hints and do not block `browser_navigate` on any channel). With
 neither browser installed, a browser call fails with `BROWSER_UNAVAILABLE`
 before anything runs, which Live reports as `browser_unavailable`. Cua can
 observe the native Chrome window that Playwright connects to.
@@ -1449,14 +1452,30 @@ tells the Agent to ask the user to turn it on. Screenshots are sent as JPEG
 unless the PNG is smaller, as on macOS and Windows.
 
 The user attaches their everyday Chrome from Settings, Computers, or from the
-card an Agent posts in a Room chat when it needs that browser. The connection uses the official Playwright Extension's token, stored
-readable only by the current user under `computer-tools/browser-connections/`.
+card an Agent posts in a Room chat when it needs that browser. The preferred
+connection pairs the Linger Chrome extension (`apps/chrome-extension`) over
+Chrome Native Messaging (`com.heylinger.computer`, served by
+`linger-computer-daemon native-messaging` and backed by the owner-only daemon
+registry under `~/.linger/browser-native-hosts/`): the owner confirms a 4-character
+verification code in the extension's `pair.html`, the Daemon verifies a live
+loopback Playwright relay round trip with a single-use launch ticket, and the
+resulting non-secret grant reference (`extension_kind: "linger"`, `grant_id`,
+`installation_id`) is stored readable only by the current user under
+`computer-tools/browser-connections/`. Each Agent works in its own isolated
+background tabs grouped under a shared purple `Linger` tab group, with an
+isolated-world border overlay and virtual cursor; revoking a grant from either
+Linger or the extension cancels in-flight handshakes, stops active Playwright
+relays, and detaches extension debugging without closing user-created tabs.
+The official Playwright Extension's token mode (`extension_kind: "playwright"`)
+remains supported in the same private store.
 macOS and Windows support this mode; Linux returns `unsupported`. When Google
 Chrome is installed and the owner has neither connected it nor chosen "Skip and
 remember", the status is `not_connected` and browser calls wait for the user to
 connect or skip rather than silently falling back to the built-in local CDP
-browser. A Computer that can connect the everyday browser declares the host
-capability `browser_connection`. A Linux Computer, or one without the local browser tools,
+browser. Completing either Linger extension pairing or Playwright token
+configuration clears any earlier "Skip and remember" marker for that owner. A
+Computer that can connect the everyday browser declares the host capability
+`browser_connection`. A Linux Computer, or one without the local browser tools,
 does not declare it, answers a connection request as unsupported, and does not
 tell Agents to post a connection card.
 
@@ -1496,7 +1515,7 @@ an unrelated part of its cleanup fails. The `computer` tool names are Cua 0.35.4
 `move_cursor`, `press_key`, `launch_app` and `bring_to_front`. `doctor` reports
 Chrome and the extension.
 
-The release bundle pins Playwright MCP 0.0.83 and QuickJS-WASI 3.6.2.
+The release bundle pins Playwright MCP 0.0.86 and QuickJS-WASI 3.6.2.
 CLI and Desktop ship the same engine in `cli/computer-tools/node_modules/quickjs-wasi/`.
 The release manifest covers its JavaScript files and WebAssembly binary.
 Pi's MCP extension uses the

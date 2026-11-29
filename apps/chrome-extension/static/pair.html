@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Pair Chrome with Linger</title>
+    <link rel="icon" type="image/png" sizes="32x32" href="icons/icon-32.png" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="header">
+        <div class="brand">
+          <img src="icons/icon-48.png" alt="Linger" />
+          <span class="brand-title">Linger</span>
+        </div>
+        <a class="header-link" href="manage.html">Manage connections</a>
+      </header>
+      <section class="card" id="card">
+        <h1 id="title">Checking pairing request…</h1>
+        <p class="muted" id="subtitle">
+          Contacting Linger Computer on this machine.
+        </p>
+        <div
+          class="code-box hidden"
+          id="code-box"
+          aria-label="Pairing code"
+        ></div>
+        <div class="banner info hidden" id="notice"></div>
+        <div class="actions hidden" id="actions">
+          <button class="grow" id="cancel-btn" type="button">Cancel</button>
+          <button class="primary grow" id="allow-btn" type="button">
+            Allow
+          </button>
+        </div>
+      </section>
+    </main>
+    <script type="module" src="lib/ui/pair.js"></script>
+  </body>
+</html>

@@ -34,7 +34,10 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const connect = async (capabilities: string[] = ["browser_connection"]) => {
+const connect = async (
+  capabilities: string[] = ["browser_connection"],
+  daemonVersion = "dev",
+) => {
   const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 60_000 });
   const sent: AgentToDaemonEnvelope[] = [];
   const connection = await gateway.acceptConnection(
@@ -47,7 +50,7 @@ const connect = async (capabilities: string[] = ["browser_connection"]) => {
       type: "runner.hello",
       platform: "darwin",
       protocol_version: "2",
-      daemon_version: "dev",
+      daemon_version: daemonVersion,
       ...currentRunnerIdentity(),
       capabilities: [
         ...CURRENT_RUNNER_CAPABILITIES,
@@ -262,5 +265,100 @@ describe("Runner Gateway browser connection", () => {
     await expect(configuring).resolves.toMatchObject({
       code: "BROWSER_CONNECTION_TIMEOUT",
     });
+  });
+
+  it("advertises browser_pairing in runner.welcome and gates pairing actions on daemon >= 0.71.0", async () => {
+    const { gateway, connection, sent, command } = await connect(
+      ["browser_connection"],
+      "0.71.0",
+    );
+    const welcome = sent.find((frame) => frame.type === "runner.welcome");
+    expect(welcome).toMatchObject({
+      type: "runner.welcome",
+      service_features: expect.arrayContaining(["browser_pairing"]),
+    });
+
+    const pairingStatus: BrowserConnectionStatus = {
+      mode: "isolated",
+      state: "not_connected",
+      platform: "darwin",
+      pairing_supported: true,
+      extension_installed: true,
+      pairing: {
+        state: "pending",
+        request_id: "pair-1",
+        code: "4821",
+        expires_at: "2026-10-22T10:05:00.000Z",
+      },
+    };
+    const starting = gateway.connectLocalBrowser({
+      ...target,
+      action: "start_pairing",
+      profile: "Profile 1",
+    });
+    const startReq = await command();
+    expect(startReq).toMatchObject({
+      action: "start_pairing",
+      profile: "Profile 1",
+    });
+    expect(startReq).not.toHaveProperty("extension_token");
+    await connection.receive({
+      type: "executed",
+      kind: "browser_connect",
+      outcome: "succeeded",
+      protocol_version: startReq.protocol_version,
+      command_id: startReq.command_id,
+      runner_id: startReq.runner_id,
+      tenant_id: startReq.tenant_id,
+      owner_actor_id: startReq.owner_actor_id,
+      connection_epoch: startReq.connection_epoch,
+      expires_at: startReq.expires_at,
+      action: "start_pairing",
+      status: pairingStatus,
+    });
+    await expect(starting).resolves.toEqual(pairingStatus);
+
+    const cancelling = gateway.connectLocalBrowser({
+      ...target,
+      action: "cancel_pairing",
+    });
+    const cancelReq = await command();
+    expect(cancelReq.action).toBe("cancel_pairing");
+    await connection.receive({
+      type: "executed",
+      kind: "browser_connect",
+      outcome: "succeeded",
+      protocol_version: cancelReq.protocol_version,
+      command_id: cancelReq.command_id,
+      runner_id: cancelReq.runner_id,
+      tenant_id: cancelReq.tenant_id,
+      owner_actor_id: cancelReq.owner_actor_id,
+      connection_epoch: cancelReq.connection_epoch,
+      expires_at: cancelReq.expires_at,
+      action: "cancel_pairing",
+      status: {
+        mode: "isolated",
+        state: "not_connected",
+        platform: "darwin",
+        pairing_supported: true,
+      },
+    });
+    await expect(cancelling).resolves.toMatchObject({
+      pairing_supported: true,
+    });
+
+    const older = await connect(["browser_connection"], "0.70.0");
+    await expect(
+      older.gateway.connectLocalBrowser({
+        ...target,
+        action: "start_pairing",
+      }),
+    ).rejects.toBeInstanceOf(LocalComputerCapabilityError);
+    await expect(
+      older.gateway.connectLocalBrowser({
+        ...target,
+        action: "cancel_pairing",
+      }),
+    ).rejects.toBeInstanceOf(LocalComputerCapabilityError);
   });
 });

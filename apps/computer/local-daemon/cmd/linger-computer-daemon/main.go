@@ -44,6 +44,16 @@ import (
 
 func main() {
 	closeInheritedFDs()
+	// Chrome launches the registered Native Messaging executable directly with
+	// chrome-extension://<id>/ in argv.
+	if localtools.IsNativeMessagingInvocation(os.Args[1:]) {
+		home := localtools.NativeHostHomeDir(os.Environ())
+		if err := localtools.RunNativeMessagingHost(context.Background(), os.Stdin, os.Stdout, home); err != nil {
+			_, _ = fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	// Codex runs this before every shell command, and the managed Pi
 	// extension before a bash call that may need it.
 	if len(os.Args) == 2 && os.Args[1] == "shell-text-hook" {
@@ -329,7 +339,9 @@ func run(args []string) (resultErr error) {
 		toolManager, err = localtools.New(localtools.Options{
 			StateDirectory: computer.StateDirectory, Environment: providerEnvironment,
 			NodePath: toolInstallation.NodePath, PlaywrightEntry: toolInstallation.PlaywrightEntry, CuaPath: cuaPath,
-			CuaEmbedded: cuaSocket != "", CuaSocket: cuaSocket,
+			ComputerID: computer.ComputerID, DisplayName: computer.DisplayName,
+			NativeHostExecutable: localtools.ResolveNativeHostExecutable(executable),
+			CuaEmbedded:          cuaSocket != "", CuaSocket: cuaSocket,
 		})
 		if err != nil {
 			return err
@@ -583,6 +595,9 @@ func run(args []string) (resultErr error) {
 	if err != nil {
 		return err
 	}
+	if toolManager != nil {
+		controlServer.SetBrowserBridge(toolManager.BrowserBridgeHandler())
+	}
 	if err := controlServer.Start(); err != nil {
 		return err
 	}
@@ -591,6 +606,14 @@ func run(args []string) (resultErr error) {
 		defer closeCancel()
 		_ = controlServer.Close(closeCtx)
 	}()
+	if toolManager != nil {
+		unregisterNativeHost, regErr := toolManager.RegisterBrowserNativeHost()
+		if regErr != nil {
+			slog.Warn("browser.native_host_register_failed", "error", regErr)
+		} else {
+			defer unregisterNativeHost()
+		}
+	}
 	if desktop != nil {
 		desktop.onStopComputerUseApp = localDaemon.StopComputerUseApp
 		desktop.onStopAllComputerUse = localDaemon.StopAllComputerUse

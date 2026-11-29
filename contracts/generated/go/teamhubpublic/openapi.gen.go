@@ -536,6 +536,24 @@ func (e BrowserConnectionErrorCode) Valid() bool {
 	}
 }
 
+// Defines values for BrowserConnectionExtension.
+const (
+	BrowserConnectionExtensionLinger     BrowserConnectionExtension = "linger"
+	BrowserConnectionExtensionPlaywright BrowserConnectionExtension = "playwright"
+)
+
+// Valid indicates whether the value is a known member of the BrowserConnectionExtension enum.
+func (e BrowserConnectionExtension) Valid() bool {
+	switch e {
+	case BrowserConnectionExtensionLinger:
+		return true
+	case BrowserConnectionExtensionPlaywright:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for BrowserConnectionStatusBrowser.
 const (
 	BrowserConnectionBrowserChrome BrowserConnectionStatusBrowser = "chrome"
@@ -617,6 +635,33 @@ func (e BrowserConnectionStatusState) Valid() bool {
 	case BrowserConnectionStateTokenInvalid:
 		return true
 	case BrowserConnectionStateUnsupported:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BrowserPairingStateState.
+const (
+	BrowserPairingStateCancelled BrowserPairingStateState = "cancelled"
+	BrowserPairingStateExpired   BrowserPairingStateState = "expired"
+	BrowserPairingStateFailed    BrowserPairingStateState = "failed"
+	BrowserPairingStatePending   BrowserPairingStateState = "pending"
+	BrowserPairingStateVerifying BrowserPairingStateState = "verifying"
+)
+
+// Valid indicates whether the value is a known member of the BrowserPairingStateState enum.
+func (e BrowserPairingStateState) Valid() bool {
+	switch e {
+	case BrowserPairingStateCancelled:
+		return true
+	case BrowserPairingStateExpired:
+		return true
+	case BrowserPairingStateFailed:
+		return true
+	case BrowserPairingStatePending:
+		return true
+	case BrowserPairingStateVerifying:
 		return true
 	default:
 		return false
@@ -5730,15 +5775,27 @@ type BrowserConnectionErrorResponse struct {
 	Error BrowserConnectionError `json:"error"`
 }
 
-// BrowserConnectionStatus The browser that browser tools of this owner's Agents drive on one Local Computer. It never contains the Playwright Extension token.
+// BrowserConnectionExtension Which browser extension backs this user Chrome connection.
+type BrowserConnectionExtension string
+
+// BrowserConnectionStatus The browser that browser tools of this owner's Agents drive on one Local Computer. It never contains any extension credential.
 type BrowserConnectionStatus struct {
 	Browser *BrowserConnectionStatusBrowser `json:"browser,omitempty"`
 
 	// ConfiguredAt UTC timestamp in RFC 3339 format with an explicit offset.
-	ConfiguredAt *Timestamp                      `json:"configured_at,omitempty"`
-	Message      *string                         `json:"message,omitempty"`
-	Mode         BrowserConnectionStatusMode     `json:"mode"`
-	Platform     BrowserConnectionStatusPlatform `json:"platform"`
+	ConfiguredAt *Timestamp `json:"configured_at,omitempty"`
+
+	// Extension Which browser extension backs this user Chrome connection.
+	Extension          *BrowserConnectionExtension `json:"extension,omitempty"`
+	ExtensionInstalled *bool                       `json:"extension_installed,omitempty"`
+	FileAccessAllowed  *bool                       `json:"file_access_allowed,omitempty"`
+	Message            *string                     `json:"message,omitempty"`
+	Mode               BrowserConnectionStatusMode `json:"mode"`
+
+	// Pairing Status of an in-flight asynchronous Chrome extension pairing request.
+	Pairing          *BrowserPairingState            `json:"pairing,omitempty"`
+	PairingSupported *bool                           `json:"pairing_supported,omitempty"`
+	Platform         BrowserConnectionStatusPlatform `json:"platform"`
 
 	// Profile A Chrome profile directory name inside the user's Chrome data directory.
 	Profile *BrowserProfile              `json:"profile,omitempty"`
@@ -5759,6 +5816,27 @@ type BrowserConnectionStatusPlatform string
 
 // BrowserConnectionStatusState defines model for BrowserConnectionStatus.State.
 type BrowserConnectionStatusState string
+
+// BrowserPairingStartRequest Optional Chrome profile hint when starting asynchronous extension pairing.
+type BrowserPairingStartRequest struct {
+	// Profile A Chrome profile directory name inside the user's Chrome data directory.
+	Profile *BrowserProfile `json:"profile,omitempty"`
+}
+
+// BrowserPairingState Status of an in-flight asynchronous Chrome extension pairing request.
+type BrowserPairingState struct {
+	Code      *string `json:"code,omitempty"`
+	ErrorCode *string `json:"error_code,omitempty"`
+
+	// ExpiresAt UTC timestamp in RFC 3339 format with an explicit offset.
+	ExpiresAt *Timestamp               `json:"expires_at,omitempty"`
+	Message   *string                  `json:"message,omitempty"`
+	RequestId *string                  `json:"request_id,omitempty"`
+	State     BrowserPairingStateState `json:"state"`
+}
+
+// BrowserPairingStateState defines model for BrowserPairingState.State.
+type BrowserPairingStateState string
 
 // BrowserProfile A Chrome profile directory name inside the user's Chrome data directory.
 type BrowserProfile = string
@@ -11761,6 +11839,9 @@ type CreateLocalComputerEnrollmentJSONRequestBody = LocalComputerEnrollmentCreat
 
 // PutLocalComputerBrowserConnectionJSONRequestBody defines body for PutLocalComputerBrowserConnection for application/json ContentType.
 type PutLocalComputerBrowserConnectionJSONRequestBody = BrowserConnectionConfigureRequest
+
+// PostLocalComputerBrowserPairingJSONRequestBody defines body for PostLocalComputerBrowserPairing for application/json ContentType.
+type PostLocalComputerBrowserPairingJSONRequestBody = BrowserPairingStartRequest
 
 // ActOnLocalComputerModelJSONRequestBody defines body for ActOnLocalComputerModel for application/json ContentType.
 type ActOnLocalComputerModelJSONRequestBody = LocalModelActionRequest

@@ -104,3 +104,43 @@ func TestHTTPGatewayMapsLocalBrowserConnectionFailures(t *testing.T) {
 		}
 	}
 }
+
+func TestHTTPGatewayStartsAndCancelsBrowserPairing(t *testing.T) {
+	var methods []string
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		methods = append(methods, r.Method)
+		paths = append(paths, r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost {
+			_, _ = w.Write([]byte(`{"mode":"isolated","state":"not_connected","platform":"darwin","pairing_supported":true,"extension_installed":true,"pairing":{"state":"pending","request_id":"pair-1","code":"4821","expires_at":"2026-10-22T10:05:00Z"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"mode":"isolated","state":"not_connected","platform":"darwin","pairing_supported":true,"extension_installed":true}`))
+	}))
+	t.Cleanup(server.Close)
+	gateway, err := NewHTTPGateway(server.URL, "service-secret", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, err := gateway.ConnectLocalBrowser(context.Background(), LocalBrowserConnectionCommand{
+		TenantID: "tenant_1", OwnerActorID: "actor_owner", ComputerID: "computer_1",
+		Action: LocalBrowserConnectionStartPairing, Profile: "Profile 1",
+	})
+	if err != nil || started.PairingSupported == nil || !*started.PairingSupported ||
+		started.ExtensionInstalled == nil || !*started.ExtensionInstalled ||
+		started.Pairing == nil || started.Pairing.Code != "4821" || started.Pairing.State != "pending" {
+		t.Fatalf("started=%+v err=%v", started, err)
+	}
+	cancelled, err := gateway.ConnectLocalBrowser(context.Background(), LocalBrowserConnectionCommand{
+		TenantID: "tenant_1", OwnerActorID: "actor_owner", ComputerID: "computer_1",
+		Action: LocalBrowserConnectionCancelPairing,
+	})
+	if err != nil || cancelled.Pairing != nil {
+		t.Fatalf("cancelled=%+v err=%v", cancelled, err)
+	}
+	wantPath := "/v1/tenants/tenant_1/owners/actor_owner/local-computers/computer_1/browser-connection/pairing"
+	if len(methods) != 2 || methods[0] != http.MethodPost || methods[1] != http.MethodDelete || paths[0] != wantPath || paths[1] != wantPath {
+		t.Fatalf("requests=%v %v", methods, paths)
+	}
+}

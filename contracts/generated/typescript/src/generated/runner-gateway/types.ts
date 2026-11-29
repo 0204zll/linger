@@ -52,7 +52,8 @@ export type ServiceFeature =
   | "local_voice_asr"
   | "local_models_storage"
   | "local_models_admission_v2"
-  | "local_model_loading_status";
+  | "local_model_loading_status"
+  | "browser_pairing";
 export type JsonValue =
   | null
   | boolean
@@ -92,7 +93,13 @@ export type CapabilitySkillsScan = LocalSkillCommandIdentity & {
 export type Timestamp = string;
 export type CapabilityBrowserConnect = LocalSkillCommandIdentity & {
   type: "execute";
-  action: "status" | "configure" | "disconnect" | "skip";
+  action:
+    | "status"
+    | "configure"
+    | "disconnect"
+    | "skip"
+    | "start_pairing"
+    | "cancel_pairing";
   profile?: BrowserProfile;
   /**
    * Playwright Extension token, only with configure. The daemon stores it privately and never returns it.
@@ -540,14 +547,26 @@ export type CapabilitySkillsFailed = LocalSkillCommandIdentity & {
 };
 export type CapabilityBrowserConnected = LocalSkillCommandIdentity & {
   type: "executed";
-  action: "status" | "configure" | "disconnect" | "skip";
+  action:
+    | "status"
+    | "configure"
+    | "disconnect"
+    | "skip"
+    | "start_pairing"
+    | "cancel_pairing";
   status: BrowserConnectionStatus;
   kind: "browser_connect";
   outcome: "succeeded";
 };
 export type CapabilityBrowserFailed = LocalSkillCommandIdentity & {
   type: "executed";
-  action: "status" | "configure" | "disconnect" | "skip";
+  action:
+    | "status"
+    | "configure"
+    | "disconnect"
+    | "skip"
+    | "start_pairing"
+    | "cancel_pairing";
   error: AgentRunnerError;
   kind: "browser_connect";
   outcome: "failed";
@@ -2376,7 +2395,7 @@ export interface LocalSkillCandidate {
   manifest_excerpt?: string;
 }
 /**
- * The browser that browser tools of this owner's Agents drive on this Computer. It never contains the extension token.
+ * The browser that browser tools of this owner's Agents drive on this Computer. It never contains any extension credential.
  */
 export interface BrowserConnectionStatus {
   mode: "isolated" | "user_chrome";
@@ -2390,9 +2409,25 @@ export interface BrowserConnectionStatus {
     | "unsupported";
   platform: "darwin" | "windows" | "linux";
   browser?: "chrome";
+  extension?: "playwright" | "linger";
   profile?: BrowserProfile;
   configured_at?: Timestamp;
   verified_at?: Timestamp;
+  message?: string;
+  pairing_supported?: boolean;
+  extension_installed?: boolean;
+  file_access_allowed?: boolean;
+  pairing?: BrowserPairingState;
+}
+/**
+ * Status of an in-flight asynchronous Chrome extension pairing request.
+ */
+export interface BrowserPairingState {
+  state: "pending" | "verifying" | "failed" | "expired" | "cancelled";
+  request_id?: string;
+  code?: string;
+  expires_at?: Timestamp;
+  error_code?: string;
   message?: string;
 }
 /**

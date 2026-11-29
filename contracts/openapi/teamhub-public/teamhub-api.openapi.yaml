@@ -746,6 +746,60 @@ paths:
           $ref: '../components/common.yaml#/components/responses/BadGateway'
         '503':
           $ref: '../components/common.yaml#/components/responses/ServiceUnavailable'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/browser-connection/pairing:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ComputerId'
+    post:
+      tags: [Local Computers]
+      operationId: postLocalComputerBrowserPairing
+      summary: Start asynchronous Chrome extension pairing on one owned Local Computer.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '../components/browser-connection.yaml#/components/schemas/BrowserPairingStartRequest'
+      responses:
+        '200':
+          description: Browser connection status with the pending pairing code.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/browser-connection.yaml#/components/schemas/BrowserConnectionStatus'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/common.yaml#/components/responses/Conflict'
+        '502':
+          $ref: '../components/common.yaml#/components/responses/BadGateway'
+        '503':
+          $ref: '../components/common.yaml#/components/responses/ServiceUnavailable'
+    delete:
+      tags: [Local Computers]
+      operationId: deleteLocalComputerBrowserPairing
+      summary: Cancel a pending Chrome extension pairing request on one owned Local Computer.
+      responses:
+        '200':
+          description: Browser connection status after cancelling pairing.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/browser-connection.yaml#/components/schemas/BrowserConnectionStatus'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/common.yaml#/components/responses/Conflict'
+        '502':
+          $ref: '../components/common.yaml#/components/responses/BadGateway'
+        '503':
+          $ref: '../components/common.yaml#/components/responses/ServiceUnavailable'
   /v0/tenants/{tenantId}/local-computers/{computerId}/local-models:
     parameters:
       - $ref: '#/components/parameters/TenantId'

@@ -16,6 +16,7 @@ import {
   parseAgentToDaemonEnvelope,
 } from "@linger/wire-contracts/runner-gateway/validator";
 import {
+  FIRST_BROWSER_PAIRING_COMPUTER_VERSION,
   FIRST_BYOK_ENDPOINT_COMPUTER_VERSION,
   FIRST_MODEL_SOURCE_COMPUTER_VERSION,
   isComputerVersionAtLeast,
@@ -125,6 +126,18 @@ export class RunnerLocalCapabilities {
     if (!connection.capabilities.has("browser_connection")) {
       throw new LocalComputerCapabilityError(
         "Local Computer must be upgraded to connect the user's browser",
+      );
+    }
+    if (
+      (command.action === "start_pairing" ||
+        command.action === "cancel_pairing") &&
+      !isComputerVersionAtLeast(
+        connection.hello.daemon_version,
+        FIRST_BROWSER_PAIRING_COMPUTER_VERSION,
+      )
+    ) {
+      throw new LocalComputerCapabilityError(
+        "Local Computer must be upgraded to pair the Linger Chrome extension",
       );
     }
     if (

@@ -119,6 +119,10 @@ export const FIRST_MODEL_INVOKE_WAKE_LOCAL_MODEL_COMPUTER_VERSION = "0.69.0";
 // connection, so force-load actions are refused before sending.
 export const FIRST_LOCAL_MODELS_FORCE_LOAD_COMPUTER_VERSION = "0.70.0";
 
+// The first release that accepts start_pairing and cancel_pairing browser
+// connection commands and emits optional pairing fields on status.
+export const FIRST_BROWSER_PAIRING_COMPUTER_VERSION = "0.71.0";
+
 const COMPUTER_RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 /** Source builds report `dev` and follow the current wire contract. */
@@ -276,7 +280,13 @@ export interface LocalBrowserConnectionCommand {
   readonly tenantId: string;
   readonly ownerActorId: string;
   readonly computerId: string;
-  readonly action: "status" | "configure" | "disconnect" | "skip";
+  readonly action:
+    | "status"
+    | "configure"
+    | "disconnect"
+    | "skip"
+    | "start_pairing"
+    | "cancel_pairing";
   readonly profile?: string;
   readonly extensionToken?: string;
   readonly signal?: AbortSignal;

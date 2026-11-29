@@ -29,10 +29,13 @@ import (
 // Options contains locally resolved installation paths. No wire request can
 // supply a tool executable or persistent profile path.
 type Options struct {
-	StateDirectory  string
-	NodePath        string
-	PlaywrightEntry string
-	CuaPath         string
+	StateDirectory       string
+	NodePath             string
+	PlaywrightEntry      string
+	CuaPath              string
+	ComputerID           string
+	DisplayName          string
+	NativeHostExecutable string
 	// CuaEmbedded requires an already-running Cua child owned by the trusted
 	// embedding host. Its real OS grants must be attributed to that host.
 	// The ordinary signed-app installation never enables this option.
@@ -72,6 +75,9 @@ type Manager struct {
 	browsers   map[string]*nativeBrowser
 	// browserMu serializes the private browser connection records.
 	browserMu sync.Mutex
+	// pairing holds asynchronous Linger Chrome extension pairing requests,
+	// single-use launch tickets, and live Native Messaging push subscribers.
+	pairing browserPairingState
 	// noEverydayChrome marks a Linux desktop: it has no everyday Chrome
 	// profile lookup, so its Agents keep their own browser.
 	noEverydayChrome bool
@@ -84,8 +90,9 @@ type Manager struct {
 	userChromeSessions map[string]*userChromeSession
 	// userChromeStray holds idle everyday Chrome sessions whose stop was
 	// not confirmed; cleanup retries and the daemon stop close them again.
-	userChromeStray   []*userChromeSession
-	closingUserChrome bool
+	userChromeStray    []*userChromeSession
+	ownerDisconnectGen map[string]uint64
+	closingUserChrome  bool
 	// agentBrowserSessions keeps idle Playwright MCP + CDP proxy pairs for
 	// dedicated Agent browsers; see checkoutAgentBrowser.
 	agentBrowserSessions map[string]*agentBrowserSession
@@ -126,6 +133,8 @@ type Manager struct {
 	domainRoutes map[string]map[string]domainRouteRecord
 	// openCuaSession is a test seam; nil means openCua.
 	openCuaSession func(context.Context, *operation) (*cuaSession, []tool, error)
+	// verifyUserChromeFn is a test seam; nil means verifyUserChrome.
+	verifyUserChromeFn func(context.Context, *browserConnection) error
 }
 
 func New(options Options) (*Manager, error) {
@@ -191,7 +200,8 @@ type operation struct {
 	// userChrome is the owner's everyday Chrome, resolved when the Operation
 	// binds or, with chromeRequired, when the owner connects it during the
 	// task. connectMu guards it; nil selects the dedicated Agent profile.
-	userChrome *browserConnection
+	userChrome              *browserConnection
+	userChromeDisconnectGen uint64
 	// chromeRequired is set when Chrome is the everyday browser but is not
 	// connected: browser calls wait for the owner instead of falling back.
 	chromeRequired     bool
@@ -279,12 +289,18 @@ func (m *Manager) Bind(ctx context.Context, spec provider.OperationSpec, identit
 	op := &operation{manager: m, set: set, spec: spec, identity: identity, directory: directory, ctx: opCtx, cancel: cancel, label: "linger-" + rand.Text()}
 	var err error
 	// The owner's saved connection, read now, applies to this whole task.
-	// Operation input never supplies a browser credential.
+	// Capture the owner's disconnect generation under browserMu so a disconnect
+	// or replacement that happens before the first browser call invalidates the
+	// cached credential immediately. Operation input never supplies a credential.
+	owner := browserOwner(spec.TenantID, spec.OwnerActorID)
+	m.browserMu.Lock()
+	op.userChromeDisconnectGen = m.ownerDisconnectGeneration(owner)
 	if op.userChrome, err = m.loadBrowserConnection(spec.TenantID, spec.OwnerActorID); err != nil {
 		// A damaged record fails only browser calls, never by falling
 		// back to the Agent profile; desktop and file tools still work.
 		op.userChrome = &browserConnection{State: browserTokenInvalid}
 	}
+	m.browserMu.Unlock()
 	// A token the extension already rejected would open another connect
 	// page in the user's Chrome and wait out the relay on every task.
 	if op.userChrome != nil && op.userChrome.State == browserTokenInvalid {
@@ -737,7 +753,7 @@ func describeBrowserMode(tools []tool, userChrome, chromeRequired, connectable b
 	case !connectable:
 		note = " Browser mode: a dedicated Agent Chrome profile, not the user's everyday browser, so the user's sign-ins are absent. This Computer cannot connect the user's everyday browser; when a task needs an account, ask the user to sign in inside this browser window, and never ask for a password or token in a message."
 	case userChrome:
-		note = " Browser mode: the user's own signed-in Chrome, through the Playwright Extension. Work in your own tab and act with the user's logins only as the task requires."
+		note = " Browser mode: the user's own signed-in Chrome, through the connected browser extension. Work in your own tab and act with the user's logins only as the task requires."
 	case chromeRequired:
 		note = " Browser mode: the user's own signed-in Chrome, which they have not connected yet. When a browser call returns BROWSER_CONNECTION_REQUIRED, run `teamhub browser connect` to post a connection card for them and end your turn; the card result wakes you. Never ask for a token in a message, and never switch to another browser or tool to avoid this."
 	}
@@ -889,6 +905,7 @@ func (m *Manager) Close() error {
 		}
 	}
 	errs = append(errs, m.closeUserChrome(), m.closeAgentBrowserSessions(), m.closeIdleCua(true), m.closeIdleLinux(true))
+	m.closePairingStreams()
 	// A trusted embedding host owns its Cua service and stops it itself.
 	if !m.options.CuaEmbedded {
 		m.stopCuaGrant()

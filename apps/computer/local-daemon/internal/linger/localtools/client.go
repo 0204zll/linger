@@ -11,6 +11,7 @@ import (
 	"io"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
@@ -29,19 +30,65 @@ type rpcReply struct {
 }
 
 type mcpClient struct {
-	mu        sync.Mutex
-	next      uint64
-	pending   map[uint64]chan rpcReply
-	stdin     io.WriteCloser
-	stdout    io.ReadCloser
-	writeSlot chan struct{}
-	done      chan struct{}
-	exited    chan struct{}
-	stop      context.CancelFunc
-	closeOnce sync.Once
-	err       error
+	mu           sync.Mutex
+	next         uint64
+	pending      map[uint64]chan rpcReply
+	stdin        io.WriteCloser
+	stdout       io.ReadCloser
+	writeSlot    chan struct{}
+	done         chan struct{}
+	exited       chan struct{}
+	stop         context.CancelFunc
+	closeOnce    sync.Once
+	err          error
+	onClose      func()
+	rejectReason string
+	relayClosed  atomic.Bool
 	// observe, when set, sees every completed tool call and its result.
 	observe func(params any, result json.RawMessage)
+}
+
+func (c *mcpClient) setRelayClosed() {
+	if c == nil {
+		return
+	}
+	c.relayClosed.Store(true)
+}
+
+func (c *mcpClient) isRelayClosed() bool {
+	if c == nil {
+		return false
+	}
+	return c.relayClosed.Load()
+}
+
+func (c *mcpClient) setRejectionReason(reason string) {
+	if c == nil || reason == "" {
+		return
+	}
+	c.mu.Lock()
+	if c.rejectReason == "" {
+		c.rejectReason = reason
+	}
+	c.mu.Unlock()
+}
+
+func (c *mcpClient) rejectionReason() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.rejectReason
+}
+
+func (c *mcpClient) setOnClose(fn func()) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.onClose = fn
+	c.mu.Unlock()
 }
 
 func startClient(ctx context.Context, command string, args []string, cwd string, env []string) (*mcpClient, error) {
@@ -244,7 +291,16 @@ func (c *mcpClient) close() error {
 	if c == nil {
 		return nil
 	}
-	c.closeOnce.Do(func() { c.stop(); _ = c.stdin.Close() })
+	c.closeOnce.Do(func() {
+		c.mu.Lock()
+		onClose := c.onClose
+		c.mu.Unlock()
+		if onClose != nil {
+			onClose()
+		}
+		c.stop()
+		_ = c.stdin.Close()
+	})
 	select {
 	case <-c.exited:
 		c.mu.Lock()

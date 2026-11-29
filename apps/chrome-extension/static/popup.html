@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Linger</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body class="popup-body">
+    <main class="popup">
+      <header class="popup-header">
+        <div class="popup-status">
+          <span class="popup-dot idle" id="status-dot"></span>
+          <span class="popup-status-text" id="status-text">Checking…</span>
+        </div>
+        <span class="popup-sub" id="status-sub"></span>
+      </header>
+
+      <section class="popup-section hidden" id="pending-section">
+        <button class="popup-item purple" id="open-pair-btn" type="button">
+          <span class="popup-item-icon" aria-hidden="true">●</span>
+          <span class="popup-item-label" id="pending-label">
+            Review Pairing Request
+          </span>
+          <span class="popup-code-chip" id="pending-code"></span>
+        </button>
+      </section>
+
+      <section class="popup-section hidden" id="sessions-section">
+        <div class="popup-list" id="sessions-list"></div>
+        <div class="popup-divider hidden" id="stop-all-divider"></div>
+        <button
+          class="popup-item danger hidden"
+          id="stop-all-btn"
+          type="button"
+        >
+          <span class="popup-stop-glyph danger" aria-hidden="true"></span>
+          <span class="popup-item-label">Stop All Browser Control</span>
+        </button>
+      </section>
+
+      <div class="popup-divider"></div>
+
+      <section class="popup-section">
+        <button class="popup-item" id="manage-btn" type="button">
+          <span class="popup-item-label">Manage Connections</span>
+        </button>
+        <button class="popup-item hidden" id="file-access-btn" type="button">
+          <span class="popup-item-label">Allow File Uploads…</span>
+        </button>
+      </section>
+    </main>
+    <script type="module" src="lib/ui/popup.js"></script>
+  </body>
+</html>
