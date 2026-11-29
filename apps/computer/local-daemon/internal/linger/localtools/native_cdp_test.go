@@ -126,6 +126,19 @@ func TestNativeCDPActionAdmissionAndUnknownCleanup(t *testing.T) {
 				t.Fatalf("pause clean=%v, acknowledgment=%v", clean, acknowledge)
 			}
 			if acknowledge {
+				// Passive target/handle housekeeping between tool calls keeps
+				// the CDP connection alive, while non-housekeeping commands are
+				// still rejected and close the socket.
+				_ = client.WriteJSON(map[string]any{"id": 10, "method": "Target.detachFromTarget"})
+				select {
+				case <-seen:
+				case <-time.After(3 * time.Second):
+					t.Fatal("passive housekeeping command was dropped while paused")
+				}
+				_ = client.SetReadDeadline(time.Now().Add(3 * time.Second))
+				if _, _, err := client.ReadMessage(); err != nil {
+					t.Fatalf("housekeeping reply failed: %v", err)
+				}
 				_ = client.WriteJSON(map[string]any{"id": 2, "method": "Page.test"})
 				_ = client.SetReadDeadline(time.Now().Add(3 * time.Second))
 				if _, _, err := client.ReadMessage(); err == nil {

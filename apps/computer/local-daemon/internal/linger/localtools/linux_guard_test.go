@@ -958,3 +958,28 @@ func TestLinuxPreservesObservedWindowAcrossOverview(t *testing.T) {
 		}
 	})
 }
+
+func TestLinuxLaunchAppAcquiresDesktopLeaseAndJournal(t *testing.T) {
+	op, _, manager := newFakeLinuxHarness(t, "16777348", "gedit")
+	receipt, err := manager.journal.begin(t.Context(), actionIdentity{AgentID: "agent-1", OperationID: "op-prev", Session: "linux"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := receipt.finish(false); err != nil {
+		t.Fatal(err)
+	}
+	launched := false
+	origLaunch := linuxAgentBrowserLaunch
+	linuxAgentBrowserLaunch = func(string, []string, []string) error {
+		launched = true
+		return nil
+	}
+	t.Cleanup(func() { linuxAgentBrowserLaunch = origLaunch })
+
+	if _, err := op.linuxComputerCall(t.Context(), "launch_app", json.RawMessage(`{"agent_browser":true,"urls":["https://www.example.com/"]}`)); err == nil || !strings.Contains(err.Error(), "COMPUTER_ACTION_UNKNOWN") {
+		t.Fatalf("expected blocked journal to refuse linux launch_app, got err=%v", err)
+	}
+	if launched {
+		t.Fatal("linuxAgentBrowserLaunch ran while desktop journal was blocked")
+	}
+}

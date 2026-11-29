@@ -82,3 +82,49 @@ func TestCompactScreenshotsLeavesOtherResultsAlone(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowVisualReadScreenshotSource(t *testing.T) {
+	tree := json.RawMessage(`{"type":"text","text":"target tree"}`)
+	picture, _ := json.Marshal(map[string]string{"type": "image", "mimeType": "image/png", "data": windowPNG(t)})
+	for _, platform := range []string{"windows", "darwin"} {
+		t.Run(platform, func(t *testing.T) {
+			var cache windowFrame
+			metadata := map[string]json.RawMessage{}
+			read := func(args map[string]any) []json.RawMessage {
+				if args["include_screenshot"] != (platform == "darwin") {
+					t.Fatalf("unexpected read: %v", args)
+				}
+				// A driver can attach pixels even to a text-only read.
+				return []json.RawMessage{tree, picture}
+			}
+			parts := cache.visualRead(platform, read, metadata)
+			if len(parts) == 0 || !bytes.Equal(parts[0], tree) {
+				t.Fatalf("lost window tree: %v", parts)
+			}
+			if platform == "windows" {
+				if len(parts) != 1 || string(metadata["visual_status"]) != `"unavailable"` || metadata["_window_frame"] != nil {
+					t.Fatal("unverified Windows pixels escaped")
+				}
+				return
+			}
+			var frame frameFingerprint
+			if json.Unmarshal(metadata["_window_frame"], &frame) != nil || frame.Width != 320 || frame.Height != 200 || frame.Pixels == "" || len(parts) != 2 || !bytes.Contains(parts[1], []byte("image/jpeg")) {
+				t.Fatalf("unexpected visual capture: %+v", frame)
+			}
+			repeated := cache.visualRead(platform, read, metadata)
+			if &parts[1][0] != &repeated[1][0] {
+				t.Fatal("identical driver frame was converted twice")
+			}
+			blank := image.NewGray(image.Rect(0, 0, 320, 200))
+			var pngData bytes.Buffer
+			if err := png.Encode(&pngData, blank); err != nil {
+				t.Fatal(err)
+			}
+			picture, _ = json.Marshal(map[string]string{"type": "image", "mimeType": "image/png", "data": base64.StdEncoding.EncodeToString(pngData.Bytes())})
+			cache.visualRead(platform, read, metadata)
+			if cache.fingerprint.Pixels == frame.Pixels {
+				t.Fatal("changed pixels have the same fingerprint")
+			}
+		})
+	}
+}

@@ -561,6 +561,55 @@ time.sleep(10)
             proc.stdout.close()
             proc.stderr.close()
 
+    def test_compact_elements_deduplicates_and_merges_static_text_preserving_controls(self):
+        elements = [
+            {"ref": {"bus": "b", "window": "/w", "path": "/w/1"}, "role": "push button", "name": "Save"},
+            {"ref": {"bus": "b", "window": "/w", "path": "/w/1/0"}, "role": "label", "name": "Save"},
+            {"ref": {"bus": "b", "window": "/w", "path": "/w/2/0"}, "role": "label", "name": "Line"},
+            {"ref": {"bus": "b", "window": "/w", "path": "/w/2/1"}, "role": "text", "name": "one"},
+            {"ref": {"bus": "b", "window": "/w", "path": "/w/3/0"}, "role": "label", "name": "Other container"},
+            {"ref": {"bus": "b", "window": "/w", "path": "/w/4"}, "role": "text", "name": "Editor", "value": "abc", "editable": True},
+            {"ref": {"bus": "b", "window": "/w", "path": "/w/5"}, "role": "label", "name": "Focused", "states": ["focused"]},
+            {"ref": {"bus": "b", "window": "/w", "path": "/w/6"}, "role": "check box", "name": "Agree", "states": ["checked"]},
+        ]
+        compacted = self.mod.compact_elements(elements)
+        self.assertEqual(
+            [(e["role"], e["name"]) for e in compacted],
+            [
+                ("push button", "Save"),
+                ("label", "Line one"),
+                ("label", "Other container"),
+                ("text", "Editor"),
+                ("label", "Focused"),
+                ("check box", "Agree"),
+            ],
+        )
+        self.assertTrue(compacted[3]["editable"])
+        self.assertEqual(compacted[3]["value"], "abc")
+        self.assertEqual(compacted[5]["states"], ["checked"])
+
+    def test_redundant_actionable_text_prunes_wrapped_labels(self):
+        class FakeNode:
+            def __init__(self, role, name, parent=None, children=()):
+                self._role = role
+                self.name = name
+                self.parent = parent
+                self._children = list(children)
+
+            def getRoleName(self):
+                return self._role
+
+            def __iter__(self):
+                return iter(self._children)
+
+        row = FakeNode("list item", "Report.pdf")
+        wrapper = FakeNode("panel", "", parent=row)
+        nested_label = FakeNode("label", "Report.pdf", parent=wrapper)
+        different_label = FakeNode("label", "12 KB", parent=wrapper)
+        self.assertTrue(self.mod._redundant_actionable_text(nested_label, "label", "Report.pdf"))
+        self.assertFalse(self.mod._redundant_actionable_text(different_label, "label", "12 KB"))
+        self.assertFalse(self.mod._redundant_actionable_text(row, "list item", "Report.pdf"))
+
 
 if __name__ == "__main__":
     unittest.main()

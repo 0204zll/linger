@@ -2,11 +2,17 @@ package localtools
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/draw"
 	"image/jpeg"
 	"image/png"
+	"slices"
+	"strings"
 )
 
 // screenshotJPEGQuality keeps text in a browser window legible to the model
@@ -25,6 +31,10 @@ var errJPEGNotSmaller = errors.New("the JPEG is not smaller than the PNG")
 func compactScreenshots(result json.RawMessage) json.RawMessage {
 	var reply map[string]json.RawMessage
 	if json.Unmarshal(result, &reply) != nil {
+		return result
+	}
+	if reply["_window_frame"] != nil {
+		// The visual read already compacted this frame while fingerprinting it.
 		return result
 	}
 	var content []json.RawMessage
@@ -74,12 +84,87 @@ func compactPNG(encoded string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return compactDecodedPNG(decoded, len(raw))
+}
+
+func compactDecodedPNG(decoded image.Image, originalBytes int) (string, error) {
 	var buffer bytes.Buffer
 	if err := jpeg.Encode(&buffer, decoded, &jpeg.Options{Quality: screenshotJPEGQuality}); err != nil {
 		return "", err
 	}
-	if buffer.Len() >= len(raw) {
+	if buffer.Len() >= originalBytes {
 		return "", errJPEGNotSmaller
 	}
 	return base64.StdEncoding.EncodeToString(buffer.Bytes()), nil
+}
+
+// windowFrame caches the conversion of one driver image. Delivery belongs
+// to uiExecution, where returned and emitted image handles are selected.
+type windowFrame struct {
+	source      [sha256.Size]byte
+	part        json.RawMessage
+	fingerprint frameFingerprint
+}
+
+type frameFingerprint struct {
+	Width  int
+	Height int
+	Pixels string
+}
+
+func (cache *windowFrame) prepare(part json.RawMessage) (json.RawMessage, frameFingerprint, bool) {
+	source := sha256.Sum256(part)
+	if cache.part != nil && source == cache.source {
+		return cache.part, cache.fingerprint, true
+	}
+	var block struct{ Data, MimeType string }
+	if json.Unmarshal(part, &block) != nil {
+		return nil, frameFingerprint{}, false
+	}
+	decoded, format, err := image.Decode(base64.NewDecoder(base64.StdEncoding, strings.NewReader(block.Data)))
+	if err != nil {
+		return nil, frameFingerprint{}, false
+	}
+	bounds := decoded.Bounds()
+	pixels := image.NewRGBA(bounds)
+	draw.Draw(pixels, bounds, decoded, bounds.Min, draw.Src)
+	digest := sha256.Sum256(pixels.Pix)
+	frame := frameFingerprint{bounds.Dx(), bounds.Dy(), hex.EncodeToString(digest[:])}
+	if format == "png" && block.MimeType == "image/png" {
+		rawSize := base64.RawStdEncoding.DecodedLen(len(strings.TrimRight(block.Data, "=")))
+		if compact, err := compactDecodedPNG(decoded, rawSize); err == nil {
+			var fields map[string]json.RawMessage
+			_ = json.Unmarshal(part, &fields)
+			fields["data"], _ = json.Marshal(compact)
+			fields["mimeType"] = json.RawMessage(`"image/jpeg"`)
+			part, _ = json.Marshal(fields)
+		}
+	}
+	*cache = windowFrame{source, part, frame}
+	return part, frame, true
+}
+
+// The Windows driver can substitute a desktop crop without identifying its
+// source. Keep its window tree, including when the driver also supplied pixels.
+func (cache *windowFrame) visualRead(platform string, read func(map[string]any) []json.RawMessage, merged map[string]json.RawMessage) []json.RawMessage {
+	capture := platform == "darwin"
+	parts := read(map[string]any{"include_screenshot": capture})
+	merged["visual_status"] = json.RawMessage(`"unavailable"`)
+	if !capture {
+		return slices.DeleteFunc(parts, isImagePart)
+	}
+	for i, part := range parts {
+		if !isImagePart(part) {
+			continue
+		}
+		prepared, frame, ok := cache.prepare(part)
+		if !ok {
+			return slices.DeleteFunc(parts, isImagePart)
+		}
+		parts[i] = prepared
+		merged["_window_frame"], _ = json.Marshal(frame)
+		merged["visual_status"] = json.RawMessage(`"available"`)
+		break
+	}
+	return parts
 }

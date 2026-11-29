@@ -242,3 +242,68 @@ func browserPrivateTestDir(t *testing.T) string {
 	}
 	return directory
 }
+
+func TestAgentBrowserSessionCloseClearsUnknownAndRetryCloseEvictsPool(t *testing.T) {
+	proxy, err := openNativeCDPProxy("http://127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy.mu.Lock()
+	proxy.unknown = true
+	proxy.pending = 1
+	proxy.mu.Unlock()
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close(); _ = w.Close() })
+	exited := make(chan struct{})
+	close(exited)
+	client := &mcpClient{stdin: w, stop: func() {}, exited: exited}
+	nb := &nativeBrowser{endpoint: "http://127.0.0.1:1"}
+	session := &agentBrowserSession{
+		key:        "pooled-key",
+		agentID:    "agent-1",
+		browser:    nb,
+		proxy:      proxy,
+		client:     client,
+		directory:  t.TempDir(),
+		socketsDir: t.TempDir(),
+		inUse:      true,
+	}
+	m := &Manager{
+		operations:           map[*operation]bool{},
+		agentBrowserSessions: map[string]*agentBrowserSession{"pooled-key": session},
+	}
+	op := &operation{
+		manager:             m,
+		browser:             client,
+		nativeProxy:         proxy,
+		agentBrowserSession: session,
+		directory:           t.TempDir(),
+		closing:             true,
+		cleanupFinished:     true,
+	}
+	m.operations[op] = true
+
+	// retryClose must evict the session from m.agentBrowserSessions and confirm
+	// teardown once the Playwright child exited and the CDP proxy stopped.
+	m.retryCleanup()
+	if op.agentBrowserSession != nil || op.browser != nil || op.nativeProxy != nil {
+		t.Fatalf("retryClose left session wedged: session=%v browser=%v proxy=%v", op.agentBrowserSession, op.browser, op.nativeProxy)
+	}
+	if proxy.isUnknown() {
+		t.Fatal("proxy unknown flag was not cleared after confirmed teardown")
+	}
+	m.mu.Lock()
+	_, stillPooled := m.agentBrowserSessions["pooled-key"]
+	_, stillRetained := m.operations[op]
+	m.mu.Unlock()
+	if stillPooled {
+		t.Fatal("retryClose leaked inUse session in m.agentBrowserSessions")
+	}
+	if stillRetained {
+		t.Fatal("retryClose left operation retained after confirmed teardown")
+	}
+}

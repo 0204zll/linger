@@ -268,6 +268,7 @@ func (m *Manager) stopCuaGrant() {
 // RestartCua stops the CuaDriver service; the next Cua call starts a new one.
 // A trusted embedding host owns its service, so it is left running.
 func (m *Manager) RestartCua() error {
+	_ = m.closeIdleCua(false)
 	if m.options.CuaEmbedded {
 		return nil
 	}

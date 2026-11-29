@@ -1,10 +1,12 @@
 package localtools
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func fixtureState(t *testing.T, app string, elements ...string) *windowState {
@@ -128,5 +130,34 @@ func TestTitleOnlyWindowNamesTheWindow(t *testing.T) {
 	got = index.describe(everyday)
 	if !everyday.needsScreenshot() || strings.Contains(got, "browser_snapshot") || !strings.Contains(got, "toolkit-accessibility") {
 		t.Fatalf("a Chrome without accessibility keeps its screenshot and the switch note: %q", got)
+	}
+}
+
+func TestActionSettlerDefersAndSkipsElapsedWait(t *testing.T) {
+	var settler actionSettler
+	var slept []time.Duration
+	recordSleep := func(_ context.Context, d time.Duration) error {
+		slept = append(slept, d)
+		return nil
+	}
+
+	// Waiting with no deferred deadline does not sleep.
+	if err := settler.wait(t.Context(), recordSleep); err != nil || len(slept) != 0 {
+		t.Fatalf("empty wait slept=%v err=%v", slept, err)
+	}
+
+	// Immediate wait sleeps only the remaining delta <= 100ms, and clears the deadline.
+	settler.deferSettle(100 * time.Millisecond)
+	if err := settler.wait(t.Context(), recordSleep); err != nil || len(slept) != 1 || slept[0] <= 0 || slept[0] > 100*time.Millisecond {
+		t.Fatalf("immediate wait slept=%v err=%v", slept, err)
+	}
+	if err := settler.wait(t.Context(), recordSleep); err != nil || len(slept) != 1 {
+		t.Fatalf("second wait should be a no-op, slept=%v err=%v", slept, err)
+	}
+
+	// An already-elapsed deadline burns zero idle sleep.
+	settler.deadline = time.Now().Add(-10 * time.Millisecond)
+	if err := settler.wait(t.Context(), recordSleep); err != nil || len(slept) != 1 {
+		t.Fatalf("elapsed wait slept=%v err=%v", slept, err)
 	}
 }

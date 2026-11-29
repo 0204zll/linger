@@ -240,3 +240,54 @@ func TestWindowBatchChecksEveryTokenBeforeSending(t *testing.T) {
 		t.Fatalf("expected refusal before the first step, got %v", err)
 	}
 }
+
+func TestCompactRemovedDiffLines(t *testing.T) {
+	input := strings.Join([]string{
+		"window_id=8 pid=42 snapshot_id=s02 since_status=diff",
+		"since s01: 1 added, 1 changed, 7 removed.",
+		"- [1] AXStaticText \"Keep short 1\"",
+		"- [2] AXStaticText \"Keep short 2\"",
+		"~ [5] AXButton \"Save\"",
+		"- [12] AXStaticText \"Row 12\"",
+		"- [13] AXStaticText \"Row 13\"",
+		"- [14] AXStaticText \"Row 14\"",
+		"- [15] AXStaticText \"Row 15\"",
+		"- [20] AXStaticText \"Gap 20\"",
+		"+ [25] AXButton \"Done\"",
+	}, "\n")
+	want := strings.Join([]string{
+		"window_id=8 pid=42 snapshot_id=s02 since_status=diff",
+		"since s01: 1 added, 1 changed, 7 removed.",
+		"- [1] AXStaticText \"Keep short 1\"",
+		"- [2] AXStaticText \"Keep short 2\"",
+		"~ [5] AXButton \"Save\"",
+		"- [12..15] (4 removed)",
+		"- [20] AXStaticText \"Gap 20\"",
+		"+ [25] AXButton \"Done\"",
+	}, "\n")
+	got := compactRemovedDiffLines(input)
+	if got != want {
+		t.Fatalf("compactRemovedDiffLines:\ngot:\n%s\nwant:\n%s", got, want)
+	}
+	// Idempotent when applied twice.
+	if again := compactRemovedDiffLines(got); again != want {
+		t.Fatalf("compactRemovedDiffLines not idempotent:\n%s", again)
+	}
+
+	// compactDiffResult compacts diff replies but leaves full window trees untouched.
+	diffReply, _ := json.Marshal(map[string]any{
+		"content":           []map[string]string{{"type": "text", "text": input}},
+		"structuredContent": map[string]any{"since_status": "diff"},
+	})
+	if compacted := compactDiffResult(diffReply); !strings.Contains(string(compacted), "- [12..15] (4 removed)") {
+		t.Fatalf("compactDiffResult did not compact diff reply: %s", compacted)
+	}
+	fullTree := "window_id=8 pid=42 snapshot_id=s01\n- [1] AXButton \"A\"\n- [2] AXButton \"B\"\n- [3] AXButton \"C\""
+	fullReply, _ := json.Marshal(map[string]any{
+		"content":           []map[string]string{{"type": "text", "text": fullTree}},
+		"structuredContent": map[string]any{"snapshot_id": "s01"},
+	})
+	if untouched := compactDiffResult(fullReply); strings.Contains(string(untouched), "removed") {
+		t.Fatalf("compactDiffResult erroneously compacted a full tree: %s", untouched)
+	}
+}

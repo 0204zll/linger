@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"runtime"
 	"sync"
+	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
 )
@@ -23,6 +24,83 @@ var linuxHost = func() bool { return runtime.GOOS == "linux" }
 
 // localLinux reports the signed-in user's own X11 desktop.
 func (m *Manager) localLinux() bool { return linuxHost() }
+
+// linuxClientIdle is how long an idle, cleanly reset local_linux.py driver
+// stays warm between Operations to avoid Python + pyatspi cold starts.
+var linuxClientIdle = 5 * time.Minute
+
+type pooledLinuxClient struct {
+	client *mcpClient
+	idle   *time.Timer
+}
+
+func (m *Manager) checkoutIdleLinux() *mcpClient {
+	m.mu.Lock()
+	entry := m.idleLinux
+	if entry == nil {
+		m.mu.Unlock()
+		return nil
+	}
+	m.idleLinux = nil
+	if entry.idle != nil {
+		entry.idle.Stop()
+	}
+	m.mu.Unlock()
+	if entry.client == nil || entry.client.closed() {
+		if entry.client != nil {
+			_ = entry.client.close()
+		}
+		return nil
+	}
+	return entry.client
+}
+
+func (m *Manager) releaseIdleLinux(client *mcpClient) error {
+	if client == nil {
+		return nil
+	}
+	if client.closed() {
+		return client.close()
+	}
+	m.mu.Lock()
+	if m.closingLinux || m.idleLinux != nil {
+		m.mu.Unlock()
+		return client.close()
+	}
+	entry := &pooledLinuxClient{client: client}
+	entry.idle = time.AfterFunc(linuxClientIdle, func() { m.expireIdleLinux(entry) })
+	m.idleLinux = entry
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *Manager) expireIdleLinux(entry *pooledLinuxClient) {
+	m.mu.Lock()
+	if m.idleLinux != entry {
+		m.mu.Unlock()
+		return
+	}
+	m.idleLinux = nil
+	m.mu.Unlock()
+	_ = entry.client.close()
+}
+
+func (m *Manager) closeIdleLinux(final bool) error {
+	m.mu.Lock()
+	if final {
+		m.closingLinux = true
+	}
+	entry := m.idleLinux
+	m.idleLinux = nil
+	m.mu.Unlock()
+	if entry == nil {
+		return nil
+	}
+	if entry.idle != nil {
+		entry.idle.Stop()
+	}
+	return entry.client.close()
+}
 
 func (op *operation) ensureLinux(ctx context.Context) (*mcpClient, error) {
 	op.cuaMu.Lock()
@@ -39,7 +117,17 @@ func (op *operation) ensureLinux(ctx context.Context) (*mcpClient, error) {
 	if op.linux != nil {
 		return op.linux, nil
 	}
-	client, err := startClient(op.ctx, "/usr/bin/python3", []string{"-u", "-c", nativeLinuxProgram}, op.spec.WorkingDirectory, op.manager.env)
+	if op.manager != nil {
+		if pooled := op.manager.checkoutIdleLinux(); pooled != nil {
+			op.linux = pooled
+			return pooled, nil
+		}
+	}
+	cwd := op.spec.WorkingDirectory
+	if op.manager != nil && op.manager.options.StateDirectory != "" {
+		cwd = op.manager.options.StateDirectory
+	}
+	client, err := startClient(ctx, "/usr/bin/python3", []string{"-u", "-c", nativeLinuxProgram}, cwd, op.manager.env)
 	// Retain even a failed launch until its owned process cleanup is confirmed.
 	op.linux = client
 	if err != nil {
@@ -53,7 +141,7 @@ func (op *operation) ensureLinux(ctx context.Context) (*mcpClient, error) {
 
 func linuxAction(ctx context.Context, client *mcpClient, command string, args ...string) ([]byte, error) {
 	raw, err := client.request(ctx, "tools/call", map[string]any{"name": "action", "arguments": map[string]any{"command": command, "args": args}})
-	readOnly := command == "probe" || command == "screenshot" || command == "active-window" || command == "window-title" || command == "accessibility" || command == "launch-error"
+	readOnly := command == "probe" || command == "reset" || command == "screenshot" || command == "active-window" || command == "window-title" || command == "accessibility" || command == "launch-error"
 	if command == "semantic-ui" && len(args) == 1 {
 		var request struct {
 			Kind string `json:"kind"`
@@ -168,6 +256,22 @@ func (op *operation) closeLinux() error {
 	if op.linux == nil {
 		return nil
 	}
+	op.mu.Lock()
+	hasUnknown := op.linuxUnknown != nil || op.unknown
+	op.mu.Unlock()
+	if !hasUnknown && op.manager != nil && !op.linux.closed() {
+		resetCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_, resetErr := linuxAction(resetCtx, op.linux, "reset")
+		cancel()
+		if resetErr == nil {
+			client := op.linux
+			if releaseErr := op.manager.releaseIdleLinux(client); releaseErr != nil {
+				return errors.Join(releaseErr, mcpproxy.ErrCleanupUnconfirmed)
+			}
+			op.linux = nil
+			return nil
+		}
+	}
 	err := op.linux.close()
 	if err == nil && op.linuxUnknown != nil {
 		err = op.linuxUnknown.finish(true)
@@ -178,8 +282,9 @@ func (op *operation) closeLinux() error {
 	if err != nil {
 		return errors.Join(err, mcpproxy.ErrCleanupUnconfirmed)
 	}
+	op.linux = nil
 	return nil
 }
 
 // NativeLinuxToolGuide describes how a provider targets the signed-in Linux desktop.
-const NativeLinuxToolGuide = `Use computer.ui_exec. Within the script, use ui.page for the managed browser or await ui.computer.get_window_state({}) for the signed-in user's Linux X11 desktop. Native click_element and set_value use numbers from the latest state. Use ui.emit(await ui.computer.screenshot({})) for a screenshot. Coordinates are screenshot pixels. ui.computer.open_url uses the user's default browser and existing profile. Use desktop tools for an existing Firefox session; browser tools use a separate Chrome profile. `
+const NativeLinuxToolGuide = `Use computer.ui_exec. Within the script, use ui.page for the managed browser or await ui.computer.get_window_state({}) for the signed-in user's Linux X11 desktop. Native click_element and set_value use numbers from the latest state. Use ui.emit(await ui.computer.screenshot({})) for a screenshot. Coordinates are screenshot pixels. ui.computer.open_url uses the user's default browser and existing profile. When ui.page meets a CAPTCHA, block page, or sign-in wall, read the humanlike-browse skill and use ui.computer.launch_app({agent_browser:true, urls:[homeURL]}) with ui.computer.report_blocker({kind,url}) (best suited for unattended/Xvfb displays). Use desktop tools for an existing Firefox session; browser tools use a separate Chrome profile. `

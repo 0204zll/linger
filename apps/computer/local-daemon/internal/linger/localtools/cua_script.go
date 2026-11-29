@@ -135,6 +135,7 @@ const appStringAllowed = s => bundleAllowed(s) || nameAllowed(s);
 const checkReroute = v => { if (v === null || typeof v !== "object") return; if (v.app !== undefined || v.target !== undefined || v.bundle_id !== undefined || v.window_id !== undefined || v.windowId !== undefined) throw new Error(appErr); if (v.pid !== undefined && !pidAllowed(v.pid)) throw new Error(appErr); const ks = keys(v); for (let i = 0; i < ks.length; i++) checkReroute(v[ks[i]]); };
 const checkAppCall = (k, c, o) => { if (!enforceApps) return; if (o === real) { if (k === "getApp") { const t = c[0]; if (typeof t === "string") { if (!appStringAllowed(t)) throw new Error(appErr); } else if (t !== null && typeof t === "object") { let matched = false; if (t.pid !== undefined) { if (!pidAllowed(t.pid)) throw new Error(appErr); matched = true; } if (t.bundle_id !== undefined) { if (!bundleAllowed(t.bundle_id)) throw new Error(appErr); matched = true; } if (t.name !== undefined) { if (!appStringAllowed(t.name)) throw new Error(appErr); matched = true; } if (t.app !== undefined) { if (!appStringAllowed(t.app)) throw new Error(appErr); matched = true; } if (!matched) throw new Error(appErr); } else { throw new Error(appErr); } } else if (k === "call") { const opName = c[0], opArgs = c[1]; if (typeof opName === "string" && appAgnosticOps[opName] === true) return; if (opArgs === null || typeof opArgs !== "object" || !pidAllowed(opArgs.pid) || opArgs.app !== undefined || opArgs.target !== undefined || opArgs.bundle_id !== undefined) throw new Error(appErr); } else if (k !== "sleep" && k !== "listWindows") { throw new Error(appErr); } } else { if (typeof o.pid !== "number" || !pidAllowed(o.pid)) throw new Error(appErr); for (let i = 0; i < c.length; i++) checkReroute(c[i]); } };
 const checkAppResult = (k, x) => { if (!enforceApps || k !== "getApp") return; if (x === null || typeof x !== "object" || typeof x.pid !== "number" || !pidAllowed(x.pid)) throw new Error(appErr); };
+let uncertainFocus, pendingInput;
 const reading = (k, c) => k === "getState" || k === "call" && c[0] === "get_window_state";
 const keep = r => { if (r === null || typeof r !== "object" || typeof r.snapshot_id !== "string" || typeof r.pid !== "number" || typeof r.window_id !== "number") return; const read = {snapshot_id: r.snapshot_id, pid: r.pid, window_id: r.window_id}; for (const f of ["tree_markdown", "tree_diff", "since", "since_status"]) if (typeof r[f] === "string") read[f] = r[f]; const size = (read.tree_markdown || "").length + (read.tree_diff || "").length; reads[reads.length] = read; readChars += size; while (reads.length > `+strconv.Itoa(scriptReadsKept)+` || readChars > `+strconv.Itoa(scriptReadCharacters)+` && reads.length > 0) { const first = reads[0]; readChars -= (first.tree_markdown || "").length + (first.tree_diff || "").length; reads = apply(slice, reads, [1]); } };
 const keyOps = {__proto__: null, hotkey: true, type_text: true, press_key: true}, keyMethods = {__proto__: null, hotkey: true, typeText: true, pressKey: true};
@@ -143,7 +144,7 @@ const rerouted = c => { for (let i = 0; i < c.length; i++) if (routes(c[i])) ret
 const keyed = (k, c, o) => chrome > 0 && (k === "call" ? keyOps[c[0]] === true && (c[1] === null || typeof c[1] !== "object" || typeof c[1].pid !== "number" || c[1].pid === chrome || c[1].app !== undefined || c[1].target !== undefined) : keyMethods[k] === true && (typeof o.pid !== "number" || o.pid === chrome || rerouted(c)));
 const launches = (k, c) => k === "launch" || k === "launchApp" || k === "call" && c[0] === "launch_app";
 const inputMethods = {__proto__: null, click: true, doubleClick: true, rightClick: true, drag: true, scroll: true, typeText: true, pressKey: true, hotkey: true, setValue: true};
-const inputOps = {__proto__: null, click: true, double_click: true, right_click: true, drag: true, scroll: true, type_text: true, press_key: true, hotkey: true, set_value: true};
+const inputOps = {__proto__: null, click: true, double_click: true, right_click: true, drag: true, scroll: true, type_text: true, press_key: true, hotkey: true, set_value: true, move_cursor: true};
 const input = (k, c) => inputMethods[k] === true || k === "call" && typeof c[0] === "string" && inputOps[c[0]] === true;
 const check = v => { if (v !== null && typeof v === "object") { const ks = keys(v); for (let i = 0; i < ks.length; i++) { if (apply(test, bad, [ks[i]])) throw new Error("COMPUTER_SCRIPT_REFUSED: a script sends input in the background only and writes no files, so it may not use " + ks[i]); check(v[ks[i]]); } } };
 const plain = v => { if (v === undefined || typeof v === "function") return undefined; const copy = parse(stringify(v)); check(copy); return copy; };
@@ -158,23 +159,26 @@ if (limit > 0 && k === "typeText") { const given = c.length > 2 && c[2] !== null
 if (k === "getState" && (c.length === 0 || c[0] === undefined || c[0] !== null && typeof c[0] === "object" && c[0].include_screenshot === undefined)) { const t = {length: 1}; define(t, 0, {value: {include_screenshot: false, ...(c.length > 0 && c[0] !== undefined ? c[0] : {})}}); c = t; }
 if (limit > 0 && k === "sleep" && o === real && typeof c[0] === "number" && c[0] > `+strconv.Itoa(scriptSleepLimit)+`) { const t = {length: 1}; define(t, 0, {value: `+strconv.Itoa(scriptSleepLimit)+`}); c = t; }
 const sends = input(k, c), fence = () => { reads = []; readChars = 0; inputs++; };
-const run = () => { if (sends) fence(); const at = inputs, r = apply(v, o, c); const seen = x => { checkAppResult(k, x); if (sends) fence(); else if (reading(k, c) && at === inputs) keep(x); return out(x); }; const missed = e => { if (sends) fence(); throw e; }; return r !== null && typeof r === "object" && typeof r.then === "function" ? apply(then, r, [seen, missed]) : seen(r); };
+const run = () => { if (sends && uncertainFocus) throw uncertainFocus; if (sends) fence(); const at = inputs, r = apply(v, o, c); const seen = x => { checkAppResult(k, x); if (sends) fence(); else if (reading(k, c) && at === inputs) keep(x); return out(x); }; const missed = e => { if (sends) fence(); if ((k === "click" || k === "call" && c[0] === "click") && e && e.op === "click" && e.code === "focus_unconfirmed") uncertainFocus = freeze(e); throw e; }; return r !== null && typeof r === "object" && typeof r.then === "function" ? apply(then, r, [seen, missed]) : seen(r); };
 if (launches(k, c)) throw new Error("COMPUTER_SCRIPT_REFUSED: a script opens no app or URL, so the site checks of launch_app hold and the key rule knows every app the script reaches; call launch_app as its own tool");
 checkAppCall(k, c, o);
 if (keyed(k, c, o)) throw new Error(`+strconv.Quote(everydayChromeKeysRefused)+`);
-if (limit <= 0 || !sends) return run();
-if (++sent > limit) throw new Error("COMPUTER_SCRIPT_INPUT_LIMIT: a script sends at most " + limit + " inputs to the Computer's own browser; return what you have, look at the window, then continue in a new script");
-return apply(then, apply(rest, real, [`+strconv.Itoa(scriptInputPauseMin)+` + floor(random() * `+strconv.Itoa(scriptInputPauseSpan)+`)]), [run]); }; }}); } }
+if (!sends) return run();
+if (limit > 0 && ++sent > limit) throw new Error("COMPUTER_SCRIPT_INPUT_LIMIT: a script sends at most " + limit + " inputs to the Computer's own browser; return what you have, look at the window, then continue in a new script");
+const dispatch = () => limit <= 0 ? run() : apply(then, apply(rest, real, [`+strconv.Itoa(scriptInputPauseMin)+` + floor(random() * `+strconv.Itoa(scriptInputPauseSpan)+`)]), [run]);
+const result = pendingInput ? apply(then, pendingInput, [dispatch]) : dispatch();
+if (result && typeof result.then === "function") pendingInput = apply(then, result, [() => {}, () => {}]);
+return result; }; }}); } }
 return freeze(w); };
-return {api: wrap(real), done: v => reads.length === 0 ? v : v === undefined ? {`+scriptReadsKey+`: reads} : {`+scriptReadsKey+`: reads, value: v}}; })();
+return {api: wrap(real), finish: async () => { await pendingInput; if (uncertainFocus) throw uncertainFocus; }, done: v => reads.length === 0 ? v : v === undefined ? {`+scriptReadsKey+`: reads} : {`+scriptReadsKey+`: reads, value: v}}; })();
 try { new ((async function () {}).constructor)(`+string(source)+`); } catch (e) { throw new Error("COMPUTER_SCRIPT_REFUSED: the script is not one complete function body: " + e.message); }
 for (const f of [function () {}, async function () {}, function* () {}, async function* () {}]) Object.defineProperty(Object.getPrototypeOf(f), "constructor", {value: undefined, writable: false, configurable: false});
 for (const b of [Object, Object.prototype, Array, Array.prototype, Function.prototype, Promise, Promise.prototype, JSON, Reflect, RegExp, RegExp.prototype, String.prototype, Symbol]) Object.freeze(b);
-return __guarded.done(await (function (cua, globalThis, eval, Function) { return (async function () { "use strict"; `, "\n", " ") + body + scriptEpilogue
+try { return __guarded.done(await (function (cua, globalThis, eval, Function) { return (async function () { "use strict"; `, "\n", " ") + body + scriptEpilogue
 }
 
 // scriptEpilogue closes what guardedScript opened.
-const scriptEpilogue = "\n}).call(undefined); })(__guarded.api, undefined, undefined, undefined));"
+const scriptEpilogue = "\n}).call(undefined); })(__guarded.api, undefined, undefined, undefined)); } finally { await __guarded.finish(); }"
 
 // forbiddenKey reports whether value holds an object key that names word.
 func forbiddenKey(value any, word string) bool {
@@ -275,6 +279,70 @@ const (
 
 // scriptValueCharacters is where Cua cuts a return value in a script's text.
 const scriptValueCharacters = 8000
+
+// The script engine reports exceptions by operation and timeouts by call log.
+// Only a complete call log can establish that a refused click was the sole write.
+func scriptInputError(result json.RawMessage) error {
+	var reply struct {
+		IsError    bool
+		Structured struct {
+			Error struct {
+				Kind, Op, Code string
+				Call           int
+			}
+			DriverCalls int `json:"driver_calls"`
+			Calls       []struct {
+				Call int
+				Op   string
+				OK   *bool
+			}
+		} `json:"structuredContent"`
+	}
+	if json.Unmarshal(result, &reply) == nil && reply.IsError {
+		s := reply.Structured
+		if s.Error.Kind == "timeout" {
+			// A numbered call is logged after dispatch returns or times out. The
+			// engine increments driver_calls before validation, so that count
+			// alone cannot identify a dispatched write.
+			for _, call := range s.Calls {
+				if (inputTools[call.Op] || call.Op == "set_value" || call.Op == "move_cursor" || call.Op == "launch_app") &&
+					(call.OK == nil || !*call.OK) {
+					return fmt.Errorf("script timed out with an unconfirmed %s call; inspect the window and do not replay the script: %w", call.Op, errOutcomeUnknown)
+				}
+			}
+			return nil
+		}
+		if s.Error.Op != "click" {
+			return nil
+		}
+		switch s.Error.Code {
+		case "focus_unconfirmed":
+			return errEditorFocusUnconfirmed
+		case "editor_focus_refused":
+			if s.Error.Call < 1 || s.Error.Call > len(s.Calls) || len(s.Calls) != s.DriverCalls {
+				break
+			}
+			for i, call := range s.Calls {
+				if call.Call != i+1 {
+					return nil
+				}
+				if call.Call == s.Error.Call {
+					if call.Op != "click" || call.OK == nil || *call.OK {
+						return nil
+					}
+					continue
+				}
+				switch call.Op {
+				case "get_app", "find", "wait_for", "sleep", "get_window_state", "list_windows", "list_apps", "verify_state", "zoom":
+				default:
+					return fmt.Errorf("editor focus was refused at call %d; other script input may have taken effect; do not replay the script", s.Error.Call)
+				}
+			}
+			return errEditorFocusRefused
+		}
+	}
+	return nil
+}
 
 // scriptResultReads takes the window reads the guard added to a script's
 // return value out of the result, and puts the value the script returned

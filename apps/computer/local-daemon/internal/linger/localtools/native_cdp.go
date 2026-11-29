@@ -26,9 +26,11 @@ type nativeCDPProxy struct {
 	endpoint string
 	prefix   string
 	active   bool
+	closed   bool
 	unknown  bool
 	pending  int
 	sockets  map[*websocket.Conn]bool
+	wg       sync.WaitGroup
 }
 
 func openNativeCDPProxy(base string) (*nativeCDPProxy, error) {
@@ -44,6 +46,15 @@ func openNativeCDPProxy(base string) (*nativeCDPProxy, error) {
 }
 
 func (p *nativeCDPProxy) resume() { p.mu.Lock(); p.active = true; p.mu.Unlock() }
+
+func (p *nativeCDPProxy) isUnknown() bool {
+	if p == nil {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.unknown
+}
 
 var cdpDrainTimeout = 10 * time.Second
 
@@ -69,9 +80,20 @@ func (p *nativeCDPProxy) pause() bool {
 	}
 }
 
-func cdpSetupCommand(method string) bool {
+// cdpHousekeepingCommand identifies passive Playwright target attach/detach
+// and handle-release commands triggered asynchronously by Chrome CDP events
+// (such as cross-origin iframes, workers, or closed tabs). Allowing them while
+// paused preserves the CDP socket without admitting any page input or mutation.
+func cdpHousekeepingCommand(method string) bool {
 	switch method {
-	case "Runtime.runIfWaitingForDebugger", "Emulation.setUserAgentOverride", "Target.setAutoAttach", "Page.getFrameTree", "Page.setLifecycleEventsEnabled":
+	case "Runtime.runIfWaitingForDebugger",
+		"Runtime.releaseObject",
+		"Runtime.releaseObjectGroup",
+		"Emulation.setUserAgentOverride",
+		"Target.setAutoAttach",
+		"Target.detachFromTarget",
+		"Page.getFrameTree",
+		"Page.setLifecycleEventsEnabled":
 		return true
 	}
 	return strings.HasSuffix(method, ".enable")
@@ -81,6 +103,7 @@ func (p *nativeCDPProxy) close() error {
 	clean := p.pause()
 	err := p.server.Close()
 	p.mu.Lock()
+	p.closed = true
 	for socket := range p.sockets {
 		_ = socket.Close()
 	}
@@ -89,6 +112,31 @@ func (p *nativeCDPProxy) close() error {
 		return errors.Join(err, mcpproxy.ErrCleanupUnconfirmed)
 	}
 	return err
+}
+
+// closeAndConfirmStopped closes the CDP proxy listener and every active
+// WebSocket relay after the Playwright child has already exited, waits for all
+// relay goroutines to finish, and clears unknown/pending state once stopped.
+func (p *nativeCDPProxy) closeAndConfirmStopped() error {
+	p.mu.Lock()
+	p.active = false
+	p.mu.Unlock()
+	err := p.server.Close()
+	p.mu.Lock()
+	p.closed = true
+	for socket := range p.sockets {
+		_ = socket.Close()
+	}
+	p.mu.Unlock()
+	p.wg.Wait()
+	if err != nil {
+		return err
+	}
+	p.mu.Lock()
+	p.unknown = false
+	p.pending = 0
+	p.mu.Unlock()
+	return nil
 }
 
 func (p *nativeCDPProxy) handle(w http.ResponseWriter, r *http.Request) {
@@ -168,9 +216,17 @@ func (p *nativeCDPProxy) socket(w http.ResponseWriter, r *http.Request, suffix s
 	client.SetReadLimit(4 * 1024 * 1024)
 	upstream.SetReadLimit(maxMCPBytes)
 	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		_ = client.Close()
+		_ = upstream.Close()
+		return
+	}
+	p.wg.Add(1)
 	p.sockets[client] = true
 	p.sockets[upstream] = true
 	p.mu.Unlock()
+	defer p.wg.Done()
 	var localMu sync.Mutex
 	pending := map[uint64]bool{}
 	done := make(chan struct{})
@@ -188,8 +244,9 @@ func (p *nativeCDPProxy) socket(w http.ResponseWriter, r *http.Request, suffix s
 			if json.Unmarshal(data, &message) != nil || message.ID == 0 || message.Method == "" {
 				return
 			}
+			housekeeping := cdpHousekeepingCommand(message.Method)
 			p.mu.Lock()
-			if !p.active || p.unknown {
+			if p.unknown || (!p.active && !housekeeping) {
 				p.mu.Unlock()
 				return
 			}
@@ -199,9 +256,10 @@ func (p *nativeCDPProxy) socket(w http.ResponseWriter, r *http.Request, suffix s
 				p.mu.Unlock()
 				return
 			}
-			// Target setup has no user-visible effect. Chrome may never answer
-			// it for a worker it keeps paused, and Playwright does not wait.
-			if !cdpSetupCommand(message.Method) {
+			// Target setup and teardown have no user-visible effect. Chrome may
+			// never answer setup for a worker it keeps paused, and Playwright
+			// emits detach/release asynchronously between tool calls.
+			if !housekeeping {
 				pending[message.ID] = true
 				p.pending++
 			}

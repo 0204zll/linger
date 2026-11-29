@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -189,7 +190,7 @@ func (s *snapshotRows) remap(arguments map[string]any) {
 // reads the same. A read changes nothing, so it fences nothing: the Agent's
 // own read must still carry over the Computer's reads before its next input.
 func (s *snapshotRows) sent(name string) {
-	if cuaReadTools[name] {
+	if cuaReadTools[name] || name == "clipboard_write" {
 		return
 	}
 	s.generation.Add(1)
@@ -213,6 +214,66 @@ func (s *snapshotRows) unpressable(token string) bool {
 	return !strings.Contains(actions, "press")
 }
 
+// rowByToken returns the remembered row text after `[N] ` for token, if present.
+func (s *snapshotRows) rowByToken(token string) (string, bool) {
+	if s == nil {
+		return "", false
+	}
+	snapshot, index, ok := strings.Cut(token, ":")
+	if !ok {
+		return "", false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	row, found := s.reads[snapshot].rows[index]
+	if !found {
+		return "", false
+	}
+	_, body, ok := strings.Cut(row, "] ")
+	if !ok {
+		return "", false
+	}
+	return body, true
+}
+
+// hasBaseline reports whether (pid, window) has a recorded snapshot on this
+// connection, so a post-input read can safely request since: "latest".
+func (s *snapshotRows) hasBaseline(pid, window any) bool {
+	if s == nil {
+		return false
+	}
+	key := windowSnapshotKey(pid, window)
+	if key == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current, ok := s.current[key]
+	return ok && current.id != ""
+}
+
+func windowSnapshotKey(pid, window any) string {
+	p, okP := asFloat64(pid)
+	w, okW := asFloat64(window)
+	if !okP || !okW {
+		return ""
+	}
+	return fmt.Sprintf("%g:%g", p, w)
+}
+
+func asFloat64(value any) (float64, bool) {
+	switch v := value.(type) {
+	case float64:
+		return v, true
+	case int:
+		return float64(v), true
+	case int64:
+		return float64(v), true
+	default:
+		return 0, false
+	}
+}
+
 // carry returns the token on the current snapshot of its window, or the
 // token itself.
 func (s *snapshotRows) carry(token string) string {
@@ -232,4 +293,136 @@ func (s *snapshotRows) carry(token string) string {
 		return current + ":" + index
 	}
 	return token
+}
+
+func removedDiffLineID(line string) (id int, indent string, ok bool) {
+	trimmed := strings.TrimLeft(line, " ")
+	if !strings.HasPrefix(trimmed, "- [") {
+		return 0, "", false
+	}
+	idStr, _, found := strings.Cut(trimmed[3:], "] ")
+	if !found || idStr == "" || strings.Trim(idStr, "0123456789") != "" {
+		return 0, "", false
+	}
+	n, err := strconv.Atoi(idStr)
+	if err != nil {
+		return 0, "", false
+	}
+	return n, line[:len(line)-len(trimmed)], true
+}
+
+// compactRemovedDiffLines collapses runs of 3 or more consecutive removed-element
+// diff lines (`- [12] ...`, `- [13] ...`, `- [14] ...`) with consecutive integer
+// IDs into a single compact line `- [12..14] (3 removed)`.
+func compactRemovedDiffLines(text string) string {
+	if !strings.Contains(text, "- [") {
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	out := make([]string, 0, len(lines))
+	var run []string
+	var runIndent string
+	var runStart, runEnd int
+	flush := func() {
+		if len(run) >= 3 {
+			out = append(out, fmt.Sprintf("%s- [%d..%d] (%d removed)", runIndent, runStart, runEnd, len(run)))
+		} else {
+			out = append(out, run...)
+		}
+		run = run[:0]
+	}
+	for _, line := range lines {
+		id, indent, ok := removedDiffLineID(line)
+		if !ok {
+			if len(run) > 0 {
+				flush()
+			}
+			out = append(out, line)
+			continue
+		}
+		if len(run) == 0 {
+			run = append(run, line)
+			runIndent, runStart, runEnd = indent, id, id
+			continue
+		}
+		if id == runEnd+1 && indent == runIndent {
+			run = append(run, line)
+			runEnd = id
+			continue
+		}
+		flush()
+		run = append(run, line)
+		runIndent, runStart, runEnd = indent, id, id
+	}
+	if len(run) > 0 {
+		flush()
+	}
+	return strings.Join(out, "\n")
+}
+
+// compactDiffContent compacts consecutive removed-element diff lines in text
+// parts of a delta get_window_state content slice.
+func compactDiffContent(parts []json.RawMessage) []json.RawMessage {
+	changed := false
+	out := make([]json.RawMessage, len(parts))
+	copy(out, parts)
+	for i, raw := range parts {
+		var part map[string]any
+		if json.Unmarshal(raw, &part) != nil || part["type"] != "text" {
+			continue
+		}
+		text, ok := part["text"].(string)
+		if !ok {
+			continue
+		}
+		compacted := compactRemovedDiffLines(text)
+		if compacted == text {
+			continue
+		}
+		part["text"] = compacted
+		if encoded, err := json.Marshal(part); err == nil {
+			out[i] = encoded
+			changed = true
+		}
+	}
+	if !changed {
+		return parts
+	}
+	return out
+}
+
+// compactDiffResult applies compactRemovedDiffLines to text parts of a delta
+// get_window_state MCP reply (never to full window trees).
+func compactDiffResult(result json.RawMessage) json.RawMessage {
+	var header struct {
+		IsError    bool `json:"isError"`
+		Structured struct {
+			SinceStatus string `json:"since_status"`
+		} `json:"structuredContent"`
+	}
+	if json.Unmarshal(result, &header) != nil || header.IsError {
+		return result
+	}
+	isDiff := header.Structured.SinceStatus == "diff"
+	if !isDiff && !strings.Contains(string(result), "since_status=diff") {
+		return result
+	}
+	var reply map[string]json.RawMessage
+	if json.Unmarshal(result, &reply) != nil || len(reply["content"]) == 0 {
+		return result
+	}
+	var parts []json.RawMessage
+	if json.Unmarshal(reply["content"], &parts) != nil {
+		return result
+	}
+	compacted := compactDiffContent(parts)
+	encodedParts, err := json.Marshal(compacted)
+	if err != nil {
+		return result
+	}
+	reply["content"] = encodedParts
+	if encoded, err := json.Marshal(reply); err == nil {
+		return encoded
+	}
+	return result
 }

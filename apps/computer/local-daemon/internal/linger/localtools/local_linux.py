@@ -248,6 +248,8 @@ ACTIONABLE = {
 TEXT_CAP, ELEMENT_CAP = 300, 250
 MENU_ROLES = ("menu", "menu item", "check menu item")
 DOCUMENT_ROLES = ("document web", "document frame")
+STATIC_TEXT_ROLES = frozenset(("label", "text"))
+WRAPPER_ROLES = frozenset(("panel", "filler", "grouping", "section", "box", "viewport", "scroll pane"))
 # A request carries a value and the field's current value in one 64 KiB
 # argument, and JSON can double each of them.
 VALUE_CAP = 16000
@@ -265,12 +267,77 @@ def child_label(node, depth=0):
     return ""
 
 
+def _redundant_actionable_text(node, role, name):
+    """Report whether a plain static text/label leaf repeats an enclosing
+    actionable control's name through transparent wrapper containers."""
+    if role not in STATIC_TEXT_ROLES or not name:
+        return False
+    ancestor = node.parent
+    hops = 0
+    while ancestor is not None and hops < 4:
+        anc_role = ancestor.getRoleName()
+        if anc_role in ACTIONABLE:
+            anc_name = ancestor.name or child_label(ancestor)
+            return anc_name == name
+        if anc_role not in WRAPPER_ROLES:
+            return False
+        ancestor = ancestor.parent
+        hops += 1
+    return False
+
+
+def _is_plain_static_text(item):
+    return (
+        item.get("role") in STATIC_TEXT_ROLES
+        and not item.get("editable")
+        and "value" not in item
+        and not item.get("states")
+    )
+
+
+def _parent_container_key(item):
+    ref = item.get("ref")
+    if not isinstance(ref, dict):
+        return None
+    path = ref.get("path", "")
+    parent_path = path.rsplit("/", 1)[0] if "/" in path else ""
+    return (ref.get("bus"), ref.get("window"), parent_path)
+
+
+def compact_elements(elements):
+    """Deduplicate redundant static text leaves and merge adjacent plain static
+    text leaves in the same container while preserving all interactive,
+    editable, valued, and stateful controls verbatim."""
+    compacted = []
+    for item in elements:
+        if not _is_plain_static_text(item):
+            compacted.append(item)
+            continue
+        text = " ".join(item.get("name", "").split())
+        if not text:
+            continue
+        if compacted:
+            prev = compacted[-1]
+            prev_text = " ".join(prev.get("name", "").split())
+            if prev_text == text:
+                continue
+            if _is_plain_static_text(prev) and _parent_container_key(prev) == _parent_container_key(item):
+                combined = prev["name"].rstrip() + " " + text
+                if len(combined) <= TEXT_CAP:
+                    compacted[-1] = {**prev, "name": combined}
+                    continue
+        compacted.append(item)
+    return compacted
+
+
 def element(node, ref):
     role, name = node.getRoleName(), node.name
     state = node.getState()
     parent = node.parent
     if role == "label" and parent is not None and parent.getRoleName() in ACTIONABLE:
         return None  # Already the name of its control.
+    if not state.contains(pyatspi.STATE_EDITABLE) and _redundant_actionable_text(node, role, name):
+        return None  # Already carried by an enclosing actionable control.
     if not name and role in ACTIONABLE and role != "terminal":
         name = child_label(node)
         if not name and not state.contains(pyatspi.STATE_EDITABLE):
@@ -321,10 +388,12 @@ def main(request):
     parts = request["target"].split(":")
     if len(parts) != 2 or parts[0] != "atspi" or not (parts[1].isdigit() or parts[1] == "active"):
         raise RuntimeError("Invalid AT-SPI target")
+    active_win = ""
     if parts[1] == "active":
         # The Agent sees screenshots, not process IDs; resolve the focused window.
-        found = subprocess.run(["xdotool", "getactivewindow", "getwindowpid"], capture_output=True, text=True, timeout=5)
-        if found.returncode == 0:
+        active_win = active_window()
+        found = subprocess.run(["xdotool", "getwindowpid", active_win], capture_output=True, text=True, timeout=5) if active_win else subprocess.CompletedProcess([], 1, stdout="", stderr="")
+        if found.returncode == 0 and found.stdout.strip().isdigit():
             pid = int(found.stdout.strip())
         else:
             # A freshly opened window can lack X focus. Use the one application
@@ -341,6 +410,7 @@ def main(request):
             windows = subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(pid)], capture_output=True, text=True, timeout=5).stdout.split()
             if len(windows) != 1:
                 raise RuntimeError("Active desktop window is ambiguous")
+            active_win = windows[0]
             # A read never moves focus; only input claims the window.
             if request["kind"] not in ("state", "observe"):
                 subprocess.run(["xdotool", "windowactivate", "--sync", windows[0]], check=True, timeout=5)
@@ -394,7 +464,7 @@ def main(request):
             candidates.append(candidate)
         return {"id": str(uuid.uuid4()), "target": request["target"], "window_ref": reference(frame), "window": frame.name, "focused": focused(nodes), "state_text": "\n".join(state), "candidates": candidates}
     if request["kind"] == "state":
-        elements, omitted = [], 0
+        collected = []
         for node in nodes:
             # Disabled controls stay listed so the Agent knows they exist.
             if node is frame or not node.getState().contains(pyatspi.STATE_SHOWING):
@@ -402,17 +472,20 @@ def main(request):
             item = element(node, reference(node))
             if item is None:
                 continue
-            if len(elements) >= ELEMENT_CAP:
-                omitted += 1
-                continue
-            elements.append(item)
+            collected.append(item)
+        compacted = compact_elements(collected)
+        omitted = max(0, len(compacted) - ELEMENT_CAP)
+        elements = compacted[:ELEMENT_CAP]
         # A page still loading has a busy document, or, while the browser waits
         # for the server, a shown tab frame with no document yet. Reading it
         # now would show the page before it.
         loading = any(n.getState().contains(pyatspi.STATE_SHOWING) and (
             (n.getRoleName() in DOCUMENT_ROLES and n.getState().contains(pyatspi.STATE_BUSY))
             or (n.getRoleName() == "internal frame" and not any(c.getRoleName() in DOCUMENT_ROLES for c in n))) for n in nodes)
-        return {"window": frame.name, "app": apps[0].name, "focused": focused(nodes), "elements": elements, "omitted": omitted, "truncated": truncated, "loading": loading}
+        reply_state = {"window": frame.name, "app": apps[0].name, "focused": focused(nodes), "elements": elements, "omitted": omitted, "truncated": truncated, "loading": loading, "window_id": active_win}
+        if not elements:
+            reply_state["accessibility_off"] = accessibility_is_off()
+        return reply_state
     def click_centre(node):
         # A centre click, like a person's, never blocks on a modal dialog the
         # control opens, unlike an AT-SPI doAction call on GTK. An open menu
@@ -629,14 +702,81 @@ def stop_driver(*_):
 # GNOME Terminal, Ptyxis, Konsole, kitty, Alacritty, Tilix, Terminator,
 # WezTerm, foot and rxvt.
 TERMINAL_CLASSES = "term|ptyxis|konsole|kitty|alacritty|tilix|wezterm|^foot|rxvt"
+_TERMINAL_CLASS_RE = re.compile(TERMINAL_CLASSES, re.IGNORECASE)
+_x11_handle = None
+
+
+def _get_x11():
+    global _x11_handle
+    if _x11_handle is None:
+        lib = ctypes.CDLL("libX11.so.6")
+        lib.XOpenDisplay.argtypes, lib.XOpenDisplay.restype = [ctypes.c_char_p], ctypes.c_void_p
+        lib.XGetWindowProperty.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_long, ctypes.c_long, ctypes.c_int, ctypes.c_ulong,
+            ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_ulong),
+            ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_void_p),
+        ]
+        lib.XFree.argtypes = [ctypes.c_void_p]
+        lib.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        _x11_handle = lib
+    return _x11_handle
+
+
+def window_is_terminal(window):
+    """Report whether the single X11 window belongs to a terminal emulator by
+    reading its WM_CLASS property directly via libX11 instead of scanning all
+    desktop windows."""
+    if not window:
+        return False
+    try:
+        x11 = _get_x11()
+        display = x11.XOpenDisplay(None)
+        if display:
+            try:
+                c = ctypes
+                kind, fmt, count, rest, data = c.c_ulong(), c.c_int(), c.c_ulong(), c.c_ulong(), c.c_void_p()
+                # 67 is XA_WM_CLASS, 31 is XA_STRING.
+                if x11.XGetWindowProperty(display, int(window), 67, 0, 128, 0, 31, c.byref(kind), c.byref(fmt), c.byref(count), c.byref(rest), c.byref(data)) == 0 and data.value:
+                    try:
+                        if fmt.value == 8 and count.value > 0:
+                            raw = c.string_at(data.value, count.value).decode("latin1", errors="ignore")
+                            parts = [p for p in raw.split("\x00") if p]
+                            return any(_TERMINAL_CLASS_RE.search(part) for part in parts)
+                    finally:
+                        x11.XFree(data)
+                return False
+            finally:
+                x11.XCloseDisplay(display)
+    except Exception:
+        pass
+    terminals = subprocess.run(["xdotool", "search", "--class", TERMINAL_CLASSES], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=5).stdout.split()
+    return window in terminals
+
+
+def accessibility_is_off():
+    found = subprocess.run(["gsettings", "get", "org.gnome.desktop.interface", "toolkit-accessibility"], capture_output=True, text=True, timeout=5) if shutil.which("gsettings") else None
+    return bool(found and found.returncode == 0 and found.stdout.strip() == "false")
+
+
+def clear_clipboards():
+    global clipboards
+    for owner in clipboards:
+        try:
+            owner.terminate()
+            owner.wait(timeout=3)
+        except Exception:
+            try:
+                owner.kill()
+            except Exception:
+                pass
+    clipboards = []
 
 
 def paste_text(value):
     global clipboards
     chord, final_return, selections = "ctrl+v", False, ("clipboard",)
     active = active_window()
-    terminals = subprocess.run(["xdotool", "search", "--class", TERMINAL_CLASSES], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=5).stdout.split()
-    if active and active in terminals:
+    if window_is_terminal(active):
         # Terminals differ in their paste chord, and ctrl+v in a shell inserts
         # the next key literally. Every one pastes on shift+Insert, some from
         # the primary selection, so both selections hold the text. Other
@@ -645,10 +785,7 @@ def paste_text(value):
         chord, selections = "shift+Insert", ("clipboard", "primary")
         if value.endswith("\n"):
             value, final_return = value[:-1], True
-    for owner in clipboards:
-        owner.terminate()
-        owner.wait(timeout=3)
-    clipboards = []
+    clear_clipboards()
     for selection in selections:
         # -quiet stays in the foreground: no detached selection owner escapes
         # the Computer-owned process tree. It stays alive until replacement or
@@ -1030,6 +1167,11 @@ def native_action(name, args):
             raise ValueError("Local Linux AT-SPI is unavailable: " + missing)
         command(["xdotool", "getdisplaygeometry"])
         return b"ready"
+    if name == "reset":
+        release_input()
+        clear_clipboards()
+        _close_last_launch()
+        return b"ok"
     if name == "launch-error":
         mode = args[0] if args else "open"
         return launch_error(mode).encode("utf-8")
@@ -1038,8 +1180,7 @@ def native_action(name, args):
     if name == "accessibility":
         # GNOME's switch, off by default: Firefox and Chrome then expose no
         # controls at all. Other desktops have no such setting to report.
-        found = subprocess.run(["gsettings", "get", "org.gnome.desktop.interface", "toolkit-accessibility"], capture_output=True, text=True, timeout=5) if shutil.which("gsettings") else None
-        return b"off" if found and found.returncode == 0 and found.stdout.strip() == "false" else b""
+        return b"off" if accessibility_is_off() else b""
     if name in {"active-window", "window-title"}:
         # A desktop without an active window reads as empty, so a launch
         # from it can still be checked: any window that appears is new.

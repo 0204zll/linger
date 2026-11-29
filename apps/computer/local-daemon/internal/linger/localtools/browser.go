@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -44,6 +45,16 @@ var errBrowserBusy = errors.New("BROWSER_BUSY: the user's Chrome is in use by an
 // runs in its Agent's browser lane, beside desktop input and other Agents'
 // browser calls.
 func (op *operation) nativeBrowserCall(ctx context.Context, name string, args json.RawMessage) (output json.RawMessage, callErr error) {
+	started := time.Now()
+	reused := false
+	isUserChrome := false
+	defer func() {
+		slog.Info("browser.call.timing", "tool", name, "user_chrome", isUserChrome, "reused", reused, "total_ms", time.Since(started).Milliseconds(), "failed", callErr != nil)
+	}()
+	args, err := op.rewriteWorkspaceFileNavigate(name, args)
+	if err != nil {
+		return nil, err
+	}
 	requestedURL := requestedNavigateURL(name, args)
 	if requestedURL != "" {
 		if site := siteOf(requestedURL); site != "" {
@@ -64,6 +75,7 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 	if err != nil {
 		return nil, err
 	}
+	isUserChrome = chrome != nil
 	seat := ""
 	if chrome != nil {
 		if seat, err = op.holdUserChromeProfile(ctx, chrome.Profile); err != nil {
@@ -133,10 +145,24 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 		}
 	}()
 	if chrome != nil {
+		reused = op.browser != nil
 		return op.userChromeCall(ctx, chrome, name, args, &confirmed)
 	}
 	if op.nativeBrowser == nil {
 		op.nativeBrowser, err = op.manager.nativeBrowserFor(ctx, op.spec.AgentID)
+		if err != nil {
+			confirmed = !errors.Is(err, mcpproxy.ErrCleanupUnconfirmed)
+			return nil, err
+		}
+	}
+	if op.browser != nil {
+		reused = true
+	} else if op.nativeProxy == nil && op.manager.options.StateDirectory != "" && op.spec.WorkingDirectory != "" {
+		session, fromPool, err := op.manager.checkoutAgentBrowser(ctx, op, op.nativeBrowser)
+		if session != nil {
+			op.browser, op.nativeProxy, op.agentBrowserSession = session.client, session.proxy, session
+		}
+		reused = fromPool
 		if err != nil {
 			confirmed = !errors.Is(err, mcpproxy.ErrCleanupUnconfirmed)
 			return nil, err
@@ -333,6 +359,10 @@ func (op *operation) dropBrowserSession() error {
 				err = op.settleBrowserUnknown()
 			}
 		}
+	} else if session := op.agentBrowserSession; session != nil {
+		if err = op.manager.releaseAgentBrowser(session, false); err == nil {
+			op.browser, op.nativeProxy, op.agentBrowserSession = nil, nil, nil
+		}
 	} else if err = op.browser.close(); err == nil {
 		// A child whose exit is unconfirmed stays for the cleanup retries.
 		op.browser = nil
@@ -461,14 +491,21 @@ func (op *operation) dropExitedBrowser() error {
 	default:
 		return nil
 	}
-	if err := op.browser.close(); err != nil {
-		return err
-	}
-	op.browser = nil
-	if op.nativeProxy != nil {
-		// Commands that were pending when Chrome exited can no longer run.
-		_ = op.nativeProxy.close()
-		op.nativeProxy = nil
+	if session := op.agentBrowserSession; session != nil {
+		if err := op.manager.releaseAgentBrowser(session, false); err != nil {
+			return err
+		}
+		op.browser, op.nativeProxy, op.agentBrowserSession = nil, nil, nil
+	} else {
+		if err := op.browser.close(); err != nil {
+			return err
+		}
+		op.browser = nil
+		if op.nativeProxy != nil {
+			// Commands that were pending when Chrome exited can no longer run.
+			_ = op.nativeProxy.close()
+			op.nativeProxy = nil
+		}
 	}
 	op.nativeBrowser = nil
 	return op.settleBrowserUnknown()
@@ -550,6 +587,7 @@ func (m *Manager) retryCleanup() {
 	}
 	m.mu.Unlock()
 	_ = m.retryStrayUserChrome()
+	_ = m.retryStrayAgentBrowser()
 	for _, op := range retained {
 		op.retryClose()
 	}
@@ -561,16 +599,27 @@ func (op *operation) retryClose() {
 	// A recovered Cua session alone does not confirm that the original
 	// browser helper or its CDP transport has stopped.
 	var browserErr error
+	var proxyErr error
 	if op.userChromeSession != nil {
 		// The everyday Chrome session owns op.browser.
 		if browserErr = op.userChromeSession.close(); browserErr == nil {
 			op.browser, op.userChromeSession = nil, nil
 			op.releaseChromeProfile()
 		}
+		proxyErr = op.closeNativeProxy()
+	} else if op.agentBrowserSession != nil {
+		// The pooled Agent Chrome session owns both op.browser and op.nativeProxy.
+		// Evict it from the shared pool before closing so a session whose earlier
+		// close failed never leaves inUse=true blocking future reuse.
+		if browserErr = op.manager.releaseAgentBrowser(op.agentBrowserSession, false); browserErr == nil {
+			op.browser, op.nativeProxy, op.agentBrowserSession = nil, nil, nil
+		}
 	} else {
 		browserErr = op.browser.close()
+		proxyErr = op.closeNativeProxy()
 	}
-	cleanupErr := errors.Join(op.browserCatalog.close(), browserErr, op.closeNativeProxy())
+	op.preview.close()
+	cleanupErr := errors.Join(op.browserCatalog.close(), browserErr, proxyErr)
 	if op.cua != nil {
 		cleanupErr = errors.Join(cleanupErr, op.cua.close())
 	}
@@ -591,15 +640,22 @@ var snapshotLink = regexp.MustCompile(`### Snapshot\n- \[Snapshot\]\(([^)\n]+\.y
 // saves the page snapshot to a file and links it. The result carries the
 // snapshot itself instead, so the model sees the changed page without
 // spending a call on browser_snapshot.
+func (op *operation) activeBrowserOutput() string {
+	if op.userChromeSession != nil {
+		return op.userChromeSession.output
+	}
+	if op.agentBrowserSession != nil {
+		return op.agentBrowserSession.output
+	}
+	return op.browserOutput()
+}
+
 func (op *operation) requestBrowser(ctx context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
 	result, err := op.browser.request(ctx, "tools/call", map[string]any{"name": name, "arguments": args})
 	if err != nil {
 		return result, err
 	}
-	output := op.browserOutput()
-	if op.userChromeSession != nil {
-		output = op.userChromeSession.output
-	}
+	output := op.activeBrowserOutput()
 	result = inlineSnapshot(result, op.spec.WorkingDirectory, output)
 	op.pages.observe(result)
 	return result, nil

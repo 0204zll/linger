@@ -24,6 +24,7 @@ var readOnlyLocalTools = map[string]bool{
 	"mcp__browser__browser_network_requests": true,
 	"mcp__browser__browser_wait_for":         true,
 	"mcp__browser__browser_hover":            true,
+	"mcp__browser__browser_mouse_wheel":      true,
 	"mcp__browser__browser_resize":           true,
 	"mcp__browser__browser_navigate_back":    true,
 	"mcp__computer__list_windows":            true,

@@ -145,7 +145,7 @@ func (op *operation) browserScreenshot(ctx context.Context) *permission.Screensh
 	if err != nil {
 		return nil
 	}
-	output := filepath.Clean(op.browserOutput())
+	output := filepath.Clean(op.activeBrowserOutput())
 	for _, link := range screenshotLink.FindAllStringSubmatch(string(result), -1) {
 		if path := filepath.Join(op.spec.WorkingDirectory, filepath.FromSlash(link[1])); filepath.Dir(path) == output {
 			_ = os.Remove(path)
@@ -639,17 +639,21 @@ func applyDiff(previous map[int]string, text string) map[int]string {
 		if match[1] == "" {
 			return nil
 		}
-		first, _ := strconv.Atoi(match[1])
-		last, _ := strconv.Atoi(match[2])
-		moved, _ := strconv.Atoi(match[3])
+		first, err1 := strconv.Atoi(match[1])
+		last, err2 := strconv.Atoi(match[2])
+		moved, err3 := strconv.Atoi(match[3])
+		if err1 != nil || err2 != nil || err3 != nil {
+			return nil
+		}
 		shifts = append(shifts, shift{first, last, moved - first})
 	}
 	removed := map[int]bool{}
 	changes := diffRow.FindAllStringSubmatch(text, -1)
 	for _, match := range changes {
 		if match[1] == "-" {
-			index, _ := strconv.Atoi(match[2])
-			removed[index] = true
+			if index, err := strconv.Atoi(match[2]); err == nil {
+				removed[index] = true
+			}
 		}
 	}
 	rows := make(map[int]string, len(previous))
@@ -707,4 +711,19 @@ func (w *windowReads) row(token string) (windowKey, string, bool) {
 	}
 	row, found := current.rows[index]
 	return key, row, found
+}
+
+// rowsFor returns a copy of the latest observed rows for (pid, window), or nil.
+func (w *windowReads) rowsFor(pid, window int64) map[int]string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	current := w.windows[windowKey{pid: pid, window: window}]
+	if current == nil || len(current.rows) == 0 {
+		return nil
+	}
+	out := make(map[int]string, len(current.rows))
+	for k, v := range current.rows {
+		out[k] = v
+	}
+	return out
 }

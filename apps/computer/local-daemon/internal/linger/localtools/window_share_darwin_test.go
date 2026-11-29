@@ -272,3 +272,45 @@ done
 		t.Fatalf("stop_app command = %v, want isolated anti-bot browser pid 200", stopCmd)
 	}
 }
+
+func TestCuaCloseAndPoolClearsActiveWindowAndWatcher(t *testing.T) {
+	m, err := New(Options{StateDirectory: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+
+	scriptPath := filepath.Join(t.TempDir(), "fake-window-share.sh")
+	if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\nwhile IFS= read -r _; do :; done\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	watcher := newWindowShareWatcher(scriptPath, nil)
+	client, _ := newFakePooledClient(t)
+
+	op := &operation{manager: m}
+	session := &cuaSession{
+		op:          op,
+		client:      client,
+		servicePID:  123,
+		permitted:   true,
+		windowShare: watcher,
+	}
+	m.recordComputerUseWindow(op, 200, IsolatedAntiBotBrowserBundleID, IsolatedAntiBotBrowserAppName, 601)
+	watcher.watchWindow(601, 200, IsolatedAntiBotBrowserAppName, IsolatedAntiBotBrowserBundleID)
+
+	if err := session.closeAndPool(); err != nil {
+		t.Fatalf("closeAndPool: %v", err)
+	}
+	if !session.isPooled() {
+		t.Fatal("expected healthy Cua client to be pooled")
+	}
+	if apps := m.ActiveComputerUseApps(); len(apps) != 0 {
+		t.Fatalf("ActiveComputerUseApps after closeAndPool = %+v, want empty", apps)
+	}
+	watcher.mu.Lock()
+	closed := watcher.closed
+	watcher.mu.Unlock()
+	if !closed {
+		t.Fatal("windowShareWatcher was not closed by closeAndPool")
+	}
+}

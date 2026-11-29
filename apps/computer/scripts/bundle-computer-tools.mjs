@@ -447,9 +447,10 @@ async function assetFiles(root, relative = "") {
   return files;
 }
 
-// The pnpm patch keeps focus emulation on CDP connections; without it Agents
-// cannot work in background tabs at once. An install that skipped the patch
-// would still bundle, so check the staged file itself.
+// The pnpm patch keeps focus emulation on CDP connections and emits
+// viewportObservation + inlineGenericRows metadata; without it Agents cannot
+// work in background tabs or verify viewport/pointer-row observations. An
+// install that skipped the patch would still bundle, so check the staged file.
 async function assertPlaywrightPatched(root, packages) {
   const core = packages.filter(({ name }) => name === "playwright-core");
   if (core.length === 0) throw new Error("Playwright core was not staged");
@@ -461,6 +462,14 @@ async function assertPlaywrightPatched(root, packages) {
     if (!bundle.includes("// Linger: keep focus emulation on every CDP"))
       throw new Error(
         `${relative}/lib/coreBundle.js lacks the focus emulation patch`,
+      );
+    if (!bundle.includes("viewportObservation"))
+      throw new Error(
+        `${relative}/lib/coreBundle.js lacks the viewportObservation patch`,
+      );
+    if (!bundle.includes("inlineGenericRows"))
+      throw new Error(
+        `${relative}/lib/coreBundle.js lacks the inlineGenericRows patch`,
       );
   }
 }

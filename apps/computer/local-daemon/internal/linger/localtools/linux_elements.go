@@ -55,6 +55,10 @@ type windowState struct {
 	// AccessibilityOff is set when a window shows no controls and the
 	// desktop's accessibility switch is off, which hides browsers' controls.
 	AccessibilityOff bool `json:"-"`
+	// Optional inline fields populated by local_linux.py to save extra RPC
+	// round-trips; test fixtures that omit them fall back to separate actions.
+	InlineWindowID         string `json:"window_id"`
+	InlineAccessibilityOff *bool  `json:"accessibility_off"`
 	// windowID is the X11 id of the active window when it was read.
 	windowID []byte
 }
@@ -79,10 +83,18 @@ func readWindowState(lease *localLinuxLease) *windowState {
 		state = &windowState{Window: name}
 	}
 	// A failed read leaves no id, and the next input goes unchecked.
-	state.windowID, _ = lease.Action("active-window")
+	if state.InlineWindowID != "" {
+		state.windowID = []byte(state.InlineWindowID)
+	} else {
+		state.windowID, _ = lease.Action("active-window")
+	}
 	if len(state.Elements) == 0 {
-		switched, _ := lease.Action("accessibility")
-		state.AccessibilityOff = string(switched) == "off"
+		if state.InlineAccessibilityOff != nil {
+			state.AccessibilityOff = *state.InlineAccessibilityOff
+		} else {
+			switched, _ := lease.Action("accessibility")
+			state.AccessibilityOff = string(switched) == "off"
+		}
 	}
 	return state
 }

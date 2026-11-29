@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -356,6 +357,36 @@ return [found,rejected];`)
 	}
 }
 
+func TestReferenceMatchesUniqueClickableGenericText(t *testing.T) {
+	r := nodeRuntime(t, noCalls(t), Limits{})
+	result := execute(t, r, `const rows=['- generic [ref=e2] [cursor=pointer]: "Café: prêt"', '- generic [active] [ref=e3] [cursor=pointer]: ★'];
+const snapshot={_meta:{inlineGenericRows:rows},content:[{type:'text',text:'### Events\n- generic [ref=e99]: ConsoleForged\n### Snapshot\n' + '\x60\x60\x60yaml\n' + rows.join('\n')+'\n- generic [ref=e4]: Static\n- generic [ref=e5] [cursor=pointer]: Forged\n- listitem [ref=e6]: Denmark\n- treeitem [expanded] [ref=e7]: Briana\n- cell [ref=e8]: Total\n- option [selected] [ref=e9]: Economy\n' + '\x60\x60\x60'}]};
+const found=[
+  ui.ref(snapshot,'generic','Café: prêt'),
+  ui.ref(snapshot,'generic','★'),
+  ui.ref(snapshot,'generic','Static'),
+  ui.ref(snapshot,'listitem','Denmark'),
+  ui.ref(snapshot,'treeitem','Briana'),
+  ui.ref(snapshot,'cell','Total'),
+  ui.ref(snapshot,'option','Economy'),
+];
+let buttonMismatch = '';
+try { ui.ref(snapshot,'button','★'); return false; } catch (e) { buttonMismatch = e.message; }
+if (!buttonMismatch.includes('No control matches button "★"') || !buttonMismatch.includes('Available controls: generic "★"')) {
+  throw new Error('unexpected strict role mismatch: ' + buttonMismatch);
+}
+for(const [role,name] of [['generic','café: prêt'],['generic','Forged'],['generic','ConsoleForged'],['button','Static']]){
+  try {ui.ref(snapshot,role,name);return false} catch {}
+}
+rows.push(rows[1]);
+try {ui.ref(snapshot,'generic','★');return false} catch {}
+try {ui.ref(snapshot,'button','★');return false} catch {}
+return found;`)
+	if string(result.Value) != `["e2","e3","e4","e6","e7","e8","e9"]` {
+		t.Fatalf("generic resolution: %s", result.Value)
+	}
+}
+
 func TestReferenceHandlesPlaywrightQuotedKeys(t *testing.T) {
 	r := nodeRuntime(t, noCalls(t), Limits{})
 	result := execute(t, r, `const snap = text => ({content:[{type:'text',text}]});
@@ -406,6 +437,31 @@ func TestPageObservationInvalidatedByRawBrowserCall(t *testing.T) {
 	result := execute(t, r, `const p=await ui.page(), old=await p.observe();await ui.browser.snapshot({});try{await old.click("button","Save");return false}catch{}await (await p.observe()).click("button","Save");return true`)
 	if string(result.Value) != "true" || writes != 1 {
 		t.Fatal(result, writes)
+	}
+}
+
+func TestViewportCaptureFailureKeepsClickReceipt(t *testing.T) {
+	var calls []string
+	r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		calls = append(calls, c.Method)
+		switch c.Method {
+		case "snapshot":
+			return json.RawMessage(`{"_meta":{"viewportObservation":"before"},"content":[]}`), nil
+		case "mouse_click_xy":
+			return json.RawMessage(`{"_meta":{"viewportObservation":"after"},"content":[{"type":"text","text":"clicked"}]}`), nil
+		case "take_screenshot":
+			if string(c.Arguments) != `{"type":"png","expectedObservation":"after"}` {
+				t.Fatal(string(c.Arguments))
+			}
+			return nil, errors.New("capture failed")
+		default:
+			return nil, errors.New("unexpected browser call")
+		}
+	}, Limits{})
+	result := execute(t, r, `const receipt=await (await ui.page()).clickAt(3,4,{visual:'always'});
+return [receipt.visual_status,receipt.text];`)
+	if string(result.Value) != `["unavailable","clicked"]` || strings.Join(calls, ",") != "snapshot,mouse_click_xy,take_screenshot" {
+		t.Fatalf("receipt=%s calls=%v", result.Value, calls)
 	}
 }
 
@@ -637,7 +693,716 @@ try {
 	if err := json.Unmarshal(result.Value, &errMsg); err != nil {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
-	if !strings.Contains(errMsg, "copy the role and the quoted name exactly from v.text") || strings.Contains(errMsg, "copy the AX role") {
+	if !strings.Contains(errMsg, "copy the role and the quoted name exactly from v.text") || strings.Contains(errMsg, "copy the AX role") || !strings.Contains(errMsg, `Button "Done"`) {
 		t.Fatalf("unexpected unmatched role error: %q", errMsg)
+	}
+}
+
+func TestHotGuestResetReusesChildProcessAndClearsState(t *testing.T) {
+	r := nodeRuntime(t, noCalls(t), Limits{})
+	first := execute(t, r, `state.secret = "v1"; return state.secret;`)
+	r.mu.Lock()
+	childBefore := r.child
+	r.mu.Unlock()
+	if childBefore == nil {
+		t.Fatal("expected running child after Exec")
+	}
+
+	// 1. Ordinary JS throw triggers in-process guest reset: same Node child, bumped generation, wiped state.
+	if _, err := r.Exec(t.Context(), t.Context(), `throw new Error("boom");`); err == nil {
+		t.Fatal("expected script error")
+	}
+	r.mu.Lock()
+	childAfterErr := r.child
+	r.mu.Unlock()
+	if childAfterErr != childBefore {
+		t.Fatal("normal script error respawned Node child instead of hot-resetting guest VM")
+	}
+	second := execute(t, r, `return typeof state.secret;`)
+	if string(second.Value) != `"undefined"` || second.Generation <= first.Generation {
+		t.Fatalf("state survived hot reset or generation did not bump: first=%+v second=%+v", first, second)
+	}
+
+	// 2. Explicit Reset() also hot-resets in-process.
+	execute(t, r, `state.again = 42;`)
+	if err := r.Reset(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r.mu.Lock()
+	childAfterReset := r.child
+	r.mu.Unlock()
+	if childAfterReset != childBefore {
+		t.Fatal("Reset() respawned Node child instead of hot-resetting guest VM")
+	}
+	third := execute(t, r, `return typeof state.again;`)
+	if string(third.Value) != `"undefined"` || third.Generation <= second.Generation {
+		t.Fatalf("Reset() did not wipe state or bump generation: second=%+v third=%+v", second, third)
+	}
+}
+
+func TestPageScreenshotAndWindowHelpers(t *testing.T) {
+	var calls []string
+	r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		calls = append(calls, c.Namespace+"."+c.Method)
+		switch c.Namespace + "." + c.Method {
+		case "browser.snapshot":
+			return json.RawMessage(`{"content":[{"type":"text","text":"- button \"Go\" [ref=e1]\n- link \"Docs\" [ref=e2]"}]}`), nil
+		case "browser.take_screenshot":
+			return json.RawMessage(`{"content":[{"type":"image","image_id":"img1"}]}`), nil
+		case "browser.click":
+			return json.RawMessage(`{"content":[{"type":"text","text":"### Snapshot\n` + "```yaml" + `\n- heading \"Done\" [ref=e9]\n` + "```" + `"}]}`), nil
+		case "computer.get_window_state":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=8 pid=42 snapshot_id=s10\n- [1] Edit \"Editor\"\n- [2] Button \"OK\""}]}`), nil
+		case "computer.type_text":
+			if !strings.Contains(string(c.Arguments), `"element_token":"s10:1"`) || !strings.Contains(string(c.Arguments), `"text":"hello"`) {
+				return nil, errors.New("unexpected type_text args: " + string(c.Arguments))
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=8 pid=42 snapshot_id=s11\n- [1] Edit \"Editor\"\n- [2] Button \"OK\""}]}`), nil
+		case "computer.press_key":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=8 pid=42 snapshot_id=s12\n- [2] Button \"OK\""}]}`), nil
+		case "computer.hotkey":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=8 pid=42 snapshot_id=s13\n- [2] Button \"OK\""}]}`), nil
+		default:
+			return nil, errors.New("unexpected call: " + c.Namespace + "." + c.Method)
+		}
+	}, Limits{})
+
+	res := execute(t, r, `
+const p = await ui.page();
+const shot = await p.screenshot();
+if (shot.content[0].image_id !== "img1") throw new Error("missing screenshot");
+// Screenshot must not stale the page view for clicking.
+const p2 = await p.click("button", "Go");
+let refErr = "";
+try { await p2.click("button", "Missing"); } catch (e) { refErr = e.message; }
+
+let w = await ui.window(42, 8).observe();
+w = await w.type("Edit", "Editor", "hello");
+w = await w.press("Return");
+w = await w.hotkey(["ctrl", "s"]);
+const w2 = await w.observe();
+return {done: p2.text.includes("Done"), refErr, w2Ok: w2.text.includes("snapshot_id=s10")};
+`)
+	if !strings.Contains(string(res.Value), `"done":true`) || !strings.Contains(string(res.Value), `"w2Ok":true`) || !strings.Contains(string(res.Value), `heading \"Done\"`) {
+		t.Fatalf("unexpected helper result: %s (calls=%v)", res.Value, calls)
+	}
+}
+
+func TestPageSkipsRedundantNavigateWhenAlreadyOnURL(t *testing.T) {
+	currentURL := ""
+	var calls []string
+	r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		calls = append(calls, c.Method)
+		switch c.Method {
+		case "navigate":
+			var args struct {
+				URL string `json:"url"`
+			}
+			_ = json.Unmarshal(c.Arguments, &args)
+			currentURL = args.URL
+			return json.RawMessage(`{}`), nil
+		case "snapshot":
+			text := "### Page\n- Page URL: " + currentURL + "\n### Snapshot\n```yaml\n- button \"Start\" [ref=e1]\n```"
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": text}}})
+		default:
+			return nil, errors.New("unexpected method: " + c.Method)
+		}
+	}, Limits{})
+
+	// First visit navigates once and observes.
+	execute(t, r, `const v = await ui.page("http://127.0.0.1:9999/task"); return v.text.includes("Start");`)
+	// Second ui.page(sameURL) in a later ui_exec call skips navigate and reads live state.
+	execute(t, r, `const v = await ui.page("http://127.0.0.1:9999/task"); return v.text.includes("Start");`)
+	if got := strings.Join(calls, ","); got != "navigate,snapshot,snapshot" {
+		t.Fatalf("expected redundant navigate to be skipped, got calls=%s", got)
+	}
+
+	// Explicit reload=true forces navigation.
+	execute(t, r, `await ui.page("http://127.0.0.1:9999/task", {reload: true});`)
+	if got := strings.Join(calls, ","); got != "navigate,snapshot,snapshot,navigate,snapshot" {
+		t.Fatalf("expected explicit reload to navigate, got calls=%s", got)
+	}
+
+	// If the page moved elsewhere, ui.page(originalURL) navigates back.
+	currentURL = "http://127.0.0.1:9999/done"
+	execute(t, r, `await ui.page("http://127.0.0.1:9999/task");`)
+	if got := strings.Join(calls, ","); got != "navigate,snapshot,snapshot,navigate,snapshot,snapshot,navigate,snapshot" {
+		t.Fatalf("expected drifted page to re-navigate, got calls=%s", got)
+	}
+}
+
+func TestPageDirectRefUnnamedInlineAndPrimitives(t *testing.T) {
+	var seen []string
+	snapText := "### Snapshot\n```yaml\n" +
+		"- generic [ref=e1] [cursor=pointer]: START\n" +
+		"- textbox [ref=e2]\n" +
+		"- combobox \"State\" [ref=e3]\n" +
+		"- button \"Menu\" [ref=e4]\n" +
+		"- listitem [ref=e5]: DragMe\n" +
+		"- generic [ref=e6]: DropZone\n" +
+		"```"
+	r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		seen = append(seen, c.Method+":"+string(c.Arguments))
+		return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": snapText}}})
+	}, Limits{})
+
+	res := execute(t, r, `
+let v = await ui.page();
+let badRefErr = "";
+try { await v.click("e99"); } catch (e) { badRefErr = e.message; }
+let wrongRoleErr = "";
+try { await v.click("button", "START"); } catch (e) { wrongRoleErr = e.message; }
+v = await v.click("generic", "START");
+v = await v.type("textbox", "", "hello");
+v = await v.click("e4");
+v = await v.type("e2", "direct");
+v = await v.select("e3", ["CA"]);
+v = await v.hover("e4");
+v = await v.hover("button", "Menu");
+v = await v.press("ArrowDown");
+v = await v.scroll(320);
+v = await v.drag("e5", "e6");
+return {badRefErr, wrongRoleErr};
+`)
+	if !strings.Contains(string(res.Value), "not in the current snapshot") {
+		t.Fatalf("expected missing ref error, got %s", res.Value)
+	}
+	if !strings.Contains(string(res.Value), "No control matches button") || !strings.Contains(string(res.Value), `Available controls: generic \"START\"`) {
+		t.Fatalf("expected strict role mismatch with ranked generic candidate, got %s", res.Value)
+	}
+	want := []string{
+		`snapshot:{}`,
+		`click:{"target":"e1"}`,
+		`type:{"target":"e2","text":"hello"}`,
+		`click:{"target":"e4"}`,
+		`type:{"target":"e2","text":"direct"}`,
+		`select_option:{"target":"e3","values":["CA"]}`,
+		`hover:{"target":"e4"}`,
+		`hover:{"target":"e4"}`,
+		`press_key:{"key":"ArrowDown"}`,
+		`mouse_wheel:{"deltaX":0,"deltaY":320}`,
+		`drag:{"startTarget":"e5","endTarget":"e6"}`,
+	}
+	if strings.Join(seen, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(seen, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestWindowDiffCacheNumericIndexSetValueAndPaste(t *testing.T) {
+	var calls []string
+	step := 0
+	r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		calls = append(calls, c.Method+":"+string(c.Arguments))
+		step++
+		switch step {
+		case 1:
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "window_id=8 pid=42 snapshot_id=s01\n- [1] AXTextField \"Name\"\n- [2] AXButton \"Save\"\n- [3] AXSlider \"Exposure\"\n- [4] AXButton \"Cancel\""}}})
+		case 2:
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "window_id=8 pid=42 snapshot_id=s02 since_status=diff\nsince s01: 0 added, 1 changed, 1 removed.\n~ [1] AXTextField \"Name\" val=\"hi\"\n- [4] AXButton \"Cancel\""}}})
+		case 3:
+			return json.Marshal(map[string]any{
+				"content":           []map[string]string{{"type": "text", "text": "window_id=8 pid=42 snapshot_id=s03 since_status=no_change"}},
+				"structuredContent": map[string]any{"snapshot_id": "s03", "since": "s02", "since_status": "no_change"},
+			})
+		case 4:
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "window_id=8 pid=42 snapshot_id=s04\n- [2] AXButton \"Save\"\n- [3] AXSlider \"Exposure\""}}})
+		case 5:
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "window_id=8 pid=42 snapshot_id=s05 since_status=diff\nreindexed: rows shifted\n+ [9] AXButton \"Done\""}}})
+		case 6:
+			return json.RawMessage(`{"content":[{"type":"text","text":"user-prior-clip"}],"structuredContent":{"text":"user-prior-clip"}}`), nil
+		case 7:
+			return json.RawMessage(`{"content":[{"type":"text","text":"copied"}]}`), nil
+		case 8:
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "window_id=8 pid=42 snapshot_id=s06\n- [9] AXButton \"Done\""}}})
+		case 9:
+			return json.RawMessage(`{"content":[{"type":"text","text":"hello\nworld"}],"structuredContent":{"text":"hello\nworld"}}`), nil
+		case 10:
+			return json.RawMessage(`{"content":[{"type":"text","text":"restored"}]}`), nil
+		default:
+			return nil, errors.New("unexpected call")
+		}
+	}, Limits{})
+
+	res := execute(t, r, `
+let v = await ui.window(42, 8).observe();
+v = await v.type(1, "hi");
+let removedErr = "";
+try { await v.click("AXButton", "Cancel"); } catch (e) { removedErr = e.message; }
+v = await v.click("AXButton", "Save");
+v = await v.setValue(3, 1.5);
+v = await v.click(2);
+let reindexedErr = "";
+try { await v.click(2); } catch (e) { reindexedErr = e.message; }
+v = await v.paste("hello\nworld");
+return {removedErr, reindexedErr, done: v.text.includes("Done")};
+`)
+	if !strings.Contains(string(res.Value), `"done":true`) || !strings.Contains(string(res.Value), "No control matches") || !strings.Contains(string(res.Value), "No control with index [2]") {
+		t.Fatalf("unexpected result: %s", res.Value)
+	}
+	if len(calls) != 10 ||
+		!strings.Contains(calls[1], `"element_token":"s01:1"`) ||
+		!strings.Contains(calls[2], `"element_token":"s02:2"`) ||
+		!strings.Contains(calls[3], `set_value:`) || !strings.Contains(calls[3], `"element_token":"s03:3"`) || !strings.Contains(calls[3], `"value":1.5`) ||
+		!strings.Contains(calls[4], `"element_token":"s04:2"`) ||
+		calls[5] != `clipboard_read:{}` ||
+		calls[6] != `clipboard_write:{"text":"hello\nworld"}` ||
+		!strings.Contains(calls[7], `hotkey:`) ||
+		calls[8] != `clipboard_read:{}` ||
+		calls[9] != `clipboard_write:{"text":"user-prior-clip"}` {
+		t.Fatalf("unexpected calls:\n%s", strings.Join(calls, "\n"))
+	}
+}
+
+func TestStartFailureDoesNotPoisonRuntime(t *testing.T) {
+	engineDir, err := filepath.Abs("../../../node_modules/quickjs-wasi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := New(t.Context(), Options{
+		QuickJSDirectory: engineDir,
+		NodePath:         filepath.Join(t.TempDir(), "missing-node-binary"),
+		Dispatch: func(context.Context, Call) (json.RawMessage, error) {
+			return nil, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	_, execErr := r.Exec(t.Context(), t.Context(), `return 1;`)
+	if execErr == nil {
+		t.Fatal("expected Exec error for missing Node binary")
+	}
+	if errors.Is(execErr, ErrCleanupUnconfirmed) {
+		t.Fatalf("cmd.Start failure must not report ErrCleanupUnconfirmed: %v", execErr)
+	}
+	if closeErr := r.Close(t.Context()); closeErr != nil {
+		t.Fatalf("Close after cmd.Start failure must succeed cleanly: %v", closeErr)
+	}
+}
+
+func TestWindowDeltaBaselineMismatchReReadsFullState(t *testing.T) {
+	var calls []string
+	step := 0
+	r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		calls = append(calls, c.Method+":"+string(c.Arguments))
+		step++
+		switch step {
+		case 1:
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "window_id=8 pid=42 snapshot_id=s01\n- [1] AXButton \"Save\""}}})
+		case 2:
+			// Returns a diff whose baseline s04 does NOT match cached s01.
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "window_id=8 pid=42 snapshot_id=s05 since_status=diff\nsince s04: 0 added, 1 changed, 0 removed.\n~ [2] AXButton \"Other\""}}})
+		case 3:
+			// Full fallback re-read triggered automatically by baseline mismatch.
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "window_id=8 pid=42 snapshot_id=s06\n- [5] AXButton \"Fresh\""}}})
+		case 4:
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "window_id=8 pid=42 snapshot_id=s07\n- [5] AXButton \"Fresh\""}}})
+		default:
+			return nil, errors.New("unexpected call")
+		}
+	}, Limits{})
+
+	res := execute(t, r, `
+let v = await ui.window(42, 8).observe();
+v = await v.click("AXButton", "Save");
+let staleErr = "";
+try { await v.click("AXButton", "Other"); } catch (e) { staleErr = e.message; }
+v = await v.click("AXButton", "Fresh");
+return {staleErr, fresh: v.text.includes("Fresh")};
+`)
+	if !strings.Contains(string(res.Value), `"fresh":true`) || !strings.Contains(string(res.Value), "No control matches") {
+		t.Fatalf("unexpected result: %s", res.Value)
+	}
+	if len(calls) != 4 ||
+		calls[2] != `get_window_state:{"pid":42,"window_id":8}` ||
+		!strings.Contains(calls[3], `"element_token":"s06:5"`) {
+		t.Fatalf("expected full state re-read on baseline mismatch, got calls:\n%s", strings.Join(calls, "\n"))
+	}
+}
+
+func TestWindowDiffCacheUnderstandsRemovedIDRanges(t *testing.T) {
+	step := 0
+	r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		step++
+		switch step {
+		case 1:
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "window_id=8 pid=42 snapshot_id=s01\n- [1] AXButton \"KeepStart\"\n- [12] AXStaticText \"R12\"\n- [13] AXStaticText \"R13\"\n- [14] AXStaticText \"R14\"\n- [15] AXButton \"KeepEnd\""}}})
+		case 2:
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "window_id=8 pid=42 snapshot_id=s02 since_status=diff\nsince s01: 0 added, 0 changed, 3 removed.\n- [12..14] (3 removed)"}}})
+		case 3:
+			if !strings.Contains(string(c.Arguments), `"element_token":"s02:15"`) {
+				return nil, errors.New("unexpected token: " + string(c.Arguments))
+			}
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "window_id=8 pid=42 snapshot_id=s03\n- [15] AXButton \"KeepEnd\""}}})
+		default:
+			return nil, errors.New("unexpected call")
+		}
+	}, Limits{})
+
+	res := execute(t, r, `
+let v = await ui.window(42, 8).observe();
+v = await v.click(1);
+let removed13 = "";
+try { await v.click(13); } catch (e) { removed13 = e.message; }
+v = await v.click("AXButton", "KeepEnd");
+return {removed13, ok: v.text.includes("KeepEnd")};
+`)
+	if !strings.Contains(string(res.Value), `"ok":true`) || !strings.Contains(string(res.Value), "No control with index [13]") {
+		t.Fatalf("unexpected range removal result: %s", res.Value)
+	}
+}
+
+func TestPageSPAHydrationGuardRetriesEmptyHTTPSnapshotOnce(t *testing.T) {
+	var calls []string
+	snapshots := 0
+	r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		calls = append(calls, c.Method+":"+string(c.Arguments))
+		switch c.Method {
+		case "navigate", "wait_for":
+			return json.RawMessage(`{}`), nil
+		case "snapshot":
+			snapshots++
+			if snapshots == 1 {
+				return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "### Page\n- Page URL: https://spa.example/app\n### Snapshot\n```yaml\n```"}}})
+			}
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "### Page\n- Page URL: https://spa.example/app\n### Snapshot\n```yaml\n- button \"Continue\" [ref=e1]\n```"}}})
+		default:
+			return nil, errors.New("unexpected call: " + c.Method)
+		}
+	}, Limits{})
+
+	res := execute(t, r, `const v = await ui.page("https://spa.example/app"); return v.text.includes("Continue");`)
+	if string(res.Value) != "true" {
+		t.Fatalf("expected hydrated snapshot, got %s", res.Value)
+	}
+	want := []string{
+		`navigate:{"url":"https://spa.example/app"}`,
+		`snapshot:{}`,
+		`wait_for:{"time":0.2}`,
+		`snapshot:{}`,
+	}
+	if strings.Join(calls, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(calls, "\n"), strings.Join(want, "\n"))
+	}
+
+	// Local file:// navigation with empty snapshot does not trigger HTTP SPA hydration wait_for.
+	calls = nil
+	snapshots = 0
+	execute(t, r, `await ui.page("file:///tmp/blank.html");`)
+	if strings.Join(calls, ",") != `navigate:{"url":"file:///tmp/blank.html"},snapshot:{}` {
+		t.Fatalf("file:// navigate should not call wait_for, got %v", calls)
+	}
+}
+
+func TestPageSPAHydrationSparseShellAndBotWallBypassFix(t *testing.T) {
+	var calls []string
+	var mode string
+	snapshots := 0
+	r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		calls = append(calls, c.Method+":"+string(c.Arguments))
+		switch c.Method {
+		case "navigate":
+			return json.RawMessage(`{}`), nil
+		case "wait_for":
+			return json.RawMessage(`{}`), nil
+		case "snapshot":
+			snapshots++
+			switch mode {
+			case "sparse":
+				if snapshots == 1 {
+					return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "### Page\n- Page URL: https://spa.example/shell\n### Snapshot\n```yaml\n- document:\n  - main:\n    - generic [ref=e1]: Loading...\n  - progressbar\n```"}}})
+				}
+				return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "### Page\n- Page URL: https://spa.example/shell\n### Snapshot\n```yaml\n- button \"Loaded\" [ref=e2]\n```"}}})
+			case "normal":
+				return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "### Page\n- Page URL: https://normal.example/home\n### Snapshot\n```yaml\n- heading \"Hello\"\n```"}}})
+			case "pointer":
+				return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "### Page\n- Page URL: https://grid.example/app\n### Snapshot\n```yaml\n- generic [cursor=pointer] [ref=e2]: Launch Grid\n```"}}})
+			case "bot_wall":
+				return json.Marshal(map[string]any{
+					"_meta":   map[string]any{"bot_wall": map[string]any{"detected": true, "family": "cloudflare"}},
+					"content": []map[string]string{{"type": "text", "text": "### Page\n- Page URL: https://shop.example/item\n### Snapshot\n```yaml\n- document\n```"}},
+				})
+			default:
+				return nil, errors.New("unexpected mode")
+			}
+		default:
+			return nil, errors.New("unexpected call: " + c.Method)
+		}
+	}, Limits{})
+
+	// 1. Sparse shell (<25 lines, zero interactive controls) retries once with 0.2s wait.
+	mode = "sparse"
+	res := execute(t, r, `const v = await ui.page("https://spa.example/shell"); return v.text.includes("Loaded");`)
+	if string(res.Value) != "true" {
+		t.Fatalf("sparse shell did not hydrate: %s", res.Value)
+	}
+	wantSparse := []string{
+		`navigate:{"url":"https://spa.example/shell"}`,
+		`snapshot:{}`,
+		`wait_for:{"time":0.2}`,
+		`snapshot:{}`,
+	}
+	if strings.Join(calls, "\n") != strings.Join(wantSparse, "\n") {
+		t.Fatalf("sparse calls:\n%s\nwant:\n%s", strings.Join(calls, "\n"), strings.Join(wantSparse, "\n"))
+	}
+
+	// 2. Small normal page with a heading or clickable [cursor=pointer] control does NOT wait.
+	calls, snapshots, mode = nil, 0, "normal"
+	execute(t, r, `await ui.page("https://normal.example/home");`)
+	if strings.Join(calls, ",") != `navigate:{"url":"https://normal.example/home"},snapshot:{}` {
+		t.Fatalf("normal page unexpectedly called wait_for: %v", calls)
+	}
+	calls, snapshots, mode = nil, 0, "pointer"
+	execute(t, r, `await ui.page("https://grid.example/app");`)
+	if strings.Join(calls, ",") != `navigate:{"url":"https://grid.example/app"},snapshot:{}` {
+		t.Fatalf("pointer-interactive page unexpectedly called wait_for: %v", calls)
+	}
+
+	// 3. Bot-wall page skips SPA hydration retry AND clears lastPageURL so the
+	//    next ui.page(sameURL) calls navigate again (hitting Domain Route Memory).
+	calls, snapshots, mode = nil, 0, "bot_wall"
+	execute(t, r, `await ui.page("https://shop.example/item"); await ui.page("https://shop.example/item");`)
+	wantBotWall := []string{
+		`navigate:{"url":"https://shop.example/item"}`,
+		`snapshot:{}`,
+		`navigate:{"url":"https://shop.example/item"}`,
+		`snapshot:{}`,
+	}
+	if strings.Join(calls, "\n") != strings.Join(wantBotWall, "\n") {
+		t.Fatalf("bot_wall calls:\n%s\nwant:\n%s", strings.Join(calls, "\n"), strings.Join(wantBotWall, "\n"))
+	}
+}
+
+func TestPageScreenshotDefaultsToJPEGAndActionErrorAutoContext(t *testing.T) {
+	var screenshotArgs []string
+	var calls []string
+	failMode := ""
+	r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		calls = append(calls, c.Namespace+"."+c.Method)
+		switch c.Namespace + "." + c.Method {
+		case "browser.take_screenshot":
+			screenshotArgs = append(screenshotArgs, string(c.Arguments))
+			return json.RawMessage(`{"content":[{"type":"image","image_id":"img-jpeg"}]}`), nil
+		case "browser.snapshot":
+			if failMode == "long" {
+				return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "### Snapshot\n```yaml\n" + strings.Repeat("- button \"Fresh\" [ref=e9]\n", 300) + "```"}}})
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"### Page\n- Page URL: https://shop.example/a\n### Snapshot\n` + "```yaml" + `\n- button \"Go\" [ref=e1]\n` + "```" + `"}]}`), nil
+		case "browser.click":
+			switch failMode {
+			case "stale_ref":
+				return nil, errors.New("UI tool failed: Ref e1 not found in current page snapshot")
+			case "long":
+				return nil, errors.New("UI tool failed: locator timeout")
+			case "fatal_bot_wall":
+				return nil, errors.New("UI tool failed: COMPUTER_BOT_WALL: cloudflare")
+			case "fatal_busy":
+				return nil, errors.New("UI tool failed: BROWSER_BUSY: busy")
+			default:
+				return nil, errors.New("unexpected failMode")
+			}
+		case "computer.get_window_state":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=8 pid=42 snapshot_id=s20\n- [1] AXButton \"Save\"\n- [2] AXButton \"Retry\""}]}`), nil
+		case "computer.click":
+			switch failMode {
+			case "win_stale":
+				return nil, errors.New("UI tool failed: COMPUTER_STALE_SNAPSHOT: window changed")
+			case "win_takeover":
+				return nil, errors.New("UI tool failed: COMPUTER_USER_TOOK_OVER: user moved mouse")
+			case "win_perm":
+				return nil, errors.New("UI tool failed: COMPUTER_PERMISSION_REQUIRED: grant accessibility")
+			default:
+				return nil, errors.New("unexpected win failMode")
+			}
+		default:
+			return nil, errors.New("unexpected call: " + c.Namespace + "." + c.Method)
+		}
+	}, Limits{})
+
+	// 1. v.screenshot() defaults to jpeg and respects explicit overrides.
+	execute(t, r, `const p = await ui.page(); await p.screenshot(); await p.screenshot({type: 'png', fullPage: true});`)
+	if len(screenshotArgs) != 2 || screenshotArgs[0] != `{"type":"jpeg"}` || screenshotArgs[1] != `{"type":"png","fullPage":true}` {
+		t.Fatalf("screenshotArgs = %v, want jpeg default then explicit png", screenshotArgs)
+	}
+
+	// 2. Non-fatal browser click failure appends fresh snapshot context.
+	calls, failMode = nil, "stale_ref"
+	res := execute(t, r, `const p = await ui.page(); try { await p.click("button", "Go"); return ""; } catch (e) { return e.message; }`)
+	if !strings.Contains(string(res.Value), "Current view after failure:") || !strings.Contains(string(res.Value), "button") {
+		t.Fatalf("expected auto-context snapshot in browser click error: %s", res.Value)
+	}
+	if strings.Join(calls, ",") != "browser.snapshot,browser.click,browser.snapshot" {
+		t.Fatalf("unexpected browser auto-context calls: %v", calls)
+	}
+
+	// 3. Long snapshot auto-context is truncated to <= 4000 chars.
+	calls, failMode = nil, "long"
+	res = execute(t, r, `const p = await ui.page(); try { await p.click("e9"); return ""; } catch (e) { return e.message; }`)
+	if !strings.Contains(string(res.Value), "...(truncated)") || len(res.Value) > 4600 {
+		t.Fatalf("expected truncated auto-context (len=%d): %.200s", len(res.Value), res.Value)
+	}
+
+	// 4. Fatal browser errors (COMPUTER_BOT_WALL, BROWSER_BUSY) do NOT fetch an extra snapshot.
+	for _, fm := range []string{"fatal_bot_wall", "fatal_busy"} {
+		calls, failMode = nil, fm
+		res = execute(t, r, `const p = await ui.page(); try { await p.click("button", "Go"); return ""; } catch (e) { return e.message; }`)
+		if strings.Contains(string(res.Value), "Current view after failure:") || strings.Join(calls, ",") != "browser.snapshot,browser.click" {
+			t.Fatalf("%s unexpectedly attached auto-context: calls=%v msg=%s", fm, calls, res.Value)
+		}
+	}
+
+	// 5. Non-fatal desktop window failure appends fresh get_window_state context.
+	calls, failMode = nil, "win_stale"
+	res = execute(t, r, `const w = await ui.window(42, 8).observe(); try { await w.click("AXButton", "Save"); return ""; } catch (e) { return e.message; }`)
+	if !strings.Contains(string(res.Value), "Current view after failure:") || !strings.Contains(string(res.Value), "Retry") {
+		t.Fatalf("expected auto-context in window click error: %s", res.Value)
+	}
+	if strings.Join(calls, ",") != "computer.get_window_state,computer.click,computer.get_window_state" {
+		t.Fatalf("unexpected window auto-context calls: %v", calls)
+	}
+
+	// 6. Fatal desktop errors (COMPUTER_USER_TOOK_OVER, COMPUTER_PERMISSION_REQUIRED) skip auto-context.
+	for _, fm := range []string{"win_takeover", "win_perm"} {
+		calls, failMode = nil, fm
+		res = execute(t, r, `const w = await ui.window(42, 8).observe(); try { await w.click("AXButton", "Save"); return ""; } catch (e) { return e.message; }`)
+		if strings.Contains(string(res.Value), "Current view after failure:") || strings.Join(calls, ",") != "computer.get_window_state,computer.click" {
+			t.Fatalf("%s unexpectedly attached window auto-context: calls=%v msg=%s", fm, calls, res.Value)
+		}
+	}
+}
+
+func TestCandidateRankingAndPageURLContextInRefAndWindowErrors(t *testing.T) {
+	var pageLines strings.Builder
+	pageLines.WriteString("### Page\n- Page URL: https://shop.example/checkout\n### Snapshot\n```yaml\n")
+	for i := 1; i <= 22; i++ {
+		fmt.Fprintf(&pageLines, "- button \"Item %d\" [ref=e%d]\n", i, i)
+	}
+	pageLines.WriteString("- button \"Submit Purchase Order\" [ref=e90]\n- button \"Cancel Order\" [ref=e91]\n```")
+
+	var winLines strings.Builder
+	winLines.WriteString("window_id=8 pid=42 snapshot_id=s10\n")
+	for i := 1; i <= 22; i++ {
+		fmt.Fprintf(&winLines, "- [%d] AXButton \"Noise %d\"\n", i, i)
+	}
+	winLines.WriteString("- [90] AXButton \"Export PDF Report\"\n- [91] AXButton \"Close Report\"")
+
+	pageText := pageLines.String()
+	winText := winLines.String()
+	r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Namespace + "." + c.Method {
+		case "browser.navigate":
+			return json.RawMessage(`{}`), nil
+		case "browser.snapshot":
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": pageText}}})
+		case "computer.get_window_state":
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": winText}}})
+		default:
+			return nil, errors.New("unexpected call")
+		}
+	}, Limits{})
+
+	res := execute(t, r, `
+const p = await ui.page("https://shop.example/checkout");
+let pageErr = "";
+try { await p.click("button", "Submit Order"); } catch (e) { pageErr = e.message; }
+const w = await ui.window(42, 8).observe();
+let winErr = "";
+try { await w.click("AXButton", "Export Report"); } catch (e) { winErr = e.message; }
+return {pageErr, winErr};
+`)
+	var got struct {
+		PageErr string `json:"pageErr"`
+		WinErr  string `json:"winErr"`
+	}
+	if err := json.Unmarshal(res.Value, &got); err != nil {
+		t.Fatalf("unmarshal %s: %v", res.Value, err)
+	}
+	if !strings.Contains(got.PageErr, "(Page URL: https://shop.example/checkout)") {
+		t.Fatalf("ui.ref error missing Page URL context: %s", got.PageErr)
+	}
+	if !strings.Contains(got.PageErr, `Available controls: button "Submit Purchase Order"`) {
+		t.Fatalf("ui.ref did not rank best token-overlap candidate first: %s", got.PageErr)
+	}
+	if !strings.Contains(got.WinErr, `Available controls: AXButton "Export PDF Report"`) {
+		t.Fatalf("resolveWindowTarget did not rank best token-overlap candidate first: %s", got.WinErr)
+	}
+}
+
+func TestPageFramePrefixedDirectRefsInClickAndDrag(t *testing.T) {
+	var seen []string
+	snapText := "### Snapshot\n```yaml\n" +
+		"- iframe \"Inner\" [ref=e1]:\n" +
+		"  - button \"Inside\" [ref=f2e2]\n" +
+		"  - generic [ref=f3e2]: Target\n" +
+		"```"
+	r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		seen = append(seen, c.Method+":"+string(c.Arguments))
+		return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": snapText}}})
+	}, Limits{})
+
+	res := execute(t, r, `
+let v = await ui.page();
+let missingErr = "";
+try { await v.click("f9e9"); } catch (e) { missingErr = e.message; }
+v = await v.click("f2e2");
+v = await v.drag("f2e2", "f3e2");
+return {missingErr};
+`)
+	if !strings.Contains(string(res.Value), "not in the current snapshot") {
+		t.Fatalf("expected missing frame ref error, got %s", res.Value)
+	}
+	want := []string{
+		`snapshot:{}`,
+		`click:{"target":"f2e2"}`,
+		`drag:{"startTarget":"f2e2","endTarget":"f3e2"}`,
+	}
+	if strings.Join(seen, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(seen, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestWindowPasteFallsBackToTypeTextWithoutClobberingNonTextClipboard(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		readResp json.RawMessage
+		readErr  error
+	}{
+		{name: "clipboard read error", readErr: errors.New("clipboard contains non-text data")},
+		{name: "empty text response", readResp: json.RawMessage(`{"content":[{"type":"text","text":""}],"structuredContent":{"text":""}}`)},
+		{name: "image indicator", readResp: json.RawMessage(`{"content":[],"structuredContent":{"text":"fallback","has_image":true}}`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+				calls = append(calls, c.Method+":"+string(c.Arguments))
+				switch c.Method {
+				case "get_window_state":
+					return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "window_id=8 pid=42 snapshot_id=s01\n- [1] AXTextField \"Notes\""}}})
+				case "clipboard_read":
+					return tc.readResp, tc.readErr
+				case "type_text":
+					return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": "window_id=8 pid=42 snapshot_id=s02\n- [1] AXTextField \"Notes\" = \"hello\""}}})
+				default:
+					return nil, errors.New("unexpected call: " + c.Method)
+				}
+			}, Limits{})
+
+			res := execute(t, r, `
+let v = await ui.window(42, 8).observe();
+v = await v.paste("hello");
+return v.text.includes("hello");
+`)
+			if string(res.Value) != "true" {
+				t.Fatalf("unexpected paste fallback result: %s", res.Value)
+			}
+			want := []string{
+				`get_window_state:{"pid":42,"window_id":8}`,
+				`clipboard_read:{}`,
+				`type_text:{"pid":42,"window_id":8,"text":"hello"}`,
+			}
+			if strings.Join(calls, "\n") != strings.Join(want, "\n") {
+				t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(calls, "\n"), strings.Join(want, "\n"))
+			}
+		})
 	}
 }

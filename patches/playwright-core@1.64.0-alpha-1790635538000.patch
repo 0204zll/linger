@@ -1,8 +1,7 @@
 diff --git a/lib/coreBundle.js b/lib/coreBundle.js
-index 3d050d3f66703342cead4d35b900e1027c5af8df..9117ee3528b5ea9a2ce3bbc964545867ec0785e0 100644
 --- a/lib/coreBundle.js
 +++ b/lib/coreBundle.js
-@@ -38891,7 +38891,11 @@ var init_crPage = __esm({
+@@ -38891,7 +38891,11 @@
            const skipDefaultOverrides = browserOptions.noDefaults && this._crPage._browserContext === this._crPage._browserContext._browser._defaultContext;
            if (this._crPage._browserContext.needsPlaywrightBinding())
              promises2.push(this.exposePlaywrightBinding());
@@ -15,3 +14,239 @@ index 3d050d3f66703342cead4d35b900e1027c5af8df..9117ee3528b5ea9a2ce3bbc964545867
              promises2.push(this._client.send("Emulation.setFocusEmulationEnabled", { enabled: true }));
            const options = this._crPage._browserContext._options;
            if (options.bypassCSP)
+@@ -65610,6 +65614,11 @@
+     ...tool,
+     handle: async (context, params2, response2, signal) => {
+       const tab2 = await context.ensureTab();
++      if (params2.expectedObservation !== void 0) {
++        if (params2.expectedObservation !== tab2.viewportObservation)
++          throw new Error("Browser viewport observation expired or belongs to another tab");
++        response2.viewportTab = tab2;
++      }
+       const modalStates = tab2.modalStates().map((state) => state.type);
+       if (tool.clearsModalState && !modalStates.includes(tool.clearsModalState))
+         response2.addError(`Error: The tool "${tool.schema.name}" can only be used when there is related modal state present.`);
+@@ -66328,6 +66337,12 @@
+         const p = page;
+         this._disposables = [
+           eventsHelper.addEventListener(p, "console", (event) => this._handleConsoleMessage(messageToConsoleMessage(event))),
++          eventsHelper.addEventListener(p, "framenavigated", (frame) => {
++            if (frame === p.mainFrame()) {
++              this.viewportObservation = void 0;
++              this.viewportGeometryAtCapture = void 0;
++            }
++          }),
+           eventsHelper.addEventListener(p, "pageerror", (error) => this._handleConsoleMessage(pageErrorToConsoleMessage(error))),
+           eventsHelper.addEventListener(p, "request", (request2) => this._handleRequest(request2)),
+           eventsHelper.addEventListener(p, "response", (response2) => this._handleResponse(response2)),
+@@ -66669,6 +66684,64 @@
+         } finally {
+           this.off(TabEvents.modalState, listener);
+         }
++      }
++      viewportSession() {
++        // The extension routes commands on the existing page session only.
++        const page = this.page._connection.toImpl(this.page);
++        return CRPage.mainFrameSession(page);
++      }
++      async viewportMetrics() {
++        const { cssVisualViewport } = await this.viewportSession()._client.send("Page.getLayoutMetrics");
++        return JSON.stringify(cssVisualViewport);
++      }
++      async captureViewportScroll() {
++        const { documents: [doc], strings } = await this.viewportSession()._client.send("DOMSnapshot.captureSnapshot", { computedStyles: [], includeDOMRects: true });
++        const regions = [];
++        const boxes = doc.layout;
++        for (let i = 0; i < boxes.nodeIndex.length; i++) {
++          const node = boxes.nodeIndex[i];
++          const scroll = boxes.scrollRects[i], client = boxes.clientRects[i];
++          const frame = ["IFRAME", "FRAME"].includes(strings[doc.nodes.nodeName[node]]);
++          if (!frame && !(scroll?.length && client?.length && (scroll[2] > client[2] || scroll[3] > client[3])))
++            continue;
++          const [left, top, width, height] = boxes.bounds[i];
++          regions.push({ x: left - doc.scrollOffsetX, y: top - doc.scrollOffsetY, width, height,
++            frame, id: doc.nodes.backendNodeId[node], left: scroll[0], top: scroll[1] });
++        }
++        return regions;
++      }
++      async viewportMatches(captured, x, y) {
++        const left = Math.max(0, x - 8), top = Math.max(0, y - 8);
++        const clip = { x: left, y: top, width: Math.min(captured.width, x + 9) - left, height: Math.min(captured.height, y + 9) - top };
++        const data = await this.page.screenshot({ type: "png", scale: "css", clip, ...this.actionTimeoutOptions });
++        const png = require("./utilsBundle").PNG.sync.read(data);
++        if (png.width !== clip.width || png.height !== clip.height)
++          return false;
++        for (let row = 0; row < png.height; row++) {
++          const start = ((top + row) * captured.width + left) * 4;
++          const bytes = png.width * 4;
++          if (!png.data.subarray(row * bytes, (row + 1) * bytes).equals(captured.data.subarray(start, start + bytes)))
++            return false;
++        }
++        const session = this.viewportSession();
++        const page = session._crPage._page;
++        const hit = await session._client.send("DOM.getNodeForLocation", { x, y });
++        if (hit.frameId !== page.mainFrame()._id)
++          return false;
++        for (const region of captured.regions) {
++          if (x < region.x || y < region.y || x >= region.x + region.width || y >= region.y + region.height)
++            continue;
++          if (region.frame)
++            return false;
++          const handle = await session._adoptBackendNodeId(region.id, await page.mainFrame().utilityContext());
++          try {
++            if (!await handle.evaluate((node, offset) => node.isConnected && node.scrollLeft === offset[0] && node.scrollTop === offset[1], [region.left, region.top]))
++              return false;
++          } finally {
++            await handle.dispose();
++          }
++        }
++        return captured.metrics === await this.viewportMetrics();
+       }
+       async waitForCompletion(callback) {
+         await this._initializedPromise;
+@@ -67332,6 +67405,7 @@
+         ];
+         return {
+           content,
++          ...(this.viewportObservation && { _meta: { viewportObservation: this.viewportObservation, viewportPixels: Boolean(this.viewportGeometry), inlineGenericRows: this.inlineGenericRows } }),
+           ...this._isClose ? { isClose: true } : {},
+           ...isError4 ? { isError: true } : {}
+         };
+@@ -67386,7 +67460,22 @@
+         const ariaFormat = this._includeSnapshot === "none" ? "none" : this._json && !snapshotToFile ? "json" : "text";
+         const updateWebMCP = this._includeSnapshot !== "none";
+         const logRelativeTo = this._context.config.filePaths === "absolute" ? void 0 : this._clientWorkspace;
+-        const tabSnapshot = this._context.currentTab() ? await this._context.currentTabOrDie().captureSnapshot(this._includeSnapshotRoot, this._includeSnapshotDepth, this._includeSnapshotBoxes, logRelativeTo, ariaFormat, updateWebMCP) : void 0;
++        const snapshotTab = this._context.currentTab();
++        if (this.toolName === "browser_take_screenshot" && this.viewportTab &&
++            (this.viewportTab !== snapshotTab || this.viewportTab.viewportObservation !== this.toolArgs.expectedObservation))
++          throw new Error("Viewport changed during capture");
++        if (this.viewportTab && this.viewportTab !== snapshotTab)
++          return sections;
++        if (snapshotTab && (ariaFormat !== "none" || this.viewportGeometry)) {
++          this.viewportObservation = createGuid();
++          snapshotTab.viewportObservation = this.viewportObservation;
++          snapshotTab.viewportGeometryAtCapture = this.viewportGeometry;
++        }
++        const tabSnapshot = snapshotTab ? await snapshotTab.captureSnapshot(this._includeSnapshotRoot, this._includeSnapshotDepth, this._includeSnapshotBoxes, logRelativeTo, ariaFormat, updateWebMCP) : void 0;
++        // Page logs and WebMCP descriptions can contain text that looks like an ARIA row.
++        const pointerRows = tabSnapshot?.ariaSnapshot?.split("\n").filter((line) => line.trimStart().startsWith("- generic ") && line.includes("[cursor=pointer]: "));
++        if (pointerRows?.length)
++          this.inlineGenericRows = pointerRows.map((line) => sanitizeUnicode(this._context.redactSecrets(line.trimStart())));
+         const tabHeaders = await Promise.all(this._context.tabs().map((tab2) => tab2.headerSnapshot()));
+         if (this._includeSnapshot !== "none" || tabHeaders.some((header) => header.changed)) {
+           if (tabHeaders.length !== 1)
+@@ -67547,6 +67636,7 @@
+         this._idleTimer?.poke();
+         const json = !!rawArguments._meta?.json;
+         const formatError = (message) => ({
++          ...(name === "browser_mouse_click_xy" && { structuredContent: { outcome: "not_dispatched" } }),
+           content: [{ type: "text", text: json ? JSON.stringify({ isError: true, error: message }, null, 2) : `### Error
+ ${message}` }],
+           isError: true
+@@ -67582,13 +67672,23 @@
+           await handle(parsedArguments, response2);
+           for (const reason of context.drainPendingUnhandledRejections())
+             response2.addError(formatRejectionReason(reason));
+-          responseObject = await response2.serialize();
++          // Serializing a page snapshot can itself block on an open dialog.
++          // No post-click observation is valid until the pointer callback has completed.
++          if (name === "browser_mouse_click_xy" && !response2.viewportClicked)
++            responseObject = formatError(response2.viewportClickStarted ? "Click outcome unknown; do not replay" : "Click was not dispatched");
++          else
++            responseObject = await response2.serialize();
+           this._sessionLog?.logResponse(name, parsedArguments, responseObject);
+         } catch (error) {
+           const messages = [String(error), ...context.drainPendingUnhandledRejections().map(formatRejectionReason)];
+           responseObject = formatError(messages.join("\n\n"));
+         } finally {
+           context.setRunningTool(void 0);
++        }
++        if (name === "browser_mouse_click_xy") {
++          // Independent of serialize()/addError: record only what the input callback proved.
++          const outcome = response2.viewportClicked ? "confirmed" : response2.viewportClickStarted ? "unknown" : "not_dispatched";
++          responseObject.structuredContent = { outcome };
+         }
+         if (this._disconnected || responseObject.isClose) {
+           delete responseObject.isClose;
+@@ -68531,28 +68631,37 @@
+         title: "Click",
+         description: "Click mouse button at a given position",
+         inputSchema: z16.object({
+-          x: z16.number().describe("X coordinate"),
+-          y: z16.number().describe("Y coordinate"),
+-          button: z16.enum(["left", "right", "middle"]).optional().describe("Button to click, defaults to left"),
+-          clickCount: z16.number().optional().describe("Number of clicks, defaults to 1"),
+-          delay: z16.number().optional().describe("Time to wait between mouse down and mouse up in milliseconds, defaults to 0")
++          expectedObservation: z16.string().min(1).describe("Token of the latest viewport observation"),
++          x: z16.number().int().nonnegative().describe("Viewport X in CSS pixels"),
++          y: z16.number().int().nonnegative().describe("Viewport Y in CSS pixels")
+         }),
+         type: "input"
+       },
+       handle: async (tab2, params2, response2) => {
+         response2.setIncludeSnapshot();
+-        const options = {
+-          button: params2.button,
+-          clickCount: params2.clickCount,
+-          delay: params2.delay
+-        };
+-        const formatted = formatObjectOrVoid(options);
+-        const optionsArg = formatted ? `, ${formatted}` : "";
+-        response2.addCode(`// Click mouse at coordinates (${params2.x}, ${params2.y})`);
+-        response2.addCode(`await page.mouse.click(${params2.x}, ${params2.y}${optionsArg});`);
+-        await tab2.waitForCompletion(async () => {
+-          await tab2.page.mouse.click(params2.x, params2.y, options);
+-        });
++        const { x, y } = params2;
++        const captured = tab2.viewportGeometryAtCapture;
++        tab2.viewportGeometryAtCapture = void 0;
++        if (!captured)
++          throw new Error("Click requires a captured CSS viewport");
++        if (x >= captured.width || y >= captured.height)
++          throw new Error("Coordinate is outside the browser viewport");
++        let active = true;
++        try {
++          await tab2.waitForCompletion(async () => {
++            const matches = await tab2.viewportMatches(captured, x, y);
++            if (!active || !tab2.isCurrentTab() || tab2.viewportObservation !== params2.expectedObservation ||
++                !matches)
++              throw new Error("Viewport changed before the click");
++            tab2.viewportObservation = void 0;
++            response2.viewportClickStarted = true;
++            await tab2.page.mouse.click(x, y);
++            response2.viewportClicked = true;
++          });
++        } finally {
++          // A modal can win the race while geometry is still being sampled.
++          active = false;
++        }
+       }
+     });
+     mouseDrag = defineTabTool({
+@@ -69260,6 +69369,7 @@
+     init_snapshot();
+     z23 = require("./utilsBundle").z;
+     screenshotSchema = optionalElementSchema.extend({
++      expectedObservation: z23.string().min(1).optional().describe("Require the observed viewport"),
+       type: z23.enum(["png", "jpeg", "webp"]).optional().describe("Image format for the screenshot. If unset, inferred from the filename extension, otherwise png."),
+       filename: z23.string().optional().describe("File name to save the screenshot to. Relative file names are resolved against the workspace root. If not specified, the screenshot is saved into the output directory as `page-{timestamp}.{png|jpeg|webp}`."),
+       fullPage: z23.boolean().optional().describe("When true, takes a screenshot of the full scrollable page, instead of the currently visible viewport. Cannot be used with element screenshots."),
+@@ -69287,7 +69397,17 @@
+         };
+         const screenshotTargetLabel = params2.target ? params2.element || "element" : params2.fullPage ? "full page" : "viewport";
+         const target = params2.target ? await tab2.targetLocator({ element: params2.element, target: params2.target }) : null;
++        // Unbound screenshots also serve permission review and must leave the pending click intact.
++        const viewport = response2.viewportTab && !target && !params2.fullPage && !params2.filename && params2.scale === "css" && fileType === "png";
++        const metrics = viewport ? await tab2.viewportMetrics() : void 0;
++        const regions = viewport ? await tab2.captureViewportScroll() : void 0;
+         const data = target ? await target.locator.screenshot(options) : await tab2.page.screenshot(options);
++        if (viewport) {
++          if (metrics !== await tab2.viewportMetrics())
++            throw new Error("Viewport changed during capture");
++          const { width, height, data: pixels } = require("./utilsBundle").PNG.sync.read(data);
++          response2.viewportGeometry = { width, height, data: pixels, metrics, regions };
++        }
+         const resolvedFile = await response2.resolveClientOutputFile({ prefix: target ? "element" : "page", ext: fileType, suggestedFilename: params2.filename }, `Screenshot of ${screenshotTargetLabel}`);
+         response2.addCode(`// Screenshot ${screenshotTargetLabel} and save it as ${resolvedFile.relativeName}`);
+         if (target)

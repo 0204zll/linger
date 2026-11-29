@@ -3,6 +3,8 @@ package localtools
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -147,5 +149,81 @@ func TestWindowsRestore(t *testing.T) {
 	}
 	if err := windowsRestore("list_windows", 42, 9, never); err != nil || called {
 		t.Fatalf("list_windows: err %v, restore called %v", err, called)
+	}
+}
+
+func TestValidateWindowsOpenURL(t *testing.T) {
+	root := t.TempDir()
+	workDir := filepath.Join(root, "work")
+	homeDir := filepath.Join(root, "home")
+	outsideDir := filepath.Join(root, "outside")
+	for _, d := range []string{workDir, homeDir, outsideDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	workHTML := filepath.Join(workDir, "report.html")
+	homeHTML := filepath.Join(homeDir, "notes.html")
+	outsideHTML := filepath.Join(outsideDir, "other.html")
+	workExe := filepath.Join(workDir, "run.ps1")
+	workURLShortcut := filepath.Join(workDir, "evil.url")
+	workPy := filepath.Join(workDir, "script.py")
+	workChm := filepath.Join(workDir, "help.chm")
+	for _, f := range []string{workHTML, homeHTML, outsideHTML, workExe, workURLShortcut, workPy, workChm} {
+		if err := os.WriteFile(f, []byte("ok"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, okURL := range []string{
+		"https://example.com/path?a=1",
+		"http://127.0.0.1:8080/demo",
+		testFileURL(workHTML),
+		testFileURL(homeHTML),
+	} {
+		if got, err := validateWindowsOpenURL(okURL, workDir, homeDir); err != nil || got == "" {
+			t.Fatalf("valid URL %q rejected: got=%q err=%v", okURL, got, err)
+		}
+	}
+
+	for _, badURL := range []string{
+		"",
+		"javascript:alert(1)",
+		"file://evil/share/a.html",
+		"https://example.com\nfoo",
+		testFileURL(outsideHTML),
+		testFileURL(workExe),
+		testFileURL(workURLShortcut),
+		testFileURL(workPy),
+		testFileURL(workChm),
+		"file:///C:/work/report.html:ads",
+	} {
+		if got, err := validateWindowsOpenURL(badURL, workDir, homeDir); err == nil {
+			t.Fatalf("invalid URL %q accepted as %q", badURL, got)
+		}
+	}
+}
+
+func TestCallWindowsOpenURLRefusesWhenJournalBlocked(t *testing.T) {
+	journal, err := openJournal(filepath.Join(t.TempDir(), "action.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := journal.begin(t.Context(), actionIdentity{AgentID: "a1", OperationID: "op-prev", Session: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := receipt.finish(false); err != nil {
+		t.Fatal(err)
+	}
+
+	c := &cuaSession{
+		label: "s2",
+		op: &operation{
+			manager: &Manager{journal: journal},
+		},
+	}
+	if _, err := c.callWindowsOpenURL(t.Context(), json.RawMessage(`{"url":"https://example.com/"}`)); err == nil || !strings.Contains(err.Error(), "COMPUTER_ACTION_UNKNOWN") {
+		t.Fatalf("expected journal block on open_url, got err=%v", err)
 	}
 }

@@ -7,7 +7,7 @@ if (version[0] < 26 || (version[0] === 26 && version[1] < 5)) {
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-const limits = JSON.parse(process.argv[1]);
+const limits = JSON.parse(process.argv[2] ?? process.argv[1]);
 const engineBase = pathToFileURL(limits.engineDirectory + path.sep);
 const { QuickJS, Intrinsics } = await import(
   new URL("dist/index.js", engineBase)
@@ -29,13 +29,7 @@ const compiler = await QuickJS.create(options);
 // QuickJS reports a promise as handled only after reporting it unhandled, and
 // its promise handle is not a stable identity, so a count tracks the balance.
 let unhandled = 0;
-const guest = await QuickJS.create({
-  ...options,
-  intrinsics: Intrinsics.ALL & ~Intrinsics.EVAL,
-  onUnhandledRejection(_promise, _reason, handled) {
-    unhandled += handled ? -1 : 1;
-  },
-});
+let guest = null;
 const drain = compiler.compile("__uiBridge.drain()");
 let execution = 0,
   waiting = 0,
@@ -63,9 +57,13 @@ function evaluate(source, budgetMs = limits.pumpMs) {
   deadline = performance.now() + budgetMs;
   try {
     // Only bytecode produced by our own compiler enters the guest.
-    using value = guest.evalBytecode(
-      source === drain ? drain : compiler.compile(source),
-    );
+    const bytecode =
+      source instanceof Uint8Array
+        ? source
+        : source === drain
+          ? drain
+          : compiler.compile(source);
+    using value = guest.evalBytecode(bytecode);
     guest.executePendingJobs();
     if (unhandled > 0) throw new Error("UI unhandled asynchronous rejection");
     return value.typeof === "string" ? value.toString() : undefined;
@@ -75,14 +73,15 @@ function evaluate(source, budgetMs = limits.pumpMs) {
 }
 // Functions, Promises and errors below originate inside the context. Go treats
 // every bridge request as untrusted and applies its own limits and validation.
-evaluate(
-  `(() => {
+const bridgeBytecode = compiler.compile(`(() => {
   'use strict';
   const stringify = JSON.stringify, parse = JSON.parse;
   const pending = new Map();
   let queue = [], outputs = [], outputSize = 0, next = 0;
   let active = false, completed = false, finalValue = null, failure = '', epoch = 0;
   const maxCalls = ${limits.maxCalls}, maxOutput = ${limits.maxOutputBytes}, maxFrame = ${limits.maxProtocolBytes};
+  const pasteModifier = ${JSON.stringify(limits.platform === "darwin" ? "cmd" : "ctrl")};
+  const windowRowCaches = new Map();
   const clone = value => {
     const text = stringify(value);
     if (text === undefined) return null;
@@ -92,11 +91,17 @@ evaluate(
   const errorText = error => {
     try {
       const name = error && typeof error.name === 'string' && error.name !== 'Error' ? error.name + ': ' : '';
-      return (name + String(error && error.message || error)).slice(0, 4096);
+      return (name + String(error && error.message || error)).slice(0, 8192);
     }
     catch { return 'UI script failed'; }
   };
   const revisions = {browser:0, computer:0};
+  let lastPageURL = '';
+  const extractPageURL = text => {
+    if (typeof text !== 'string' || !text) return '';
+    const match = /^- Page URL:\\s*(\\S+)/m.exec(text);
+    return match ? match[1].trim() : '';
+  };
   const call = (owner, namespace, method, args) => {
     if (owner !== epoch || !active || completed) return Promise.reject(new Error('UI execution is not active'));
     // Serialize before taking an ID: a thrown argument must not leave a gap
@@ -106,7 +111,7 @@ evaluate(
       failure = 'UI call limit exceeded';
       return Promise.reject(new Error(failure));
     }
-    if (namespace === 'browser' || namespace === 'computer') ++revisions[namespace];
+    if ((namespace === 'browser' && !(method === 'take_screenshot' && !argumentsValue?.expectedObservation)) || namespace === 'computer') ++revisions[namespace];
     const id = next;
     const promise = new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
     queue.push({ type: 'call', id, namespace, method, arguments: argumentsValue });
@@ -118,104 +123,576 @@ evaluate(
       return args => call(owner, name, key, args);
     }
   });
-  const makeUI = owner => Object.freeze({
-    computer: namespace(owner, 'computer'), browser: namespace(owner, 'browser'),
+  const formatCandidates = items => items.length ? ' Available controls: ' + items.slice(0, 15).join(', ') + (items.length > 15 ? ' (+' + (items.length - 15) + ' more)' : '') : '';
+  const tokenizeLabel = value => {
+    if (typeof value !== 'string' || !value) return [];
+    return value.toLowerCase().split(/[\\s"':;,./\\\\|()\\[\\]{}<>!?@#$%^&*+=~\\x60-]+/).filter(Boolean);
+  };
+  const rankCandidates = (items, targetRole, targetName) => {
+    if (!items.length) return items;
+    const seen = new Set();
+    const unique = [];
+    for (const item of items) {
+      if (!seen.has(item)) { seen.add(item); unique.push(item); }
+    }
+    const query = typeof targetName === 'string' ? targetName.trim().toLowerCase() : '';
+    const queryTokens = Array.from(new Set(tokenizeLabel(query)));
+    if (!queryTokens.length && !targetRole) return unique;
+    const scored = unique.map((item, idx) => {
+      const space = item.indexOf(' ');
+      const candRole = space >= 0 ? item.slice(0, space) : item;
+      const candLabel = (space >= 0 ? item.slice(space + 1) : '').toLowerCase();
+      const candTokens = tokenizeLabel(candLabel);
+      let overlap = 0;
+      if (queryTokens.length) {
+        const tokenSet = new Set(candTokens);
+        for (const tok of queryTokens) {
+          if (tokenSet.has(tok)) overlap += 3;
+          else if (candTokens.some(c => c.includes(tok) || tok.includes(c))) overlap += 1;
+        }
+        if (query && candLabel.includes(query)) overlap += 4;
+      }
+      let score = overlap * 10;
+      if (targetRole && candRole === targetRole) score += overlap > 0 ? 5 : 1;
+      return { item, score, idx };
+    });
+    scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+    return scored.map(entry => entry.item);
+  };
+  const isDirectPageRef = value => typeof value === 'string' && /^(?:f\\d+)?e\\d+$/.test(value);
+  const isNumericIndex = value => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) || (typeof value === 'string' && /^\\d+$/.test(value));
+  const extractSnapshotLines = text => {
+    const raw = text.split('\\n');
+    if (!/^### Snapshot\\n\`\`\`yaml\\n/m.test(text)) return raw;
+    const out = [];
+    let sawHeader = false, inYaml = false;
+    for (const line of raw) {
+      if (!inYaml) {
+        if (line === '### Snapshot') { sawHeader = true; continue; }
+        if (sawHeader && line === '\`\`\`yaml') { inYaml = true; sawHeader = false; continue; }
+        sawHeader = false;
+        continue;
+      }
+      if (line === '\`\`\`') { inYaml = false; continue; }
+      out.push(line);
+    }
+    return out;
+  };
+  const countSnapshotElementLines = text => extractSnapshotLines(text).filter(line => line.trim().length > 0).length;
+  const hasInteractiveSnapshotControl = text => extractSnapshotLines(text).some(line => {
+    const trimmed = line.trimStart();
+    return /^- (?:'?(?:link|button|textbox|searchbox|combobox|heading)\\b)/.test(trimmed) || trimmed.includes('[cursor=pointer]');
+  });
+  const needsSPAHydrationRetry = text => {
+    const count = countSnapshotElementLines(text);
+    if (count === 0) return true;
+    return count < 25 && !hasInteractiveSnapshotControl(text);
+  };
+  const fatalAutoContextCodes = new Set([
+    'COMPUTER_USER_TOOK_OVER',
+    'COMPUTER_BOT_WALL',
+    'COMPUTER_ROUTE_HUMANLIKE',
+    'COMPUTER_POLICY_DENIED',
+    'COMPUTER_DESKTOP_LOCKED',
+    'COMPUTER_SESSION_NONINTERACTIVE',
+    'COMPUTER_BUSY',
+    'BROWSER_BUSY',
+    'COMPUTER_ACTION_UNKNOWN',
+    'COMPUTER_INPUT_BUDGET',
+    'COMPUTER_SITE_COOLDOWN',
+    'COMPUTER_SITE_BLOCKED',
+    'COMPUTER_UNAVAILABLE',
+    'COMPUTER_BROWSER_UNAVAILABLE',
+    'COMPUTER_BROWSER_REFUSED',
+    'COMPUTER_KEYS_REFUSED',
+    'COMPUTER_HOME_PAGE_ONLY',
+    'BROWSER_UNAVAILABLE',
+    'BROWSER_DISCONNECTED',
+    'BROWSER_TOKEN_REJECTED',
+    'BROWSER_FILE_ACCESS_DISABLED',
+    'UI_LOOP_GUARD',
+  ]);
+  const structuredErrorCodePattern = /\\b(?:COMPUTER|BROWSER|UI|FILE_URL)_[A-Z0-9_]+\\b/g;
+  const shouldAttachAutoContext = err => {
+    if (!active || completed || failure) return false;
+    const msg = typeof err === 'string' ? err : errorText(err);
+    if (!msg) return false;
+    const codes = msg.match(structuredErrorCodePattern);
+    if (!codes) return true;
+    for (const code of codes) {
+      if (
+        fatalAutoContextCodes.has(code) ||
+        code.startsWith('COMPUTER_PERMISSION_') ||
+        code.startsWith('BROWSER_CONNECTION_') ||
+        code.startsWith('FILE_URL_')
+      ) {
+        return false;
+      }
+    }
+    return true;
+  };
+  const attachViewContext = async (error, readFreshText) => {
+    if (!shouldAttachAutoContext(error)) throw error;
+    const baseMsg = errorText(error);
+    let freshText = '';
+    try {
+      freshText = String((await readFreshText()) || '').trim();
+    } catch {
+      throw error;
+    }
+    if (!freshText) throw error;
+    const clipped = freshText.length > 4000 ? freshText.slice(0, 4000) + '\\n...(truncated)' : freshText;
+    throw new Error(baseMsg + '\\nCurrent view after failure:\\n' + clipped);
+  };
+  const parseWindowView = (cacheKey, result, text) => {
+    const sc = result && typeof result.structuredContent === 'object' && result.structuredContent ? result.structuredContent : null;
+    const stamp = /^.*?\\bsnapshot_id=(s[0-9a-f]+)\\b/.exec(text);
+    const snapshotId = (typeof sc?.snapshot_id === 'string' && sc.snapshot_id) || (stamp ? stamp[1] : '');
+    const sinceStatus = typeof sc?.since_status === 'string' ? sc.since_status : '';
+    const isNoChange = sinceStatus === 'no_change' || /\\bsince_status=no_change\\b/.test(text);
+    const isDiff = sinceStatus === 'diff' || /\\bsince_status=diff\\b/.test(text) || (/^since\\s+s[0-9a-f]+:/m.test(text) && !isNoChange);
+    const reindexed = sinceStatus === 'reindexed' || (typeof sc?.tree_diff === 'string' && /^reindexed:/m.test(sc.tree_diff)) || /^reindexed:/m.test(text);
+    const sinceMatch = /^since\\s+(s[0-9a-f]+):/m.exec(text) || /\\bsince=(s[0-9a-f]+)\\b/.exec(text);
+    const baselineId = (typeof sc?.since === 'string' && sc.since) || (sinceMatch ? sinceMatch[1] : '');
+    const prev = windowRowCaches.get(cacheKey);
+    const baselineMatches = Boolean(prev && prev.rows.size > 0 && baselineId && prev.snapshotId === baselineId);
+    if ((isDiff || isNoChange) && !reindexed && !baselineMatches) {
+      windowRowCaches.delete(cacheKey);
+      return { snapshotId, rows: new Map(), baselineMismatch: true };
+    }
+    let rows;
+    if (isNoChange && baselineMatches) {
+      rows = new Map(prev.rows);
+    } else {
+      rows = (isDiff && !reindexed && baselineMatches) ? new Map(prev.rows) : new Map();
+      for (const line of text.split('\\n')) {
+        if (isDiff) {
+          const removedRange = /^\\s*-\\s+\\[(\\d+)\\.\\.(\\d+)\\](?:\\s|$)/.exec(line);
+          if (removedRange) {
+            const start = Number(removedRange[1]), end = Number(removedRange[2]);
+            if (Number.isSafeInteger(start) && Number.isSafeInteger(end) && end >= start && end - start <= 100000) {
+              for (let id = start; id <= end; id++) rows.delete(String(id));
+            }
+            continue;
+          }
+        }
+        const match = /^\\s*(?:([-+~])\\s+)?\\[(\\d+)\\]\\s+([^\\s"]+)(?:\\s+("(?:[^"\\\\]|\\\\.)*"))?(?=\\s|$)/.exec(line);
+        if (!match) continue;
+        if (isDiff && match[1] === '-') {
+          rows.delete(match[2]);
+          continue;
+        }
+        rows.set(match[2], { role: match[3], quotedName: match[4] || '' });
+      }
+    }
+    if (snapshotId) windowRowCaches.set(cacheKey, { snapshotId, rows: new Map(rows) });
+    return { snapshotId, rows, baselineMismatch: false };
+  };
+  const resolveWindowTarget = (snapshotId, rows, targetOrRole, name) => {
+    if (!snapshotId) throw new Error('Window snapshot_id unavailable; observe again.');
+    if (name === undefined && isNumericIndex(targetOrRole)) {
+      const idx = String(targetOrRole);
+      if (!rows.has(idx)) {
+        const candidates = [];
+        for (const [id, entry] of rows.entries()) {
+          if (candidates.length >= 20) break;
+          candidates.push('[' + id + '] ' + entry.role + (entry.quotedName ? ' ' + entry.quotedName : ''));
+        }
+        throw new Error('No control with index [' + idx + '] in current window observation; inspect v.text or call v.observe().' + formatCandidates(candidates));
+      }
+      return snapshotId + ':' + idx;
+    }
+    const matched = [];
+    const candidates = [];
+    const wanted = stringify(name);
+    for (const [id, entry] of rows.entries()) {
+      if (candidates.length < 500 && entry.quotedName) candidates.push(entry.role + ' ' + entry.quotedName);
+      if (entry.role === targetOrRole && entry.quotedName === wanted) matched.push(id);
+    }
+    if (matched.length !== 1) {
+      const ranked = rankCandidates(candidates, targetOrRole, name);
+      throw new Error((matched.length > 1 ? 'Several controls match ' : 'No control matches ') + targetOrRole + ' ' + wanted + '; copy the role and the quoted name exactly from v.text.' + formatCandidates(ranked));
+    }
+    return snapshotId + ':' + matched[0];
+  };
+  const makeUI = owner => {
+    const b = namespace(owner, 'browser');
+    const c = namespace(owner, 'computer');
+    const textOf = result => result.content.filter(part => part.type === 'text').map(part => part.text).join('\\n');
+    const verifyPageRef = (snapshot, ref) => {
+      if (!isDirectPageRef(ref)) throw new Error('Expected a ref such as "e4" from v.text');
+      const needle = '[ref=' + ref + ']';
+      const lines = extractSnapshotLines(textOf(snapshot));
+      if (lines.some(line => line.includes(needle)) || (snapshot._meta?.inlineGenericRows ?? []).some(row => row.includes(needle)))
+        return ref;
+      throw new Error('Ref ' + ref + ' is not in the current snapshot; observe again or copy a ref from v.text.');
+    };
+    const buildPageView = (snapshot, revision, ui) => {
+      const read = async () => {
+        const pending = b.snapshot({});
+        const nextRevision = revisions.browser;
+        return buildPageView(await pending, nextRevision, ui);
+      };
+      const snapshotText = ui.text(snapshot);
+      if (snapshot._meta?.bot_wall?.detected) {
+        lastPageURL = '';
+      } else {
+        const observedURL = extractPageURL(snapshotText);
+        if (observedURL) lastPageURL = observedURL;
+      }
+      const checkRevision = () => {
+        if (revision !== revisions.browser) throw new Error('This page view is stale: a newer browser call (another ui.page() or ui.browser.*) replaced it; act on the latest view');
+      };
+      const expectedObservation = snapshot._meta?.viewportObservation;
+      const resolveTarget = (roleOrRef, name) => (name === undefined && isDirectPageRef(roleOrRef))
+        ? verifyPageRef(snapshot, roleOrRef)
+        : ui.ref(snapshot, roleOrRef, name);
+      const capture = async () => {
+        checkRevision();
+        if (!expectedObservation) throw new Error('Capture requires a current viewport observation');
+        const pending = b.take_screenshot({type: 'png', expectedObservation});
+        const nextRevision = revisions.browser;
+        const frame = await pending;
+        if (nextRevision !== revisions.browser || !frame._meta?.viewportObservation || !frame.content.some(p => p.type === 'image'))
+          throw new Error('Viewport capture unavailable; observe again');
+        const nextSnapshot = {...snapshot, _meta: {...snapshot._meta, viewportObservation: frame._meta.viewportObservation}};
+        return Object.freeze({...frame, ...buildPageView(nextSnapshot, nextRevision, ui)});
+      };
+      const clickAt = async (x, y, {visual} = {}) => {
+        checkRevision();
+        if (!Number.isSafeInteger(x) || x < 0 || !Number.isSafeInteger(y) || y < 0)
+          throw new Error('Click requires nonnegative integer CSS coordinates');
+        if (visual !== undefined && visual !== 'always') throw new Error('Unsupported viewport visual mode');
+        const args = expectedObservation ? {x, y, expectedObservation} : {x, y};
+        const pending = b.mouse_click_xy(args);
+        const nextRevision = revisions.browser;
+        const receipt = await pending;
+        const next = buildPageView(receipt, nextRevision, ui);
+        if (receipt._meta?.viewportObservation && nextRevision === revisions.browser) {
+          if (!visual) return Object.freeze({...receipt, ...next});
+          try {
+            return await next.capture();
+          } catch (error) {
+            return Object.freeze({...receipt, text: next.text, visual_status: 'unavailable', visual_error: errorText(error)});
+          }
+        }
+        return Object.freeze({...receipt, text: next.text, visual_status: 'unavailable'});
+      };
+      const act = async (method, argumentsForView) => {
+        checkRevision();
+        const pending = b[method](argumentsForView());
+        const nextRevision = revisions.browser;
+        let result;
+        try {
+          result = await pending;
+        } catch (error) {
+          await attachViewContext(error, async () => {
+            const fresh = await b.snapshot({});
+            if (fresh?._meta?.bot_wall?.detected) lastPageURL = '';
+            return ui.text(fresh);
+          });
+        }
+        if (nextRevision !== revisions.browser) throw new Error('Page changed during action; observe again');
+        // Some Playwright actions return delivery only. Read once, without replaying the input.
+        const next = result.content?.some(p => p.type === 'text' && /^### Snapshot\\n\`\`\`yaml\\n/m.test(p.text))
+          ? buildPageView(result, nextRevision, ui) : await read();
+        return Object.freeze({...result, ...next});
+      };
+      return Object.freeze({
+        ...(snapshot._meta?.bot_wall ? { _meta: snapshot._meta } : {}),
+        text: snapshotText,
+        observe: read,
+        capture,
+        clickAt,
+        screenshot: opts => b.take_screenshot({type: 'jpeg', ...(opts && typeof opts === 'object' ? opts : {})}),
+        click: (roleOrRef, name) => act('click', () => ({target: resolveTarget(roleOrRef, name)})),
+        hover: (roleOrRef, name) => act('hover', () => ({target: resolveTarget(roleOrRef, name)})),
+        type: (roleOrRef, nameOrText, maybeText) => act('type', () => {
+          if (maybeText === undefined && isDirectPageRef(roleOrRef)) {
+            return {target: verifyPageRef(snapshot, roleOrRef), text: String(nameOrText)};
+          }
+          return {target: ui.ref(snapshot, roleOrRef, nameOrText), text: maybeText};
+        }),
+        select: (roleOrRef, nameOrValues, maybeValues) => act('select_option', () => {
+          if (maybeValues === undefined && isDirectPageRef(roleOrRef)) {
+            return {target: verifyPageRef(snapshot, roleOrRef), values: nameOrValues};
+          }
+          return {target: ui.ref(snapshot, roleOrRef, nameOrValues), values: maybeValues};
+        }),
+        press: key => act('press_key', () => {
+          if (typeof key !== 'string' || !key) throw new Error('press requires a non-empty key name');
+          return {key};
+        }),
+        scroll: (deltaY = 500) => act('mouse_wheel', () => {
+          if (deltaY && typeof deltaY === 'object') {
+            const dx = deltaY.deltaX ?? 0, dy = deltaY.deltaY ?? 500;
+            if (typeof dx !== 'number' || !Number.isFinite(dx) || typeof dy !== 'number' || !Number.isFinite(dy))
+              throw new Error('scroll requires finite numeric deltas');
+            return {deltaX: dx, deltaY: dy};
+          }
+          if (typeof deltaY !== 'number' || !Number.isFinite(deltaY))
+            throw new Error('scroll requires a finite numeric deltaY');
+          return {deltaX: 0, deltaY};
+        }),
+        drag: (fromRef, toRef) => act('drag', () => ({
+          startTarget: verifyPageRef(snapshot, fromRef),
+          endTarget: verifyPageRef(snapshot, toRef),
+        })),
+        fill: fields => act('fill_form', () => {
+          if (!Array.isArray(fields) || !fields.length) throw new Error('Expected at least one form field');
+          const targets = new Set();
+          return {fields: fields.map(({type, name, value}) => {
+            const target = ui.ref(snapshot, type, name);
+            if (targets.has(target)) throw new Error('Form field appears more than once');
+            targets.add(target);
+            return {target, type, name, value};
+          })};
+        }),
+      });
+    };
+    return Object.freeze({
+    computer: c, browser: b,
     text(result) {
-      return result.content.filter(part => part.type === 'text').map(part => part.text).join('\\n');
+      return textOf(result);
     },
     ref(snapshot, role, name) {
       const prefix = '- ' + role + ' ' + stringify(name) + ' ';
       const refs = [];
-      for (const line of this.text(snapshot).split('\\n')) {
+      const candidates = [];
+      const snapshotText = this.text(snapshot);
+      const hasInlineGenericMeta = Array.isArray(snapshot._meta?.inlineGenericRows);
+      if (hasInlineGenericMeta && typeof name === 'string' && name.length) {
+        for (const row of snapshot._meta.inlineGenericRows) {
+          const match = /^- generic (?:\\[[^\\]]+\\] )*?\\[ref=([a-zA-Z0-9_-]+)\\] \\[cursor=pointer\\]: (.+)$/.exec(row);
+          if (!match) continue;
+          const label = match[2];
+          if (candidates.length < 500) candidates.push('generic ' + (label.startsWith('"') ? label : stringify(label)));
+          if (role === 'generic' && (label.startsWith('"') ? label === stringify(name) : label === name)) {
+            refs.push(match[1]);
+          }
+        }
+      }
+      for (const line of extractSnapshotLines(snapshotText)) {
         let row = line.trimStart();
         // Playwright quotes an entire YAML key when a name contains e.g. ": " or " #".
         if (row.startsWith("- '")) {
           const quoted = /^- '((?:[^']|'')*)'(?=:|$)/.exec(row);
           if (!quoted) continue;
-          row = '- ' + quoted[1].replace(/''/g, "'");
+          row = '- ' + quoted[1].replace(/''/g, "'") + row.slice(quoted[0].length);
         }
-        if (!row.startsWith(prefix)) continue;
-        const match = /^((?:\\[[^\\]\\n]*\\] )*)\\[ref=([a-zA-Z0-9_-]+)\\](?=[: \\t]|$)/.exec(row.slice(prefix.length));
-        if (match) refs.push(match[2]);
+        if (candidates.length < 500) {
+          const cand = /^- ([^\\s"]+) ("(?:[^"\\\\]|\\\\.)*") (?:\\[[^\\]\\n]*\\] )*\\[ref=[a-zA-Z0-9_-]+\\]/.exec(row);
+          if (cand) candidates.push(cand[1] + ' ' + cand[2]);
+        }
+        if (row.startsWith(prefix)) {
+          const match = /^(?:\\[[^\\]\\n]*\\] )*\\[ref=([a-zA-Z0-9_-]+)\\](?=(?: \\[[^\\]\\n]*\\])*[: \\t]|$)/.exec(row.slice(prefix.length));
+          if (match) { refs.push(match[1]); continue; }
+        }
+        if (name === '' && row.startsWith('- ' + role + ' [')) {
+          const match = /^(?:\\[[^\\]\\n]*\\] )*\\[ref=([a-zA-Z0-9_-]+)\\](?=(?: \\[[^\\]\\n]*\\])*[: \\t]|$)/.exec(row.slice(role.length + 3));
+          if (match) { refs.push(match[1]); continue; }
+        }
+        if (typeof name === 'string' && name.length) {
+          const inline = /^- ([^\\s"]+) ((?:\\[[^\\]\\n]*\\] )*)\\[ref=([a-zA-Z0-9_-]+)\\]((?: \\[[^\\]\\n]*\\])*): (.+)$/.exec(row);
+          if (inline) {
+            const inlineRole = inline[1], attrs = inline[2] + inline[4], inlineRef = inline[3], label = inline[5];
+            const isPointerGeneric = inlineRole === 'generic' && attrs.includes('[cursor=pointer]');
+            if (!(isPointerGeneric && hasInlineGenericMeta) && candidates.length < 500) {
+              candidates.push(inlineRole + ' ' + (label.startsWith('"') ? label : stringify(label)));
+            }
+            const labelMatch = label.startsWith('"') ? label === stringify(name) : label === name;
+            if (labelMatch && inlineRole === role && !(isPointerGeneric && hasInlineGenericMeta)) {
+              refs.push(inlineRef);
+            }
+          }
+        }
       }
-      if (refs.length !== 1) throw new Error((refs.length ? 'Several controls match ' : 'No control matches ') + role + ' ' + stringify(name) + '; copy the role and the quoted name exactly from a line such as - button "Save" [ref=e4] in v.text');
+      if (refs.length !== 1) {
+        const pageURL = extractPageURL(snapshotText) || lastPageURL;
+        const urlContext = pageURL ? ' (Page URL: ' + pageURL + ')' : '';
+        const ranked = rankCandidates(candidates, role, name);
+        throw new Error((refs.length ? 'Several controls match ' : 'No control matches ') + role + ' ' + stringify(name) + urlContext + '; copy the role and the quoted name exactly from a line such as - button "Save" [ref=e4] in v.text.' + formatCandidates(ranked));
+      }
       return refs[0];
     },
-    async page(url) {
+    clickAt(x, y, opts) {
+      const saved = buildPageView({_meta: {}, content: []}, revisions.browser, this);
+      return saved.clickAt(x, y, opts);
+    },
+    page(url, opts) {
       const ui = this;
-      const b = ui.browser;
-      if (url !== undefined) await b.navigate({url});
-      const read = async () => {
-        const pending = b.snapshot({});
-        const revision = revisions.browser;
-        return view(await pending, revision);
-      };
-      const view = (snapshot, revision) => {
-        const act = async (method, argumentsForView) => {
-          if (revision !== revisions.browser) throw new Error('This page view is stale: a newer browser call (another ui.page() or ui.browser.*) replaced it; act on the latest view');
-          const pending = b[method](argumentsForView());
-          const nextRevision = revisions.browser;
-          const result = await pending;
-          if (nextRevision !== revisions.browser) throw new Error('Page changed during action; observe again');
-          // Some Playwright actions return delivery only. Read once, without replaying the input.
-          const next = result.content?.some(p => p.type === 'text' && /^### Snapshot\\n\`\`\`yaml\\n/m.test(p.text))
-            ? view(result, nextRevision) : await read();
-          return Object.freeze({...result, ...next});
+      // Resume coordinate input from a delivered frame without replacing it with a snapshot.
+      // Attach clickAt to both the returned Promise and resolved handle so both
+      // await ui.page({viewportObservation}).clickAt(...) and
+      // (await ui.page({viewportObservation})).clickAt(...) work.
+      if (url && typeof url === 'object' && 'viewportObservation' in url) {
+        const meta = typeof url.viewportObservation === 'string' && url.viewportObservation ? {viewportObservation: url.viewportObservation} : {};
+        const saved = buildPageView({_meta: meta, content: []}, revisions.browser, ui);
+        const handle = Object.freeze({clickAt: saved.clickAt});
+        const promise = Promise.resolve(handle);
+        promise.clickAt = saved.clickAt;
+        return promise;
+      }
+      return (async () => {
+        const read = async () => {
+          const pending = b.snapshot({});
+          const revision = revisions.browser;
+          return buildPageView(await pending, revision, ui);
         };
-        return Object.freeze({
-          text: ui.text(snapshot),
-          observe: read,
-          click: (role, name) => act('click', () => ({target: ui.ref(snapshot, role, name)})),
-          type: (role, name, text) => act('type', () => ({target: ui.ref(snapshot, role, name), text})),
-          select: (role, name, values) => act('select_option', () => ({target: ui.ref(snapshot, role, name), values})),
-          fill: fields => act('fill_form', () => {
-            if (!Array.isArray(fields) || !fields.length) throw new Error('Expected at least one form field');
-            const targets = new Set();
-            return {fields: fields.map(({type, name, value}) => {
-              const target = ui.ref(snapshot, type, name);
-              if (targets.has(target)) throw new Error('Form field appears more than once');
-              targets.add(target);
-              return {target, type, name, value};
-            })};
-          }),
-        });
-      };
-      // Return the observed page itself: scripts read v.text right after
-      // navigating, and every view can observe again.
-      return read();
+        let didNavigateHTTP = false;
+        if (typeof url === 'string') {
+          const target = url.trim();
+          const forceReload = Boolean(opts && typeof opts === 'object' && opts.reload === true);
+          const isHTTP = /^https?:\\/\\//i.test(target);
+          if (!forceReload && isHTTP && target && lastPageURL && lastPageURL === target) {
+            const current = await read();
+            if (!current._meta?.bot_wall?.detected && extractPageURL(current.text) === target) return current;
+          }
+          const navResult = await b.navigate({url: target});
+          didNavigateHTTP = isHTTP;
+          lastPageURL = (isHTTP && !navResult?._meta?.bot_wall?.detected) ? target : '';
+        } else if (url !== undefined) {
+          await b.navigate({url});
+        }
+        // Return the observed page itself: scripts read v.text right after
+        // navigating, and every view can observe again.
+        let view = await read();
+        if (didNavigateHTTP && !view._meta?.bot_wall?.detected && needsSPAHydrationRetry(view.text)) {
+          try {
+            await b.wait_for({time: 0.2});
+          } catch {}
+          view = await read();
+        }
+        return view;
+      })();
     },
     window(pid, window_id) {
-      const c = this.computer;
       if (!Number.isSafeInteger(pid) || pid <= 0 || !Number.isSafeInteger(window_id) || window_id <= 0)
         throw new Error('A window requires positive numeric process and window identifiers');
-      const view = (result, revision) => {
-        const prefix = 'window_id=' + window_id + ' pid=' + pid + ' ';
+      const cacheKey = pid + ':' + window_id;
+      const prefix = 'window_id=' + window_id + ' pid=' + pid + ' ';
+      const hydrateView = async (result, revision) => {
+        const state = result.content?.find(part => part.type === 'text' && part.text.startsWith(prefix));
+        if (!state) return view(result, revision, { snapshotId: '', rows: new Map(), baselineMismatch: false });
+        const parsed = parseWindowView(cacheKey, result, state.text);
+        if (parsed.baselineMismatch) {
+          const fullPending = c.get_window_state({pid, window_id});
+          const fullRevision = revisions.computer;
+          const fullResult = await fullPending;
+          const fullState = fullResult.content?.find(part => part.type === 'text' && part.text.startsWith(prefix));
+          const fullParsed = fullState ? parseWindowView(cacheKey, fullResult, fullState.text) : { snapshotId: '', rows: new Map(), baselineMismatch: false };
+          return view(fullResult, fullRevision, fullParsed);
+        }
+        return view(result, revision, parsed);
+      };
+      const observe = async opts => {
+        const extra = opts && typeof opts === 'object' ? opts : {};
+        const pending = c.get_window_state({...extra, pid, window_id});
+        const revision = revisions.computer;
+        return hydrateView(await pending, revision);
+      };
+      const view = (result, revision, parsed) => {
         const state = result.content?.find(part => part.type === 'text' && part.text.startsWith(prefix));
         const text = state?.text ?? 'Window tree unavailable; inspect the result or observe again.';
-        return Object.freeze({
-          ...result, text,
-          async click(role, name) {
-            if (revision !== revisions.computer) throw new Error('Window observation expired; observe again');
-            const stamp = /^.*?\\bsnapshot_id=(s[0-9a-f]+)\\b/.exec(text);
-            const rows = [];
-            for (const line of text.split('\\n')) {
-              const match = /^\\s*(?:-\\s+)?\\[(\\d+)\\]\\s+([^\\s"]+)\\s+("(?:[^"\\\\]|\\\\.)*")(?=\\s|$)/.exec(line);
-              if (match && match[2] === role && match[3] === stringify(name)) rows.push(match[1]);
-            }
-            if (!stamp || rows.length !== 1) throw new Error((rows.length > 1 ? 'Several controls match ' : 'No control matches ') + role + ' ' + stringify(name) + '; copy the role and the quoted name exactly from v.text');
-            const pending = c.click({pid, window_id, element_token: stamp[1] + ':' + rows[0]});
-            const nextRevision = revisions.computer;
-            return view(await pending, nextRevision);
+        const send = async (method, buildArgs) => {
+          if (revision !== revisions.computer) throw new Error('Window observation expired; observe again');
+          const pending = c[method](buildArgs());
+          const nextRevision = revisions.computer;
+          let res;
+          try {
+            res = await pending;
+          } catch (error) {
+            await attachViewContext(error, async () => {
+              const fresh = await c.get_window_state({pid, window_id});
+              return textOf(fresh);
+            });
           }
+          return hydrateView(res, nextRevision);
+        };
+        return Object.freeze({
+          ...result,
+          text,
+          observe,
+          screenshot: () => c.get_window_state({pid, window_id, include_screenshot: true, include_accessibility_tree: false, display_only: true}),
+          click: (roleOrIdx, nameOrOpts, maybeOpts) => send('click', () => {
+            const byIndex = isNumericIndex(roleOrIdx) && (nameOrOpts === undefined || typeof nameOrOpts === 'object');
+            const {visual} = (byIndex ? nameOrOpts : maybeOpts) || {};
+            if (visual !== undefined && visual !== 'always' && visual !== 'if_changed')
+              throw new Error('Unsupported window visual mode; use always or if_changed');
+            const token = byIndex
+              ? resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx)
+              : resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, nameOrOpts);
+            const args = {pid, window_id, element_token: token};
+            if (visual !== undefined) args.visual = visual;
+            return args;
+          }),
+          type: (roleOrIdx, nameOrValue, maybeValue) => send('type_text', () => {
+            if (maybeValue === undefined && isNumericIndex(roleOrIdx)) {
+              return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx), text: String(nameOrValue)};
+            }
+            return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, nameOrValue), text: String(maybeValue)};
+          }),
+          setValue: (roleOrIdx, nameOrValue, maybeValue) => send('set_value', () => {
+            if (maybeValue === undefined && isNumericIndex(roleOrIdx)) {
+              return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx), value: nameOrValue};
+            }
+            return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, nameOrValue), value: maybeValue};
+          }),
+          paste: async text => {
+            if (revision !== revisions.computer) throw new Error('Window observation expired; observe again');
+            const payload = String(text);
+            let previous = null;
+            let canPreserveClipboard = false;
+            try {
+              const prior = await c.clipboard_read({});
+              const sc = prior && typeof prior.structuredContent === 'object' ? prior.structuredContent : null;
+              // Only use clipboard_write + paste hotkey when clipboard_read
+              // confirms plain text we can faithfully restore; otherwise fall
+              // back to type_text so non-text (image/file) clipboards are never
+              // clobbered.
+              if (sc && typeof sc.text === 'string' && sc.text.length > 0 && sc.has_image !== true && sc.is_text !== false) {
+                previous = sc.text;
+                canPreserveClipboard = true;
+              }
+            } catch {
+              canPreserveClipboard = false;
+            }
+            if (!canPreserveClipboard) {
+              const typedResult = await c.type_text({pid, window_id, text: payload});
+              return hydrateView(typedResult, revisions.computer);
+            }
+            let pastedResult;
+            try {
+              await c.clipboard_write({text: payload});
+              pastedResult = await c.hotkey({pid, window_id, keys: [pasteModifier, 'v']});
+            } finally {
+              if (previous !== null) {
+                try {
+                  const current = await c.clipboard_read({});
+                  if (current?.structuredContent?.text === payload) {
+                    await c.clipboard_write({text: previous});
+                  }
+                } catch {}
+              }
+            }
+            return hydrateView(pastedResult, revisions.computer);
+          },
+          press: (key, modifiers) => send('press_key', () => (modifiers ? {pid, window_id, key, modifiers} : {pid, window_id, key})),
+          hotkey: keys => send('hotkey', () => ({pid, window_id, keys})),
         });
       };
-      const observe = async () => {
-        const pending = c.get_window_state({pid, window_id});
-        const revision = revisions.computer;
-        return view(await pending, revision);
-      };
       const unread = () => { throw new Error('Read the window first: let v = await ui.window(pid, window_id).observe()'); };
-      return Object.freeze({observe, get text() { return unread(); }, get click() { return unread(); }});
+      return Object.freeze({
+        observe,
+        get text() { return unread(); },
+        get click() { return unread(); },
+        get type() { return unread(); },
+        get setValue() { return unread(); },
+        get paste() { return unread(); },
+        get press() { return unread(); },
+        get hotkey() { return unread(); },
+        get screenshot() { return unread(); },
+      });
     },
     help(topic = "") {
       if (typeof topic !== 'string' || topic.length > 256) throw new Error('UI help requires a topic');
@@ -229,7 +706,8 @@ evaluate(
       }
       outputSize += size; outputs.push(copy);
     }
-  });
+    });
+  };
   Object.defineProperty(globalThis, 'state', { value: Object.create(null) });
   // Scripts habitually log. Console lines join this execution's output within
   // a quarter of its byte budget, so a log never crowds out the return value;
@@ -287,9 +765,30 @@ evaluate(
       return '';
     }
   }) });
-})()`,
-  Infinity,
-);
+})()`);
+
+async function initGuest() {
+  if (guest) {
+    try {
+      guest.dispose();
+    } catch {
+      // Old VM is discarded regardless of disposal error.
+    }
+    guest = null;
+  }
+  unhandled = 0;
+  guest = await QuickJS.create({
+    ...options,
+    intrinsics: Intrinsics.ALL & ~Intrinsics.EVAL,
+    onUnhandledRejection(_promise, _reason, handled) {
+      unhandled += handled ? -1 : 1;
+    },
+  });
+  evaluate(bridgeBytecode, Infinity);
+}
+
+await initGuest();
+
 function pump() {
   if (dead || !active || waiting) return;
   if (process.memoryUsage().rss > limits.rssBytes)
@@ -305,8 +804,16 @@ function pump() {
   else throw new Error("Invalid UI bridge message");
   send({ ...message, execution });
 }
-function receive(message) {
+async function receive(message) {
   if (dead) return;
+  if (message.type === "reset") {
+    if (active || waiting) throw new Error("Invalid UI reset while active");
+    if (process.memoryUsage().rss > limits.rssBytes)
+      return fail("UI RSS supervision limit exceeded");
+    await initGuest();
+    send({ type: "reset_ok" });
+    return;
+  }
   if (message.type === "exec") {
     if (
       active ||
@@ -338,21 +845,30 @@ function receive(message) {
   pump();
 }
 let input = Buffer.alloc(0);
+let messageChain = Promise.resolve();
 process.stdin.on("data", (chunk) => {
   if (dead) return;
   try {
     input = Buffer.concat([input, chunk]);
+    const lines = [];
     for (;;) {
       const end = input.indexOf(10);
       if (end === -1) break;
       if (end >= limits.maxProtocolBytes)
         throw new Error("UI protocol frame exceeds byte limit");
-      const line = input.subarray(0, end).toString("utf8");
+      lines.push(input.subarray(0, end).toString("utf8"));
       input = input.subarray(end + 1);
-      receive(JSON.parse(line));
     }
     if (input.length >= limits.maxProtocolBytes)
       throw new Error("UI protocol frame exceeds byte limit");
+    for (const line of lines) {
+      const parsed = JSON.parse(line);
+      messageChain = messageChain
+        .then(() => receive(parsed))
+        .catch((error) =>
+          fail(`UI protocol or execution failed: ${error?.message ?? error}`),
+        );
+    }
   } catch (error) {
     fail(`UI protocol or execution failed: ${error?.message ?? error}`);
   }

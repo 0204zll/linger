@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -430,6 +431,17 @@ func runToolFixture(mode string) {
 					switch {
 					case a["session"] != "owned-session":
 						os.Exit(29)
+					case mode == "window-view-visual":
+						if a["include_screenshot"] == true && a["window_id"] == float64(12) {
+							result = json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"window closed"}]}`)
+							break
+						}
+						tree := fmt.Sprintf("window_id=%v pid=42 snapshot_id=s01\n- [3] AXButton \"Save\"", a["window_id"])
+						parts := []map[string]string{{"type": "text", "text": tree}}
+						if a["include_screenshot"] == true {
+							parts = append(parts, map[string]string{"type": "image", "mimeType": "image/png", "data": visualFixturePNG})
+						}
+						result = map[string]any{"content": parts}
 					case (mode == "window-view-closed" || mode == "window-view-closed-text") && a["window_id"] == float64(12):
 						closed := map[string]any{"isError": true, "content": []any{map[string]string{"type": "text", "text": "window_id 12 is not a live window (closed, or the id is stale)."}}}
 						if mode == "window-view-closed" {
@@ -515,6 +527,10 @@ func runToolFixture(mode string) {
 					f, _ := os.OpenFile(marker, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 					_ = json.NewEncoder(f).Encode(request.Params)
 					_ = f.Close()
+				}
+				if mode == "window-view-visual" {
+					result = json.RawMessage(`{"content":[{"type":"text","text":"click sent"},{"type":"image","mimeType":"image/png","data":"during"}]}`)
+					break
 				}
 				result = map[string]any{"content": []any{map[string]any{"type": "image", "mimeType": "image/png", "data": strings.Repeat("A", 2*1024*1024)}}}
 			default:
@@ -1498,10 +1514,8 @@ func TestLocalToolCuaMacKeysNeverReachAnotherWindow(t *testing.T) {
 		front                  []int
 		fronted                int
 	}{
-		// The app is in front, but its window 9 is above window 7. Fronting
-		// window 7 could end a rename or close a panel, so nothing is sent.
-		{"window behind the app's front window", "window-view", `{"pid":42,"window_id":7,"key":"a"}`, `window 7 is not the app's front window; window 9 "b" of this app is in front of it`, []int{42}, 0},
 		{"window behind its own sheet", "sheet", `{"pid":42,"window_id":9,"keys":["cmd","shift","g"]}`, `window 9 is not the app's front window; window 12 "" of this app is in front of it`, []int{42}, 0},
+		{"window behind the app's front window", "window-view", `{"pid":42,"window_id":7,"key":"a"}`, `window 7 is not the app's front window; window 9 "b" of this app is in front of it`, []int{42}, 0},
 		{"user keeps another app in front", "window-view", `{"pid":42,"text":"secret"}`, "did not come to the front; the front app has pid 99", []int{99}, 3},
 		{"no pid", "window-view", `{"key":"a"}`, "COMPUTER_TARGET_REQUIRED", []int{42}, 0},
 		{"desktop scope", "window-view", `{"pid":42,"key":"a","scope":"desktop"}`, "COMPUTER_TARGET_REQUIRED", []int{42}, 0},
@@ -1537,13 +1551,13 @@ func TestLocalToolCuaMacKeysNeverReachAnotherWindow(t *testing.T) {
 
 func TestLocalToolCuaInputReturnsWindowChangesAsText(t *testing.T) {
 	windowViewDelay = 0
-	t.Cleanup(func() { windowViewDelay = 100 * time.Millisecond })
-	expectedTree := "+ [3] AXButton Save"
-	if runtime.GOOS == "darwin" {
-		expectedTree = "[3] AXButton Save"
-	}
+	windowQuickViewDelay = 0
+	t.Cleanup(func() {
+		windowViewDelay = 100 * time.Millisecond
+		windowQuickViewDelay = 30 * time.Millisecond
+	})
 	for _, test := range []struct{ mode, args, want string }{
-		{"window-view", `{"pid":42,"window_id":7,"direction":"down"}`, expectedTree},
+		{"window-view", `{"pid":42,"window_id":7,"direction":"down"}`, "[3] AXButton Save"},
 		{"window-view-degraded", `{"pid":42,"window_id":7,"direction":"down"}`, "after"},
 		{"window-view", `{"pid":42,"direction":"down"}`, ""},
 	} {
@@ -1621,12 +1635,12 @@ func TestLocalToolCuaRunActionsSendsMacKeysOneByOne(t *testing.T) {
 	marker = filepath.Join(t.TempDir(), "calls.jsonl")
 	c = cuaFixtureSession(t, "window-view", marker)
 	stubFront(t, 42)
-	_, err = c.call(t.Context(), "run_actions", json.RawMessage(`{"actions":[
+	result, err = c.call(t.Context(), "run_actions", json.RawMessage(`{"actions":[
 		{"tool":"scroll","pid":42,"window_id":9,"direction":"down"},
 		{"tool":"press_key","pid":42,"window_id":7,"key":"a"},
 		{"tool":"scroll","pid":42,"window_id":9,"direction":"up"}]}`))
-	if err == nil || !strings.Contains(err.Error(), "Step 1 completed. Step 2 was not sent: COMPUTER_INPUT_NOT_SENT") || !strings.HasSuffix(err.Error(), "Step 3 was not sent.") {
-		t.Fatalf("err=%v", err)
+	if err != nil || !failed(result) || !strings.Contains(string(result), "Step 2 was not sent: COMPUTER_INPUT_NOT_SENT") || !strings.Contains(string(result), `"completed_steps":1`) || !strings.Contains(string(result), "Step 3 was not sent.") {
+		t.Fatalf("result=%s err=%v", result, err)
 	}
 	if calls := fixtureCalls(t, marker); len(calls) != 1 || calls[0].Name != "scroll" {
 		t.Fatalf("driver calls=%v", calls)
@@ -2110,8 +2124,11 @@ func TestLocalToolCuaMacEverydayChromeOpensTheComputersWindowAndTakesNoKeys(t *t
 	if len(opened) != 2 || opened[0][0] != "-n" || slices.Contains(opened[0], "--restore-last-session") || !slices.Contains(opened[0], "--disable-backgrounding-occluded-windows") || !slices.Equal(opened[1][len(opened[1])-3:], []string{"--profile-directory=Default", "--new-window", "https://example.com/"}) {
 		t.Fatalf("opened=%v, want a start with the setting, then the site in a new window", opened)
 	}
-	if !strings.Contains(string(result), `"pauses_when_covered":false`) {
-		t.Fatalf("result=%s, want a window that keeps working while covered", result)
+	if strings.Contains(string(result), "pauses_when_covered") || !strings.Contains(string(result), `"isolated_profile":false`) || !strings.Contains(string(result), `"channel":"everyday_chrome"`) {
+		t.Fatalf("result=%s, want everyday_chrome without pauses_when_covered", result)
+	}
+	if got := c.op.manager.DomainRoute("", "", "https://sub.example.com/item/1"); got != domainRouteHumanlike {
+		t.Fatalf("DomainRoute after launchEverydayChrome = %q, want %q", got, domainRouteHumanlike)
 	}
 	// Window 11, restored late, lists first, but it shows another site.
 	if !strings.Contains(string(result), `"window_id":12`) || !strings.Contains(string(result), "takes no keys") {
@@ -2179,11 +2196,91 @@ func TestLocalToolCuaMacEverydayChromeOpensTheComputersWindowAndTakesNoKeys(t *t
 	}
 }
 
-// TestLocalToolCuaMacEverydayChromeWorksInAChromeStartedWithoutTheSetting
-// proves the Computer opens its window in a Chrome the user started without
-// the setting, never quits or starts it, and tells the model the window
-// pauses while covered.
-func TestLocalToolCuaMacEverydayChromeWorksInAChromeStartedWithoutTheSetting(t *testing.T) {
+// TestLocalToolCuaMacEverydayChromeWithoutFlagFallsBackToIsolatedZeroCDP
+// proves that when everyday Chrome is already running without
+// --disable-backgrounding-occluded-windows, launchAgentChrome neither reuses
+// nor restarts everyday Chrome and instead launches the clean isolated zero-CDP
+// agent-chrome profile with persistent cookies and full background keyboard
+// input support.
+func TestLocalToolCuaMacEverydayChromeWithoutFlagFallsBackToIsolatedZeroCDP(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the Computer's window in the user's Chrome is macOS only")
+	}
+	inputSettle = 0
+	t.Cleanup(func() { inputSettle = 300 * time.Millisecond })
+	pause := agentChromePause
+	agentChromePause = func() time.Duration { return 0 }
+	t.Cleanup(func() { agentChromePause = pause })
+	marker := filepath.Join(t.TempDir(), "calls.jsonl")
+	c := cuaFixtureSession(t, "tabs-reopen", marker)
+	origEverydayPID := everydayChromePID
+	everydayChromePID = func(context.Context) (int, string, error) {
+		return 42, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", nil
+	}
+	t.Cleanup(func() { everydayChromePID = origEverydayPID })
+	isolatedRunning := 0
+	origAgentPID := agentChromePID
+	agentChromePID = func(_ context.Context, dir string) (int, string, error) {
+		if !strings.HasSuffix(dir, filepath.Join("computer-tools", "agent-chrome")) {
+			return 0, "", nil
+		}
+		if isolatedRunning == 0 {
+			return 0, "", nil
+		}
+		return isolatedRunning, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=" + dir + " --disable-backgrounding-occluded-windows -AppleLanguages (en-US)", nil
+	}
+	t.Cleanup(func() { agentChromePID = origAgentPID })
+	var opened [][]string
+	origOpen := agentChromeOpen
+	agentChromeOpen = func(_ context.Context, args []string) ([]byte, error) {
+		opened = append(opened, slices.Clone(args))
+		isolatedRunning = 77
+		f, err := os.OpenFile(marker, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		_, err = f.WriteString(`{"name":"open"}` + "\n")
+		return nil, err
+	}
+	t.Cleanup(func() { agentChromeOpen = origOpen })
+	result, err := c.launchAgentChrome(t.Context(), agentBrowsers[0], []string{"https://example.com/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(opened) != 1 {
+		t.Fatalf("opened=%v, want one isolated launch", opened)
+	}
+	joined := strings.Join(opened[0], " ")
+	wantDir := filepath.Join(c.op.manager.options.StateDirectory, "computer-tools", "agent-chrome")
+	if !strings.Contains(joined, "--user-data-dir="+wantDir) ||
+		!strings.Contains(joined, "--disable-backgrounding-occluded-windows") ||
+		!strings.Contains(joined, "--use-mock-keychain") ||
+		strings.Contains(joined, "remote-debugging") {
+		t.Fatalf("isolated launch args = %v", opened[0])
+	}
+	if !strings.Contains(string(result), `"isolated_profile":true`) ||
+		!strings.Contains(string(result), `"channel":"isolated_antibot"`) ||
+		strings.Contains(string(result), "pauses_when_covered") ||
+		strings.Contains(string(result), "uncovered") {
+		t.Fatalf("result=%s, want isolated_antibot without pauses_when_covered", result)
+	}
+	// Keyboard input reaches isolated agent-chrome (pid 77) while everyday Chrome (pid 42) stays protected.
+	if _, err := c.call(t.Context(), "press_key", json.RawMessage(`{"pid":77,"window_id":9,"key":"escape"}`)); err != nil {
+		t.Fatalf("isolated agent-chrome refused keyboard input: %v", err)
+	}
+	if _, err := c.call(t.Context(), "press_key", json.RawMessage(`{"pid":42,"window_id":9,"key":"escape"}`)); !strings.Contains(fmt.Sprint(err), "COMPUTER_KEYS_REFUSED") {
+		t.Fatalf("everyday Chrome accepted keyboard input: %v", err)
+	}
+	if got := c.op.manager.DomainRoute("", "", "https://example.com/item"); got != domainRouteHumanlike {
+		t.Fatalf("DomainRoute after isolated launch = %q, want %q", got, domainRouteHumanlike)
+	}
+}
+
+// TestLocalToolCuaMacEverydayChromeWithFlagReusesEverydayChrome proves that
+// when everyday Chrome is already running WITH --disable-backgrounding-occluded-windows,
+// launchAgentChrome opens a window in everyday Chrome with user sign-ins.
+func TestLocalToolCuaMacEverydayChromeWithFlagReusesEverydayChrome(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("the Computer's window in the user's Chrome is macOS only")
 	}
@@ -2191,7 +2288,7 @@ func TestLocalToolCuaMacEverydayChromeWorksInAChromeStartedWithoutTheSetting(t *
 	c := cuaFixtureSession(t, "tabs-everyday-running", marker)
 	pid := everydayChromePID
 	everydayChromePID = func(context.Context) (int, string, error) {
-		return 42, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", nil
+		return 42, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --disable-backgrounding-occluded-windows", nil
 	}
 	t.Cleanup(func() { everydayChromePID = pid })
 	var opened [][]string
@@ -2220,8 +2317,11 @@ func TestLocalToolCuaMacEverydayChromeWorksInAChromeStartedWithoutTheSetting(t *
 	if len(opened) != 1 || !slices.Equal(opened[0][len(opened[0])-3:], []string{"--profile-directory=Default", "--new-window", "https://example.com/"}) {
 		t.Fatalf("opened=%v, want only the site in a new window", opened)
 	}
-	if !strings.Contains(string(result), `"window_id":12`) || !strings.Contains(string(result), `"pauses_when_covered":true`) || !strings.Contains(string(result), "never ask them to quit or restart Chrome") {
-		t.Fatalf("result=%s, want window 12 and the covered-window note", result)
+	if !strings.Contains(string(result), `"window_id":12`) ||
+		!strings.Contains(string(result), `"isolated_profile":false`) ||
+		!strings.Contains(string(result), `"channel":"everyday_chrome"`) ||
+		strings.Contains(string(result), "pauses_when_covered") {
+		t.Fatalf("result=%s, want window 12 on everyday_chrome without pauses_when_covered", result)
 	}
 }
 
@@ -2342,4 +2442,294 @@ func TestLocalToolCuaMacAgentChromePicksTheWindowWithTabs(t *testing.T) {
 	if err := c.drain(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestLocalToolCuaCodexOptimizations(t *testing.T) {
+	t.Run("includeAppWindow floating panels", func(t *testing.T) {
+		ordinary := listedWindow{WindowID: 1, Layer: 0, IsOnScreen: true}
+		floatingPanel := listedWindow{WindowID: 2, Layer: 3, IsOnScreen: true}
+		floatingPanel.Bounds.Width, floatingPanel.Bounds.Height = 260, 420
+		modalPanelWin := listedWindow{WindowID: 3, Layer: 8, IsOnScreen: true}
+		modalPanelWin.Bounds.Width, modalPanelWin.Bounds.Height = 320, 180
+		tinyPanel := listedWindow{WindowID: 4, Layer: 3, IsOnScreen: true}
+		tinyPanel.Bounds.Width, tinyPanel.Bounds.Height = 40, 40
+		offscreenPanel := listedWindow{WindowID: 5, Layer: 3, IsOnScreen: false}
+		offscreenPanel.Bounds.Width, offscreenPanel.Bounds.Height = 300, 300
+		menuBar := listedWindow{WindowID: 6, Layer: 24, IsOnScreen: true}
+		menuBar.Bounds.Width, menuBar.Bounds.Height = 1440, 28
+		if !includeAppWindow(ordinary) || !includeAppWindow(floatingPanel) || !includeAppWindow(modalPanelWin) {
+			t.Fatal("ordinary, floating, and modal panels should be included")
+		}
+		if includeAppWindow(tinyPanel) || includeAppWindow(offscreenPanel) || includeAppWindow(menuBar) {
+			t.Fatal("tiny, offscreen, or menu-bar windows should be excluded")
+		}
+	})
+
+	t.Run("set_value tool registration", func(t *testing.T) {
+		if !cuaTools["set_value"] || !inputTools["set_value"] || !textResultTools["set_value"] || !locatorTools["set_value"] {
+			t.Fatal("set_value missing from Cua tool maps")
+		}
+		if _, ok := macCompactTools["set_value"]; !ok {
+			t.Fatal("set_value missing from macCompactTools")
+		}
+	})
+
+	t.Run("desktopScopedForOS restricts desktop inputs to macOS move_cursor and drag", func(t *testing.T) {
+		for _, toolName := range []string{"move_cursor", "drag"} {
+			if !desktopScopedForOS("darwin", toolName, map[string]any{"scope": "desktop"}) {
+				t.Fatalf("darwin desktopScopedForOS(%q, desktop) = false, want true", toolName)
+			}
+			if desktopScopedForOS("darwin", toolName, map[string]any{"scope": "window"}) {
+				t.Fatalf("darwin desktopScopedForOS(%q, window) = true, want false", toolName)
+			}
+			if desktopScopedForOS("windows", toolName, map[string]any{"scope": "desktop"}) {
+				t.Fatalf("windows desktopScopedForOS(%q, desktop) = true, want false", toolName)
+			}
+		}
+		for _, blocked := range []string{"click", "double_click", "right_click", "scroll", "press_key", "hotkey", "type_text"} {
+			if desktopScopedForOS("darwin", blocked, map[string]any{"scope": "desktop"}) {
+				t.Fatalf("darwin desktopScopedForOS(%q, desktop) = true, want false", blocked)
+			}
+			if desktopScopedForOS("windows", blocked, map[string]any{"scope": "desktop"}) {
+				t.Fatalf("windows desktopScopedForOS(%q, desktop) = true, want false", blocked)
+			}
+		}
+	})
+
+	t.Run("withWindowState delta and owned-window probe gating", func(t *testing.T) {
+		shortenForTest(t, &windowViewDelay, 0)
+		clientEnd, driverEnd := net.Pipe()
+		client := &mcpClient{stdin: clientEnd, stdout: clientEnd, done: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
+		go client.read()
+		t.Cleanup(func() { _ = driverEnd.Close(); _ = clientEnd.Close(); <-client.done })
+		var seenReads []map[string]any
+		var readStep atomic.Int32
+		go func() {
+			dec, enc := json.NewDecoder(driverEnd), json.NewEncoder(driverEnd)
+			for {
+				var req struct {
+					ID     uint64
+					Params struct {
+						Name      string
+						Arguments map[string]any
+					}
+				}
+				if dec.Decode(&req) != nil {
+					return
+				}
+				var reply any
+				switch req.Params.Name {
+				case "get_window_state":
+					seenReads = append(seenReads, req.Params.Arguments)
+					switch readStep.Add(1) {
+					case 1:
+						reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "window_id=7 pid=42 snapshot_id=s02 since_status=diff\n~ [1] Button \"OK\""}}, "structuredContent": map[string]any{"snapshot_id": "s02", "pid": 42, "window_id": 7, "since": "s01", "since_status": "diff", "tree_diff": "~ [1] Button \"OK\""}}
+					case 2:
+						reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "window_id=7 pid=42 snapshot_id=s03 since_status=diff\nreindexed: shifted"}}, "structuredContent": map[string]any{"snapshot_id": "s03", "pid": 42, "window_id": 7, "since": "s02", "since_status": "diff", "tree_diff": "reindexed: shifted"}}
+					default:
+						reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "window_id=7 pid=42 snapshot_id=s04\n- [1] Button \"OK\""}}}
+					}
+				case "list_windows":
+					reply = map[string]any{"content": []any{}, "structuredContent": map[string]any{"windows": []map[string]any{
+						{"window_id": 7, "pid": 42, "title": "Notepad", "is_on_screen": true},
+						{"window_id": 88, "pid": 42, "title": "Save As", "is_on_screen": true},
+					}}}
+				default:
+					reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "ok"}}}
+				}
+				if enc.Encode(map[string]any{"id": req.ID, "result": reply}) != nil {
+					return
+				}
+			}
+		}()
+		var gen atomic.Uint64
+		snaps := newSnapshotRows(&gen)
+		snaps.record(windowRead{Snapshot: "s01", PID: 42, Window: 7, Tree: "- [1] Button \"OK\""})
+		c := &cuaSession{op: &operation{}, client: client, snapshots: snaps}
+
+		// First withWindowState uses since:"latest" because baseline s01 exists.
+		out1 := c.withWindowState(t.Context(), "click", map[string]any{"pid": 42.0, "window_id": 7.0, "session": "s"}, json.RawMessage(`{"content":[{"type":"text","text":"clicked"}]}`), "")
+		if !strings.Contains(string(out1), "since_status=diff") || len(seenReads) != 1 || seenReads[0]["since"] != "latest" {
+			t.Fatalf("expected delta readback, got out=%s reads=%v", out1, seenReads)
+		}
+		// Second withWindowState sees reindexed: and falls back cleanly to a full read.
+		out2 := c.withWindowState(t.Context(), "click", map[string]any{"pid": 42.0, "window_id": 7.0, "session": "s"}, json.RawMessage(`{"content":[{"type":"text","text":"clicked"}]}`), "")
+		if !strings.Contains(string(out2), "snapshot_id=s04") || len(seenReads) != 3 || seenReads[1]["since"] != "latest" || seenReads[2]["since"] != nil {
+			t.Fatalf("expected full fallback on reindexed delta, got out=%s reads=%v", out2, seenReads)
+		}
+
+		// Without a list_windows baseline, get_window_state never seeds winKnown and probing stays off.
+		c.recordWindowsKnown("get_window_state", map[string]any{"pid": 42.0, "window_id": 7.0}, json.RawMessage(`{"content":[]}`))
+		if c.shouldProbeOwnedWindows("windows", "click", 42.0, true, false, false) {
+			t.Fatal("shouldProbeOwnedWindows should require a list_windows baseline")
+		}
+		if notes := c.detectNewOwnedWindows(t.Context(), "windows", 42.0, 7.0, "s"); len(notes) != 0 {
+			t.Fatalf("expected no probe without list_windows baseline, got %s", notes)
+		}
+
+		// Seeding from list_windows enables probing only on click/key/hotkey with unchanged/reindexed/unavailable readback.
+		c.recordWindowsKnown("list_windows", map[string]any{"pid": 42.0}, json.RawMessage(`{"structuredContent":{"windows":[{"window_id":7,"pid":42,"title":"Notepad","is_on_screen":true}]}}`))
+		if c.shouldProbeOwnedWindows("windows", "click", 42.0, false, false, false) {
+			t.Fatal("should not probe on normal changed readback")
+		}
+		if c.shouldProbeOwnedWindows("windows", "type_text", 42.0, false, false, true) {
+			t.Fatal("should not probe on type_text")
+		}
+		if !c.shouldProbeOwnedWindows("windows", "hotkey", 42.0, false, false, true) ||
+			!c.shouldProbeOwnedWindows("windows", "click", 42.0, false, true, false) ||
+			!c.shouldProbeOwnedWindows("windows", "press_key", 42.0, true, false, false) {
+			t.Fatal("expected probe on unchanged, reindexed, or unavailable readback")
+		}
+
+		notes1 := c.detectNewOwnedWindows(t.Context(), "windows", 42.0, 7.0, "s")
+		if len(notes1) != 1 || !strings.Contains(string(notes1[0]), `NEW_OWNED_WINDOW window_id=88 title=\"Save As\"`) {
+			t.Fatalf("expected NEW_OWNED_WINDOW note, got %s", notes1)
+		}
+		if notes2 := c.detectNewOwnedWindows(t.Context(), "windows", 42.0, 7.0, "s"); len(notes2) != 0 {
+			t.Fatalf("expected no duplicate NEW_OWNED_WINDOW note, got %s", notes2)
+		}
+		if nonWin := c.detectNewOwnedWindows(t.Context(), "darwin", 42.0, 7.0, "s"); len(nonWin) != 0 {
+			t.Fatalf("non-windows should not emit owned notes: %s", nonWin)
+		}
+	})
+
+	t.Run("isDoubleClickFallbackError requires structured code or OSStatus", func(t *testing.T) {
+		if isDoubleClickFallbackError(json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"Cannot resolve screen center for element [52]"}]}`)) {
+			t.Fatal("bare prose without structured code and refused effect must not trigger fallback")
+		}
+		if !isDoubleClickFallbackError(json.RawMessage(`{"isError":true,"structuredContent":{"code":"cannot_resolve_screen_center","effect":"refused"},"content":[{"type":"text","text":"refused"}]}`)) {
+			t.Fatal("expected structured cannot_resolve_screen_center refusal to trigger fallback")
+		}
+		if !isDoubleClickFallbackError(json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"AXOpen returned -25205"}]}`)) {
+			t.Fatal("expected AXOpen -25205 to trigger fallback")
+		}
+	})
+
+	t.Run("viewDelayForTool splits quick in-place inputs from full settle actions", func(t *testing.T) {
+		for _, quick := range []string{"scroll", "set_value", "type_text", "hover"} {
+			if got := viewDelayForTool(quick); got != windowQuickViewDelay || got != 30*time.Millisecond {
+				t.Fatalf("viewDelayForTool(%q) = %v, want %v", quick, got, windowQuickViewDelay)
+			}
+		}
+		for _, full := range []string{"click", "press_key", "hotkey", "select_menu", "run_actions"} {
+			if got := viewDelayForTool(full); got != windowViewDelay || got != 100*time.Millisecond {
+				t.Fatalf("viewDelayForTool(%q) = %v, want %v", full, got, windowViewDelay)
+			}
+		}
+	})
+
+	t.Run("withWindowState verifies set_value readback with zero extra IPCs", func(t *testing.T) {
+		shortenForTest(t, &windowViewDelay, 0)
+		shortenForTest(t, &windowQuickViewDelay, 0)
+
+		runSetValueCase := func(t *testing.T, initialTree, postTree string, args map[string]any) (string, int) {
+			t.Helper()
+			clientEnd, driverEnd := net.Pipe()
+			client := &mcpClient{stdin: clientEnd, stdout: clientEnd, done: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
+			go client.read()
+			t.Cleanup(func() { _ = driverEnd.Close(); _ = clientEnd.Close(); <-client.done })
+			var rpcCount atomic.Int32
+			go func() {
+				dec, enc := json.NewDecoder(driverEnd), json.NewEncoder(driverEnd)
+				for {
+					var req struct{ ID uint64 }
+					if dec.Decode(&req) != nil {
+						return
+					}
+					rpcCount.Add(1)
+					reply := map[string]any{
+						"content":           []map[string]string{{"type": "text", "text": "window_id=7 pid=42 snapshot_id=s02\n" + postTree}},
+						"structuredContent": map[string]any{"snapshot_id": "s02", "pid": 42, "window_id": 7, "tree_markdown": postTree},
+					}
+					if enc.Encode(map[string]any{"id": req.ID, "result": reply}) != nil {
+						return
+					}
+				}
+			}()
+			var gen atomic.Uint64
+			snaps := newSnapshotRows(&gen)
+			snaps.record(windowRead{Snapshot: "s01", PID: 42, Window: 7, Tree: initialTree})
+			op := &operation{}
+			initialReply, _ := json.Marshal(map[string]any{
+				"content":           []map[string]string{{"type": "text", "text": "window_id=7 pid=42 snapshot_id=s01\n" + initialTree}},
+				"structuredContent": map[string]any{"snapshot_id": "s01"},
+			})
+			op.reads.observe(initialReply)
+			c := &cuaSession{op: op, client: client, snapshots: snaps}
+			out := c.withWindowState(t.Context(), "set_value", args, json.RawMessage(`{"content":[{"type":"text","text":"value set"}]}`), "")
+			return string(out), int(rpcCount.Load())
+		}
+
+		// 1. Controlled input resets value to "" -> emits readback mismatch note with 1 IPC (no extra IPC).
+		out, rpcs := runSetValueCase(t,
+			`- [1] AXTextField "Search" = ""`,
+			`- [1] AXTextField "Search" = ""`,
+			map[string]any{"pid": 42.0, "window_id": 7.0, "element_token": "s01:1", "value": "kettle", "session": "s"},
+		)
+		if !strings.Contains(out, setValueReadbackMismatchNote) || rpcs != 1 {
+			t.Fatalf("expected mismatch note with 1 IPC: rpcs=%d out=%s", rpcs, out)
+		}
+
+		// 2. Matching readback emits NO note.
+		out, rpcs = runSetValueCase(t,
+			`- [1] AXTextField "Search" = ""`,
+			`- [1] AXTextField "Search" = "kettle"`,
+			map[string]any{"pid": 42.0, "window_id": 7.0, "element_token": "s01:1", "value": "kettle", "session": "s"},
+		)
+		if strings.Contains(out, "NOTE: set_value readback") || rpcs != 1 {
+			t.Fatalf("matching readback unexpectedly emitted note: rpcs=%d out=%s", rpcs, out)
+		}
+
+		// 3. Secure/password field emits NO note even though value is masked.
+		out, _ = runSetValueCase(t,
+			`- [1] AXSecureTextField "Password" = ""`,
+			`- [1] AXSecureTextField "Password" = "••••••"`,
+			map[string]any{"pid": 42.0, "window_id": 7.0, "element_token": "s01:1", "value": "secret", "session": "s"},
+		)
+		if strings.Contains(out, "NOTE: set_value readback") {
+			t.Fatalf("secure password field emitted false positive note: %s", out)
+		}
+
+		// 4. Masked value on a generic Edit field also emits NO note.
+		out, _ = runSetValueCase(t,
+			`- [1] Edit "Passcode" = ""`,
+			`- [1] Edit "Passcode" = "******"`,
+			map[string]any{"pid": 42.0, "window_id": 7.0, "element_token": "s01:1", "value": "123456", "session": "s"},
+		)
+		if strings.Contains(out, "NOTE: set_value readback") {
+			t.Fatalf("masked value emitted false positive note: %s", out)
+		}
+
+		// 5. Empty written value or dismissed dialog (target absent) emits NO note.
+		out, _ = runSetValueCase(t,
+			`- [1] AXTextField "Search" = "old"`,
+			`- [1] AXTextField "Search" = "old"`,
+			map[string]any{"pid": 42.0, "window_id": 7.0, "element_token": "s01:1", "value": "", "session": "s"},
+		)
+		if strings.Contains(out, "NOTE: set_value readback") {
+			t.Fatalf("empty value write emitted false positive note: %s", out)
+		}
+		out, _ = runSetValueCase(t,
+			`- [1] AXTextField "Search" = ""`,
+			`- [1] AXStaticText "Results loaded"`,
+			map[string]any{"pid": 42.0, "window_id": 7.0, "element_token": "s01:1", "value": "kettle", "session": "s"},
+		)
+		if strings.Contains(out, "NOTE: set_value readback") {
+			t.Fatalf("absent target element emitted false positive note: %s", out)
+		}
+
+		// 6. Substring mismatch ("1200" vs "200") and no-value label match must NOT falsely match.
+		if rowReflectsWrittenValue(`AXTextField "Amount" = "1200"`, "200") {
+			t.Fatal(`rowReflectsWrittenValue falsely matched "1200" for written "200"`)
+		}
+		if rowReflectsWrittenValue(`AXTextField "Amount 200"`, "200") {
+			t.Fatal(`rowReflectsWrittenValue falsely matched label substring without value`)
+		}
+		if !rowReflectsWrittenValue(`AXTextField "Notes" = "01234567890123456789..."`, "01234567890123456789abcdef") {
+			t.Fatal("rowReflectsWrittenValue rejected valid >=20-char ellipsis truncation")
+		}
+		if rowReflectsWrittenValue(`AXTextField "Notes" = "short..."`, "short text") {
+			t.Fatal("rowReflectsWrittenValue accepted short <20-char ellipsis prefix")
+		}
+	})
 }
