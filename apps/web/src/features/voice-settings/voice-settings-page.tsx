@@ -245,7 +245,14 @@ export function VoiceSettingsPage() {
     [computers],
   );
 
+  // TeamHub counts an installed model as ready even while the runtime cannot
+  // load it, so the local tab reads the Computer's runtime before In use.
+  const localFailed =
+    policy?.active_speech_provider === "local" &&
+    Boolean(speechQuery.data?.available) &&
+    speechQuery.data?.runtime?.state === "error";
   const localActive =
+    !localFailed &&
     policy?.active_speech_provider === "local" &&
     Boolean(policy.local_speech_ready);
   const cloudActive =
@@ -295,6 +302,7 @@ export function VoiceSettingsPage() {
           <SpeechProviderTabs
             cloudActive={cloudActive}
             localActive={localActive}
+            localFailed={localFailed}
             onChange={changeTab}
             value={activeTab}
           />
@@ -484,20 +492,34 @@ export function VoiceSettingsPage() {
 function SpeechProviderTabs({
   cloudActive,
   localActive,
+  localFailed,
   onChange,
   value,
 }: {
   cloudActive: boolean;
   localActive: boolean;
+  /** The selected local model failed to load. */
+  localFailed: boolean;
   onChange: (tab: SpeechTab) => void;
   value: SpeechTab;
 }) {
   const t = useT();
-  const tabs: readonly { active: boolean; id: SpeechTab; label: string }[] = [
-    { active: localActive, id: "local", label: t(m.tabLocal) },
+  const tabs: readonly {
+    active: boolean;
+    failed?: boolean;
+    id: SpeechTab;
+    label: string;
+  }[] = [
+    {
+      active: localActive,
+      failed: localFailed,
+      id: "local",
+      label: t(m.tabLocal),
+    },
     { active: cloudActive, id: "cloud", label: t(m.tabCloud) },
   ];
-  const indicatorKey = `${value}:${localActive ? "1" : "0"}:${cloudActive ? "1" : "0"}`;
+  const dots = `${localActive ? "1" : localFailed ? "x" : "0"}:${cloudActive ? "1" : "0"}`;
+  const indicatorKey = `${value}:${dots}`;
   const { indicator, tabRef } = useTabIndicator(indicatorKey);
 
   function handleKeyDown(
@@ -527,9 +549,7 @@ function SpeechProviderTabs({
         <span
           className="inline-flex shrink-0"
           key={tab.id}
-          ref={tabRef(
-            `${tab.id}:${localActive ? "1" : "0"}:${cloudActive ? "1" : "0"}`,
-          )}
+          ref={tabRef(`${tab.id}:${dots}`)}
         >
           <button
             aria-selected={tab.id === value}
@@ -543,6 +563,12 @@ function SpeechProviderTabs({
               <span
                 aria-label={t(m.tabInUse)}
                 className="size-1.5 rounded-full bg-app-success"
+                role="img"
+              />
+            ) : tab.failed ? (
+              <span
+                aria-label={t(m.statusLoadFailed)}
+                className="size-1.5 rounded-full bg-app-danger"
                 role="img"
               />
             ) : null}

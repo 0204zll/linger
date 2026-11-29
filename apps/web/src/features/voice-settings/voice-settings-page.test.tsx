@@ -310,6 +310,29 @@ describe("VoiceSettingsPage", () => {
     ).toBeInTheDocument();
   });
 
+  it("marks On this computer as failed, not In use, while the selected model cannot load", async () => {
+    const fixture = setupFixture({
+      view: {
+        runtime: {
+          ...speechView().runtime!,
+          effective_device: undefined,
+          state: "error",
+        },
+      },
+    });
+    renderVoicePage(fixture);
+
+    const localTab = await screen.findByRole("tab", {
+      name: /On this computer/u,
+    });
+    expect(
+      await within(localTab).findByRole("img", { name: "Failed to load" }),
+    ).toBeInTheDocument();
+    expect(
+      within(localTab).queryByRole("img", { name: "In use" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("executes Download, Cancel, Use, and confirmed Delete actions on speech models", async () => {
     const fixture = setupFixture({
       settings: {
