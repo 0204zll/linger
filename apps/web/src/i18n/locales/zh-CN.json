@@ -3779,6 +3779,7 @@
     "qualityFast": "快速",
     "qualityHighAccuracy": "高精度",
     "modelSensevoiceDescription": "面向中文、英文、日文、韩文和粤语的快速识别。",
+    "modelQwen3AsrDescription": "支持约 30 种语言与 20+ 中文方言的高精度识别，纯 CPU 运行无需 GPU。",
     "modelWhisperDescription": "支持约 99 种语言的高精度识别，使用 GPU 速度更快。",
     "modelLanguagesCount": "约 {count} 种语言",
     "modelLicensePrefix": "许可证：",

@@ -58,6 +58,8 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   qualityHighAccuracy: "High accuracy",
   modelSensevoiceDescription:
     "Fast recognition for Chinese, English, Japanese, Korean, and Cantonese.",
+  modelQwen3AsrDescription:
+    "High-accuracy recognition across ~30 languages and 20+ Chinese dialects. Runs on CPU with no GPU needed.",
   modelWhisperDescription:
     "High multilingual accuracy across ~99 languages. Faster with a GPU.",
   modelLanguagesCount: "~{count} languages",

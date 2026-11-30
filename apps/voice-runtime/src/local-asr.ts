@@ -14,6 +14,8 @@ const SAMPLES_PER_MS = SAMPLE_RATE / 1_000;
 const QUIET_FRAME_SAMPLES = 50 * SAMPLES_PER_MS; // 50 ms = 800 samples
 const DEFAULT_PRE_ROLL_MS = 300;
 const DEFAULT_PARTIAL_INTERVAL_MS = 700;
+const LONG_SEGMENT_PARTIAL_THRESHOLD_MS = 10_000;
+const LONG_SEGMENT_PARTIAL_INTERVAL_MS = 1_200;
 const DEFAULT_MAX_SEGMENT_MS = 22_000;
 const DEFAULT_PROGRESS_INTERVAL_MS = 500;
 // A short pause closes the segment and decodes it as a final; only a longer
@@ -630,11 +632,26 @@ class LocalASRStream implements ASRStream {
 
     if (
       this.segmentSpeechSamples >= MINIMUM_SPEECH_SAMPLES &&
-      windowEndSample - this.lastPartialSample >= this.partialIntervalSamples
+      windowEndSample - this.lastPartialSample >=
+        this.effectivePartialIntervalSamples()
     ) {
       this.lastPartialSample = windowEndSample;
       this.schedulePartial(windowEndSample);
     }
+  }
+
+  private effectivePartialIntervalSamples(): number {
+    if (
+      this.options.partialIntervalMs === undefined &&
+      this.segmentSampleCount >=
+        LONG_SEGMENT_PARTIAL_THRESHOLD_MS * SAMPLES_PER_MS
+    ) {
+      return Math.max(
+        this.partialIntervalSamples,
+        LONG_SEGMENT_PARTIAL_INTERVAL_MS * SAMPLES_PER_MS,
+      );
+    }
+    return this.partialIntervalSamples;
   }
 
   private progressDue(committedMs: number): boolean {

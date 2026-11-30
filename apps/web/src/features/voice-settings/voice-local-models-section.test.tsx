@@ -438,4 +438,37 @@ describe("VoiceLocalModelsSection", () => {
       }),
     ).toBeInTheDocument();
   });
+
+  it("renders Qwen3-ASR 0.6B with its CPU description and without custom-license disclosure", async () => {
+    const qwen3Asr: TeamHubLocalSpeechModel = {
+      active: false,
+      commercial_notice: null,
+      disk_size_bytes: 987_015_347,
+      engine: "sherpa-onnx",
+      gpu_supported: false,
+      id: "qwen3-asr-0.6b",
+      language_count: 30,
+      languages: ["auto"],
+      license: "Apache-2.0",
+      license_url: "https://github.com/QwenLM/Qwen3-ASR/blob/main/LICENSE",
+      name: "Qwen3-ASR 0.6B (INT8)",
+      quality_rating: "high-multilingual",
+      ram_estimate_bytes: 2_147_483_648,
+      state: "absent",
+      vram_estimate_bytes: 0,
+    };
+    setup(qwen3Asr);
+
+    const row = (await screen.findByText("Qwen3-ASR 0.6B (INT8)")).closest(
+      "[data-speech-model]",
+    ) as HTMLElement;
+    expect(
+      within(row).getByText(
+        "High-accuracy recognition across ~30 languages and 20+ Chinese dialects. Runs on CPU with no GPU needed.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(row).queryByText(/opt-in download only/i),
+    ).not.toBeInTheDocument();
+  });
 });

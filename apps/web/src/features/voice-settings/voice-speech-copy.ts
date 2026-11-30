@@ -179,6 +179,9 @@ export function speechModelDescription(
   if (model.id === "sensevoice-small" || model.quality_rating === "fast-cjk") {
     return t(m.modelSensevoiceDescription);
   }
+  if (model.id === "qwen3-asr-0.6b") {
+    return t(m.modelQwen3AsrDescription);
+  }
   if (
     model.id === "whisper-large-v3-turbo" ||
     model.quality_rating === "high-multilingual"
@@ -205,12 +208,15 @@ export function formatLicenseDisplayName(license: string): string {
   return license;
 }
 
+const PERMISSIVE_SPEECH_LICENSES = new Set(["MIT", "APACHE-2.0"]);
+
 /** Whether a speech model requires prominent opt-in license disclosure. */
 export function requiresLicenseDisclosure(
   model: TeamHubLocalSpeechModel,
 ): boolean {
   return (
-    Boolean(model.commercial_notice) || model.license.toUpperCase() !== "MIT"
+    Boolean(model.commercial_notice) ||
+    !PERMISSIVE_SPEECH_LICENSES.has(model.license.toUpperCase())
   );
 }
 
