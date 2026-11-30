@@ -234,6 +234,7 @@ export const setupMessages = defineMessages("setup", {
   runtimeLookupTimedOut: "Checking the AI runtime took too long.",
   runtimeLookupUnreachable: "Lost the connection to the installer.",
   installerUnreachable: "Couldn't reconnect to the installation.",
+  backToChoices: "Back to choices",
   reportIssue: "Report issue",
   showLogs: "Show Logs",
   savedDiagnostics: "Saved {file}. Send it to Linger support.",

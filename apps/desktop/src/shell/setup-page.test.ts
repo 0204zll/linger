@@ -2057,7 +2057,7 @@ describe("setup page installing", () => {
     }
   });
 
-  it("says what went wrong, with only Report issue", async () => {
+  it("says what went wrong, with Back to choices and Report issue", async () => {
     const { push } = await openPage(
       withLocal("failed", { message: "Services did not start" }),
     );
@@ -2068,7 +2068,8 @@ describe("setup page installing", () => {
     const shown = [...section.querySelectorAll<HTMLButtonElement>("button")]
       .filter((el) => !el.closest("[hidden]"))
       .map((el) => el.id);
-    expect(shown).toEqual(["report-issue"]);
+    expect(shown).toEqual(["install-back", "report-issue"]);
+    expect($("install-back").textContent).toBe("Back to choices");
     expect($("report-issue").textContent).toBe("Report issue");
     for (const id of ["local-retry", "local-back", "send-diagnostics"])
       expect(document.getElementById(id)).toBeNull();
@@ -2083,6 +2084,149 @@ describe("setup page installing", () => {
     expect($("installing-error").textContent).toBe(
       "Checking the AI runtime took too long.",
     );
+  });
+
+  it("returns to source choices from a failed install and installs the newly chosen source", async () => {
+    const failedLocal = withLocal("failed", {
+      source: "local",
+      message:
+        "This computer can't run the local model right now. Choose another AI runtime and try again.",
+      localModels: {
+        state: "checked",
+        eligible: true,
+        memoryBytes: 32_000_000_000,
+        diskFreeBytes: 100_000_000_000,
+        model: {
+          library: "inkling-2-mini-q3-poly:UD-Q3_K_XL",
+          name: "Inkling 2 Mini",
+          downloadBytes: 5_000_000_000,
+          diskBytes: 5_000_000_000,
+          memoryBytes: 6_000_000_000,
+        },
+        models: [
+          {
+            library: "inkling-2-mini-q3-poly:UD-Q3_K_XL",
+            name: "Inkling 2 Mini",
+            quant: "UD-Q3_K_XL",
+            fits: true,
+            recommended: true,
+            downloadBytes: 5_000_000_000,
+            memoryBytes: 6_000_000_000,
+          },
+        ],
+      },
+    });
+    const { run } = await openPage(failedLocal);
+    run.mockImplementation(async (command: SetupCommand) => {
+      if (command.op === "local.byok.check")
+        return {
+          ...failedLocal,
+          localServer: {
+            ...failedLocal.localServer,
+            byokCheck: {
+              state: "ready",
+              protocol: "openai-chat",
+              url: "https://api.example.com/v1/chat/completions",
+              modelId: "gpt-5",
+              contextWindow: 128_000,
+            },
+          },
+        };
+      if (command.op === "local.start")
+        return withLocal("installing", { source: "byok" });
+      return failedLocal;
+    });
+
+    $("install-back").click();
+
+    expect(
+      document.querySelector('section[data-step="welcome"].active'),
+    ).not.toBeNull();
+    expect(
+      (document.querySelector('section[data-step="welcome"]') as HTMLElement)
+        .dataset.stage,
+    ).toBe("choose");
+    expect(document.body.dataset.scene).toBeUndefined();
+    expect(document.body.dataset.failed).toBeUndefined();
+
+    // Switch to BYOK and install: must test BYOK and start "pi", not replay the failed "local".
+    card("byok").click();
+    $("source-continue").click();
+    ($("byok-url") as HTMLInputElement).value = "https://api.example.com";
+    ($("byok-url") as HTMLInputElement).dispatchEvent(new Event("input"));
+    ($("byok-key") as HTMLInputElement).value = "sk-test-123";
+    ($("byok-key") as HTMLInputElement).dispatchEvent(new Event("input"));
+    ($("byok-model") as HTMLInputElement).value = "gpt-5";
+    ($("byok-model") as HTMLInputElement).dispatchEvent(new Event("input"));
+    expect(($("local-install") as HTMLButtonElement).disabled).toBe(false);
+
+    $("local-install").click();
+
+    await vi.waitFor(() =>
+      expect(run).toHaveBeenCalledWith(
+        expect.objectContaining({
+          op: "local.byok.check",
+          byok: expect.objectContaining({ modelId: "gpt-5" }),
+        }),
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(run).toHaveBeenCalledWith(
+        expect.objectContaining({
+          op: "local.start",
+          runtime: "pi",
+          byok: expect.objectContaining({ modelId: "gpt-5" }),
+        }),
+      ),
+    );
+    expect(
+      document.querySelector('section[data-step="installing"].active'),
+    ).not.toBeNull();
+  });
+
+  it("keeps the background local-model download bar and disabled local card after Back to choices", async () => {
+    const failedWithBackground = withLocal("failed", {
+      source: "byok",
+      message: "BYOK provider returned HTTP 401",
+      backgroundModel: {
+        state: "downloading",
+        model: "inkling-2-mini-q3-poly:UD-Q3_K_XL",
+        completed: 2_500_000_000,
+        total: 5_000_000_000,
+      },
+      localModels: {
+        state: "checked",
+        eligible: true,
+        memoryBytes: 32_000_000_000,
+        diskFreeBytes: 100_000_000_000,
+        model: {
+          library: "inkling-2-mini-q3-poly:UD-Q3_K_XL",
+          name: "Inkling 2 Mini",
+          downloadBytes: 5_000_000_000,
+          diskBytes: 5_000_000_000,
+          memoryBytes: 6_000_000_000,
+        },
+        models: [
+          {
+            library: "inkling-2-mini-q3-poly:UD-Q3_K_XL",
+            name: "Inkling 2 Mini",
+            quant: "UD-Q3_K_XL",
+            fits: true,
+            recommended: true,
+            downloadBytes: 5_000_000_000,
+            memoryBytes: 6_000_000_000,
+          },
+        ],
+      },
+    });
+    await openPage(failedWithBackground);
+
+    $("install-back").click();
+
+    expect($("model-behind").hidden).toBe(false);
+    expect($("model-behind-text").textContent).toContain("50%");
+    expect(card("local").disabled).toBe(true);
+    expect(card("subscription").getAttribute("aria-checked")).toBe("true");
   });
 
   it("words both in Chinese", async () => {
@@ -2101,6 +2245,7 @@ describe("setup page installing", () => {
     expect($("installing-error").textContent).toBe(
       zhCN.setup.runtimeLookupUnreachable,
     );
+    expect($("install-back").textContent).toBe(zhCN.setup.backToChoices);
     expect($("report-issue").textContent).toBe(zhCN.setup.reportIssue);
   });
 
@@ -2157,7 +2302,7 @@ describe("setup page installing", () => {
       const shown = [...section.querySelectorAll<HTMLButtonElement>("button")]
         .filter((el) => !el.closest("[hidden]"))
         .map((el) => el.id);
-      expect(shown).toEqual(["report-issue"]);
+      expect(shown).toEqual(["install-back", "report-issue"]);
     }
   });
 });

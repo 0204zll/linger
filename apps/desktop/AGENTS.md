@@ -145,7 +145,8 @@ Gateway and runs Agents. The daemon exits with the app.
   `prefers-reduced-motion` nothing flies, bounces, pulses or draws, and parts
   fade in briefly instead. Each Install
   is a new attempt: its timers and bar start over, and the bar never moves
-  back within one. A failure shows a brief message and one button, Report
+  back within one. A failure shows the full error message with Back to choices
+  (returning to step 1 to pick another source or adjust settings) and Report
   issue: Send Diagnostics' consent flow when a receiver is set up, else Save
   Diagnostics to Downloads. There is no
   installer window. When the job waits for the runtime sign-in (its
@@ -188,8 +189,9 @@ Gateway and runs Agents. The daemon exits with the app.
   `runtime_lookup_timed_out` or, once unreachable for the reconnect window,
   `runtime_lookup_unreachable`; the setup page words both. An install job
   the installer stops answering for that window fails with
-  `installer_unreachable`, worded without a retry because setup's only way
-  on from a failure is Report issue. After 15 seconds
+  `installer_unreachable`, worded without asking to try again; any failed
+  install shows the full error message with Back to choices and Report issue.
+  After 15 seconds
   the status carries `waiting: "runtime"` and the page says what the bar
   waits on. Desktop also saves the runtime its `setupChoice` runs (`local-models` runs
   on Pi) as `preferredRuntime`. The daemon config carries that as

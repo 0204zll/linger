@@ -2960,18 +2960,19 @@
         display: none;
       }
       section[data-step="installing"] .problem {
-        max-width: 420px;
-        margin: 6px 0 22px;
-        padding: 0;
+        width: auto;
+        max-width: 480px;
+        max-height: 120px;
+        margin: 8px 0 20px;
+        padding: 0 4px;
         border: 0;
         background: none;
         font-size: 13.5px;
+        line-height: 1.5;
         color: var(--muted);
         text-align: center;
-        display: -webkit-box;
-        -webkit-line-clamp: 3;
-        -webkit-box-orient: vertical;
-        overflow: hidden;
+        overflow-y: auto;
+        overflow-wrap: anywhere;
         user-select: text;
         -webkit-user-select: text;
       }
@@ -2983,6 +2984,16 @@
         flex-direction: column;
         align-items: center;
         gap: 10px;
+      }
+      .sc-report-actions {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+      .sc-report-actions .btn-primary {
+        flex: none;
       }
       .sc-report output {
         max-width: 420px;
@@ -3649,12 +3660,20 @@
           <p class="error" id="leave-error" role="alert"></p>
           <p class="problem" id="installing-error" role="alert"></p>
           <footer class="sc-report report" id="installing-actions" hidden>
-            <button
-              class="btn-sec"
-              id="report-issue"
-              type="button"
-              data-t="reportIssue"
-            ></button>
+            <div class="sc-report-actions">
+              <button
+                class="btn-primary"
+                id="install-back"
+                type="button"
+                data-t="backToChoices"
+              ></button>
+              <button
+                class="btn-sec"
+                id="report-issue"
+                type="button"
+                data-t="reportIssue"
+              ></button>
+            </div>
             <output id="diagnostics-note"></output>
           </footer>
         </div>
@@ -4812,7 +4831,7 @@
       // The local model still downloading after the person left its wait.
       const modelBehind = (local) =>
         local.backgroundModel?.state === "downloading" &&
-        local.phase === "idle";
+        (local.phase === "idle" || local.phase === "failed");
       const modelPercent = (model) =>
         model?.total
           ? Math.min(99, Math.floor((model.completed / model.total) * 100))
@@ -7108,7 +7127,7 @@
         );
         $("installing-count").textContent =
           starting || failed ? "" : percent + "%";
-        // A failure says why in a line or two, with one way on: report it.
+        // A failure explains why and offers returning to choices or reporting it.
         const problem = $("installing-error");
         const message = failed ? failureText(local) : "";
         if (problem.textContent !== message) problem.textContent = message;
@@ -7413,14 +7432,11 @@
       });
       // The install runs on its own; this window follows its progress.
       const install = async () => {
-        const local = state.localServer;
-        // Try Again installs what failed, even after the window reopened.
-        const chosen =
-          local.phase === "failed" && local.source ? local.source : source;
+        const chosen = source;
         const byokPayload = chosen === "byok" ? mainByok.config() : undefined;
-        // BYOK is tested once, quietly, before the first Install; only a
-        // failure shows, under the fields. Try Again installs what passed.
-        if (byokPayload && local.phase !== "failed") {
+        // BYOK is tested once, quietly, before Install; only a failure shows,
+        // under the fields.
+        if (byokPayload) {
           if (byokTesting) return;
           byokTesting = true;
           mainByok.fail("");
@@ -7798,6 +7814,17 @@
           });
       }
 
+      const returnToChoices = () => {
+        introDone = true;
+        enterStage("choose");
+        show("welcome");
+        $("welcome-title").focus({ preventScroll: true });
+        $("welcome-live").textContent = $("welcome-title").textContent;
+        enter(stageParts(), 0, 75, -14);
+      };
+      // From a stopped install: return to step 1 to pick another source or
+      // adjust settings without losing the failure details until a new start.
+      $("install-back").addEventListener("click", returnToChoices);
       // From the local model's wait: install another source instead while
       // the model downloads on.
       for (const leave of document.querySelectorAll("[data-leave]"))
@@ -7807,12 +7834,7 @@
           // settles again, away from the local model.
           picked = false;
           settled = false;
-          introDone = true;
-          enterStage("choose");
-          show("welcome");
-          $("welcome-title").focus({ preventScroll: true });
-          $("welcome-live").textContent = $("welcome-title").textContent;
-          enter(stageParts(), 0, 75, -14);
+          returnToChoices();
         });
       $("location-change").addEventListener("click", () =>
         run({ op: "local.location.pick" }),
