@@ -276,7 +276,6 @@ export function AgentProfileContent({
     (snapshot) => snapshot.actor_id === actor.id,
   );
   const agentAvailability = agentSnapshot?.availability;
-  const agentDescription = agentRegistration?.description ?? "";
   const deleteAgent = useAgentDeletion(tenantId, actor.id, () => {
     setDeleteDialogOpen(false);
     onAfterDelete?.();
@@ -356,7 +355,6 @@ export function AgentProfileContent({
       tenantId={tenantId}
       actor={actor}
       availability={agentAvailability}
-      description={agentDescription}
       runtimeDetails={
         <PanelAgentRuntimeDetails
           localRuntime={agentSnapshot?.local_runtime_status}
@@ -400,7 +398,6 @@ export function AgentProfileContent({
           updateAgent={updateAgent}
         />
       }
-      registration={agentRegistration}
     />
   );
 }
