@@ -421,8 +421,9 @@ describe("Room Chat", () => {
 
     const editor = screen.getByLabelText("Message Room");
     fireEvent.change(editor, { target: { selectionStart: 1, value: "@" } });
-    expect(screen.getByRole("option", { name: /Jenny Bin/ })).toBeVisible();
+    expect(screen.getByRole("option", { name: /Maya Chen/ })).toBeVisible();
     expect(await screen.findByRole("option", { name: /Codex/ })).toBeVisible();
+    expect(screen.queryByRole("option", { name: /Jenny Bin/ })).toBeNull();
   });
 
   it("preserves the visible history position when an older page is prepended", async () => {

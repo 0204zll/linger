@@ -117,6 +117,7 @@ export function RoomTaskSidebarImpl({
   )?.id;
   const { mentionOptions } = useRoomMentionOptions({
     client,
+    currentActorId,
     members,
     tenantId,
   });

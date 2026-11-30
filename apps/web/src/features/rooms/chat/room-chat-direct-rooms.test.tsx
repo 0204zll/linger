@@ -467,6 +467,18 @@ describe("Room Chat", () => {
         body: { name: "Private planning" },
       }),
     );
+    const lev8 = runtime.seed.actors.find(
+      (actor) => actor.id === "actor-lev8",
+    )!;
+    const owner = runtime.seed.identity.actors[0]!;
+    runtime.seed.membersByRoom.get(room.id)?.push({
+      actor: lev8,
+      added_by: owner,
+      joined_at: "2026-07-23T10:00:00Z",
+      role: "member",
+      room_id: room.id,
+      updated_at: "2026-07-23T10:00:00Z",
+    });
 
     await renderRoomChat(
       runtime,
@@ -478,8 +490,9 @@ describe("Room Chat", () => {
     fireEvent.change(editor, { target: { selectionStart: 1, value: "@" } });
 
     expect(
-      await screen.findByRole("option", { name: /Jenny Bin/ }),
+      await screen.findByRole("option", { name: /Lev8 GTM/ }),
     ).toBeVisible();
+    expect(screen.queryByRole("option", { name: /Jenny Bin/ })).toBeNull();
     expect(screen.queryByRole("option", { name: /Maya Chen/ })).toBeNull();
     expect(
       screen.queryByRole("option", { name: /Jenny's Delegate/ }),

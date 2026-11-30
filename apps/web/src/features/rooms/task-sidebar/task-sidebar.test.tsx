@@ -1582,6 +1582,89 @@ describe("TaskSidebar", () => {
 
     await waitFor(() => expect(onExitAnimationEnd).toHaveBeenCalled());
   });
+
+  it("resolves AnothermePanel greeting display name from roomMembers or actors when mentionOptions excludes currentActorId", () => {
+    const jennyMember: TeamHubActorRef = {
+      display_name: "Jenny Bin",
+      id: "actor-jenny",
+      kind: "human",
+      tenant_id: "tenant-1",
+    };
+    const jennyActor: TeamHubActor = {
+      ...jennyMember,
+      created_at: "2026-07-23T10:00:00Z",
+    };
+    const draftTab: PanelTab = {
+      id: panelTabKey("thread", {}),
+      kind: "thread",
+      title: "New thread",
+      lastActivatedAt: 1,
+    };
+
+    const { rerender } = render(
+      wrapSidebar(
+        <TaskSidebar
+          accountId="account-1"
+          activeTabId={draftTab.id}
+          actors={[codexActor]}
+          currentActorId={jennyMember.id}
+          documents={[]}
+          lastActivatedAt={{ [draftTab.id]: 1 }}
+          mentionOptions={[codex]}
+          onActiveChange={vi.fn()}
+          onAgentActivityChange={vi.fn()}
+          onAgentInfoActivityChange={vi.fn()}
+          onCloseTab={vi.fn()}
+          onCollapse={vi.fn()}
+          onCreate={vi.fn()}
+          onRestoreClosed={vi.fn()}
+          open
+          roomId="room-1"
+          roomMembers={[jennyMember, codex]}
+          roomMessages={[]}
+          roomName="Product"
+          tabs={[draftTab]}
+          tasksByMessageId={{}}
+          tenantId="tenant-1"
+        />,
+      ),
+    );
+    expect(screen.getByTestId("panel-tab-thread-draft")).toHaveTextContent(
+      "Jenny Bin",
+    );
+
+    rerender(
+      wrapSidebar(
+        <TaskSidebar
+          accountId="account-1"
+          activeTabId={draftTab.id}
+          actors={[codexActor, jennyActor]}
+          currentActorId={jennyMember.id}
+          documents={[]}
+          lastActivatedAt={{ [draftTab.id]: 1 }}
+          mentionOptions={[codex]}
+          onActiveChange={vi.fn()}
+          onAgentActivityChange={vi.fn()}
+          onAgentInfoActivityChange={vi.fn()}
+          onCloseTab={vi.fn()}
+          onCollapse={vi.fn()}
+          onCreate={vi.fn()}
+          onRestoreClosed={vi.fn()}
+          open
+          roomId="room-1"
+          roomMembers={[codex]}
+          roomMessages={[]}
+          roomName="Product"
+          tabs={[draftTab]}
+          tasksByMessageId={{}}
+          tenantId="tenant-1"
+        />,
+      ),
+    );
+    expect(screen.getByTestId("panel-tab-thread-draft")).toHaveTextContent(
+      "Jenny Bin",
+    );
+  });
 });
 
 function renderSidebar({

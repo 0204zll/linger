@@ -82,6 +82,21 @@ export function resolveRoomMessagePresentations({
   return presentations;
 }
 
+export function mergePresentationActors(
+  ...groups: ReadonlyArray<readonly TeamHubActorRef[]>
+): TeamHubActorRef[] {
+  const seen = new Set<string>();
+  const actors: TeamHubActorRef[] = [];
+  for (const group of groups) {
+    for (const actor of group) {
+      if (seen.has(actor.id)) continue;
+      seen.add(actor.id);
+      actors.push(actor);
+    }
+  }
+  return actors;
+}
+
 function firstPresentedAttachments(
   ...candidates: Array<TeamHubMessagePresentation["attachments"] | undefined>
 ): TeamHubMessagePresentation["attachments"] {

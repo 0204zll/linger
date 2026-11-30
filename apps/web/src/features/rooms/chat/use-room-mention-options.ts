@@ -13,10 +13,12 @@ import {
 
 export function useRoomMentionOptions({
   client,
+  currentActorId,
   members,
   tenantId,
 }: {
   client: TeamHubClient;
+  currentActorId?: string;
   members: TeamHubRoomMemberPage;
   tenantId: string;
 }) {
@@ -63,10 +65,11 @@ export function useRoomMentionOptions({
   const mentionOptions = useMemo(() => {
     const actors = [];
     for (const member of members.items) {
+      if (member.actor.id === currentActorId) continue;
       if (!blockedAgentIds.has(member.actor.id)) actors.push(member.actor);
     }
     return actors;
-  }, [blockedAgentIds, members.items]);
+  }, [blockedAgentIds, currentActorId, members.items]);
 
   return {
     agentAvailability,

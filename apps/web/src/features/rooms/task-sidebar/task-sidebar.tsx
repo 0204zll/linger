@@ -712,8 +712,9 @@ function MountedPanelTab({
         <AnothermePanel
           agent={mentionOptions.find((option) => option.kind === "agent")}
           displayName={
-            mentionOptions.find((option) => option.id === currentActorId)
-              ?.display_name
+            roomMembers.find((member) => member.id === currentActorId)
+              ?.display_name ??
+            actors.find((actor) => actor.id === currentActorId)?.display_name
           }
           hidden={hidden}
         />

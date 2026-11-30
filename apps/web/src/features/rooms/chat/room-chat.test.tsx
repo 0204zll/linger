@@ -749,4 +749,54 @@ describe("Room Chat replied Run", () => {
     );
     markSpy.mockRestore();
   });
+
+  it("excludes the current human user from @ autocomplete while still rendering mentions targeting them", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const jenny = runtime.seed.actors.find(
+      (actor) => actor.id === "actor-jenny",
+    )!;
+    const codex = runtime.seed.actors.find(
+      (actor) => actor.id === "actor-codex",
+    )!;
+    const mentionSelfMessage: TeamHubMessage = {
+      ...message("message-mentions-self", "@Jenny_Bin please review this"),
+      author: codex,
+      segments: [
+        {
+          content: "@Jenny_Bin",
+          target: jenny.id,
+          target_type: "user",
+          type: "reference",
+        },
+        { content: " please review this", type: "text" },
+      ],
+    };
+    runtime.server.on("GET", "/v0/rooms/{roomId}/messages", () => ({
+      items: [mentionSelfMessage],
+      page: { has_more: false },
+      snapshot_room_seq: 1,
+    }));
+
+    const queryClient = await loadedRoomChatQueryClient(runtime);
+    await act(async () => {
+      await renderRoomChat(runtime, queryClient);
+    });
+
+    // Mention targeting the signed-in human renders as a resolved mention button.
+    const selfMention = await screen.findByRole("button", {
+      name: "@Jenny_Bin",
+    });
+    expect(selfMention).toBeVisible();
+
+    // Typing @ in the composer lists other Room members but never the current user.
+    const editor = await screen.findByLabelText("Message Room");
+    fireEvent.change(editor, { target: { value: "@" } });
+    expect(
+      await screen.findByRole("option", { name: /^Maya Chen/ }),
+    ).toBeVisible();
+    expect(screen.getByRole("option", { name: /^Codex/ })).toBeVisible();
+    expect(
+      screen.queryByRole("option", { name: /^Jenny Bin/ }),
+    ).not.toBeInTheDocument();
+  });
 });

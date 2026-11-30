@@ -99,6 +99,81 @@ describe("ThreadPanel", () => {
     expect(screen.getByRole("heading", { name: "Thread" })).toHaveFocus();
   });
 
+  it("renders a reply mention targeting the current user even when mentionOptions excludes them", async () => {
+    const runtime = createTestTeamHubRuntime();
+    acceptRoomMessages(runtime);
+
+    const jenny = runtime.seed.actors.find(
+      (actor) => actor.id === "actor-jenny",
+    )!;
+    const page = await listRoomMessages(runtime, "room-all");
+    const root = page.items.find((item) => item.id === "message-2");
+    if (!root) throw new Error("Fixture Message message-2 is missing.");
+
+    const threadRoomId = "room-thread-self-mention";
+    runtime.server.on(
+      "POST",
+      "/v0/rooms/{roomId}/messages/{messageId}/thread",
+      () => ({
+        created: true,
+        room: {
+          created_at: "2026-07-23T10:00:00Z",
+          id: threadRoomId,
+          kind: "thread",
+          name: "Thread",
+          parent_message_id: root.id,
+          parent_room_id: root.room_id,
+          tenant_id: "tenant-northstar",
+        },
+      }),
+    );
+    const replyMentioningSelf: TeamHubMessage = {
+      attachments: [],
+      author: codex,
+      created_at: "2026-07-23T10:05:00Z",
+      id: "reply-mentions-jenny",
+      message_kind: "conversation",
+      raw_message: "@Jenny_Bin ready for review",
+      room_id: threadRoomId,
+      segments: [
+        {
+          content: "@Jenny_Bin",
+          target: jenny.id,
+          target_type: "user",
+          type: "reference",
+        },
+        { content: " ready for review", type: "text" },
+      ],
+      tenant_id: "tenant-northstar",
+    };
+    runtime.server.on("GET", "/v0/rooms/{roomId}/messages", ({ params }) =>
+      params.roomId === threadRoomId
+        ? {
+            items: [replyMentioningSelf],
+            page: { has_more: false },
+            snapshot_room_seq: 1,
+          }
+        : { items: [], page: { has_more: false }, snapshot_room_seq: 0 },
+    );
+
+    render(
+      wrap(
+        runtime,
+        <ThreadPanel
+          accountId="account-jenny"
+          mentionOptions={[codex]}
+          rootMessage={root}
+          tenantId="tenant-northstar"
+        />,
+      ),
+    );
+
+    const mentionButton = await screen.findByRole("button", {
+      name: "@Jenny_Bin",
+    });
+    expect(mentionButton).toBeVisible();
+  });
+
   it("focuses the ready Thread composer with the caret after the draft for Reply to thread", async () => {
     writeRoomComposerDraft(
       {

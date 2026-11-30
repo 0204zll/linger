@@ -53,7 +53,10 @@ import {
   AgentStreamingStatusDock,
   AgentTerminalRunNotices,
 } from "./message-timeline";
-import { useRoomMessagePresentations } from "./room-message-presentations";
+import {
+  mergePresentationActors,
+  useRoomMessagePresentations,
+} from "./room-message-presentations";
 import {
   createRoomProjection,
   replaceLoadedRoomMessage,
@@ -227,7 +230,7 @@ function ThreadPanelContent({
   );
   const presentations = useRoomMessagePresentations({
     deliveryPresentations: conversation.delivery.presentations,
-    mentionOptions,
+    mentionOptions: rowContext.presentationActors,
     messages: threadMessages,
     roomMessagePresentations: rootPresentations,
   });
@@ -602,6 +605,11 @@ function useThreadRowContext(
       ),
       memberIds: new Set((members ?? []).map((member) => member.actor.id)),
       mentionableIds: new Set(mentionOptions.map((actor) => actor.id)),
+      presentationActors: mergePresentationActors(
+        (members ?? []).map((member) => member.actor),
+        actors ?? [],
+        mentionOptions,
+      ),
       workspaceAgentIds: new Set(
         (agents ?? []).flatMap((agent) =>
           agent.visibility_scope === "workspace" ? [agent.actor.id] : [],

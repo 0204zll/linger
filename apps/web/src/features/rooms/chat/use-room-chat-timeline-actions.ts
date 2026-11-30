@@ -8,7 +8,10 @@ import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { tenantRoomsQueryKey } from "../room-queries";
 import { preloadUnifiedDocumentPage } from "../documents/document-route-preload";
 import type { MessageComposition } from "./message-composer";
-import { useRoomMessagePresentations } from "./room-message-presentations";
+import {
+  mergePresentationActors,
+  useRoomMessagePresentations,
+} from "./room-message-presentations";
 import { useRoomMessageWindowTrim } from "./room-message-window";
 import { replaceLoadedRoomMessage } from "./room-projection";
 import { useFocusComposerOnEntry } from "./use-focus-composer-on-entry";
@@ -38,6 +41,7 @@ export function useRoomChatTimelineActions(
     client,
     linkedMessage,
     linkedMessageId,
+    members,
     messages,
     messagesQuery,
     navigate,
@@ -73,10 +77,19 @@ export function useRoomChatTimelineActions(
       }),
     [client, queryClient, roomId, tenantId],
   );
+  const presentationActors = useMemo(
+    () =>
+      mergePresentationActors(
+        members.items.map((member) => member.actor),
+        actorItems,
+        mentionOptions,
+      ),
+    [actorItems, members.items, mentionOptions],
+  );
   const resolvedPresentations = useResolvedRoomMessagePresentations({
     deliveryPresentations: delivery.presentations,
     linkedMessage: linkedMessage.data,
-    mentionOptions,
+    mentionOptions: presentationActors,
     orderedMessages,
     roomMessagePresentations,
   });
