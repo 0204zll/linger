@@ -323,13 +323,11 @@ export function RoomSecondaryNavigation({
                           <RoomRowTitle pinned={Boolean(room.pinned_at)}>
                             {room.name}
                           </RoomRowTitle>
-                          {room.latest_message || room.description ? (
+                          {room.latest_message ? (
                             <span className="mt-0.5 block truncate text-xs leading-4 text-muted-foreground">
-                              {room.latest_message
-                                ? markdownPlainText(
-                                    room.latest_message.raw_message,
-                                  )
-                                : room.description}
+                              {markdownPlainText(
+                                room.latest_message.raw_message,
+                              )}
                             </span>
                           ) : null}
                         </span>
