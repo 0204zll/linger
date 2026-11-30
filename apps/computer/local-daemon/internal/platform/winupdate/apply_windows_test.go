@@ -736,6 +736,9 @@ func TestApplySecurityRejections(t *testing.T) {
 func TestApplyConfigFileRemovesFileAndRejectsUnknownFields(t *testing.T) {
 	_, installDir, _, stagedDir := setupDirs(t, true)
 	cfgDir := t.TempDir()
+	// The helper moves into cfgDir; restoring the cwd before the temp
+	// folders are removed lets Windows delete them.
+	t.Chdir(t.TempDir())
 
 	// Unknown JSON field rejected and config file cleaned up.
 	badCfg := filepath.Join(cfgDir, "bad.json")
@@ -779,7 +782,8 @@ func TestApplyConfigFileRemovesFileAndRejectsUnknownFields(t *testing.T) {
 func TestApplyConfigFileLeavesInstallDirAsWorkingDirectory(t *testing.T) {
 	_, installDir, _, stagedDir := setupDirs(t, true)
 	cfgDir := t.TempDir()
-	// Linger.exe usually starts with installDir as its cwd, and the helper
+	// Registered after the temp folders, so the cwd is restored before
+	// they are removed. Linger.exe usually starts with installDir as its cwd, and the helper
 	// inherits it; Windows then refuses to rename installDir.
 	t.Chdir(installDir)
 
@@ -818,5 +822,36 @@ func TestApplyConfigFileLeavesInstallDirAsWorkingDirectory(t *testing.T) {
 	gotExe, err := os.ReadFile(filepath.Join(installDir, "Linger.exe"))
 	if err != nil || string(gotExe) != "new-linger" {
 		t.Fatalf("expected swapped Linger.exe, got %q (err=%v)", string(gotExe), err)
+	}
+}
+
+func TestApplyConfigFileRelaunchesFromExeFolderWhenChdirFails(t *testing.T) {
+	_, installDir, _, stagedDir := setupDirs(t, true)
+	cfg := filepath.Join(t.TempDir(), "update-apply.json")
+	payload, err := json.Marshal(Request{
+		InstallDir:   installDir,
+		StagedDir:    stagedDir,
+		Version:      "0.17.0",
+		SkipRegistry: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var relaunchDirs []string
+	deps := defaultApplyDeps()
+	deps.chdirFn = func(string) error { return errors.New("access denied") }
+	deps.relaunchFn = func(_, dir string) error {
+		relaunchDirs = append(relaunchDirs, dir)
+		return nil
+	}
+	if err := applyConfigFile(context.Background(), cfg, deps); err != nil {
+		t.Fatalf("applyConfigFile failed: %v", err)
+	}
+	// Empty asks launchDetached for the exe's own folder.
+	if len(relaunchDirs) != 1 || relaunchDirs[0] != "" {
+		t.Fatalf("relaunch dirs = %q, want [\"\"]", relaunchDirs)
 	}
 }

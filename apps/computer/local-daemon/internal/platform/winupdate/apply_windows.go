@@ -55,6 +55,7 @@ type Request struct {
 
 type applyDeps struct {
 	renameFn          func(oldpath, newpath string) error
+	chdirFn           func(dir string) error
 	relaunchFn        func(exePath, dir string) error
 	nowFn             func() time.Time
 	parentWaitTimeout time.Duration
@@ -65,7 +66,7 @@ type applyDeps struct {
 	retryInterval     time.Duration
 	// workDir is this helper's cwd and the relaunched app's; it lies outside
 	// installDir because Windows refuses to rename a directory that is any
-	// process's cwd. Empty inherits the current one.
+	// process's cwd.
 	workDir string
 	// workDirErr is why the helper could not move into workDir.
 	workDirErr error
@@ -74,6 +75,7 @@ type applyDeps struct {
 func defaultApplyDeps() applyDeps {
 	return applyDeps{
 		renameFn:          os.Rename,
+		chdirFn:           os.Chdir,
 		relaunchFn:        launchDetached,
 		nowFn:             time.Now,
 		parentWaitTimeout: 15 * time.Second,
@@ -103,7 +105,7 @@ func applyConfigFile(ctx context.Context, configPath string, deps applyDeps) err
 	// renames it. A failure is logged by apply; the rename retries and
 	// rollback still bound it.
 	deps.workDir = filepath.Dir(cleanPath)
-	deps.workDirErr = os.Chdir(deps.workDir)
+	deps.workDirErr = deps.chdirFn(deps.workDir)
 	data, err := readRegularFileNoReparse(cleanPath, maxConfigBytes)
 	if err != nil {
 		return fmt.Errorf("read update config: %w", err)
@@ -140,15 +142,19 @@ func apply(ctx context.Context, req Request, deps applyDeps) error {
 
 	logger.printf("starting apply version=%s installDir=%s stagedDir=%s parentPid=%d",
 		validated.version, validated.installDir, validated.stagedDir, req.ParentPID)
+	// Without the move the relaunched app starts in its own folder, as
+	// before; empty asks launchDetached for that.
+	relaunchDir := deps.workDir
 	if deps.workDirErr != nil {
 		logger.printf("change working directory to %s failed: %v", deps.workDir, deps.workDirErr)
+		relaunchDir = ""
 	}
 
 	relaunchExisting := func(reason string) {
 		if !validated.relaunch {
 			return
 		}
-		if relaunchErr := deps.relaunchFn(filepath.Join(validated.installDir, "Linger.exe"), deps.workDir); relaunchErr != nil {
+		if relaunchErr := deps.relaunchFn(filepath.Join(validated.installDir, "Linger.exe"), relaunchDir); relaunchErr != nil {
 			logger.printf("relaunch existing app after %s failed: %v", reason, relaunchErr)
 		}
 	}
@@ -218,7 +224,7 @@ func apply(ctx context.Context, req Request, deps applyDeps) error {
 	// Relaunch the newly installed Linger.exe detached.
 	if validated.relaunch {
 		exePath := filepath.Join(validated.installDir, "Linger.exe")
-		if err := deps.relaunchFn(exePath, deps.workDir); err != nil {
+		if err := deps.relaunchFn(exePath, relaunchDir); err != nil {
 			logger.printf("relaunch new app failed: %v", err)
 			return fmt.Errorf("relaunch updated app: %w", err)
 		}
@@ -765,8 +771,12 @@ func updateUninstallDisplayVersion(regKey, installDir, version string, logger *a
 }
 
 // launchDetached starts exePath in dir rather than its own folder so the app
-// and its detached children do not hold installDir as cwd for the next swap.
+// and its detached children do not hold installDir as cwd for the next swap;
+// an empty dir falls back to exePath's folder.
 func launchDetached(exePath, dir string) error {
+	if dir == "" {
+		dir = filepath.Dir(exePath)
+	}
 	cmd := exec.Command(exePath)
 	cmd.Dir = dir
 	cmd.SysProcAttr = &syscall.SysProcAttr{

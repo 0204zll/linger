@@ -247,6 +247,9 @@ func TestPlatformEntryApplyWindowsUpdate(t *testing.T) {
 
 	relaunch := false
 	cfgPath := filepath.Join(t.TempDir(), "apply.json")
+	// The helper moves into the config folder; restoring the cwd before the
+	// temp folders are removed lets Windows delete them.
+	t.Chdir(t.TempDir())
 	payload, err := json.Marshal(winupdate.Request{
 		InstallDir:   installDir,
 		StagedDir:    stagedDir,
