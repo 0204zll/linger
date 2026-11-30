@@ -107,6 +107,14 @@ describe("TeamHub event signals", () => {
     await vi.waitFor(() => expect(activity.fetch).toHaveBeenCalledTimes(2));
     // A message does not move Tenant availability.
     expect(availability.fetch).toHaveBeenCalledOnce();
+
+    await applyTeamHubEventSignal(queryClient, {
+      event: roomEvent("agent_run.status_changed"),
+      type: "room.event",
+    });
+
+    await vi.waitFor(() => expect(activity.fetch).toHaveBeenCalledTimes(3));
+    expect(availability.fetch).toHaveBeenCalledOnce();
     activity.stop();
     availability.stop();
   });

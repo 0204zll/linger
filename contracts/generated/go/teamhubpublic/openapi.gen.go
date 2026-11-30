@@ -3956,6 +3956,36 @@ func (e RoomRunStatusState) Valid() bool {
 	}
 }
 
+// Defines values for RoomRunVisibilityKind.
+const (
+	BackgroundCallback  RoomRunVisibilityKind = "background_callback"
+	BackgroundCheck     RoomRunVisibilityKind = "background_check"
+	BackgroundProactive RoomRunVisibilityKind = "background_proactive"
+	BackgroundRoutine   RoomRunVisibilityKind = "background_routine"
+	Foreground          RoomRunVisibilityKind = "foreground"
+	Starting            RoomRunVisibilityKind = "starting"
+)
+
+// Valid indicates whether the value is a known member of the RoomRunVisibilityKind enum.
+func (e RoomRunVisibilityKind) Valid() bool {
+	switch e {
+	case BackgroundCallback:
+		return true
+	case BackgroundCheck:
+		return true
+	case BackgroundProactive:
+		return true
+	case BackgroundRoutine:
+		return true
+	case Foreground:
+		return true
+	case Starting:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for RoomSnapshotPayloadKind.
 const (
 	RoomCreated RoomSnapshotPayloadKind = "room.created"
@@ -5572,6 +5602,9 @@ type AgentRuntimeStoppedStatusChangedEventOutcome string
 
 // AgentRuntimeWorkingStatusChangedEvent defines model for AgentRuntimeWorkingStatusChangedEvent.
 type AgentRuntimeWorkingStatusChangedEvent struct {
+	// QueueAhead Optional count of active or queued runs ahead when status is queued.
+	QueueAhead *int32 `json:"queue_ahead,omitempty"`
+
 	// Stage Optional structured stage for queued status (for example loading_local_model while a standby local model loads before the Runtime starts). Clients branch on stage, never title prose.
 	Stage  *AgentRuntimeWorkingStatusChangedEventStage `json:"stage,omitempty"`
 	Status AgentRuntimeWorkingStatusChangedEventStatus `json:"status"`
@@ -9510,6 +9543,9 @@ type RoomRunStatus struct {
 	// EventOrdinal Ordinal of the Run's last committed Runtime presentation event; 0 before the first. It only grows, so clients use it to deduplicate and to fetch newer events.
 	EventOrdinal int64 `json:"event_ordinal"`
 
+	// QueueAhead Optional count of active or queued runs ahead of a starting Run waiting to run.
+	QueueAhead *int32 `json:"queue_ahead,omitempty"`
+
 	// Replied The active Run's latest output is the Agent's final reply and nothing it must still answer or do came after it, while its native turn may still be ending. Clients show the Agent as no longer working; the Room list leaves the Run out the same way.
 	Replied bool `json:"replied"`
 
@@ -9527,6 +9563,12 @@ type RoomRunStatus struct {
 
 	// UpdatedAt UTC timestamp in RFC 3339 format with an explicit offset.
 	UpdatedAt Timestamp `json:"updated_at"`
+
+	// VisibilityKind Presentation classification for a Room Run status dock: foreground for active human chat or human-steered work, starting while queued or cold-starting before provider readiness, and background_* for quiet special wakes.
+	VisibilityKind *RoomRunVisibilityKind `json:"visibility_kind,omitempty"`
+
+	// VisibilityTitle Optional context label for background visibility kinds, such as the Task title for a background_callback Run.
+	VisibilityTitle *string `json:"visibility_title,omitempty"`
 }
 
 // RoomRunStatusAgentRef defines model for RoomRunStatusAgentRef.
@@ -9548,6 +9590,9 @@ type RoomRunStatusList struct {
 
 // RoomRunStatusState active while the Run is queued or running, completed once it succeeded, aborted once it failed or was canceled.
 type RoomRunStatusState string
+
+// RoomRunVisibilityKind Presentation classification for a Room Run status dock: foreground for active human chat or human-steered work, starting while queued or cold-starting before provider readiness, and background_* for quiet special wakes.
+type RoomRunVisibilityKind string
 
 // RoomSeq Monotonically increasing sequence allocated within one Room.
 type RoomSeq = int64
@@ -10285,7 +10330,7 @@ type TenantRoomActivity struct {
 	// FailedRoomIds Room IDs whose latest visible Local Run in the last 7 days is failed and that have no running Local Run. An empty array means no visible Room has a current failed run.
 	FailedRoomIds []string `json:"failed_room_ids"`
 
-	// RunningRoomIds Room IDs with at least one running Local Run in an active Room Agent membership that has not replied (see RoomRunStatus.replied). Work in a Thread counts for its parent Room. An empty array means no visible Room is working.
+	// RunningRoomIds Room IDs with at least one visible active (queued or running) Local Run in an active Room Agent membership that has not replied (see RoomRunStatus.replied). Work in a Thread counts for its parent Room. An empty array means no visible Room is working.
 	RunningRoomIds []string `json:"running_room_ids"`
 }
 

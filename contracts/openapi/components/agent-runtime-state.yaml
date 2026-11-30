@@ -1096,6 +1096,12 @@ components:
           maxItems: 1024
           items:
             type: string
+        visibility_kind:
+          $ref: "./room-agent.yaml#/components/schemas/RoomRunVisibilityKind"
+        queue_ahead:
+          type: integer
+          format: int32
+          minimum: 0
     OpenAgentRuntimeStatusResult:
       type: object
       additionalProperties: false
@@ -1125,6 +1131,11 @@ components:
             Optional structured stage for queued status (for example
             loading_local_model while a standby local model loads before the
             Runtime starts). Clients branch on stage, never title prose.
+        queue_ahead:
+          type: integer
+          format: int32
+          minimum: 0
+          description: Optional count of active or queued runs ahead when status is queued.
         title:
           type: string
           minLength: 1

@@ -210,6 +210,8 @@ export type TeamHubMessageSearchHit = components["schemas"]["MessageSearchHit"];
 export type TeamHubMessageThreadSummary =
   components["schemas"]["MessageThreadSummary"];
 export type TeamHubRoomRunStatus = components["schemas"]["RoomRunStatus"];
+export type TeamHubRunVisibilityKind =
+  components["schemas"]["RoomRunVisibilityKind"];
 /**
  * A Run status as the Room UI keys it: id is the Run ID, and revision is the
  * Run's last event ordinal, which only grows.
@@ -224,6 +226,9 @@ export interface TeamHubRunStatus {
   replied: boolean;
   revision: number;
   stop_reason?: string;
+  visibility_kind?: TeamHubRunVisibilityKind;
+  queue_ahead?: number;
+  visibility_title?: string;
   created_at: string;
   updated_at: string;
 }

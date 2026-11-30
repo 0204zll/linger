@@ -1120,6 +1120,43 @@ describe("ModelQueue limit", () => {
     r2.value!.release(done);
     r3.value!.release(done);
   });
+
+  it("reports queue-ahead positions to waiting acquires without notifying immediate admissions", async () => {
+    const queue = new ModelQueue(() => fixed(1));
+    const immediateCounts: number[] = [];
+    const first = await queue.acquire(codex, run("r1"), signal, (ahead) =>
+      immediateCounts.push(ahead),
+    );
+    expect(immediateCounts).toEqual([]);
+
+    const secondCounts: number[] = [];
+    const thirdCounts: number[] = [];
+    const thirdAc = new AbortController();
+    const second = track(
+      queue.acquire(codex, run("r2"), signal, (ahead) =>
+        secondCounts.push(ahead),
+      ),
+    );
+    const third = track(
+      queue.acquire(codex, call("wiki", "w1"), thirdAc.signal, (ahead) =>
+        thirdCounts.push(ahead),
+      ),
+    );
+    await flush();
+    expect(secondCounts).toEqual([1]);
+    expect(thirdCounts).toEqual([2]);
+
+    first.release(done);
+    await flush();
+    expect(second.value).toBeDefined();
+    expect(secondCounts).toEqual([1, 0]);
+    expect(thirdCounts).toEqual([2, 1]);
+
+    thirdAc.abort();
+    await flush();
+    expect(third.error).toBeDefined();
+    second.value!.release(done);
+  });
 });
 
 const localModelsSnapshot = (

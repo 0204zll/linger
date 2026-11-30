@@ -3,27 +3,40 @@ import type { ExecutionContextRef } from "./context-ref.js";
 import type { AgentLogger } from "../observability/agent-log.js";
 import { randomUUID } from "node:crypto";
 import type { TeamHubRuntimeStateClient } from "./teamhub-runtime-state-client.js";
-import type { RunActivityContentBlock, RunEvent } from "./provider.js";
+import type {
+  RunActivityContentBlock,
+  RunActivityStage,
+  RunEvent,
+} from "./provider.js";
 import type { RuntimeStateAwaitable } from "./context-runtime-state.js";
+import type { RunVisibilityKind } from "./types.js";
 
 /** The Run events TeamHub persists as the status line and Activity log. */
 export type RuntimeStatusUpdate = Readonly<
-  Extract<
-    RunEvent,
-    {
-      readonly type:
-        | "status.changed"
-        | "plan.updated"
-        | "activity.started"
-        | "activity.updated"
-        | "activity.finished";
+  | Extract<
+      RunEvent,
+      {
+        readonly type:
+          | "status.changed"
+          | "plan.updated"
+          | "activity.started"
+          | "activity.updated"
+          | "activity.finished";
+      }
+    >
+  | {
+      readonly type: "status.changed";
+      readonly status: "queued";
+      readonly stage?: RunActivityStage;
+      readonly queueAhead?: number;
+      readonly title?: string;
     }
-  >
 >;
 
 /** Publishes a Run's status updates; each call sends one ordered batch. */
 export interface RuntimeStatusSession {
   publish(updates: readonly RuntimeStatusUpdate[]): RuntimeStateAwaitable<void>;
+  markReady?(): RuntimeStateAwaitable<void>;
 }
 
 export interface RuntimeStatusOpenInput {
@@ -32,6 +45,8 @@ export interface RuntimeStatusOpenInput {
   /** The Agent Service epoch that claimed the Run. */
   readonly epoch: string;
   readonly sourceInboxIds: readonly string[];
+  readonly visibilityKind?: RunVisibilityKind;
+  readonly queueAhead?: number;
   /** Optional first status event; defaults to working when omitted. */
   readonly initialStatus?: Extract<
     RuntimeStatusUpdate,
@@ -63,7 +78,7 @@ class TeamHubRuntimeStatusPublisher implements RuntimeStatusPublisher {
 
   async open(input: RuntimeStatusOpenInput): Promise<RuntimeStatusSession> {
     if (this.#closed) return NOOP_SESSION;
-    if (!input.executionId.trim() || input.sourceInboxIds.length === 0) {
+    if (!input.executionId.trim()) {
       this.#log("warn", "runtime_status.invalid_open", {
         executionId: input.executionId,
       });
@@ -76,15 +91,31 @@ class TeamHubRuntimeStatusPublisher implements RuntimeStatusPublisher {
       epoch: input.epoch,
       local_run_id: input.executionId,
       initial_source_ids: [...new Set(input.sourceInboxIds)],
+      ...(input.visibilityKind === undefined
+        ? {}
+        : { visibility_kind: input.visibilityKind }),
+      ...(input.queueAhead === undefined
+        ? {}
+        : { queue_ahead: input.queueAhead }),
     });
     if (!result.opened) return NOOP_SESSION;
 
     const session = new TeamHubRuntimeStatusSession({
       publish: (updates) => this.#publish(input.executionId, updates),
     });
-    await session.publish([
-      input.initialStatus ?? { type: "status.changed", status: "working" },
-    ]);
+    const { initialStatus } = input;
+    const isBareQueued =
+      initialStatus?.status === "queued" &&
+      initialStatus.stage === undefined &&
+      initialStatus.title === undefined &&
+      !(
+        "queueAhead" in initialStatus && initialStatus.queueAhead !== undefined
+      );
+    if (!isBareQueued) {
+      await session.publish([
+        initialStatus ?? { type: "status.changed", status: "working" },
+      ]);
+    }
     return session;
   }
 
@@ -159,10 +190,15 @@ class TeamHubRuntimeStatusSession implements RuntimeStatusSession {
     this.#tail = operation.catch(() => undefined);
     return operation;
   }
+
+  markReady(): Promise<void> {
+    return this.publish([{ type: "status.changed", status: "working" }]);
+  }
 }
 
 const NOOP_SESSION: RuntimeStatusSession = Object.freeze({
   publish: () => undefined,
+  markReady: () => undefined,
 });
 
 const toContractEvent = (
@@ -198,10 +234,23 @@ const toContractEvent = (
         );
       }
     }
+    const queueAhead = "queueAhead" in update ? update.queueAhead : undefined;
+    if (queueAhead !== undefined) {
+      if (
+        update.status !== "queued" ||
+        !Number.isSafeInteger(queueAhead) ||
+        queueAhead < 0
+      ) {
+        throw new TypeError(
+          "Runtime status queue_ahead must be a non-negative integer on queued status",
+        );
+      }
+    }
     return {
       type: "status.changed",
       status: update.status,
       ...(update.stage === undefined ? {} : { stage: update.stage }),
+      ...(queueAhead === undefined ? {} : { queue_ahead: queueAhead }),
       ...(update.title === undefined ? {} : { title: update.title }),
     };
   }

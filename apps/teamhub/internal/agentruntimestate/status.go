@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
 
@@ -28,6 +29,12 @@ var (
 // Run's status.
 func (s *Service) OpenRuntimeStatus(ctx context.Context, input OpenStatusInput) (OpenStatusResult, error) {
 	if strings.TrimSpace(input.LocalRunID) == "" || len(input.InitialSourceIDs) > 1024 {
+		return OpenStatusResult{}, ErrInvalid
+	}
+	if input.VisibilityKind != "" && !isValidVisibilityKind(input.VisibilityKind) {
+		return OpenStatusResult{}, ErrInvalid
+	}
+	if input.QueueAhead != nil && *input.QueueAhead < 0 {
 		return OpenStatusResult{}, ErrInvalid
 	}
 	if hasDuplicateOrBlank(input.InitialSourceIDs) {
@@ -58,7 +65,11 @@ func (s *Service) OpenRuntimeStatus(ctx context.Context, input OpenStatusInput) 
 		if run.Status != "running" || run.Epoch.String != input.Epoch {
 			return OpenStatusResult{}, ErrConflict
 		}
-		log, err := openRunStatus(ctx, queries, contextRow, input.LocalRunID, authority.memberRooms)
+		visibility, err := openRunVisibility(ctx, queries, contextRow, runInputsFromLocalRows(inputs), input.VisibilityKind, input.QueueAhead)
+		if err != nil {
+			return OpenStatusResult{}, err
+		}
+		log, err := openRunStatus(ctx, queries, contextRow, input.LocalRunID, authority.memberRooms, provenance.SourceInboxIDs, visibility)
 		if err != nil || log == nil {
 			return OpenStatusResult{}, err
 		}
@@ -71,16 +82,16 @@ func (s *Service) OpenRuntimeStatus(ctx context.Context, input OpenStatusInput) 
 
 // openRunStatus resolves the Room that shows a Run's status from its initial
 // sources and records it on the Run. Nil means no Room may show it.
-func openRunStatus(ctx context.Context, queries *store.Queries, contextRow contextRecord, runID string, memberRooms map[string]bool) (*runStatusLog, error) {
-	inputs, err := queries.ListAgentLocalRunInputs(ctx, runID)
-	if err != nil {
-		return nil, err
-	}
-	provenance, err := runtimeStatusProvenance(inputs)
-	if err != nil {
-		return nil, err
-	}
-	roomID, memberRoomID, publishable, err := resolveRuntimeStatusRoom(ctx, queries, contextRow, provenance.SourceInboxIDs)
+func openRunStatus(
+	ctx context.Context,
+	queries *store.Queries,
+	contextRow contextRecord,
+	runID string,
+	memberRooms map[string]bool,
+	sourceInboxIDs []string,
+	visibility runVisibilitySpec,
+) (*runStatusLog, error) {
+	roomID, memberRoomID, publishable, err := resolveRuntimeStatusRoom(ctx, queries, contextRow, sourceInboxIDs)
 	if err != nil || !publishable {
 		return nil, err
 	}
@@ -105,7 +116,7 @@ func openRunStatus(ctx context.Context, queries *store.Queries, contextRow conte
 	if authority.TenantID != contextRow.TenantID || authority.AgentID != contextRow.AgentActorID {
 		return nil, ErrConflict
 	}
-	return showRunStatus(ctx, queries, runID, roomID)
+	return showRunStatus(ctx, queries, runID, roomID, visibility)
 }
 
 func projectQueuedRun(ctx context.Context, queries *store.Queries, contextKey, runID string, memberRooms map[string]bool) error {
@@ -113,7 +124,20 @@ func projectQueuedRun(ctx context.Context, queries *store.Queries, contextKey, r
 	if err != nil {
 		return err
 	}
-	log, err := openRunStatus(ctx, queries, contextRow, runID, memberRooms)
+	inputs, err := queries.ListAgentLocalRunInputs(ctx, runID)
+	if err != nil {
+		return err
+	}
+	provenance, err := runtimeStatusProvenance(inputs)
+	if err != nil {
+		return err
+	}
+	descriptors := runInputsFromLocalRows(inputs)
+	visibility, err := resolveInputsVisibility(ctx, queries, contextRow, descriptors)
+	if err != nil {
+		return err
+	}
+	log, err := openRunStatus(ctx, queries, contextRow, runID, memberRooms, provenance.SourceInboxIDs, visibility)
 	if errors.Is(err, ErrFenced) || errors.Is(err, ErrConflict) || errors.Is(err, ErrInvalid) {
 		// The queued status is a best-effort public indicator. A Run whose
 		// sources do not resolve to a publishable Room for this Context (for
@@ -124,11 +148,13 @@ func projectQueuedRun(ctx context.Context, queries *store.Queries, contextKey, r
 	if err != nil || log == nil || log.stopped() {
 		return err
 	}
-	if _, err := log.append(ctx, queries, store.InsertAgentRuntimePresentationEventParams{
-		CommandID: "queued-status:" + runID, EventType: "status.changed",
-		Payload: json.RawMessage(`{"type":"status.changed","status":"queued"}`),
-	}); err != nil {
-		return err
+	if log.last == 0 {
+		if _, err := log.append(ctx, queries, store.InsertAgentRuntimePresentationEventParams{
+			CommandID: "queued-status:" + runID, EventType: "status.changed",
+			Payload: json.RawMessage(`{"type":"status.changed","status":"queued"}`),
+		}); err != nil {
+			return err
+		}
 	}
 	return log.publish(ctx, queries)
 }
@@ -199,6 +225,11 @@ func (s *Service) OfferRuntimePresentationEvents(ctx context.Context, input Offe
 		if err != nil {
 			return OfferPresentationEventResult{}, err
 		}
+		if event.EventType == "status.changed" {
+			if err := applyOfferedStatusVisibility(ctx, queries, input.LocalRunID, event.Payload); err != nil {
+				return OfferPresentationEventResult{}, err
+			}
+		}
 		last, appended = inserted.EventOrdinal, true
 	}
 	if appended {
@@ -254,6 +285,9 @@ func resolveRuntimeStatusRoom(
 	sourceInboxIDs []string,
 ) (string, string, bool, error) {
 	if len(sourceInboxIDs) == 0 {
+		if contextRow.ContextKind == "meta" && contextRow.RoomID.Valid {
+			return contextRow.RoomID.String, contextRow.RoomID.String, true, nil
+		}
 		return "", "", false, nil
 	}
 	if contextRow.ContextKind == "alter_ego" && len(sourceInboxIDs) == 1 && metaInboxPattern.MatchString(sourceInboxIDs[0]) {
@@ -289,8 +323,21 @@ func resolveRuntimeStatusRoom(
 			shown, member = value, value
 		} else if metaInboxPattern.MatchString(inboxID) {
 			return "", "", false, nil
-		} else if taskMetaInboxPattern.MatchString(inboxID) {
-			return "", "", false, nil
+		} else if matches := taskMetaInboxPattern.FindStringSubmatch(inboxID); matches != nil {
+			if contextRow.ContextKind != "meta" || !contextRow.RoomID.Valid {
+				return "", "", false, nil
+			}
+			shown = contextRow.RoomID.String
+			originRoom, err := queries.GetAgentRuntimeTaskMetaStatusRoom(ctx, store.GetAgentRuntimeTaskMetaStatusRoomParams{
+				TaskID: matches[1], TenantID: contextRow.TenantID, ContextRoomID: contextRow.RoomID.String,
+			})
+			if err != nil && !isNoRows(err) {
+				return "", "", false, err
+			}
+			if err == nil && originRoom != "" {
+				shown = originRoom
+			}
+			member = contextRow.RoomID.String
 		} else {
 			return "", "", false, ErrInvalid
 		}
@@ -306,6 +353,208 @@ func resolveRuntimeStatusRoom(
 	return roomID, memberRoomID, true, nil
 }
 
+type runVisibilitySpec struct {
+	Kind       string
+	QueueAhead *int32
+	Title      string
+}
+
+type runInputDescriptor struct {
+	Payload       []byte
+	SourceInboxID string
+	SourceKind    string
+}
+
+func runInputsFromLocalRows(rows []store.ListAgentLocalRunInputsRow) []runInputDescriptor {
+	inputs := make([]runInputDescriptor, 0, len(rows))
+	for _, row := range rows {
+		inputs = append(inputs, runInputDescriptor{
+			Payload:       row.Payload,
+			SourceInboxID: row.SourceInboxID.String,
+			SourceKind:    row.SourceKind,
+		})
+	}
+	return inputs
+}
+
+func isValidVisibilityKind(kind string) bool {
+	return visibilityRank(kind) > 0
+}
+
+func visibilityRank(kind string) int {
+	switch kind {
+	case "foreground":
+		return 6
+	case "starting":
+		return 5
+	case "background_callback":
+		return 4
+	case "background_check":
+		return 3
+	case "background_proactive":
+		return 2
+	case "background_routine":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func openRunVisibility(
+	ctx context.Context,
+	queries *store.Queries,
+	contextRow contextRecord,
+	inputs []runInputDescriptor,
+	explicitKind string,
+	queueAhead *int32,
+) (runVisibilitySpec, error) {
+	derived, err := resolveInputsVisibility(ctx, queries, contextRow, inputs)
+	if err != nil {
+		return runVisibilitySpec{}, err
+	}
+	kind := derived.Kind
+	if explicitKind == "" {
+		// Older callers open status only after provider readiness, so starting
+		// defaults to foreground on open.
+		if kind == "starting" && contextRow.ContextKind == "meta" {
+			kind = "foreground"
+		}
+	} else if visibilityRank(explicitKind) > visibilityRank(kind) || (explicitKind == "starting" && kind == "foreground") {
+		kind = explicitKind
+	}
+	var nextQueueAhead *int32
+	if kind == "starting" && queueAhead != nil {
+		value := *queueAhead
+		nextQueueAhead = &value
+	}
+	return runVisibilitySpec{Kind: kind, QueueAhead: nextQueueAhead, Title: derived.Title}, nil
+}
+
+func resolveInputsVisibility(
+	ctx context.Context,
+	queries *store.Queries,
+	contextRow contextRecord,
+	inputs []runInputDescriptor,
+) (runVisibilitySpec, error) {
+	if contextRow.ContextKind != "meta" {
+		return runVisibilitySpec{}, nil
+	}
+	bestKind := ""
+	bestTaskID := ""
+	for _, input := range inputs {
+		kind, taskID := classifySingleInputVisibility(input)
+		if visibilityRank(kind) > visibilityRank(bestKind) {
+			bestKind = kind
+			bestTaskID = taskID
+		} else if bestTaskID == "" && kind == bestKind && taskID != "" {
+			bestTaskID = taskID
+		}
+	}
+	if bestKind == "" {
+		bestKind = "starting"
+	}
+	var title string
+	if bestKind == "background_callback" && bestTaskID != "" {
+		resolvedTitle, err := queries.GetWorkItemTitleForRun(ctx, store.GetWorkItemTitleForRunParams{
+			TenantID: contextRow.TenantID, TaskID: bestTaskID,
+		})
+		if err != nil && !isNoRows(err) {
+			return runVisibilitySpec{}, err
+		}
+		if err == nil {
+			title = resolvedTitle
+		}
+	}
+	return runVisibilitySpec{Kind: bestKind, Title: title}, nil
+}
+
+func classifySingleInputVisibility(input runInputDescriptor) (string, string) {
+	var payload struct {
+		VisibilityKind       string   `json:"visibilityKind"`
+		SourceInboxIDs       []string `json:"sourceInboxIds"`
+		AcceptedNotification *struct {
+			InboxID  string `json:"inboxId"`
+			Messages []struct {
+				MessageKind  string `json:"messageKind"`
+				HumanWaiting bool   `json:"humanWaiting"`
+				FiredRoutine bool   `json:"firedRoutine"`
+			} `json:"messages"`
+		} `json:"acceptedNotification"`
+	}
+	_ = json.Unmarshal(input.Payload, &payload)
+	if isValidVisibilityKind(payload.VisibilityKind) {
+		return payload.VisibilityKind, ""
+	}
+	inboxID := input.SourceInboxID
+	if inboxID == "" && payload.AcceptedNotification != nil {
+		inboxID = payload.AcceptedNotification.InboxID
+	}
+	if inboxID == "" && len(payload.SourceInboxIDs) == 1 {
+		inboxID = payload.SourceInboxIDs[0]
+	}
+	if matches := taskMetaInboxPattern.FindStringSubmatch(inboxID); matches != nil {
+		return "background_callback", matches[1]
+	}
+	if payload.AcceptedNotification != nil {
+		hasRoutine := false
+		hasProactive := false
+		hasCallback := false
+		for _, message := range payload.AcceptedNotification.Messages {
+			if (message.MessageKind == "agent_runtime" && message.HumanWaiting) ||
+				message.MessageKind == "conversation" {
+				return "starting", ""
+			}
+			if message.MessageKind == "task_terminal_notice" {
+				hasCallback = true
+			}
+			if message.MessageKind == "agent_runtime" {
+				if message.FiredRoutine {
+					hasRoutine = true
+				} else {
+					hasProactive = true
+				}
+			}
+		}
+		if hasCallback {
+			return "background_callback", ""
+		}
+		if hasProactive {
+			return "background_proactive", ""
+		}
+		if hasRoutine {
+			return "background_routine", ""
+		}
+	}
+	if len(payload.SourceInboxIDs) == 0 && input.SourceInboxID == "" && input.SourceKind == "trusted_turn" {
+		return "background_check", ""
+	}
+	return "starting", ""
+}
+
+func applyOfferedStatusVisibility(ctx context.Context, queries *store.Queries, runID string, raw json.RawMessage) error {
+	var event workingStatusEvent
+	_ = json.Unmarshal(raw, &event)
+	if event.Type != "status.changed" {
+		return nil
+	}
+	switch event.Status {
+	case "queued":
+		if event.QueueAhead == nil {
+			return nil
+		}
+		_, err := queries.SetAgentRunQueueAhead(ctx, store.SetAgentRunQueueAheadParams{
+			RunID:      runID,
+			QueueAhead: pgtype.Int4{Int32: *event.QueueAhead, Valid: true},
+		})
+		return err
+	case "working", "thinking":
+		_, err := queries.PromoteStartingRunToForeground(ctx, runID)
+		return err
+	default:
+		return nil
+	}
+}
+
 type normalizedPresentationEvent struct {
 	EventType  string
 	Payload    json.RawMessage
@@ -314,10 +563,11 @@ type normalizedPresentationEvent struct {
 }
 
 type workingStatusEvent struct {
-	Type   string  `json:"type"`
-	Status string  `json:"status"`
-	Stage  *string `json:"stage,omitempty"`
-	Title  *string `json:"title,omitempty"`
+	Type       string  `json:"type"`
+	Status     string  `json:"status"`
+	Stage      *string `json:"stage,omitempty"`
+	QueueAhead *int32  `json:"queue_ahead,omitempty"`
+	Title      *string `json:"title,omitempty"`
 }
 
 type stoppedStatusEvent struct {
@@ -382,6 +632,7 @@ func normalizeOfferedPresentationEvent(raw json.RawMessage) (normalizedPresentat
 		if strictJSON(raw, &event) != nil || event.Type != "status.changed" ||
 			event.Status != "queued" && event.Status != "working" && event.Status != "thinking" && event.Status != "waiting_background" ||
 			event.Stage != nil && (event.Status != "queued" || *event.Stage != "loading_local_model") ||
+			event.QueueAhead != nil && (event.Status != "queued" || *event.QueueAhead < 0) ||
 			event.Title != nil && ((event.Status != "thinking" && event.Status != "queued") || strings.TrimSpace(*event.Title) == "" || len([]rune(*event.Title)) > 50000) {
 			return normalizedPresentationEvent{}, ErrInvalid
 		}

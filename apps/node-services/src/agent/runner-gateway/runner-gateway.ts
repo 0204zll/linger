@@ -303,8 +303,13 @@ export class RunnerGateway
   async acquireOperationCapacity(
     target: RunnerCapacityTarget,
     signal: AbortSignal,
+    onQueueWait?: (queueAhead: number) => void,
   ): Promise<RunnerCapacityPermit> {
-    return this.#operations.acquireOperationCapacity(target, signal);
+    return this.#operations.acquireOperationCapacity(
+      target,
+      signal,
+      onQueueWait,
+    );
   }
 
   async startOperation(

@@ -115,6 +115,11 @@ func RecordPresentationOutput(ctx context.Context, queries *store.Queries, input
 	if err != nil {
 		return PresentationRecordResult{}, err
 	}
+	if log.run.VisibilityKind == "starting" {
+		if _, err := queries.PromoteStartingRunToForeground(ctx, input.LocalRunID); err != nil {
+			return PresentationRecordResult{}, err
+		}
+	}
 	if err := log.publish(ctx, queries); err != nil {
 		return PresentationRecordResult{}, err
 	}

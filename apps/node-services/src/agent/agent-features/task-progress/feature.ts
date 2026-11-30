@@ -50,12 +50,13 @@ function fingerprint(snapshot: TaskProgressSnapshot): string {
 
 function reminderMessage(snapshot: TaskProgressSnapshot, now: number): Message {
   const rawMessage = renderTaskProgressReminder(snapshot, now);
-  // No source Inbox: the check shows no activity in the Room unless the
-  // Meta decides to speak.
+  // No source Inbox: the periodic check renders as a quiet background_check
+  // status in the Meta Room unless the Meta posts a visible message.
   return {
     messageId: `task-progress-${randomUUID()}`,
     rawMessage,
     segments: [{ type: "text", content: rawMessage }],
+    visibilityKind: "background_check",
   };
 }
 

@@ -6256,7 +6256,7 @@ export interface components {
       page: components["schemas"]["PageMeta"];
     };
     TenantRoomActivity: {
-      /** @description Room IDs with at least one running Local Run in an active Room Agent membership that has not replied (see RoomRunStatus.replied). Work in a Thread counts for its parent Room. An empty array means no visible Room is working. */
+      /** @description Room IDs with at least one visible active (queued or running) Local Run in an active Room Agent membership that has not replied (see RoomRunStatus.replied). Work in a Thread counts for its parent Room. An empty array means no visible Room is working. */
       running_room_ids: string[];
       /** @description Room IDs whose latest visible Local Run in the last 7 days is failed and that have no running Local Run. An empty array means no visible Room has a current failed run. */
       failed_room_ids: string[];
@@ -6837,6 +6837,17 @@ export interface components {
      * @enum {string}
      */
     RoomRunStatusState: "active" | "completed" | "aborted";
+    /**
+     * @description Presentation classification for a Room Run status dock: foreground for active human chat or human-steered work, starting while queued or cold-starting before provider readiness, and background_* for quiet special wakes.
+     * @enum {string}
+     */
+    RoomRunVisibilityKind:
+      | "foreground"
+      | "starting"
+      | "background_callback"
+      | "background_check"
+      | "background_proactive"
+      | "background_routine";
     RoomRunStatus: {
       run_id: components["schemas"]["Id"];
       /** @description The Room or Thread that shows this Run's status. */
@@ -6845,6 +6856,14 @@ export interface components {
       replied: boolean;
       agent: components["schemas"]["RoomRunStatusAgentRef"];
       status: components["schemas"]["RoomRunStatusState"];
+      visibility_kind?: components["schemas"]["RoomRunVisibilityKind"];
+      /**
+       * Format: int32
+       * @description Optional count of active or queued runs ahead of a starting Run waiting to run.
+       */
+      queue_ahead?: number;
+      /** @description Optional context label for background visibility kinds, such as the Task title for a background_callback Run. */
+      visibility_title?: string;
       /**
        * Format: int64
        * @description Ordinal of the Run's last committed Runtime presentation event; 0 before the first. It only grows, so clients use it to deduplicate and to fetch newer events.
@@ -6930,6 +6949,11 @@ export interface components {
        * @enum {string}
        */
       stage?: "loading_local_model";
+      /**
+       * Format: int32
+       * @description Optional count of active or queued runs ahead when status is queued.
+       */
+      queue_ahead?: number;
       /** @description Optional public queue label for queued, or the full provider-visible reasoning summary title for thinking. Omit for working and waiting_background; raw reasoning is never allowed. */
       title?: string;
     };

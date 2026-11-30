@@ -1775,6 +1775,36 @@ func (e RecordAnotherMeBackgroundCallRequestOutcome) Valid() bool {
 	}
 }
 
+// Defines values for RoomRunVisibilityKind.
+const (
+	BackgroundCallback  RoomRunVisibilityKind = "background_callback"
+	BackgroundCheck     RoomRunVisibilityKind = "background_check"
+	BackgroundProactive RoomRunVisibilityKind = "background_proactive"
+	BackgroundRoutine   RoomRunVisibilityKind = "background_routine"
+	Foreground          RoomRunVisibilityKind = "foreground"
+	Starting            RoomRunVisibilityKind = "starting"
+)
+
+// Valid indicates whether the value is a known member of the RoomRunVisibilityKind enum.
+func (e RoomRunVisibilityKind) Valid() bool {
+	switch e {
+	case BackgroundCallback:
+		return true
+	case BackgroundCheck:
+		return true
+	case BackgroundProactive:
+		return true
+	case BackgroundRoutine:
+		return true
+	case Foreground:
+		return true
+	case Starting:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for RuntimeHumanInteractionCreatedStatus.
 const (
 	RuntimeHumanInteractionCreatedStatusPending RuntimeHumanInteractionCreatedStatus = "pending"
@@ -3226,6 +3256,9 @@ type AgentRuntimeWorkState struct {
 
 // AgentRuntimeWorkingStatusChangedEvent defines model for AgentRuntimeWorkingStatusChangedEvent.
 type AgentRuntimeWorkingStatusChangedEvent struct {
+	// QueueAhead Optional count of active or queued runs ahead when status is queued.
+	QueueAhead *int32 `json:"queue_ahead,omitempty"`
+
 	// Stage Optional structured stage for queued status (for example loading_local_model while a standby local model loads before the Runtime starts). Clients branch on stage, never title prose.
 	Stage  *AgentRuntimeWorkingStatusChangedEventStage `json:"stage,omitempty"`
 	Status AgentRuntimeWorkingStatusChangedEventStatus `json:"status"`
@@ -4411,6 +4444,10 @@ type OpenAgentRuntimeStatusRequest struct {
 	Epoch            AgentServiceEpoch `json:"epoch"`
 	InitialSourceIds []string          `json:"initial_source_ids"`
 	LocalRunId       string            `json:"local_run_id"`
+	QueueAhead       *int32            `json:"queue_ahead,omitempty"`
+
+	// VisibilityKind Presentation classification for a Room Run status dock: foreground for active human chat or human-steered work, starting while queued or cold-starting before provider readiness, and background_* for quiet special wakes.
+	VisibilityKind *RoomRunVisibilityKind `json:"visibility_kind,omitempty"`
 }
 
 // OpenAgentRuntimeStatusResult defines model for OpenAgentRuntimeStatusResult.
@@ -4591,6 +4628,9 @@ type RequeueAgentLocalRunRequest struct {
 	Epoch AgentServiceEpoch `json:"epoch"`
 	RunId string            `json:"run_id"`
 }
+
+// RoomRunVisibilityKind Presentation classification for a Room Run status dock: foreground for active human chat or human-steered work, starting while queued or cold-starting before provider readiness, and background_* for quiet special wakes.
+type RoomRunVisibilityKind string
 
 // RuntimeHumanInteractionCreated defines model for RuntimeHumanInteractionCreated.
 type RuntimeHumanInteractionCreated struct {

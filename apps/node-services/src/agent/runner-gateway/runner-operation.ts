@@ -51,6 +51,8 @@ interface RunnerOperationTargetBase {
   readonly signal?: AbortSignal;
   /** Stops the waits only, up to the moment the start is sent. */
   readonly preemptSignal?: AbortSignal;
+  /** Called while waiting behind active or queued work before start. */
+  readonly onQueueWait?: (queueAhead: number) => void;
   readonly tenantId: string;
   readonly ownerActorId?: string;
   readonly runnerId: string;
@@ -160,6 +162,7 @@ export interface RunnerOperationDispatcher {
   acquireOperationCapacity?(
     target: RunnerCapacityTarget,
     signal: AbortSignal,
+    onQueueWait?: (queueAhead: number) => void,
   ): Promise<RunnerCapacityPermit>;
   supportsDurableCodexSession?(runnerId: string): boolean;
   startOperation(target: RunnerOperationTarget): Promise<RunnerOperation>;

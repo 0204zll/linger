@@ -78,7 +78,14 @@ func (s *Service) AssignSteerRun(ctx context.Context, input AssignSteerRunInput)
 		return ErrInvalid
 	}
 	_, err := executeEpochTx(ctx, s, input.Epoch, func(ctx context.Context, _ pgx.Tx, queries *store.Queries) (bool, error) {
-		if _, err := lockContext(ctx, queries, input.ContextKey); err != nil {
+		hint, err := queries.ListAgentRuntimeSteerInputsAuthorityHint(ctx, store.ListAgentRuntimeSteerInputsAuthorityHintParams{
+			ContextKey: input.ContextKey, SteerGroupID: input.GroupID,
+		})
+		if err != nil {
+			return false, err
+		}
+		contextRow, authority, err := lockRuntimeInputsContext(ctx, queries, input.ContextKey, runtimeInputsForAuthority(hint), false)
+		if err != nil {
 			return false, err
 		}
 		run, err := queries.GetAgentLocalRun(ctx, store.GetAgentLocalRunParams{
@@ -104,6 +111,9 @@ func (s *Service) AssignSteerRun(ctx context.Context, input AssignSteerRunInput)
 		}
 		if len(rows) == 0 {
 			return false, ErrNotFound
+		}
+		if !sameRuntimeInputAuthority(hint, rows) {
+			return false, ErrConflict
 		}
 		ordinal, err := queries.NextAgentLocalRunSteerOrdinal(ctx, input.RunID)
 		if err != nil {
@@ -132,6 +142,9 @@ func (s *Service) AssignSteerRun(ctx context.Context, input AssignSteerRunInput)
 			if inserted == 1 {
 				ordinal++
 			}
+		}
+		if err := applySteerRunVisibility(ctx, queries, contextRow, input.RunID, rows, authority.memberRooms); err != nil {
+			return false, err
 		}
 		// A follow-up newer than the Run's reply takes that reply back, but
 		// the Run may add no event before it replies again. Announcing the
@@ -331,6 +344,74 @@ func trustedInboxSteerGroup(rows []store.AgentRuntimeInput) (bool, error) {
 		trusted = current
 	}
 	return trusted, nil
+}
+
+func applySteerRunVisibility(
+	ctx context.Context,
+	queries *store.Queries,
+	contextRow contextRecord,
+	runID string,
+	rows []store.AgentRuntimeInput,
+	memberRooms map[string]bool,
+) error {
+	if contextRow.ContextKind != "meta" {
+		return nil
+	}
+	descriptors := make([]runInputDescriptor, 0, len(rows))
+	sources := make([]string, 0, len(rows))
+	seenSources := map[string]struct{}{}
+	addSource := func(inboxID string) {
+		if strings.TrimSpace(inboxID) == "" {
+			return
+		}
+		if _, exists := seenSources[inboxID]; !exists {
+			seenSources[inboxID] = struct{}{}
+			sources = append(sources, inboxID)
+		}
+	}
+	for _, row := range rows {
+		descriptors = append(descriptors, runInputDescriptor{
+			Payload:       row.Payload,
+			SourceInboxID: row.SourceInboxID.String,
+			SourceKind:    row.SourceKind,
+		})
+		if row.SourceInboxID.Valid && row.SourceInboxID.String != "" {
+			addSource(row.SourceInboxID.String)
+		} else {
+			var payload struct {
+				SourceInboxIDs []string `json:"sourceInboxIds"`
+			}
+			if json.Unmarshal(row.Payload, &payload) == nil {
+				for _, inboxID := range payload.SourceInboxIDs {
+					addSource(inboxID)
+				}
+			}
+		}
+	}
+	derived, err := resolveInputsVisibility(ctx, queries, contextRow, descriptors)
+	if err != nil {
+		return err
+	}
+	targetKind := derived.Kind
+	if visibilityRank(targetKind) >= visibilityRank("starting") {
+		targetKind = "foreground"
+	}
+	roomID, memberRoomID, publishable, err := resolveRuntimeStatusRoom(ctx, queries, contextRow, sources)
+	if err != nil {
+		return err
+	}
+	if !publishable || !memberRooms[memberRoomID] {
+		roomID = ""
+	}
+	if _, err := queries.SetAgentRunVisibility(ctx, store.SetAgentRunVisibilityParams{
+		RunID:           runID,
+		RoomID:          optionalText(roomID),
+		VisibilityKind:  optionalText(targetKind),
+		VisibilityTitle: optionalText(derived.Title),
+	}); err != nil {
+		return err
+	}
+	return nil
 }
 
 // ListMessageSteers returns the steers a Message transaction queued for this

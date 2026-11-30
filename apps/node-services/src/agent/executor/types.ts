@@ -103,6 +103,14 @@ export type MessageSegment =
       entry_document_version_id?: string;
     };
 
+export type RunVisibilityKind =
+  | "foreground"
+  | "starting"
+  | "background_callback"
+  | "background_check"
+  | "background_proactive"
+  | "background_routine";
+
 export interface Message {
   runtimeResponses?: readonly Readonly<{
     operation_id: string;
@@ -125,6 +133,8 @@ export interface Message {
   rawMessage: string;
   segments: NonEmptyReadonlyArray<MessageSegment>;
   sourceInboxIds?: readonly string[];
+  /** Structured Room dock visibility override for internal feature follow-ups. */
+  visibilityKind?: RunVisibilityKind;
   /** Persisted on notices steered into an active Local Run; not a new turn. */
   trustedNotification?: true;
 }

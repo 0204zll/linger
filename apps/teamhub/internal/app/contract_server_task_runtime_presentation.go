@@ -121,7 +121,9 @@ func taskPresentationRuns(rows []store.ListTaskRuntimePresentationRunsRow) []htt
 		items = append(items, agentruntimestate.RoomRunStatus(agentruntimestate.RoomRunStatusFields{
 			RunID: row.RunID, RoomID: row.RoomID, RunStatus: row.Status, Replied: row.Replied,
 			AgentActorID: row.AgentActorID, AgentKind: row.AgentKind, AgentDisplayName: row.AgentDisplayName,
-			EventOrdinal: row.EventOrdinal, StopReason: row.StopReason, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+			EventOrdinal: row.EventOrdinal, StopReason: row.StopReason,
+			VisibilityKind: row.VisibilityKind, QueueAhead: agentruntimestate.OptionalQueueAhead(row.QueueAhead), VisibilityTitle: row.VisibilityTitle,
+			CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 		}))
 	}
 	return items

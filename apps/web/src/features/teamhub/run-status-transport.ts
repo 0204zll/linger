@@ -105,9 +105,10 @@ export function createRunStatusTransport({
         if (signal.type === "resource.invalidated") {
           const { hint } = signal;
           if (
-            hint.resource === "room" &&
-            hint.id === input.roomId &&
-            (hint.room_seq ?? 0) > seenRoomSeq
+            hint.resource === "agents" ||
+            (hint.resource === "room" &&
+              hint.id === input.roomId &&
+              (hint.room_seq ?? 0) > seenRoomSeq)
           )
             void load();
           return;
@@ -165,6 +166,13 @@ function parseRunStatus(
     !Number.isSafeInteger(run.event_ordinal) ||
     (run.event_ordinal as number) < 0 ||
     (run.stop_reason !== undefined && typeof run.stop_reason !== "string") ||
+    (run.visibility_kind !== undefined &&
+      typeof run.visibility_kind !== "string") ||
+    (run.queue_ahead !== undefined &&
+      (!Number.isSafeInteger(run.queue_ahead) ||
+        (run.queue_ahead as number) < 0)) ||
+    (run.visibility_title !== undefined &&
+      typeof run.visibility_title !== "string") ||
     typeof run.created_at !== "string" ||
     typeof run.updated_at !== "string"
   ) {

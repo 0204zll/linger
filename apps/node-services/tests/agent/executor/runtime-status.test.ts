@@ -258,13 +258,45 @@ describe("TeamHub Runtime status publisher", () => {
     });
   });
 
+  it("opens runtime status for empty-source background checks with visibility kind and queued transitions", async () => {
+    const fixture = createClientFixture();
+    const publisher = createRuntimeStatusPublisher({ client: fixture.client });
+
+    const session = await publisher.open({
+      executionId: "run_bg",
+      ref: { kind: "meta", agentId: "agent_1", roomId: "room-1" },
+      epoch: "agent-epoch-test",
+      sourceInboxIds: [],
+      visibilityKind: "background_check",
+      initialStatus: { type: "status.changed", status: "queued" },
+      queueAhead: 2,
+    });
+    await session.publish([
+      { type: "status.changed", status: "queued", queueAhead: 1 },
+    ]);
+    await session.markReady?.();
+
+    expect(fixture.openStatus).toHaveBeenCalledWith({
+      context_key: contextKey,
+      epoch: "agent-epoch-test",
+      local_run_id: "run_bg",
+      initial_source_ids: [],
+      visibility_kind: "background_check",
+      queue_ahead: 2,
+    });
+    expect(fixture.offers.map(({ event }) => event)).toEqual([
+      { type: "status.changed", status: "queued", queue_ahead: 1 },
+      { type: "status.changed", status: "working" },
+    ]);
+  });
+
   it("returns a no-op session for invalid or closed publishers", async () => {
     const fixture = createClientFixture();
     const publisher = createRuntimeStatusPublisher({ client: fixture.client });
 
     const invalid = await publisher.open({
       ...validOpenInput(),
-      sourceInboxIds: [],
+      executionId: "   ",
     });
     await invalid.publish([{ type: "status.changed", status: "thinking" }]);
     await publisher.close();

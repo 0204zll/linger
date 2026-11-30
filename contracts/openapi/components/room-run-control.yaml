@@ -8,7 +8,7 @@ components:
         running_room_ids:
           type: array
           uniqueItems: true
-          description: Room IDs with at least one running Local Run in an active Room Agent membership that has not replied (see RoomRunStatus.replied). Work in a Thread counts for its parent Room. An empty array means no visible Room is working.
+          description: Room IDs with at least one visible active (queued or running) Local Run in an active Room Agent membership that has not replied (see RoomRunStatus.replied). Work in a Thread counts for its parent Room. An empty array means no visible Room is working.
           items:
             type: string
         failed_room_ids:

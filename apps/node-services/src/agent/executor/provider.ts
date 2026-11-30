@@ -167,6 +167,8 @@ export interface ExecutionSpec {
   onPreStartStatus?: (
     event: Extract<RunEvent, { readonly type: "status.changed" }>,
   ) => void;
+  /** Called while waiting behind active/queued work before provider readiness. */
+  onQueueWait?: (queueAhead: number) => void;
   signal?: AbortSignal;
   resources?: ProviderResourceBundle;
   runContext?: ProviderRunContext;

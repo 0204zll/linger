@@ -189,6 +189,9 @@ type AgentLocalRun struct {
 	StatusRoomID               pgtype.Text        `json:"status_room_id"`
 	ClaimProfileRevision       pgtype.Int8        `json:"claim_profile_revision"`
 	TurnIds                    []string           `json:"turn_ids"`
+	VisibilityKind             pgtype.Text        `json:"visibility_kind"`
+	QueueAhead                 pgtype.Int4        `json:"queue_ahead"`
+	VisibilityTitle            pgtype.Text        `json:"visibility_title"`
 }
 
 type AgentLocalRunInput struct {

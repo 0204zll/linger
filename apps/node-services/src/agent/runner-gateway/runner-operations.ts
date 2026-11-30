@@ -128,7 +128,9 @@ export class RunnerOperations {
   async acquireOperationCapacity(
     target: RunnerCapacityTarget,
     signal: AbortSignal,
+    onQueueWait?: (queueAhead: number) => void,
   ): Promise<RunnerCapacityPermit> {
+    let notifiedCapacityWait = false;
     for (;;) {
       signal.throwIfAborted();
       // Taken before any read, so a change during the reads still wakes us.
@@ -158,6 +160,9 @@ export class RunnerOperations {
             !reservation.operationId && sameContext(reservation.target),
         );
       if (!busy) {
+        if (notifiedCapacityWait) {
+          onQueueWait?.(0);
+        }
         const id = this.context.createId();
         this.#capacityReservations.set(id, { target, connection });
         return {
@@ -167,6 +172,10 @@ export class RunnerOperations {
               this.wakeCapacityWaiters();
           },
         };
+      }
+      if (!notifiedCapacityWait) {
+        notifiedCapacityWait = true;
+        onQueueWait?.(1);
       }
       await waitForCapacityChange(changed, signal);
     }
@@ -185,7 +194,11 @@ export class RunnerOperations {
       : signal;
     const permit =
       target.capacityPermit ??
-      (await this.acquireOperationCapacity(target, waitSignal));
+      (await this.acquireOperationCapacity(
+        target,
+        waitSignal,
+        target.onQueueWait,
+      ));
     try {
       // Holding this Context excludes a second Operation in the same session.
       const lease = await this.owners.queue().acquire(
@@ -199,6 +212,7 @@ export class RunnerOperations {
           key: target.request.run_context.execution_run_ref,
         },
         waitSignal,
+        target.onQueueWait,
       );
       try {
         if (target.beforeYieldResume) await target.beforeYieldResume();

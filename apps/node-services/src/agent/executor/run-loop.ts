@@ -49,7 +49,7 @@ import {
   renderRuntimeContinuationReminder,
 } from "../prompt/inbox-notification.js";
 import { runPriorities, RunPriority } from "../../model-tasks.js";
-import { runKind } from "./run-kind.js";
+import { runKind, runVisibilityKind } from "./run-kind.js";
 
 /** The Run's own agent in `agent.model_request`; a sub-agent logs its id. */
 const MAIN_AGENT = "main";
@@ -374,6 +374,10 @@ export class RunLoop {
   /** Runs this process requeued because their start definitely did not
    * happen; their next attempt is not a resumption. */
   readonly #unstartedRequeues = new Set<string>();
+  readonly #openedRuntimeStatusSessions = new Map<
+    string,
+    Promise<RuntimeStatusSession | null>
+  >();
   #terminalRecoveryStop = new AbortController();
   #capacityWait = new AbortController();
   #retiredPreparationFailure: { readonly error: unknown } | undefined;
@@ -1037,6 +1041,9 @@ export class RunLoop {
     } catch (error) {
       await this.#failExecution(execution, error);
     } finally {
+      if (!this.#unstartedRequeues.has(runId)) {
+        this.#openedRuntimeStatusSessions.delete(runId);
+      }
       intent.resolveProviderReady(null);
       intent.resolveActivation(null);
       execution.removeAbortListener?.();
@@ -1151,8 +1158,45 @@ export class RunLoop {
     replyDelivery: ReplyDelivery,
   ): Promise<void> {
     const { controller, runId, attemptCount } = execution;
+    const visibilityKind = runVisibilityKind(
+      this.#executionContextRef,
+      execution.messages,
+    );
+    let providerReady = false;
+    let latestQueueAhead: number | undefined;
+    const openStatusPromise =
+      execution.runtimeStatus !== null
+        ? Promise.resolve(execution.runtimeStatus)
+        : (execution.runtimeStatusOpening ??= this.#openRuntimeStatus(
+            runId,
+            execution.provenance,
+            execution.runContext.executionEpoch,
+            {
+              visibilityKind,
+              initialStatus: { type: "status.changed", status: "queued" },
+            },
+          ).then((session) => {
+            execution.runtimeStatus = session;
+            return session;
+          }));
+
     const providerStartAt = performance.now();
-    const run = await this.#startProviderRun(execution, input);
+    const run = await this.#startProviderRun(execution, input, (queueAhead) => {
+      if (providerReady || queueAhead === latestQueueAhead) return;
+      latestQueueAhead = queueAhead;
+      void openStatusPromise.then(async (session) => {
+        if (!session || providerReady || latestQueueAhead !== queueAhead)
+          return;
+        try {
+          await session.publish([
+            { type: "status.changed", status: "queued", queueAhead },
+          ]);
+        } catch {
+          // Queue position updates while waiting are advisory.
+        }
+      });
+    });
+    providerReady = true;
     execution.run = run;
     const providerReadyAt = performance.now();
     this.#logProviderReady(execution, run, providerStartAt, providerReadyAt);
@@ -1165,17 +1209,27 @@ export class RunLoop {
     this.#firstSessionRun = false;
     this.#previousSession = undefined;
 
-    if (execution.runtimeStatusOpening) {
-      execution.runtimeStatus ??= await execution.runtimeStatusOpening;
-    }
-    if (execution.runtimeStatus === null) {
+    execution.runtimeStatus ??= await openStatusPromise;
+    execution.runtimeStatusOpening = null;
+    const hadPreStartStatus = execution.preStartStatusActive;
+    execution.preStartStatusActive = false;
+    if (execution.runtimeStatus === null && hadPreStartStatus) {
       execution.runtimeStatus = await this.#openRuntimeStatus(
         runId,
         execution.provenance,
         execution.runContext.executionEpoch,
+        { visibilityKind },
       );
-    } else if (execution.preStartStatusActive) {
-      execution.preStartStatusActive = false;
+    } else if (execution.runtimeStatus?.markReady) {
+      void Promise.resolve(execution.runtimeStatus.markReady()).catch(
+        (error: unknown) => {
+          this.#logger.log("warn", "runtime_status.ready_failed", {
+            runId,
+            error,
+          });
+        },
+      );
+    } else if (hadPreStartStatus && execution.runtimeStatus) {
       try {
         await execution.runtimeStatus.publish([
           { type: "status.changed", status: "working" },
@@ -1295,6 +1349,7 @@ export class RunLoop {
   async #startProviderRun(
     execution: LocalRunExecution,
     input: AgentInput,
+    onQueueWait?: (queueAhead: number) => void,
   ): Promise<AgentRun> {
     const { controller } = execution;
     const admissionWaitStartedAt = Date.now();
@@ -1314,6 +1369,7 @@ export class RunLoop {
           onPreStartStatus: (event) => {
             void this.#publishPreStartStatus(execution, event);
           },
+          ...(onQueueWait ? { onQueueWait } : {}),
           ...(this.#onRunBeforeStop
             ? {
                 onStopHook: async (event, signal) => {
@@ -1731,12 +1787,19 @@ export class RunLoop {
     // even when the Run failed before its stream was opened.
     if (execution.runtimeStatusOpening) {
       execution.runtimeStatus ??= await execution.runtimeStatusOpening;
+      execution.runtimeStatusOpening = null;
     }
     if (execution.runtimeStatus === null) {
       await this.#openRuntimeStatus(
         runId,
         execution.provenance,
         execution.runContext.executionEpoch,
+        {
+          visibilityKind: runVisibilityKind(
+            this.#executionContextRef,
+            execution.messages,
+          ),
+        },
       );
     }
     const terminal = failedRunTerminal(
@@ -1832,7 +1895,13 @@ export class RunLoop {
         execution.runId,
         execution.provenance,
         execution.runContext.executionEpoch,
-        event,
+        {
+          visibilityKind: runVisibilityKind(
+            this.#executionContextRef,
+            execution.messages,
+          ),
+          initialStatus: event,
+        },
       );
       execution.runtimeStatusOpening = opening;
       execution.runtimeStatus = await opening;
@@ -1849,29 +1918,48 @@ export class RunLoop {
     runId: string,
     provenance: Omit<ToolRunContext, "runId">,
     epoch: ProviderRunContext["executionEpoch"],
-    initialStatus?: Extract<
-      RuntimeStatusUpdate,
-      { readonly type: "status.changed" }
-    >,
+    options?: {
+      readonly visibilityKind?: ReturnType<typeof runVisibilityKind>;
+      readonly queueAhead?: number;
+      readonly initialStatus?: Extract<
+        RuntimeStatusUpdate,
+        { readonly type: "status.changed" }
+      >;
+    },
   ): Promise<RuntimeStatusSession | null> {
     if (!this.#runtimeStatusPublisher || !this.#executionContextRef || !epoch) {
       return null;
     }
-    try {
-      return await this.#runtimeStatusPublisher.open({
+    const existing = this.#openedRuntimeStatusSessions.get(runId);
+    if (existing) {
+      return existing;
+    }
+    const opening = this.#runtimeStatusPublisher
+      .open({
         executionId: runId,
         ref: this.#executionContextRef,
         epoch,
         sourceInboxIds: provenance.sourceInboxIds,
-        ...(initialStatus ? { initialStatus } : {}),
+        ...(options?.visibilityKind === undefined
+          ? {}
+          : { visibilityKind: options.visibilityKind }),
+        ...(options?.queueAhead === undefined
+          ? {}
+          : { queueAhead: options.queueAhead }),
+        ...(options?.initialStatus === undefined
+          ? {}
+          : { initialStatus: options.initialStatus }),
+      })
+      .catch((error: unknown) => {
+        this.#openedRuntimeStatusSessions.delete(runId);
+        this.#logger.log("warn", "runtime_status.open_failed", {
+          runId,
+          error,
+        });
+        return null;
       });
-    } catch (error) {
-      this.#logger.log("warn", "runtime_status.open_failed", {
-        runId,
-        error,
-      });
-      return null;
-    }
+    this.#openedRuntimeStatusSessions.set(runId, opening);
+    return opening;
   }
 
   // A Runtime status update is advisory: it drives the Room activity indicator

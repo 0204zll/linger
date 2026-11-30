@@ -219,6 +219,39 @@ describe("Run status transport", () => {
     });
     expect(onError).toHaveBeenCalledOnce();
   });
+
+  it("reloads on agents invalidations and preserves optional visibility metadata", async () => {
+    const harness = createHarness([run("run-1", 1)]);
+    const collections = harness.subscribe();
+    await vi.waitFor(() => expect(collections).toHaveLength(1));
+
+    const updated = {
+      ...run("run-1", 1),
+      visibility_kind: "starting" as const,
+      queue_ahead: 2,
+    };
+    harness.items = [updated];
+    harness.signal({
+      hint: { id: "tenant-1", resource: "agents", tenant_id: "tenant-1" },
+      type: "resource.invalidated",
+    });
+    await vi.waitFor(() => expect(collections).toHaveLength(2));
+    expect(collections[1]).toEqual([updated]);
+
+    await harness.announce({
+      kind: "agent_run.status_changed",
+      run: {
+        ...published("run-1", 2, "active").run,
+        visibility_kind: "background_callback",
+        visibility_title: "Voxel pelican",
+      },
+    });
+    expect(collections.at(-1)?.[0]).toMatchObject({
+      revision: 2,
+      visibility_kind: "background_callback",
+      visibility_title: "Voxel pelican",
+    });
+  });
 });
 
 function run(id: string, revision: number): TeamHubRunStatus {

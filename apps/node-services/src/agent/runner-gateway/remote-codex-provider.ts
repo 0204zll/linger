@@ -789,9 +789,14 @@ export class RemoteRuntimeProvider implements AgentProvider {
       priority = new RunPriority(runPriorities[runKind ?? "chat"]),
       beforeYieldResume,
       preemptSignal,
+      onQueueWait,
     }: Pick<
       ExecutionSpec,
-      "runKind" | "priority" | "beforeYieldResume" | "preemptSignal"
+      | "runKind"
+      | "priority"
+      | "beforeYieldResume"
+      | "preemptSignal"
+      | "onQueueWait"
     > = {},
   ): Promise<RunnerOperation> {
     if (this.#closePromise) {
@@ -802,6 +807,7 @@ export class RemoteRuntimeProvider implements AgentProvider {
       (await this.#dispatcher.acquireOperationCapacity?.(
         this.#target,
         preemptSignal ? AbortSignal.any([signal, preemptSignal]) : signal,
+        onQueueWait,
       ));
     try {
       const operation = await this.#dispatcher.startOperation({
@@ -812,6 +818,7 @@ export class RemoteRuntimeProvider implements AgentProvider {
         ...(beforeYieldResume ? { beforeYieldResume } : {}),
         signal,
         ...(preemptSignal ? { preemptSignal } : {}),
+        ...(onQueueWait ? { onQueueWait } : {}),
         contextViewRef: this.#contextRunResources.currentContextViewRef(),
         request,
         ...(permit ? { capacityPermit: permit } : {}),

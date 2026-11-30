@@ -39,7 +39,10 @@ SELECT run.run_id,run.status,run.status_room_id::text AS room_id,run.created_at,
        coalesce((SELECT max(event.event_ordinal) FROM agent_runtime_status_events event
                  WHERE event.local_run_id=run.run_id),0)::bigint AS event_ordinal,
        COALESCE(CASE WHEN run.status='canceled' THEN left(run.terminal->>'reason',1000) END,'')::text AS stop_reason,
-       agent_local_run_replied(run.run_id)::boolean AS replied
+       agent_local_run_replied(run.run_id)::boolean AS replied,
+       coalesce(run.visibility_kind,'')::text AS visibility_kind,
+       coalesce(agent_local_run_queue_ahead(run.run_id),-1)::integer AS queue_ahead,
+       coalesce(run.visibility_title,'')::text AS visibility_title
 FROM agent_local_runs run
 JOIN agent_execution_contexts context ON context.context_key=run.context_key
 JOIN actors actor ON actor.id=context.agent_actor_id AND actor.tenant_id=context.tenant_id

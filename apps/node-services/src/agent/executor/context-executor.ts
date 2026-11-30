@@ -68,6 +68,7 @@ import {
   type CompactSessionOptions,
   type CompactSessionResult,
 } from "./run-loop.js";
+import { runVisibilityKind } from "./run-kind.js";
 import type { RuntimeStatusPublisher } from "./runtime-status.js";
 import type {
   ActorId,
@@ -1959,6 +1960,7 @@ export class ContextExecutor<TRuntimeSettings> {
         if (!claimed) return;
         // Opening the Run status lets TeamHub show the terminal in the Room.
         if (this.#services.statusPublisher && epoch) {
+          const visibilityKind = runVisibilityKind(this.ref, claimed.messages);
           await this.#services.statusPublisher
             .open({
               executionId: claimed.runId,
@@ -1971,6 +1973,7 @@ export class ContextExecutor<TRuntimeSettings> {
                   ),
                 ),
               ],
+              ...(visibilityKind === undefined ? {} : { visibilityKind }),
             })
             .catch((error: unknown) => {
               this.#log("warn", "runtime_status.open_failed", {

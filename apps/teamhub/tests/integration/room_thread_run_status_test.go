@@ -94,8 +94,8 @@ func TestRoomThreadRunShowsInItsThread(t *testing.T) {
 	if _, found := stopTarget(threadID, mixedRun); found {
 		t.Fatal("Thread Stop reached the mixed Run the parent Room shows")
 	}
-	if got := running(); len(got) != 0 {
-		t.Fatalf("queued Runs lit %v, want none", got)
+	if got := running(); !slices.Equal(got, []string{parentID}) {
+		t.Fatalf("queued visible Thread/Room Runs lit %v, want %q", got, parentID)
 	}
 
 	// Each Room shows its own Run statuses to the parent Room's members.

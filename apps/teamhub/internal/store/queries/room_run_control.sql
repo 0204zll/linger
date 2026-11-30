@@ -1,19 +1,37 @@
 -- name: ListRunningRoomIDsForTenantAccount :many
--- Only running (claimed) Local Runs that have not replied light the Room,
--- because a queued Run may wait indefinitely for an offline Computer; a
--- Thread lights its parent.
+-- Active (queued or running) Meta Local Runs with a visible status Room that
+-- have not replied light the Room; a Thread lights its parent.
 SELECT DISTINCT room.id
-FROM (
-    SELECT run.tenant_id,run.context_room_id AS room_id
-    FROM room_agent_runs run
-    WHERE run.status='running' AND NOT agent_local_run_replied(run.run_id)
-) work
-JOIN rooms room ON room.id=work.room_id AND room.tenant_id=work.tenant_id
-JOIN actors caller ON caller.tenant_id=room.tenant_id
-  AND caller.account_id=sqlc.arg(account_id)::text AND caller.kind='human'
-JOIN active_room_members membership ON membership.room_id=room.id AND membership.actor_id=caller.id
-WHERE work.tenant_id=sqlc.arg(tenant_id)::text
-  AND room.deleted_at IS NULL AND room.deletion_started_at IS NULL
+FROM agent_local_runs run
+JOIN agent_execution_contexts context ON context.context_key=run.context_key
+JOIN active_room_members agent_member
+  ON agent_member.room_id=context.room_id
+ AND agent_member.actor_id=context.agent_actor_id
+ AND agent_member.membership_epoch_id=context.membership_epoch_id
+JOIN rooms status_room
+  ON status_room.id=run.status_room_id
+ AND status_room.tenant_id=context.tenant_id
+JOIN rooms room
+  ON room.id=context.room_id
+ AND room.tenant_id=context.tenant_id
+JOIN actors caller
+  ON caller.tenant_id=room.tenant_id
+ AND caller.account_id=sqlc.arg(account_id)::text
+ AND caller.kind='human'
+JOIN active_room_members membership
+  ON membership.room_id=room.id
+ AND membership.actor_id=caller.id
+WHERE context.context_kind='meta'
+  AND context.tenant_id=sqlc.arg(tenant_id)::text
+  AND run.status IN ('queued','running')
+  AND run.status_room_id IS NOT NULL
+  AND NOT agent_local_run_replied(run.run_id)
+  AND status_room.deleted_at IS NULL
+  AND status_room.deletion_started_at IS NULL
+  AND room_actor_participating(status_room.id,caller.id)
+  AND room.deleted_at IS NULL
+  AND room.deletion_started_at IS NULL
+  AND room_actor_participating(room.id,caller.id)
 ORDER BY room.id;
 
 -- name: ListFailedRoomIDsForTenantAccount :many

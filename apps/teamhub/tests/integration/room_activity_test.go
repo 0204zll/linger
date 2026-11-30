@@ -23,7 +23,7 @@ func TestTenantRoomActivityAuthorizationAndLifecycle(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := env.pool.Exec(t.Context(), `INSERT INTO agent_local_runs(run_id,context_key,status) VALUES($1,$2,'queued')`, label, ensured.Context.ContextKey); err != nil {
+		if _, err := env.pool.Exec(t.Context(), `INSERT INTO agent_local_runs(run_id,context_key,status,status_room_id) VALUES($1,$2,'queued',$3)`, label, ensured.Context.ContextKey, roomID); err != nil {
 			t.Fatal(err)
 		}
 		return roomID, ensured.Context.ContextKey
@@ -73,7 +73,7 @@ func TestTenantRoomActivityAuthorizationAndLifecycle(t *testing.T) {
 	}
 	request(http.DefaultClient, "tenant_acme", 401)
 	request(alice, "tenant-does-not-exist", 404)
-	assertRooms() // A queued Run does not light the Room until a Computer claims it.
+	assertRooms(roomID) // Queued visible Runs light the Room 1:1 with the Dock; hidden Rooms do not leak.
 	assertFailed()
 	if _, err := env.pool.Exec(t.Context(), `UPDATE agent_local_runs SET status='running',started_at=clock_timestamp() WHERE run_id IN ('activity-visible','activity-hidden')`); err != nil {
 		t.Fatal(err)
@@ -89,7 +89,7 @@ func TestTenantRoomActivityAuthorizationAndLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := env.pool.Exec(t.Context(), `INSERT INTO agent_local_runs(run_id,context_key,status,started_at) VALUES('activity-second',$1,'running',clock_timestamp())`, second.Context.ContextKey); err != nil {
+	if _, err := env.pool.Exec(t.Context(), `INSERT INTO agent_local_runs(run_id,context_key,status,status_room_id,started_at) VALUES('activity-second',$1,'running',$2,clock_timestamp())`, second.Context.ContextKey, roomID); err != nil {
 		t.Fatal(err)
 	}
 	assertRooms(roomID)
@@ -113,7 +113,7 @@ func TestTenantRoomActivityAuthorizationAndLifecycle(t *testing.T) {
 	assertRooms()
 	assertFailed()
 	// A new run can become active after a terminal one without reviving history.
-	if _, err := env.pool.Exec(t.Context(), `INSERT INTO agent_local_runs(run_id,context_key,status,started_at) VALUES('activity-next',$1,'running',clock_timestamp())`, contextKey); err != nil {
+	if _, err := env.pool.Exec(t.Context(), `INSERT INTO agent_local_runs(run_id,context_key,status,status_room_id,started_at) VALUES('activity-next',$1,'running',$2,clock_timestamp())`, contextKey, roomID); err != nil {
 		t.Fatal(err)
 	}
 	assertRooms(roomID)
@@ -129,7 +129,7 @@ func TestTenantRoomActivityAuthorizationAndLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := env.pool.Exec(t.Context(), `INSERT INTO agent_local_runs(run_id,context_key,status,started_at) VALUES('activity-direct',$1,'running',clock_timestamp())`, directContext.Context.ContextKey); err != nil {
+	if _, err := env.pool.Exec(t.Context(), `INSERT INTO agent_local_runs(run_id,context_key,status,status_room_id,started_at) VALUES('activity-direct',$1,'running',$2,clock_timestamp())`, directContext.Context.ContextKey, direct.roomID); err != nil {
 		t.Fatal(err)
 	}
 	assertRooms(direct.roomID)

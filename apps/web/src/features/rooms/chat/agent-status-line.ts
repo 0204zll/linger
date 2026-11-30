@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useReducer } from "react";
 
 /** What one Agent's status line shows: dots while waiting, else a text. */
 export type AgentStatusLineContent =
-  | { tone: "wait" }
+  | { tone: "wait"; queueAhead?: number }
   | {
       /**
        * `danger` and `warn` mark an ended Run; `waiting` an ended Run whose
@@ -10,6 +10,8 @@ export type AgentStatusLineContent =
        */
       tone: "live" | "muted" | "danger" | "warn" | "waiting";
       text: string;
+      /** Subtle status glyph shown beside calm muted background wake lines. */
+      indicator?: "dot" | "sparkle" | "clock";
       /** The running Activity the line names, whose running time it shows. */
       runningActivityId?: string;
     };
@@ -88,11 +90,13 @@ const ended = (content: AgentStatusLineContent) =>
   content.tone === "waiting";
 
 const contentKey = (content: AgentStatusLineContent) =>
-  content.tone === "wait" ? "wait" : `${content.tone}:${content.text}`;
+  content.tone === "wait"
+    ? `wait:${content.queueAhead ?? 0}`
+    : `${content.tone}:${content.indicator ?? ""}:${content.text}`;
 
 const lineKey = (content: AgentStatusLineContent) =>
   content.tone === "wait"
-    ? "wait"
+    ? contentKey(content)
     : `${contentKey(content)}|${content.runningActivityId ?? ""}`;
 
 /**

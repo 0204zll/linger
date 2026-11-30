@@ -488,9 +488,14 @@ func (a *App) openAgentRuntimeStatus(c *gin.Context) {
 	if !a.decodeAgentRuntimeStateBody(c, &request) {
 		return
 	}
+	visibilityKind := ""
+	if request.VisibilityKind != nil {
+		visibilityKind = string(*request.VisibilityKind)
+	}
 	result, err := a.agentRuntimeState.OpenRuntimeStatus(c.Request.Context(), agentruntimestate.OpenStatusInput{
 		ContextKey: request.ContextKey, Epoch: request.Epoch,
 		LocalRunID: request.LocalRunId, InitialSourceIDs: request.InitialSourceIds,
+		VisibilityKind: visibilityKind, QueueAhead: request.QueueAhead,
 	})
 	if a.writeAgentRuntimeStateError(c, "open Runtime status", err) {
 		return

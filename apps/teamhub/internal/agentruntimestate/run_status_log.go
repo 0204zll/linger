@@ -138,13 +138,24 @@ func (l *runStatusLog) publish(ctx context.Context, queries *store.Queries) erro
 		}{Kind: "agent_run.status_changed", Run: RoomRunStatus(RoomRunStatusFields{
 			RunID: run.RunID, RoomID: run.StatusRoomID, RunStatus: run.Status, Replied: run.Replied,
 			AgentActorID: run.AgentActorID, AgentKind: run.AgentKind, AgentDisplayName: run.AgentDisplayName,
-			EventOrdinal: run.EventOrdinal, StopReason: run.StopReason, CreatedAt: run.CreatedAt, UpdatedAt: run.UpdatedAt,
+			EventOrdinal: run.EventOrdinal, StopReason: run.StopReason,
+			VisibilityKind: run.VisibilityKind, QueueAhead: OptionalQueueAhead(run.QueueAhead), VisibilityTitle: run.VisibilityTitle,
+			CreatedAt: run.CreatedAt, UpdatedAt: run.UpdatedAt,
 		})},
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	return err
+}
+
+// OptionalQueueAhead returns a pointer to value when a non-negative queue
+// count was recorded, or nil when absent.
+func OptionalQueueAhead(value int32) *int32 {
+	if value < 0 {
+		return nil
+	}
+	return &value
 }
 
 // RoomRunStatusFields are the stored facts of one Run status.
@@ -158,6 +169,9 @@ type RoomRunStatusFields struct {
 	AgentDisplayName string
 	EventOrdinal     int64
 	StopReason       string
+	VisibilityKind   string
+	QueueAhead       *int32
+	VisibilityTitle  string
 	CreatedAt        pgtype.Timestamptz
 	UpdatedAt        pgtype.Timestamptz
 }
@@ -178,6 +192,20 @@ func RoomRunStatus(fields RoomRunStatusFields) httpapi.RoomRunStatus {
 	if fields.StopReason != "" {
 		status.StopReason = &fields.StopReason
 	}
+	if fields.VisibilityKind != "" {
+		kind := httpapi.RoomRunVisibilityKind(fields.VisibilityKind)
+		status.VisibilityKind = &kind
+	}
+	if status.Status == httpapi.RoomRunStatusStateActive &&
+		fields.VisibilityKind == string(httpapi.Starting) &&
+		fields.QueueAhead != nil {
+		queueAhead := *fields.QueueAhead
+		status.QueueAhead = &queueAhead
+	}
+	if fields.VisibilityTitle != "" {
+		title := fields.VisibilityTitle
+		status.VisibilityTitle = &title
+	}
 	return status
 }
 
@@ -193,13 +221,24 @@ func PublicRunStatus(status string) httpapi.RoomRunStatusState {
 	}
 }
 
-// showRunStatus makes roomID show the Run's status and announces it. A Run
-// keeps the first Room it shows in.
-func showRunStatus(ctx context.Context, queries *store.Queries, runID, roomID string) (*runStatusLog, error) {
+// showRunStatus makes roomID show the Run's status and records its monotonic
+// visibility metadata. A Run keeps the first Room or Thread it shows in within
+// the same collaboration Room.
+func showRunStatus(ctx context.Context, queries *store.Queries, runID, roomID string, visibility runVisibilitySpec) (*runStatusLog, error) {
 	if strings.TrimSpace(roomID) == "" {
 		return nil, ErrInvalid
 	}
-	if _, err := queries.SetAgentRunStatusRoom(ctx, store.SetAgentRunStatusRoomParams{RunID: runID, RoomID: roomID}); err != nil {
+	var queueAhead pgtype.Int4
+	if visibility.QueueAhead != nil {
+		queueAhead = pgtype.Int4{Int32: *visibility.QueueAhead, Valid: true}
+	}
+	if _, err := queries.SetAgentRunVisibility(ctx, store.SetAgentRunVisibilityParams{
+		RunID:           runID,
+		RoomID:          optionalText(roomID),
+		VisibilityKind:  optionalText(visibility.Kind),
+		QueueAhead:      queueAhead,
+		VisibilityTitle: optionalText(visibility.Title),
+	}); err != nil {
 		return nil, err
 	}
 	log, err := openRunStatusLog(ctx, queries, runID)
@@ -207,7 +246,15 @@ func showRunStatus(ctx context.Context, queries *store.Queries, runID, roomID st
 		return log, err
 	}
 	if log.run.StatusRoomID != roomID {
-		return nil, ErrConflict
+		same, err := queries.InSameCollaborationRoom(ctx, store.InSameCollaborationRoomParams{
+			RoomID: roomID, OtherRoomID: log.run.StatusRoomID,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if !same {
+			return nil, ErrConflict
+		}
 	}
 	return log, nil
 }

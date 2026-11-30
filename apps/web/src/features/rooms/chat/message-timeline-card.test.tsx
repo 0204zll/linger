@@ -23,6 +23,7 @@ import { tenantAgentsQueryKey } from "../room-queries";
 import {
   AgentStreamingStatusDock,
   buildRuntimeTimelineViews,
+  hasAgentStreamingStatusDockEntries,
   MessageTimeline,
 } from "./message-timeline";
 import { AGENT_STATUS_LINE_TIMING } from "./agent-status-line";
@@ -2922,6 +2923,162 @@ describe("Room Message timeline cards", () => {
     );
   });
 
+  it("renders starting queue hints, denoised background wakes, and foreground upgrades", () => {
+    vi.useFakeTimers();
+    const advanceStatusRoll = () => {
+      act(() => {
+        vi.advanceTimersByTime(
+          AGENT_STATUS_LINE_TIMING.minShowMs + AGENT_STATUS_LINE_TIMING.tickMs,
+        );
+      });
+    };
+    const cancelRoomRun = vi.fn().mockResolvedValue({
+      run_id: "run-1",
+      canceled: true,
+    });
+    const queryClient = new QueryClient();
+    const startingWithoutAhead = runStatus({
+      visibility_kind: "starting",
+      queue_ahead: 0,
+    });
+    const renderDockView = (
+      runStatuses: TeamHubRunStatus[],
+      runtimePresentationEventsByRunStatusId?: Record<
+        string,
+        TeamHubRuntimePresentationEventRecord[]
+      >,
+    ) => (
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <AgentStreamingStatusDock
+            cancelRoomRun={cancelRoomRun}
+            runStatuses={runStatuses}
+            runtimePresentationEventsByRunStatusId={
+              runtimePresentationEventsByRunStatusId
+            }
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const { container, rerender } = render(
+      renderDockView([startingWithoutAhead], {
+        "run-status-1": [runtimeStatusRecord("1", "queued")],
+      }),
+    );
+    expect(container.querySelector(".town-dots")).not.toBeNull();
+    expect(screen.queryByText(/Queued/)).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Stop Codex's task" }),
+    ).toBeVisible();
+
+    rerender(
+      renderDockView(
+        [runStatus({ visibility_kind: "starting", queue_ahead: 2 })],
+        { "run-status-1": [runtimeStatusRecord("1", "queued")] },
+      ),
+    );
+    expect(container.querySelector(".town-dots")).not.toBeNull();
+    expect(screen.getByText("Queued · 2 ahead")).toBeVisible();
+
+    rerender(
+      renderDockView(
+        [
+          runStatus({
+            visibility_kind: "background_callback",
+            visibility_title: "Voxel pelican diorama",
+          }),
+        ],
+        {
+          "run-status-1": [
+            runtimeStatusRecord("1", "working"),
+            runtimeActivityStartedRecord(
+              "2",
+              "activity-1",
+              "command",
+              "Inspecting files",
+            ),
+          ],
+        },
+      ),
+    );
+    expect(
+      screen.getByText("Reviewing “Voxel pelican diorama”…"),
+    ).toBeVisible();
+    expect(container.querySelector(".town-status-shimmer")).toBeNull();
+
+    advanceStatusRoll();
+    rerender(
+      renderDockView([runStatus({ visibility_kind: "background_callback" })]),
+    );
+    expect(screen.getByText("Reviewing task update…")).toBeVisible();
+
+    advanceStatusRoll();
+    rerender(
+      renderDockView([runStatus({ visibility_kind: "background_check" })], {
+        "run-status-1": [runtimeStatusRecord("1", "thinking")],
+      }),
+    );
+    expect(
+      screen.getByText("Checking background task progress…"),
+    ).toBeVisible();
+
+    advanceStatusRoll();
+    rerender(
+      renderDockView([runStatus({ visibility_kind: "background_proactive" })]),
+    );
+    expect(screen.getByText("Checking new updates…")).toBeVisible();
+
+    advanceStatusRoll();
+    rerender(
+      renderDockView([runStatus({ visibility_kind: "background_routine" })]),
+    );
+    expect(screen.getByText("Checking scheduled reminder…")).toBeVisible();
+
+    advanceStatusRoll();
+    rerender(
+      renderDockView([
+        runStatus({
+          visibility_kind:
+            "background_future_wake" as TeamHubRunStatus["visibility_kind"],
+        }),
+      ]),
+    );
+    expect(screen.getByText("Checking updates…")).toBeVisible();
+
+    advanceStatusRoll();
+    rerender(
+      renderDockView([runStatus({ visibility_kind: "foreground" })], {
+        "run-status-1": [runtimeStatusRecord("1", "thinking")],
+      }),
+    );
+    const thinking = screen.getByText("Thinking");
+    expect(thinking).toBeVisible();
+    expect(thinking).toHaveClass("town-status-shimmer");
+  });
+
+  it("tracks dock entry visibility accurately when dismissed", () => {
+    const failed = runStatus({ id: "run-failed", status: "aborted" });
+    expect(
+      hasAgentStreamingStatusDockEntries({
+        runStatuses: [failed],
+        t: translate,
+      }),
+    ).toBe(true);
+    expect(
+      hasAgentStreamingStatusDockEntries({
+        dismissedRunStatusIds: ["run-failed"],
+        runStatuses: [failed],
+        t: translate,
+      }),
+    ).toBe(false);
+    expect(
+      hasAgentStreamingStatusDockEntries({
+        typingAgent: { display_name: "Codex", id: "agent-1" },
+        t: translate,
+      }),
+    ).toBe(true);
+  });
+
   it("marks a working Agent's avatar live and keeps its activity out of the timeline", () => {
     const message = ordinaryAgentMessage();
     renderTimeline(message, {
@@ -3835,7 +3992,11 @@ describe("Runtime timeline projection reuse", () => {
   });
 
   it("renders Loading local model with live shimmer while queued in loading_local_model stage", () => {
-    const status = runStatus({ id: "run-loading-1" });
+    const status = runStatus({
+      id: "run-loading-1",
+      visibility_kind: "starting",
+      queue_ahead: 0,
+    });
     const loadingEvent: TeamHubRuntimePresentationEventRecord = {
       event: {
         stage: "loading_local_model",

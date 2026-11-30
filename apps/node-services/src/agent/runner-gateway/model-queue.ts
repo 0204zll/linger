@@ -106,6 +106,8 @@ interface Waiter {
   readonly priority: () => number;
   readonly seq: number;
   readonly signal: AbortSignal;
+  readonly onQueuePosition?: (queueAhead: number) => void;
+  lastQueueAhead: number;
   readonly admit: () => void;
   readonly reject: (error: unknown) => void;
   readonly onAbort: () => void;
@@ -234,6 +236,7 @@ export class ModelQueue {
     endpoint: ModelEndpoint,
     work: ModelWork,
     signal: AbortSignal,
+    onQueueWait?: (queueAhead: number) => void,
   ): Promise<ModelLease> {
     signal.throwIfAborted();
     const queuedAt = Date.now();
@@ -271,7 +274,10 @@ export class ModelQueue {
       await new Promise<void>((resolve, reject) => {
         const onAbort = () => {
           const index = state.waiting.indexOf(waiter);
-          if (index >= 0) state.waiting.splice(index, 1);
+          if (index >= 0) {
+            state.waiting.splice(index, 1);
+            this.#notifyQueuePositions(state);
+          }
           this.#prune(state);
           reject(signal.reason);
         };
@@ -280,8 +286,14 @@ export class ModelQueue {
           priority: value,
           seq: this.#seq++,
           signal,
+          ...(onQueueWait ? { onQueuePosition: onQueueWait } : {}),
+          lastQueueAhead: -1,
           admit: () => {
             signal.removeEventListener("abort", onAbort);
+            if (waiter.lastQueueAhead > 0) {
+              waiter.lastQueueAhead = 0;
+              waiter.onQueuePosition?.(0);
+            }
             resolve();
           },
           reject,
@@ -498,8 +510,20 @@ export class ModelQueue {
       state.waiting.shift();
       next.admit();
     }
+    this.#notifyQueuePositions(state);
     this.recheckInteractiveWait(state.endpoint);
     this.#prune(state);
+  }
+
+  #notifyQueuePositions(state: EndpointState): void {
+    for (let index = 0; index < state.waiting.length; index += 1) {
+      const waiter = state.waiting[index]!;
+      const ahead = index + 1;
+      if (waiter.onQueuePosition && ahead !== waiter.lastQueueAhead) {
+        waiter.lastQueueAhead = ahead;
+        waiter.onQueuePosition(ahead);
+      }
+    }
   }
 
   #prune(state: EndpointState): void {

@@ -11,6 +11,13 @@ export function runStatusView(run: TeamHubRoomRunStatus): TeamHubRunStatus {
     replied: run.replied,
     revision: run.event_ordinal,
     ...(run.stop_reason === undefined ? {} : { stop_reason: run.stop_reason }),
+    ...(run.visibility_kind === undefined
+      ? {}
+      : { visibility_kind: run.visibility_kind }),
+    ...(run.queue_ahead === undefined ? {} : { queue_ahead: run.queue_ahead }),
+    ...(run.visibility_title === undefined
+      ? {}
+      : { visibility_title: run.visibility_title }),
     created_at: run.created_at,
     updated_at: run.updated_at,
   };

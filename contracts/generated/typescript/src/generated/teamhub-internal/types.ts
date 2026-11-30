@@ -2372,11 +2372,25 @@ export interface components {
       /** @description Present on the work-state read. Steers a Message transaction queued for this Context that the Agent Service has not settled, in input order: a targeted Message for the running Run that reads its Inbox, or a native question's answer assigned to the Run that asked it. */
       message_steers?: components["schemas"]["StoredAgentRuntimeInput"][];
     };
+    /**
+     * @description Presentation classification for a Room Run status dock: foreground for active human chat or human-steered work, starting while queued or cold-starting before provider readiness, and background_* for quiet special wakes.
+     * @enum {string}
+     */
+    RoomRunVisibilityKind:
+      | "foreground"
+      | "starting"
+      | "background_callback"
+      | "background_check"
+      | "background_proactive"
+      | "background_routine";
     OpenAgentRuntimeStatusRequest: {
       context_key: components["schemas"]["AgentRuntimeContextKey"];
       epoch: components["schemas"]["AgentServiceEpoch"];
       local_run_id: string;
       initial_source_ids: string[];
+      visibility_kind?: components["schemas"]["RoomRunVisibilityKind"];
+      /** Format: int32 */
+      queue_ahead?: number;
     };
     OpenAgentRuntimeStatusResult: {
       /** @description False when the Run's sources resolve to no Room that may show its status. */
@@ -2398,6 +2412,11 @@ export interface components {
        * @enum {string}
        */
       stage?: "loading_local_model";
+      /**
+       * Format: int32
+       * @description Optional count of active or queued runs ahead when status is queued.
+       */
+      queue_ahead?: number;
       /** @description Optional public queue label for queued, or the full provider-visible reasoning summary title for thinking. Omit for working and waiting_background; raw reasoning is never allowed. */
       title?: string;
     };
