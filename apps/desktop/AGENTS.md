@@ -505,6 +505,10 @@ Gateway and runs Agents. The daemon exits with the app.
   warm local services running. When `win32-x64-archive` or `installDir` is
   absent, it falls back cleanly to downloading and running `setup.exe`
   (`/update /relaunch`).
+  Windows refuses to rename a directory that is any process's cwd, so on
+  Windows `main()` also moves the main process's cwd from `installDir` to
+  `<userData>` (`working-directory.ts`) before any module spawns a child; a
+  failure logs `app.chdir_failed` and startup continues.
 - `src/main/diagnostics.ts`: Diagnostics, "Show Logs" (opens
   `<userData>/logs`) and "Save Diagnostics" (a redacted
   `linger-diagnostics-<time>.zip` in Downloads) for the setup page's failed
