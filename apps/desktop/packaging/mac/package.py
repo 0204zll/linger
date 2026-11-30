@@ -82,7 +82,8 @@ MINIMUM_MACOS = "14.0"
 # Targets build.mjs bundles the Native services for; Intel Macs install them
 # from the network.
 NATIVE_TARGETS = {"darwin-arm64"}
-NATIVE = os.path.join("Contents", "Resources", "app", "dist", "installer", "native")
+INSTALLER = os.path.join("Contents", "Resources", "app", "dist", "installer")
+NATIVE = os.path.join(INSTALLER, "native")
 RESOURCES = os.path.join("Contents", "Resources")
 TOOLS_NODE = "Contents/Resources/runtime/bin/node"
 CUA = "Contents/Resources/cli/computer-tools/cua"
@@ -421,6 +422,14 @@ def check_bundled_archives(app):
                 sys.exit(f"{name} holds {len(unsigned)} Mach-O files without a Developer ID signature "
                          f"(first: {unsigned[0]}); run the Sign macOS native archives workflow on this "
                          "branch and commit the pins it produces (docs/desktop-release.md#bundled-archives)")
+    installer = os.path.join(app, INSTALLER)
+    for name in sorted(os.listdir(installer)) if os.path.isdir(installer) else []:
+        if name.endswith((".tar.gz", ".tgz")):
+            unsigned = unsigned_archive_files(os.path.join(installer, name))
+            if unsigned:
+                sys.exit(f"{name} holds {len(unsigned)} Mach-O files without a Developer ID signature "
+                         f"(first: {unsigned[0]}); sign the upstream macOS archive before bundling it "
+                         "in a notarized app")
 
 
 def signing_scopes(app, path):

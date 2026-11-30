@@ -342,6 +342,26 @@ class MacSigningTest(unittest.TestCase):
             self.mac.check_bundled_archives(app)
         self.assertIn("ad-hoc.tar.gz holds 1 Mach-O files", str(stopped.exception))
 
+    def test_bundled_installer_tgz_without_developer_id_stops_the_build(self):
+        app = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, app)
+        installer = os.path.join(app, self.mac.INSTALLER)
+        os.makedirs(installer)
+
+        def write_kit(data):
+            with tarfile.open(os.path.join(installer, "bundled-localmodels-kit.tgz"), "w:gz") as tar:
+                for member, body in (("package/python/bin/python3.12", data), ("package/tool.json", b"{}")):
+                    info = tarfile.TarInfo(member)
+                    info.size = len(body)
+                    tar.addfile(info, io.BytesIO(body))
+
+        write_kit(self.signed_macho(0x10000, b"cms"))
+        self.mac.check_bundled_archives(app)
+        write_kit(self.signed_macho(0x10002, b""))
+        with self.assertRaises(SystemExit) as stopped:
+            self.mac.check_bundled_archives(app)
+        self.assertIn("bundled-localmodels-kit.tgz holds 1 Mach-O files", str(stopped.exception))
+
     def test_signing_an_archive_replaces_only_unsigned_macho_members(self):
         spec = importlib.util.spec_from_file_location(
             "sign_native_archives", os.path.join(HERE, "mac", "sign_native_archives.py"))

@@ -127,15 +127,21 @@ jobs:
         include:
           - target: darwin-arm64
             docker_image: dmgtool
+            bundle_localmodels_kit: false
           - target: linux-x64
             docker_image: ""
+            bundle_localmodels_kit: true
     env:
       DESKTOP_VERSION: ${{ needs.prepare.outputs.version }}
       RELEASE_OUT: ${{ github.workspace }}/.linger-runtime/desktop-release
       LINGER_NATIVE_POSTGRES_DIR: ${{ github.workspace }}/.linger-runtime/native-deps
-      # Ship the pinned localmodels kit inside the package so first setup
-      # does not download it (desktop-release.sh fetch-kit).
-      LINGER_BUNDLED_LOCALMODELS_KIT_DIR: ${{ github.workspace }}/.linger-runtime/localmodels-kit
+      # Ship the pinned localmodels kit inside Linux and Windows packages so
+      # first setup does not download it (desktop-release.sh fetch-kit).
+      # darwin-arm64 is omitted until the upstream macOS kit signs its Mach-O
+      # binaries (python3.12, _crypt.so, _dbm.so) with a Developer ID and
+      # hardened runtime; Apple notarization rejects unsigned binaries inside
+      # bundled archives.
+      LINGER_BUNDLED_LOCALMODELS_KIT_DIR: ${{ matrix.bundle_localmodels_kit && format('{0}/.linger-runtime/localmodels-kit', github.workspace) || '' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
