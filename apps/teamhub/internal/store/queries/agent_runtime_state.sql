@@ -1040,19 +1040,8 @@ WHERE thread.id=sqlc.arg(thread_id)::text
       )
   );
 
--- name: GetAgentRuntimeTaskMetaStatusRoom :one
-SELECT origin.room_id::text AS room_id
-FROM work_item_room_links origin
-JOIN rooms origin_room
-  ON origin_room.id=origin.room_id
- AND origin_room.tenant_id=origin.tenant_id
- AND origin_room.deleted_at IS NULL
- AND origin_room.deletion_started_at IS NULL
-WHERE origin.work_item_id=sqlc.arg(task_id)::text
-  AND origin.tenant_id=sqlc.arg(tenant_id)::text
-  AND origin.link_type='origin'
-  AND (origin_room.id=sqlc.arg(context_room_id)::text OR origin_room.parent_room_id=sqlc.arg(context_room_id)::text)
-LIMIT 1;
+-- name: ResolveAgentRuntimeMetaStatusRoom :one
+SELECT coalesce(agent_runtime_meta_status_room_id(sqlc.arg(context_key)::text, sqlc.arg(inbox_id)::text), '')::text AS room_id;
 
 -- name: InsertAgentRuntimePresentationEvent :one
 INSERT INTO agent_runtime_status_events(
@@ -1474,15 +1463,6 @@ SET status_room_id=coalesce(status_room_id,sqlc.narg(room_id)::text),
     queue_ahead=CASE
         WHEN sqlc.narg(visibility_kind)::text = 'foreground' AND agent_local_run_visibility_rank('foreground') > agent_local_run_visibility_rank(visibility_kind)
         THEN NULL
-        WHEN sqlc.narg(queue_ahead)::integer IS NOT NULL
-         AND (
-             visibility_kind = 'starting'
-             OR (
-                 sqlc.narg(visibility_kind)::text = 'starting'
-                 AND agent_local_run_visibility_rank('starting') > agent_local_run_visibility_rank(visibility_kind)
-             )
-         )
-        THEN sqlc.narg(queue_ahead)::integer
         ELSE queue_ahead
     END,
     visibility_title=CASE
@@ -1497,17 +1477,6 @@ WHERE run_id=sqlc.arg(run_id)::text
   AND (
       (status_room_id IS NULL AND sqlc.narg(room_id)::text IS NOT NULL)
       OR (sqlc.narg(visibility_kind)::text IS NOT NULL AND agent_local_run_visibility_rank(sqlc.narg(visibility_kind)::text) > agent_local_run_visibility_rank(visibility_kind))
-      OR (
-          sqlc.narg(queue_ahead)::integer IS NOT NULL
-          AND (
-              visibility_kind = 'starting'
-              OR (
-                  sqlc.narg(visibility_kind)::text = 'starting'
-                  AND agent_local_run_visibility_rank('starting') > agent_local_run_visibility_rank(visibility_kind)
-              )
-          )
-          AND queue_ahead IS DISTINCT FROM sqlc.narg(queue_ahead)::integer
-      )
       OR (sqlc.narg(visibility_title)::text IS NOT NULL AND visibility_title IS NULL)
   );
 
@@ -1529,11 +1498,29 @@ WHERE run_id=sqlc.arg(run_id)::text
   AND status IN ('queued','running')
   AND visibility_kind='starting';
 
--- name: GetWorkItemTitleForRun :one
-SELECT coalesce(left(btrim(item.title),500),'')::text AS title
-FROM work_items item
-WHERE item.tenant_id=sqlc.arg(tenant_id)::text
-  AND item.id=sqlc.arg(task_id)::text;
+-- name: ResolveAgentRuntimeInputsVisibility :one
+WITH classified AS (
+    SELECT agent_runtime_input_visibility_kind(input.payload, coalesce(input.source_inbox_id, ''), input.source_kind)::text AS kind,
+           CASE
+               WHEN agent_runtime_input_visibility_kind(input.payload, coalesce(input.source_inbox_id, ''), input.source_kind) = 'background_callback'
+               THEN agent_runtime_input_visibility_title(
+                   input.context_key,
+                   agent_runtime_input_effective_inbox(input.payload, coalesce(input.source_inbox_id, ''))
+               )::text
+               ELSE NULL::text
+           END AS title
+    FROM agent_runtime_inputs input
+    WHERE input.context_key=sqlc.arg(context_key)::text
+      AND input.input_id=ANY(sqlc.arg(input_ids)::text[])
+),
+best AS (
+    SELECT kind, title
+    FROM classified
+    ORDER BY agent_local_run_visibility_rank(kind) DESC, (title IS NOT NULL) DESC
+    LIMIT 1
+)
+SELECT coalesce((SELECT kind FROM best), 'starting')::text AS visibility_kind,
+       coalesce((SELECT title FROM best), '')::text AS visibility_title;
 
 -- name: LockAgentRunStatusRoom :one
 -- Every writer of a Run's events holds its status Room row, so event ordinals

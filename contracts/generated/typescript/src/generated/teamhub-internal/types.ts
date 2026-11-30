@@ -2372,25 +2372,11 @@ export interface components {
       /** @description Present on the work-state read. Steers a Message transaction queued for this Context that the Agent Service has not settled, in input order: a targeted Message for the running Run that reads its Inbox, or a native question's answer assigned to the Run that asked it. */
       message_steers?: components["schemas"]["StoredAgentRuntimeInput"][];
     };
-    /**
-     * @description Presentation classification for a Room Run status dock: foreground for active human chat or human-steered work, starting while queued or cold-starting before provider readiness, and background_* for quiet special wakes.
-     * @enum {string}
-     */
-    RoomRunVisibilityKind:
-      | "foreground"
-      | "starting"
-      | "background_callback"
-      | "background_check"
-      | "background_proactive"
-      | "background_routine";
     OpenAgentRuntimeStatusRequest: {
       context_key: components["schemas"]["AgentRuntimeContextKey"];
       epoch: components["schemas"]["AgentServiceEpoch"];
       local_run_id: string;
       initial_source_ids: string[];
-      visibility_kind?: components["schemas"]["RoomRunVisibilityKind"];
-      /** Format: int32 */
-      queue_ahead?: number;
     };
     OpenAgentRuntimeStatusResult: {
       /** @description False when the Run's sources resolve to no Room that may show its status. */

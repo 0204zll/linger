@@ -305,8 +305,6 @@ type OpenStatusInput struct {
 	Epoch            string   `json:"epoch"`
 	LocalRunID       string   `json:"local_run_id"`
 	InitialSourceIDs []string `json:"initial_source_ids"`
-	VisibilityKind   string   `json:"visibility_kind,omitempty"`
-	QueueAhead       *int32   `json:"queue_ahead,omitempty"`
 }
 
 // OpenStatusResult names the Room that shows a Run's status; Opened is false

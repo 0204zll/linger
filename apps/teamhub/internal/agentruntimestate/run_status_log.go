@@ -232,15 +232,10 @@ func showRunStatus(ctx context.Context, queries *store.Queries, runID, roomID st
 	if strings.TrimSpace(roomID) == "" {
 		return nil, ErrInvalid
 	}
-	var queueAhead pgtype.Int4
-	if visibility.QueueAhead != nil {
-		queueAhead = pgtype.Int4{Int32: *visibility.QueueAhead, Valid: true}
-	}
 	if _, err := queries.SetAgentRunVisibility(ctx, store.SetAgentRunVisibilityParams{
 		RunID:           runID,
 		RoomID:          optionalText(roomID),
 		VisibilityKind:  optionalText(visibility.Kind),
-		QueueAhead:      queueAhead,
 		VisibilityTitle: optionalText(visibility.Title),
 	}); err != nil {
 		return nil, err

@@ -31,12 +31,6 @@ func (s *Service) OpenRuntimeStatus(ctx context.Context, input OpenStatusInput) 
 	if strings.TrimSpace(input.LocalRunID) == "" || len(input.InitialSourceIDs) > 1024 {
 		return OpenStatusResult{}, ErrInvalid
 	}
-	if input.VisibilityKind != "" && !isValidVisibilityKind(input.VisibilityKind) {
-		return OpenStatusResult{}, ErrInvalid
-	}
-	if input.QueueAhead != nil && *input.QueueAhead < 0 {
-		return OpenStatusResult{}, ErrInvalid
-	}
 	if hasDuplicateOrBlank(input.InitialSourceIDs) {
 		return OpenStatusResult{}, ErrInvalid
 	}
@@ -65,7 +59,7 @@ func (s *Service) OpenRuntimeStatus(ctx context.Context, input OpenStatusInput) 
 		if run.Status != "running" || run.Epoch.String != input.Epoch {
 			return OpenStatusResult{}, ErrConflict
 		}
-		visibility, err := openRunVisibility(ctx, queries, contextRow, runInputsFromLocalRows(inputs), input.VisibilityKind, input.QueueAhead)
+		visibility, err := resolveInputsVisibility(ctx, queries, contextRow, runInputIDsFromLocalRows(inputs))
 		if err != nil {
 			return OpenStatusResult{}, err
 		}
@@ -132,8 +126,7 @@ func projectQueuedRun(ctx context.Context, queries *store.Queries, contextKey, r
 	if err != nil {
 		return err
 	}
-	descriptors := runInputsFromLocalRows(inputs)
-	visibility, err := resolveInputsVisibility(ctx, queries, contextRow, descriptors)
+	visibility, err := resolveInputsVisibility(ctx, queries, contextRow, runInputIDsFromLocalRows(inputs))
 	if err != nil {
 		return err
 	}
@@ -328,21 +321,20 @@ func resolveRuntimeStatusRoom(
 			shown, member = value, value
 		} else if metaInboxPattern.MatchString(inboxID) {
 			return "", "", false, nil
-		} else if matches := taskMetaInboxPattern.FindStringSubmatch(inboxID); matches != nil {
+		} else if taskMetaInboxPattern.MatchString(inboxID) {
 			if contextRow.ContextKind != "meta" || !contextRow.RoomID.Valid {
 				return "", "", false, nil
 			}
-			shown = contextRow.RoomID.String
-			originRoom, err := queries.GetAgentRuntimeTaskMetaStatusRoom(ctx, store.GetAgentRuntimeTaskMetaStatusRoomParams{
-				TaskID: matches[1], TenantID: contextRow.TenantID, ContextRoomID: contextRow.RoomID.String,
+			room, err := queries.ResolveAgentRuntimeMetaStatusRoom(ctx, store.ResolveAgentRuntimeMetaStatusRoomParams{
+				ContextKey: contextRow.ContextKey, InboxID: inboxID,
 			})
-			if err != nil && !isNoRows(err) {
+			if err != nil {
 				return "", "", false, err
 			}
-			if err == nil && originRoom != "" {
-				shown = originRoom
+			if room == "" {
+				return "", "", false, nil
 			}
-			member = contextRow.RoomID.String
+			shown, member = room, contextRow.RoomID.String
 		} else {
 			return "", "", false, ErrInvalid
 		}
@@ -359,181 +351,37 @@ func resolveRuntimeStatusRoom(
 }
 
 type runVisibilitySpec struct {
-	Kind       string
-	QueueAhead *int32
-	Title      string
+	Kind  string
+	Title string
 }
 
-type runInputDescriptor struct {
-	Payload       []byte
-	SourceInboxID string
-	SourceKind    string
-}
-
-func runInputsFromLocalRows(rows []store.ListAgentLocalRunInputsRow) []runInputDescriptor {
-	inputs := make([]runInputDescriptor, 0, len(rows))
+func runInputIDsFromLocalRows(rows []store.ListAgentLocalRunInputsRow) []string {
+	inputIDs := make([]string, 0, len(rows))
 	for _, row := range rows {
-		inputs = append(inputs, runInputDescriptor{
-			Payload:       row.Payload,
-			SourceInboxID: row.SourceInboxID.String,
-			SourceKind:    row.SourceKind,
-		})
+		inputIDs = append(inputIDs, row.InputID)
 	}
-	return inputs
-}
-
-func isValidVisibilityKind(kind string) bool {
-	return visibilityRank(kind) > 0
-}
-
-func visibilityRank(kind string) int {
-	switch kind {
-	case "foreground":
-		return 6
-	case "starting":
-		return 5
-	case "background_callback":
-		return 4
-	case "background_check":
-		return 3
-	case "background_proactive":
-		return 2
-	case "background_routine":
-		return 1
-	default:
-		return 0
-	}
-}
-
-func openRunVisibility(
-	ctx context.Context,
-	queries *store.Queries,
-	contextRow contextRecord,
-	inputs []runInputDescriptor,
-	explicitKind string,
-	queueAhead *int32,
-) (runVisibilitySpec, error) {
-	derived, err := resolveInputsVisibility(ctx, queries, contextRow, inputs)
-	if err != nil {
-		return runVisibilitySpec{}, err
-	}
-	kind := derived.Kind
-	if explicitKind == "" {
-		// Older callers open status only after provider readiness, so starting
-		// defaults to foreground on open.
-		if kind == "starting" && contextRow.ContextKind == "meta" {
-			kind = "foreground"
-		}
-	} else if visibilityRank(explicitKind) > visibilityRank(kind) || (explicitKind == "starting" && kind == "foreground") {
-		kind = explicitKind
-	}
-	var nextQueueAhead *int32
-	if kind == "starting" && queueAhead != nil {
-		value := *queueAhead
-		nextQueueAhead = &value
-	}
-	return runVisibilitySpec{Kind: kind, QueueAhead: nextQueueAhead, Title: derived.Title}, nil
+	return inputIDs
 }
 
 func resolveInputsVisibility(
 	ctx context.Context,
 	queries *store.Queries,
 	contextRow contextRecord,
-	inputs []runInputDescriptor,
+	inputIDs []string,
 ) (runVisibilitySpec, error) {
 	if contextRow.ContextKind != "meta" {
 		return runVisibilitySpec{}, nil
 	}
-	bestKind := ""
-	bestTaskID := ""
-	for _, input := range inputs {
-		kind, taskID := classifySingleInputVisibility(input)
-		if visibilityRank(kind) > visibilityRank(bestKind) {
-			bestKind = kind
-			bestTaskID = taskID
-		} else if bestTaskID == "" && kind == bestKind && taskID != "" {
-			bestTaskID = taskID
-		}
+	if len(inputIDs) == 0 {
+		return runVisibilitySpec{Kind: "starting"}, nil
 	}
-	if bestKind == "" {
-		bestKind = "starting"
+	resolved, err := queries.ResolveAgentRuntimeInputsVisibility(ctx, store.ResolveAgentRuntimeInputsVisibilityParams{
+		ContextKey: contextRow.ContextKey, InputIds: inputIDs,
+	})
+	if err != nil {
+		return runVisibilitySpec{}, err
 	}
-	var title string
-	if bestKind == "background_callback" && bestTaskID != "" {
-		resolvedTitle, err := queries.GetWorkItemTitleForRun(ctx, store.GetWorkItemTitleForRunParams{
-			TenantID: contextRow.TenantID, TaskID: bestTaskID,
-		})
-		if err != nil && !isNoRows(err) {
-			return runVisibilitySpec{}, err
-		}
-		if err == nil {
-			title = resolvedTitle
-		}
-	}
-	return runVisibilitySpec{Kind: bestKind, Title: title}, nil
-}
-
-func classifySingleInputVisibility(input runInputDescriptor) (string, string) {
-	var payload struct {
-		VisibilityKind       string   `json:"visibilityKind"`
-		SourceInboxIDs       []string `json:"sourceInboxIds"`
-		AcceptedNotification *struct {
-			InboxID  string `json:"inboxId"`
-			Messages []struct {
-				MessageKind  string `json:"messageKind"`
-				HumanWaiting bool   `json:"humanWaiting"`
-				FiredRoutine bool   `json:"firedRoutine"`
-			} `json:"messages"`
-		} `json:"acceptedNotification"`
-	}
-	_ = json.Unmarshal(input.Payload, &payload)
-	if isValidVisibilityKind(payload.VisibilityKind) {
-		return payload.VisibilityKind, ""
-	}
-	inboxID := input.SourceInboxID
-	if inboxID == "" && payload.AcceptedNotification != nil {
-		inboxID = payload.AcceptedNotification.InboxID
-	}
-	if inboxID == "" && len(payload.SourceInboxIDs) == 1 {
-		inboxID = payload.SourceInboxIDs[0]
-	}
-	if matches := taskMetaInboxPattern.FindStringSubmatch(inboxID); matches != nil {
-		return "background_callback", matches[1]
-	}
-	if payload.AcceptedNotification != nil {
-		hasRoutine := false
-		hasProactive := false
-		hasCallback := false
-		for _, message := range payload.AcceptedNotification.Messages {
-			if (message.MessageKind == "agent_runtime" && message.HumanWaiting) ||
-				message.MessageKind == "conversation" {
-				return "starting", ""
-			}
-			if message.MessageKind == "task_terminal_notice" {
-				hasCallback = true
-			}
-			if message.MessageKind == "agent_runtime" {
-				if message.FiredRoutine {
-					hasRoutine = true
-				} else {
-					hasProactive = true
-				}
-			}
-		}
-		if hasCallback {
-			return "background_callback", ""
-		}
-		if hasProactive {
-			return "background_proactive", ""
-		}
-		if hasRoutine {
-			return "background_routine", ""
-		}
-	}
-	if len(payload.SourceInboxIDs) == 0 && input.SourceInboxID == "" && input.SourceKind == "trusted_turn" {
-		return "background_check", ""
-	}
-	return "starting", ""
+	return runVisibilitySpec{Kind: resolved.VisibilityKind, Title: resolved.VisibilityTitle}, nil
 }
 
 func containsStatusChangedEvent(events []normalizedPresentationEvent) bool {

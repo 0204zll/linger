@@ -2725,7 +2725,6 @@ describe("RunLoop", () => {
         ref: { kind: "meta", agentId: "agent-1", roomId: "room-1" },
         epoch: "agent-epoch-1",
         sourceInboxIds: ["room:room-1"],
-        visibilityKind: "starting",
         initialStatus: { type: "status.changed", status: "queued" },
       },
     ]);
@@ -2832,7 +2831,6 @@ describe("RunLoop", () => {
       ref: { kind: "meta", agentId: "agent-1", roomId: "room-1" },
       epoch: "agent-epoch-1",
       sourceInboxIds: [],
-      visibilityKind: "background_check",
       initialStatus: { type: "status.changed", status: "queued" },
     });
 

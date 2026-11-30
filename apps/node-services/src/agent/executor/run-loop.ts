@@ -49,7 +49,7 @@ import {
   renderRuntimeContinuationReminder,
 } from "../prompt/inbox-notification.js";
 import { runPriorities, RunPriority } from "../../model-tasks.js";
-import { runKind, runVisibilityKind } from "./run-kind.js";
+import { runKind } from "./run-kind.js";
 
 /** The Run's own agent in `agent.model_request`; a sub-agent logs its id. */
 const MAIN_AGENT = "main";
@@ -1158,10 +1158,6 @@ export class RunLoop {
     replyDelivery: ReplyDelivery,
   ): Promise<void> {
     const { controller, runId, attemptCount } = execution;
-    const visibilityKind = runVisibilityKind(
-      this.#executionContextRef,
-      execution.messages,
-    );
     let providerReady = false;
     let latestQueueAhead: number | undefined;
     const openStatusPromise =
@@ -1171,10 +1167,7 @@ export class RunLoop {
             runId,
             execution.provenance,
             execution.runContext.executionEpoch,
-            {
-              visibilityKind,
-              initialStatus: { type: "status.changed", status: "queued" },
-            },
+            { initialStatus: { type: "status.changed", status: "queued" } },
           ).then((session) => {
             execution.runtimeStatus = session;
             return session;
@@ -1218,7 +1211,6 @@ export class RunLoop {
         runId,
         execution.provenance,
         execution.runContext.executionEpoch,
-        { visibilityKind },
       );
     } else if (execution.runtimeStatus?.markReady) {
       void Promise.resolve(execution.runtimeStatus.markReady()).catch(
@@ -1794,12 +1786,6 @@ export class RunLoop {
         runId,
         execution.provenance,
         execution.runContext.executionEpoch,
-        {
-          visibilityKind: runVisibilityKind(
-            this.#executionContextRef,
-            execution.messages,
-          ),
-        },
       );
     }
     const terminal = failedRunTerminal(
@@ -1895,13 +1881,7 @@ export class RunLoop {
         execution.runId,
         execution.provenance,
         execution.runContext.executionEpoch,
-        {
-          visibilityKind: runVisibilityKind(
-            this.#executionContextRef,
-            execution.messages,
-          ),
-          initialStatus: event,
-        },
+        { initialStatus: event },
       );
       execution.runtimeStatusOpening = opening;
       execution.runtimeStatus = await opening;
@@ -1919,8 +1899,6 @@ export class RunLoop {
     provenance: Omit<ToolRunContext, "runId">,
     epoch: ProviderRunContext["executionEpoch"],
     options?: {
-      readonly visibilityKind?: ReturnType<typeof runVisibilityKind>;
-      readonly queueAhead?: number;
       readonly initialStatus?: Extract<
         RuntimeStatusUpdate,
         { readonly type: "status.changed" }
@@ -1940,12 +1918,6 @@ export class RunLoop {
         ref: this.#executionContextRef,
         epoch,
         sourceInboxIds: provenance.sourceInboxIds,
-        ...(options?.visibilityKind === undefined
-          ? {}
-          : { visibilityKind: options.visibilityKind }),
-        ...(options?.queueAhead === undefined
-          ? {}
-          : { queueAhead: options.queueAhead }),
         ...(options?.initialStatus === undefined
           ? {}
           : { initialStatus: options.initialStatus }),

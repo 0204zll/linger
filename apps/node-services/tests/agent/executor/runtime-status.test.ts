@@ -260,7 +260,7 @@ describe("TeamHub Runtime status publisher", () => {
     });
   });
 
-  it("opens runtime status for empty-source background checks with visibility kind and queued transitions", async () => {
+  it("opens runtime status for empty-source background checks with queued transitions", async () => {
     const fixture = createClientFixture();
     const publisher = createRuntimeStatusPublisher({ client: fixture.client });
 
@@ -269,9 +269,7 @@ describe("TeamHub Runtime status publisher", () => {
       ref: { kind: "meta", agentId: "agent_1", roomId: "room-1" },
       epoch: "agent-epoch-test",
       sourceInboxIds: [],
-      visibilityKind: "background_check",
       initialStatus: { type: "status.changed", status: "queued" },
-      queueAhead: 2,
     });
     await session.publish([
       { type: "status.changed", status: "queued", queueAhead: 1 },
@@ -283,8 +281,6 @@ describe("TeamHub Runtime status publisher", () => {
       epoch: "agent-epoch-test",
       local_run_id: "run_bg",
       initial_source_ids: [],
-      visibility_kind: "background_check",
-      queue_ahead: 2,
     });
     expect(fixture.offers.map(({ event }) => event)).toEqual([
       { type: "status.changed", status: "queued", queue_ahead: 1 },
@@ -309,114 +305,40 @@ describe("TeamHub Runtime status publisher", () => {
     expect(fixture.offers).toEqual([]);
   });
 
-  it("falls back to legacy openStatus payloads on HTTP 400 and skips empty-source 400s cleanly", async () => {
+  it("skips empty-source openStatus HTTP 400 cleanly while propagating non-empty 400 errors", async () => {
     const fixture = createClientFixture();
-    const { log, logger } = createTestLogger();
-    const rejectLegacyEmpty = true;
     fixture.openStatus.mockImplementation(async (body) => {
-      if ("visibility_kind" in body || "queue_ahead" in body) {
-        throw new TeamHubRuntimeStateError(
-          400,
-          "unknown field visibility_kind",
-        );
-      }
-      if (rejectLegacyEmpty && body.initial_source_ids.length === 0) {
+      if (body.initial_source_ids.length === 0) {
         throw new TeamHubRuntimeStateError(400, "initial_source_ids required");
       }
-      return { opened: true, room_id: "room_1" };
+      throw new TeamHubRuntimeStateError(400, "invalid inbox");
     });
-    const publisher = createRuntimeStatusPublisher({
-      client: fixture.client,
-      logger,
-    });
+    const publisher = createRuntimeStatusPublisher({ client: fixture.client });
 
-    const session = await publisher.open({
-      ...validOpenInput(),
-      visibilityKind: "starting",
-      initialStatus: { type: "status.changed", status: "queued" },
-      queueAhead: 2,
-    });
-    await session.publish([
-      { type: "status.changed", status: "queued", queueAhead: 1 },
-      {
-        type: "status.changed",
-        status: "queued",
-        stage: "loading_local_model",
-        queueAhead: 1,
-      },
-      { type: "status.changed", status: "working" },
-    ]);
-
-    const emptyRetrySession = await publisher.open({
+    const emptySession = await publisher.open({
       executionId: "run_bg",
       ref: { kind: "meta", agentId: "agent_1", roomId: "room-1" },
       epoch: "agent-epoch-test",
       sourceInboxIds: [],
-      visibilityKind: "background_check",
       initialStatus: { type: "status.changed", status: "queued" },
     });
-    await emptyRetrySession.publish([
-      { type: "status.changed", status: "working" },
-    ]);
+    await emptySession.publish([{ type: "status.changed", status: "working" }]);
 
-    const secondPublisher = createRuntimeStatusPublisher({
-      client: fixture.client,
-      logger,
-    });
-    const immediateEmptyNoop = await secondPublisher.open({
-      executionId: "run_bg_2",
-      ref: { kind: "meta", agentId: "agent_1", roomId: "room-1" },
-      epoch: "agent-epoch-test",
-      sourceInboxIds: [],
-      visibilityKind: "background_check",
-      initialStatus: { type: "status.changed", status: "queued" },
-    });
-    await immediateEmptyNoop.publish([
-      { type: "status.changed", status: "working" },
-    ]);
-
-    expect(fixture.openStatus).toHaveBeenNthCalledWith(1, {
-      context_key: contextKey,
-      epoch: "agent-epoch-test",
-      local_run_id: "run_1",
-      initial_source_ids: ["room:room_1"],
-      visibility_kind: "starting",
-      queue_ahead: 2,
-    });
-    expect(fixture.openStatus).toHaveBeenNthCalledWith(2, {
-      context_key: contextKey,
-      epoch: "agent-epoch-test",
-      local_run_id: "run_1",
-      initial_source_ids: ["room:room_1"],
-    });
-    expect(fixture.openStatus).toHaveBeenNthCalledWith(3, {
-      context_key: contextKey,
-      epoch: "agent-epoch-test",
-      local_run_id: "run_bg",
-      initial_source_ids: [],
-    });
-    expect(fixture.offers.map(({ event }) => event)).toEqual([
-      {
-        type: "status.changed",
-        status: "queued",
-        stage: "loading_local_model",
-      },
-      { type: "status.changed", status: "working" },
-    ]);
-    expect(log).toHaveBeenCalledWith(
-      "warn",
-      "runtime_status.legacy_teamhub_fallback",
-      { executionId: "run_1", operation: "openStatus" },
+    await expect(publisher.open(validOpenInput())).rejects.toThrow(
+      "invalid inbox",
     );
+    expect(fixture.offers).toEqual([]);
   });
 
-  it("falls back cleanly when offerPresentationEvents rejects queue_ahead with HTTP 400", async () => {
+  it("falls back per request when offerPresentationEvents rejects queue_ahead with HTTP 400 without disabling later requests", async () => {
     const fixture = createClientFixture();
     const { log, logger } = createTestLogger();
     const defaultOffer =
       fixture.offerPresentationEvents.getMockImplementation()!;
+    let rejectQueueAhead = true;
     fixture.offerPresentationEvents.mockImplementation(async (body) => {
       if (
+        rejectQueueAhead &&
         body.events.some(
           (entry) =>
             entry.event.type === "status.changed" &&
@@ -449,14 +371,16 @@ describe("TeamHub Runtime status publisher", () => {
       },
       { type: "status.changed", status: "working" },
     ]);
+    rejectQueueAhead = false;
     await session.publish([
       { type: "status.changed", status: "queued", queueAhead: 1 },
     ]);
 
-    expect(fixture.offerPresentationEvents).toHaveBeenCalledTimes(2);
+    expect(fixture.offerPresentationEvents).toHaveBeenCalledTimes(4);
     expect(fixture.offers.map(({ event }) => event)).toEqual([
       { type: "status.changed", status: "queued", title: "Waiting for model" },
       { type: "status.changed", status: "working" },
+      { type: "status.changed", status: "queued", queue_ahead: 1 },
     ]);
     expect(log).toHaveBeenCalledWith(
       "warn",
@@ -472,12 +396,9 @@ describe("TeamHub Runtime status publisher", () => {
     );
     const publisher = createRuntimeStatusPublisher({ client: fixture.client });
 
-    await expect(
-      publisher.open({
-        ...validOpenInput(),
-        visibilityKind: "starting",
-      }),
-    ).rejects.toThrow("internal server error");
+    await expect(publisher.open(validOpenInput())).rejects.toThrow(
+      "internal server error",
+    );
 
     const session = await publisher.open(validOpenInput());
     fixture.offerPresentationEvents.mockRejectedValueOnce(

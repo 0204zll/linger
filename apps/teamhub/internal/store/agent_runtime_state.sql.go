@@ -1253,34 +1253,6 @@ func (q *Queries) GetAgentRuntimeTaskInboxRoom(ctx context.Context, arg GetAgent
 	return room_id, err
 }
 
-const getAgentRuntimeTaskMetaStatusRoom = `-- name: GetAgentRuntimeTaskMetaStatusRoom :one
-SELECT origin.room_id::text AS room_id
-FROM work_item_room_links origin
-JOIN rooms origin_room
-  ON origin_room.id=origin.room_id
- AND origin_room.tenant_id=origin.tenant_id
- AND origin_room.deleted_at IS NULL
- AND origin_room.deletion_started_at IS NULL
-WHERE origin.work_item_id=$1::text
-  AND origin.tenant_id=$2::text
-  AND origin.link_type='origin'
-  AND (origin_room.id=$3::text OR origin_room.parent_room_id=$3::text)
-LIMIT 1
-`
-
-type GetAgentRuntimeTaskMetaStatusRoomParams struct {
-	TaskID        string `json:"task_id"`
-	TenantID      string `json:"tenant_id"`
-	ContextRoomID string `json:"context_room_id"`
-}
-
-func (q *Queries) GetAgentRuntimeTaskMetaStatusRoom(ctx context.Context, arg GetAgentRuntimeTaskMetaStatusRoomParams) (string, error) {
-	row := q.db.QueryRow(ctx, getAgentRuntimeTaskMetaStatusRoom, arg.TaskID, arg.TenantID, arg.ContextRoomID)
-	var room_id string
-	err := row.Scan(&room_id)
-	return room_id, err
-}
-
 const getAgentRuntimeThreadInboxParentRoom = `-- name: GetAgentRuntimeThreadInboxParentRoom :one
 SELECT thread.parent_room_id::text AS parent_room_id
 FROM rooms thread
@@ -1571,25 +1543,6 @@ func (q *Queries) GetRunningAgentLocalRun(ctx context.Context, contextKey string
 		&i.VisibilityTitle,
 	)
 	return i, err
-}
-
-const getWorkItemTitleForRun = `-- name: GetWorkItemTitleForRun :one
-SELECT coalesce(left(btrim(item.title),500),'')::text AS title
-FROM work_items item
-WHERE item.tenant_id=$1::text
-  AND item.id=$2::text
-`
-
-type GetWorkItemTitleForRunParams struct {
-	TenantID string `json:"tenant_id"`
-	TaskID   string `json:"task_id"`
-}
-
-func (q *Queries) GetWorkItemTitleForRun(ctx context.Context, arg GetWorkItemTitleForRunParams) (string, error) {
-	row := q.db.QueryRow(ctx, getWorkItemTitleForRun, arg.TenantID, arg.TaskID)
-	var title string
-	err := row.Scan(&title)
-	return title, err
 }
 
 const hasClaimableAgentRun = `-- name: HasClaimableAgentRun :one
@@ -4203,6 +4156,64 @@ func (q *Queries) RequeueAgentLocalRun(ctx context.Context, arg RequeueAgentLoca
 	return result.RowsAffected(), nil
 }
 
+const resolveAgentRuntimeInputsVisibility = `-- name: ResolveAgentRuntimeInputsVisibility :one
+WITH classified AS (
+    SELECT agent_runtime_input_visibility_kind(input.payload, coalesce(input.source_inbox_id, ''), input.source_kind)::text AS kind,
+           CASE
+               WHEN agent_runtime_input_visibility_kind(input.payload, coalesce(input.source_inbox_id, ''), input.source_kind) = 'background_callback'
+               THEN agent_runtime_input_visibility_title(
+                   input.context_key,
+                   agent_runtime_input_effective_inbox(input.payload, coalesce(input.source_inbox_id, ''))
+               )::text
+               ELSE NULL::text
+           END AS title
+    FROM agent_runtime_inputs input
+    WHERE input.context_key=$1::text
+      AND input.input_id=ANY($2::text[])
+),
+best AS (
+    SELECT kind, title
+    FROM classified
+    ORDER BY agent_local_run_visibility_rank(kind) DESC, (title IS NOT NULL) DESC
+    LIMIT 1
+)
+SELECT coalesce((SELECT kind FROM best), 'starting')::text AS visibility_kind,
+       coalesce((SELECT title FROM best), '')::text AS visibility_title
+`
+
+type ResolveAgentRuntimeInputsVisibilityParams struct {
+	ContextKey string   `json:"context_key"`
+	InputIds   []string `json:"input_ids"`
+}
+
+type ResolveAgentRuntimeInputsVisibilityRow struct {
+	VisibilityKind  string `json:"visibility_kind"`
+	VisibilityTitle string `json:"visibility_title"`
+}
+
+func (q *Queries) ResolveAgentRuntimeInputsVisibility(ctx context.Context, arg ResolveAgentRuntimeInputsVisibilityParams) (ResolveAgentRuntimeInputsVisibilityRow, error) {
+	row := q.db.QueryRow(ctx, resolveAgentRuntimeInputsVisibility, arg.ContextKey, arg.InputIds)
+	var i ResolveAgentRuntimeInputsVisibilityRow
+	err := row.Scan(&i.VisibilityKind, &i.VisibilityTitle)
+	return i, err
+}
+
+const resolveAgentRuntimeMetaStatusRoom = `-- name: ResolveAgentRuntimeMetaStatusRoom :one
+SELECT coalesce(agent_runtime_meta_status_room_id($1::text, $2::text), '')::text AS room_id
+`
+
+type ResolveAgentRuntimeMetaStatusRoomParams struct {
+	ContextKey string `json:"context_key"`
+	InboxID    string `json:"inbox_id"`
+}
+
+func (q *Queries) ResolveAgentRuntimeMetaStatusRoom(ctx context.Context, arg ResolveAgentRuntimeMetaStatusRoomParams) (string, error) {
+	row := q.db.QueryRow(ctx, resolveAgentRuntimeMetaStatusRoom, arg.ContextKey, arg.InboxID)
+	var room_id string
+	err := row.Scan(&room_id)
+	return room_id, err
+}
+
 const restoreAlterEgoContextsAfterTaskArchive = `-- name: RestoreAlterEgoContextsAfterTaskArchive :many
 UPDATE agent_execution_contexts context
 SET target_residency='active', task_archive_suspended=false,
@@ -4419,48 +4430,27 @@ SET status_room_id=coalesce(status_room_id,$1::text),
     queue_ahead=CASE
         WHEN $2::text = 'foreground' AND agent_local_run_visibility_rank('foreground') > agent_local_run_visibility_rank(visibility_kind)
         THEN NULL
-        WHEN $3::integer IS NOT NULL
-         AND (
-             visibility_kind = 'starting'
-             OR (
-                 $2::text = 'starting'
-                 AND agent_local_run_visibility_rank('starting') > agent_local_run_visibility_rank(visibility_kind)
-             )
-         )
-        THEN $3::integer
         ELSE queue_ahead
     END,
     visibility_title=CASE
-        WHEN $4::text IS NOT NULL
+        WHEN $3::text IS NOT NULL
          AND (visibility_title IS NULL OR ($2::text IS NOT NULL AND agent_local_run_visibility_rank($2::text) > agent_local_run_visibility_rank(visibility_kind)))
-        THEN $4::text
+        THEN $3::text
         ELSE visibility_title
     END,
     updated_at=clock_timestamp()
-WHERE run_id=$5::text
+WHERE run_id=$4::text
   AND status IN ('queued','running')
   AND (
       (status_room_id IS NULL AND $1::text IS NOT NULL)
       OR ($2::text IS NOT NULL AND agent_local_run_visibility_rank($2::text) > agent_local_run_visibility_rank(visibility_kind))
-      OR (
-          $3::integer IS NOT NULL
-          AND (
-              visibility_kind = 'starting'
-              OR (
-                  $2::text = 'starting'
-                  AND agent_local_run_visibility_rank('starting') > agent_local_run_visibility_rank(visibility_kind)
-              )
-          )
-          AND queue_ahead IS DISTINCT FROM $3::integer
-      )
-      OR ($4::text IS NOT NULL AND visibility_title IS NULL)
+      OR ($3::text IS NOT NULL AND visibility_title IS NULL)
   )
 `
 
 type SetAgentRunVisibilityParams struct {
 	RoomID          pgtype.Text `json:"room_id"`
 	VisibilityKind  pgtype.Text `json:"visibility_kind"`
-	QueueAhead      pgtype.Int4 `json:"queue_ahead"`
 	VisibilityTitle pgtype.Text `json:"visibility_title"`
 	RunID           string      `json:"run_id"`
 }
@@ -4469,7 +4459,6 @@ func (q *Queries) SetAgentRunVisibility(ctx context.Context, arg SetAgentRunVisi
 	result, err := q.db.Exec(ctx, setAgentRunVisibility,
 		arg.RoomID,
 		arg.VisibilityKind,
-		arg.QueueAhead,
 		arg.VisibilityTitle,
 		arg.RunID,
 	)

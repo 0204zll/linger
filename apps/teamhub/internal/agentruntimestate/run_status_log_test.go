@@ -1,7 +1,6 @@
 package agentruntimestate
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 
@@ -148,93 +147,5 @@ func TestNormalizeOfferedQueuedStatusWithQueueAhead(t *testing.T) {
 		if _, err := normalizeOfferedPresentationEvent(json.RawMessage(invalid)); err == nil {
 			t.Fatalf("expected %s to fail validation", invalid)
 		}
-	}
-}
-
-func TestClassifyVisibilityKindsAndMonotonicRanking(t *testing.T) {
-	cases := []struct {
-		name     string
-		input    runInputDescriptor
-		wantKind string
-		wantTask string
-	}{
-		{
-			name:     "taskmeta callback",
-			input:    runInputDescriptor{SourceInboxID: "taskmeta:task_42", SourceKind: "inbox", Payload: []byte(`{"sourceInboxIds":["taskmeta:task_42"]}`)},
-			wantKind: "background_callback", wantTask: "task_42",
-		},
-		{
-			name:     "room task terminal notice",
-			input:    runInputDescriptor{SourceInboxID: "room:r1", SourceKind: "inbox", Payload: []byte(`{"acceptedNotification":{"inboxId":"room:r1","messages":[{"messageKind":"task_terminal_notice"}]}}`)},
-			wantKind: "background_callback",
-		},
-		{
-			name:     "proactive runtime wake",
-			input:    runInputDescriptor{SourceInboxID: "room:r1", SourceKind: "inbox", Payload: []byte(`{"acceptedNotification":{"inboxId":"room:r1","messages":[{"messageKind":"agent_runtime","humanWaiting":false}]}}`)},
-			wantKind: "background_proactive",
-		},
-		{
-			name:     "routine runtime wake",
-			input:    runInputDescriptor{SourceInboxID: "room:r1", SourceKind: "inbox", Payload: []byte(`{"acceptedNotification":{"inboxId":"room:r1","messages":[{"messageKind":"agent_runtime","firedRoutine":true,"humanWaiting":false}]}}`)},
-			wantKind: "background_routine",
-		},
-		{
-			name:     "human waiting runtime wake",
-			input:    runInputDescriptor{SourceInboxID: "room:r1", SourceKind: "inbox", Payload: []byte(`{"acceptedNotification":{"inboxId":"room:r1","messages":[{"messageKind":"agent_runtime","humanWaiting":true}]}}`)},
-			wantKind: "starting",
-		},
-		{
-			name:     "conversation message",
-			input:    runInputDescriptor{SourceInboxID: "room:r1", SourceKind: "inbox", Payload: []byte(`{"acceptedNotification":{"inboxId":"room:r1","messages":[{"messageKind":"conversation"}]}}`)},
-			wantKind: "starting",
-		},
-		{
-			name:     "empty-source trusted turn follow-up",
-			input:    runInputDescriptor{SourceKind: "trusted_turn", Payload: []byte(`{"sourceInboxIds":[]}`)},
-			wantKind: "background_check",
-		},
-		{
-			name:     "explicit visibilityKind",
-			input:    runInputDescriptor{SourceKind: "trusted_turn", Payload: []byte(`{"visibilityKind":"background_check"}`)},
-			wantKind: "background_check",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			gotKind, gotTask := classifySingleInputVisibility(tc.input)
-			if gotKind != tc.wantKind || gotTask != tc.wantTask {
-				t.Fatalf("got (%q, %q), want (%q, %q)", gotKind, gotTask, tc.wantKind, tc.wantTask)
-			}
-		})
-	}
-
-	nonMeta, err := resolveInputsVisibility(context.Background(), nil, contextRecord{ContextKind: "alter_ego"}, []runInputDescriptor{
-		{SourceKind: "trusted_turn", Payload: []byte(`{"sourceInboxIds":["room:r1"]}`)},
-	})
-	if err != nil || nonMeta.Kind != "" {
-		t.Fatalf("non-meta context produced %+v err=%v", nonMeta, err)
-	}
-
-	merged, err := resolveInputsVisibility(context.Background(), nil, contextRecord{ContextKind: "meta"}, []runInputDescriptor{
-		{SourceInboxID: "room:r1", SourceKind: "inbox", Payload: []byte(`{"acceptedNotification":{"inboxId":"room:r1","messages":[{"messageKind":"agent_runtime","firedRoutine":true}]}}`)},
-		{SourceKind: "trusted_turn", Payload: []byte(`{"sourceInboxIds":[]}`)},
-		{SourceInboxID: "room:r1", SourceKind: "inbox", Payload: []byte(`{"acceptedNotification":{"inboxId":"room:r1","messages":[{"messageKind":"conversation"}]}}`)},
-	})
-	if err != nil || merged.Kind != "starting" {
-		t.Fatalf("merged priority got %+v err=%v, want starting", merged, err)
-	}
-
-	opened, err := openRunVisibility(context.Background(), nil, contextRecord{ContextKind: "meta"}, []runInputDescriptor{
-		{SourceInboxID: "room:r1", SourceKind: "inbox", Payload: []byte(`{"acceptedNotification":{"inboxId":"room:r1","messages":[{"messageKind":"conversation"}]}}`)},
-	}, "", nil)
-	if err != nil || opened.Kind != "foreground" {
-		t.Fatalf("legacy open without explicit kind got %+v err=%v, want foreground", opened, err)
-	}
-
-	nonDowngraded, err := openRunVisibility(context.Background(), nil, contextRecord{ContextKind: "meta"}, []runInputDescriptor{
-		{SourceInboxID: "room:r1", SourceKind: "inbox", Payload: []byte(`{"acceptedNotification":{"inboxId":"room:r1","messages":[{"messageKind":"conversation"}]}}`)},
-	}, "background_proactive", nil)
-	if err != nil || nonDowngraded.Kind != "starting" {
-		t.Fatalf("explicit proactive downgraded starting to %+v err=%v", nonDowngraded, err)
 	}
 }

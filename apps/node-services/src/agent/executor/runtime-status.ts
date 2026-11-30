@@ -10,7 +10,6 @@ import type {
   RunEvent,
 } from "./provider.js";
 import type { RuntimeStateAwaitable } from "./context-runtime-state.js";
-import type { RunVisibilityKind } from "./types.js";
 
 /** The Run events TeamHub persists as the status line and Activity log. */
 export type RuntimeStatusUpdate = Readonly<
@@ -46,8 +45,6 @@ export interface RuntimeStatusOpenInput {
   /** The Agent Service epoch that claimed the Run. */
   readonly epoch: string;
   readonly sourceInboxIds: readonly string[];
-  readonly visibilityKind?: RunVisibilityKind;
-  readonly queueAhead?: number;
   /** Optional first status event; defaults to working when omitted. */
   readonly initialStatus?: Extract<
     RuntimeStatusUpdate,
@@ -72,7 +69,6 @@ export const createRuntimeStatusPublisher = (
 class TeamHubRuntimeStatusPublisher implements RuntimeStatusPublisher {
   readonly #options: RuntimeStatusPublisherOptions;
   #closed = false;
-  #supportsVisibilityFields = true;
 
   constructor(options: RuntimeStatusPublisherOptions) {
     this.#options = options;
@@ -94,18 +90,18 @@ class TeamHubRuntimeStatusPublisher implements RuntimeStatusPublisher {
       local_run_id: input.executionId,
       initial_source_ids: [...new Set(input.sourceInboxIds)],
     };
-    const result = await this.#openStatusWithFallback(
-      input.executionId,
-      baseRequest,
-      {
-        ...(input.visibilityKind === undefined
-          ? {}
-          : { visibility_kind: input.visibilityKind }),
-        ...(input.queueAhead === undefined
-          ? {}
-          : { queue_ahead: input.queueAhead }),
-      },
-    );
+    let result: OpenStatusResult;
+    try {
+      result = await this.#options.client.openStatus(baseRequest);
+    } catch (error) {
+      if (
+        baseRequest.initial_source_ids.length === 0 &&
+        isHttpBadRequest(error)
+      ) {
+        return NOOP_SESSION;
+      }
+      throw error;
+    }
     if (!result?.opened) return NOOP_SESSION;
 
     const session = new TeamHubRuntimeStatusSession({
@@ -131,53 +127,6 @@ class TeamHubRuntimeStatusPublisher implements RuntimeStatusPublisher {
     this.#closed = true;
   }
 
-  async #openStatusWithFallback(
-    executionId: string,
-    baseRequest: OpenStatusRequest,
-    visibilityFields: Pick<
-      OpenStatusRequest,
-      "visibility_kind" | "queue_ahead"
-    >,
-  ): Promise<OpenStatusResult | null> {
-    const hasVisibilityFields =
-      this.#supportsVisibilityFields &&
-      (visibilityFields.visibility_kind !== undefined ||
-        visibilityFields.queue_ahead !== undefined);
-    try {
-      return await this.#options.client.openStatus(
-        hasVisibilityFields
-          ? { ...baseRequest, ...visibilityFields }
-          : baseRequest,
-      );
-    } catch (error) {
-      if (hasVisibilityFields && isHttpBadRequest(error)) {
-        this.#supportsVisibilityFields = false;
-        this.#log("warn", "runtime_status.legacy_teamhub_fallback", {
-          executionId,
-          operation: "openStatus",
-        });
-        try {
-          return await this.#options.client.openStatus(baseRequest);
-        } catch (retryError) {
-          if (
-            baseRequest.initial_source_ids.length === 0 &&
-            isHttpBadRequest(retryError)
-          ) {
-            return null;
-          }
-          throw retryError;
-        }
-      }
-      if (
-        baseRequest.initial_source_ids.length === 0 &&
-        isHttpBadRequest(error)
-      ) {
-        return null;
-      }
-      throw error;
-    }
-  }
-
   async #publish(
     executionId: string,
     updates: readonly RuntimeStatusUpdate[],
@@ -186,7 +135,7 @@ class TeamHubRuntimeStatusPublisher implements RuntimeStatusPublisher {
     const { events, hasQueueAhead } = this.#buildOfferedEvents(
       executionId,
       updates,
-      this.#supportsVisibilityFields,
+      true,
     );
     if (events.length === 0) return;
     try {
@@ -198,7 +147,6 @@ class TeamHubRuntimeStatusPublisher implements RuntimeStatusPublisher {
       if (!hasQueueAhead || !isHttpBadRequest(error)) {
         throw error;
       }
-      this.#supportsVisibilityFields = false;
       this.#log("warn", "runtime_status.legacy_teamhub_fallback", {
         executionId,
         operation: "offerPresentationEvents",

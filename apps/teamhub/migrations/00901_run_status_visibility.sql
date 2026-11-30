@@ -116,14 +116,39 @@ $$;
 -- +goose StatementEnd
 
 -- +goose StatementBegin
-CREATE FUNCTION public.agent_runtime_input_visibility_kind(p_payload jsonb, p_inbox text) RETURNS text
+CREATE FUNCTION public.agent_runtime_input_effective_inbox(p_payload jsonb, p_inbox text) RETURNS text
     LANGUAGE sql IMMUTABLE
     AS $$
+SELECT coalesce(
+    nullif(btrim(p_inbox), ''),
+    nullif(btrim(p_payload->'acceptedNotification'->>'inboxId'), ''),
+    CASE
+        WHEN jsonb_typeof(p_payload->'sourceInboxIds') = 'array'
+         AND jsonb_array_length(p_payload->'sourceInboxIds') = 1
+        THEN nullif(btrim(p_payload->'sourceInboxIds'->>0), '')
+        ELSE NULL
+    END,
+    ''
+);
+$$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE FUNCTION public.agent_runtime_input_visibility_kind(
+    p_payload jsonb,
+    p_inbox text,
+    p_source_kind text DEFAULT 'inbox'
+) RETURNS text
+    LANGUAGE sql IMMUTABLE
+    AS $$
+WITH effective AS (
+    SELECT agent_runtime_input_effective_inbox(p_payload, p_inbox) AS inbox_id
+)
 SELECT CASE
     WHEN p_payload->>'visibilityKind' = ANY (ARRAY[
         'foreground', 'starting', 'background_callback', 'background_check', 'background_proactive', 'background_routine'
     ]) THEN p_payload->>'visibilityKind'
-    WHEN starts_with(coalesce(p_inbox, ''), 'taskmeta:') THEN 'background_callback'
+    WHEN starts_with(effective.inbox_id, 'taskmeta:') THEN 'background_callback'
     WHEN jsonb_typeof(p_payload->'acceptedNotification'->'messages') = 'array' THEN
         CASE
             WHEN EXISTS (
@@ -138,16 +163,26 @@ SELECT CASE
             WHEN EXISTS (
                 SELECT 1 FROM jsonb_array_elements(p_payload->'acceptedNotification'->'messages') AS message(value)
                 WHERE message.value->>'messageKind' = 'agent_runtime'
-                  AND message.value->>'firedRoutine' = 'true'
-            ) THEN 'background_routine'
+                  AND coalesce(message.value->>'firedRoutine', 'false') <> 'true'
+            ) THEN 'background_proactive'
             WHEN EXISTS (
                 SELECT 1 FROM jsonb_array_elements(p_payload->'acceptedNotification'->'messages') AS message(value)
                 WHERE message.value->>'messageKind' = 'agent_runtime'
-            ) THEN 'background_proactive'
+                  AND message.value->>'firedRoutine' = 'true'
+            ) THEN 'background_routine'
             ELSE 'starting'
         END
+    WHEN p_source_kind = 'trusted_turn'
+     AND effective.inbox_id = ''
+     AND CASE
+         WHEN jsonb_typeof(p_payload->'sourceInboxIds') = 'array'
+         THEN jsonb_array_length(p_payload->'sourceInboxIds') = 0
+         ELSE true
+     END
+    THEN 'background_check'
     ELSE 'starting'
-END;
+END
+FROM effective;
 $$;
 -- +goose StatementEnd
 
@@ -247,9 +282,9 @@ BEGIN
  v_chat := agent_runtime_input_is_chat(p_payload) AND v_context_kind='meta';
  v_status_room_id := agent_runtime_meta_status_room_id(p_context, p_inbox);
  IF v_status_room_id IS NOT NULL THEN
-  v_visibility := agent_runtime_input_visibility_kind(p_payload, p_inbox);
+  v_visibility := agent_runtime_input_visibility_kind(p_payload, p_inbox, 'inbox');
   IF v_visibility = 'background_callback' THEN
-   v_title := agent_runtime_input_visibility_title(p_context, p_inbox);
+   v_title := agent_runtime_input_visibility_title(p_context, agent_runtime_input_effective_inbox(p_payload, p_inbox));
   END IF;
  END IF;
 
@@ -386,7 +421,8 @@ $$;
 DROP FUNCTION public.agent_local_run_queue_ahead(text);
 DROP FUNCTION public.agent_local_run_effective_visibility_kind(text, text);
 DROP FUNCTION public.agent_runtime_input_visibility_title(text, text);
-DROP FUNCTION public.agent_runtime_input_visibility_kind(jsonb, text);
+DROP FUNCTION public.agent_runtime_input_visibility_kind(jsonb, text, text);
+DROP FUNCTION public.agent_runtime_input_effective_inbox(jsonb, text);
 DROP FUNCTION public.agent_runtime_meta_status_room_id(text, text);
 DROP FUNCTION public.agent_local_run_visibility_rank(text);
 

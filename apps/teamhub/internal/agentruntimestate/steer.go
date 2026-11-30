@@ -360,7 +360,7 @@ func applySteerRunVisibility(
 	if contextRow.ContextKind != "meta" {
 		return nil
 	}
-	descriptors := make([]runInputDescriptor, 0, len(rows))
+	inputIDs := make([]string, 0, len(rows))
 	sources := make([]string, 0, len(rows))
 	seenSources := map[string]struct{}{}
 	addSource := func(inboxID string) {
@@ -373,11 +373,7 @@ func applySteerRunVisibility(
 		}
 	}
 	for _, row := range rows {
-		descriptors = append(descriptors, runInputDescriptor{
-			Payload:       row.Payload,
-			SourceInboxID: row.SourceInboxID.String,
-			SourceKind:    row.SourceKind,
-		})
+		inputIDs = append(inputIDs, row.InputID)
 		if row.SourceInboxID.Valid && row.SourceInboxID.String != "" {
 			addSource(row.SourceInboxID.String)
 		} else {
@@ -391,12 +387,12 @@ func applySteerRunVisibility(
 			}
 		}
 	}
-	derived, err := resolveInputsVisibility(ctx, queries, contextRow, descriptors)
+	derived, err := resolveInputsVisibility(ctx, queries, contextRow, inputIDs)
 	if err != nil {
 		return err
 	}
 	targetKind := derived.Kind
-	if visibilityRank(targetKind) >= visibilityRank("starting") {
+	if targetKind == "starting" {
 		targetKind = "foreground"
 	}
 	roomID, memberRoomID, publishable, err := resolveRuntimeStatusRoom(ctx, queries, contextRow, sources)

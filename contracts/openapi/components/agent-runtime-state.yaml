@@ -1096,12 +1096,6 @@ components:
           maxItems: 1024
           items:
             type: string
-        visibility_kind:
-          $ref: "./room-agent.yaml#/components/schemas/RoomRunVisibilityKind"
-        queue_ahead:
-          type: integer
-          format: int32
-          minimum: 0
     OpenAgentRuntimeStatusResult:
       type: object
       additionalProperties: false

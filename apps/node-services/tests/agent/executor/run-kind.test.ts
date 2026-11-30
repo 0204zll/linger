@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ExecutionContextRef } from "../../../src/agent/executor/context-ref.js";
-import {
-  runKind,
-  runVisibilityKind,
-} from "../../../src/agent/executor/run-kind.js";
+import { runKind } from "../../../src/agent/executor/run-kind.js";
 import type { Message } from "../../../src/agent/executor/types.js";
 
 const meta = {
@@ -106,46 +103,5 @@ describe("runKind", () => {
         inbox("room:r", { authorType: "agent", messageKind: "conversation" }),
       ]),
     ).toBe("agent_message");
-  });
-
-  it("classifies Meta Run visibility kinds without classifying non-Meta Runs", () => {
-    expect(
-      runVisibilityKind(meta, [
-        inbox("room:r", { authorType: "user", messageKind: "conversation" }),
-      ]),
-    ).toBe("starting");
-    expect(
-      runVisibilityKind(meta, [
-        inbox("room:r", { messageKind: "task_terminal_notice" }),
-      ]),
-    ).toBe("background_callback");
-    expect(
-      runVisibilityKind(meta, [
-        inbox("room:r", { messageKind: "agent_runtime" }),
-      ]),
-    ).toBe("background_proactive");
-    expect(
-      runVisibilityKind(meta, [
-        inbox("room:r", { messageKind: "agent_runtime", firedRoutine: true }),
-      ]),
-    ).toBe("background_routine");
-    expect(
-      runVisibilityKind(meta, [
-        { ...followUp, visibilityKind: "background_check" },
-      ]),
-    ).toBe("background_check");
-    expect(runVisibilityKind(meta, [followUp])).toBe("background_check");
-    expect(
-      runVisibilityKind(
-        { kind: "alter_ego", agentId: "agent-1", taskId: "task-1" },
-        [inbox("room:r", { authorType: "user" })],
-      ),
-    ).toBeUndefined();
-    expect(
-      runVisibilityKind(
-        { kind: "document", agentId: "agent-1", documentId: "doc-1" },
-        [inbox("room:r", { authorType: "user" })],
-      ),
-    ).toBeUndefined();
   });
 });
