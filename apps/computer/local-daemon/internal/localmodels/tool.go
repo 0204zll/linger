@@ -863,6 +863,18 @@ func (t Tool) runBuffered(
 	args []string,
 	stdin []byte,
 ) (stdoutBytes, stderrBytes []byte, exitCode int, err error) {
+	return t.runBufferedWith(ctx, environment, tempDir, prefix, maxBytes, args, stdin, nil)
+}
+
+func (t Tool) runBufferedWith(
+	ctx context.Context,
+	environment map[string]string,
+	tempDir, prefix string,
+	maxBytes int64,
+	args []string,
+	stdin []byte,
+	customize func(*exec.Cmd),
+) (stdoutBytes, stderrBytes []byte, exitCode int, err error) {
 	if tempDir != "" {
 		if mkErr := os.MkdirAll(tempDir, 0o700); mkErr != nil {
 			return nil, nil, -1, mkErr
@@ -881,6 +893,9 @@ func (t Tool) runBuffered(
 	defer func() { _ = os.Remove(stderr.Name()) }()
 
 	cmd := t.commandArgs(environment, args)
+	if customize != nil {
+		customize(cmd)
+	}
 	if len(stdin) > 0 {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}

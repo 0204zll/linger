@@ -39,7 +39,12 @@
   success each publish a fresh snapshot, so Settings shows the failure within
   seconds. If the installed `localmodels` build does not yet support `speech`, it
   reports `available: false` (`SPEECH_UNSUPPORTED`) without affecting LLM
-  `local_models`.
+  `local_models`. On Windows it runs `localmodels speech` commands with
+  temporary-file output and a private `speech-preload/sitecustomize.py` (plus a
+  venv `.pth` when `frontends/speech-sv` exists) so Electron's inherited
+  `PreferSystem32Images` policy does not load the older inbox
+  `System32\onnxruntime.dll` ahead of `sherpa-onnx`, and sends loopback
+  sidecar HTTP requests directly without any ambient proxy.
 
 ## Structure
 

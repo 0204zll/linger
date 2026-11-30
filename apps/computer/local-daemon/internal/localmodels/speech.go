@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -177,6 +178,8 @@ type SpeechLibrary struct {
 
 	mu                sync.Mutex
 	closed            bool
+	polling           bool
+	jobs              map[string]struct{}
 	current           *wire.LocalSpeechSnapshot
 	speechSupport     speechSupportState
 	probedToolVersion string
@@ -189,12 +192,27 @@ type SpeechLibrary struct {
 	transcribeFailing bool
 }
 
+func newLoopbackSpeechHTTPClient() *http.Client {
+	// Loopback sidecar calls must never route through an ambient HTTP_PROXY.
+	var transport *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport = base.Clone()
+		transport.Proxy = nil
+	} else {
+		transport = &http.Transport{Proxy: nil}
+	}
+	return &http.Client{
+		Timeout:   defaultSpeechHTTPTimeout,
+		Transport: transport,
+	}
+}
+
 // NewSpeech returns a SpeechLibrary. Close stops supervision goroutines.
 func NewSpeech(options SpeechOptions) *SpeechLibrary {
 	ctx, stop := context.WithCancel(context.Background())
 	client := options.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: defaultSpeechHTTPTimeout}
+		client = newLoopbackSpeechHTTPClient()
 	}
 	s := &SpeechLibrary{
 		tool:             options.Tool,
@@ -208,6 +226,7 @@ func NewSpeech(options SpeechOptions) *SpeechLibrary {
 		now:              time.Now,
 		ctx:              ctx,
 		stop:             stop,
+		jobs:             make(map[string]struct{}),
 	}
 	if s.progressInterval <= 0 {
 		s.progressInterval = defaultProgressInterval
@@ -290,6 +309,17 @@ func (s *SpeechLibrary) Refresh(ctx context.Context) wire.LocalSpeechSnapshot {
 	args := []string{"-P", "-s", "-m", "localmodels", "speech", "status", "--base-dir", s.tool.BaseDirectory, "--json"}
 	stdout, stderr, err := s.runTool(runCtx, args)
 	if err != nil {
+		if ctx.Err() != nil {
+			// Caller cancelled or its bounded refresh budget expired; keep the
+			// last healthy snapshot instead of overwriting it with TOOL_FAILED.
+			s.mu.Lock()
+			cached := s.current
+			s.mu.Unlock()
+			if cached != nil {
+				return *cached
+			}
+			return speechUnavailable(CodeToolFailed, ctx.Err().Error(), s.now())
+		}
 		if detail, unsupported := s.checkSpeechUnsupported(runCtx); unsupported {
 			snap := speechUnavailable(CodeSpeechUnsupported, detail, s.now())
 			s.commitAndPublish(snap)
@@ -325,8 +355,56 @@ func (s *SpeechLibrary) Refresh(ctx context.Context) wire.LocalSpeechSnapshot {
 		s.lastFallbackRsn = snap.Runtime.FallbackReason
 	}
 	s.mu.Unlock()
+	s.ensureSpeechPlatformPreload()
 	s.commitAndPublish(snap)
+	s.reconcile(snap)
 	return snap
+}
+
+// reconcile polls speech status while a download or load this Daemon did not
+// start (for example, one adopted across a Daemon restart) is still running.
+func (s *SpeechLibrary) reconcile(snapshot wire.LocalSpeechSnapshot) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.polling || !s.hasAdoptedJobLocked(snapshot) {
+		return
+	}
+	s.polling = true
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		delay := s.progressInterval
+		for {
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-time.After(delay):
+			}
+			next := s.Refresh(s.ctx)
+			s.mu.Lock()
+			if s.closed || !s.hasAdoptedJobLocked(next) {
+				s.polling = false
+				s.mu.Unlock()
+				return
+			}
+			s.mu.Unlock()
+		}
+	}()
+}
+
+func (s *SpeechLibrary) hasAdoptedJobLocked(snapshot wire.LocalSpeechSnapshot) bool {
+	if !snapshot.Available {
+		return false
+	}
+	for _, model := range snapshot.Models {
+		if model.State != "downloading" && model.State != "loading" {
+			continue
+		}
+		if _, supervised := s.jobs[model.ID]; !supervised {
+			return true
+		}
+	}
+	return false
 }
 
 // Act executes one owner-chosen speech action (download, cancel, remove, load,
@@ -366,12 +444,26 @@ func (s *SpeechLibrary) Act(ctx context.Context, action SpeechAction, deadline t
 		return &wire.LocalSpeechActionRefusal{Code: CodeToolFailed, Detail: clip(detail, 4000)}, true
 	}
 	s.setSpeechSupport(speechSupportYes, "")
-	// Refresh snapshot asynchronously so caller gets an immediate ack.
+	// Refresh immediately so callers read the updated snapshot right away, but
+	// run on a tracked goroutine and bound waiting to deadline-500ms so
+	// contention on refreshMu never causes Act to answer after expiresAt.
 	if s.track(1) {
+		refreshDone := make(chan struct{})
 		go func() {
 			defer s.wg.Done()
+			defer close(refreshDone)
 			s.Refresh(s.ctx)
 		}()
+		remaining := deadline.Sub(s.now())
+		if remaining > 2*time.Second {
+			timer := time.NewTimer(remaining - 500*time.Millisecond)
+			defer timer.Stop()
+			select {
+			case <-refreshDone:
+			case <-timer.C:
+			case <-ctx.Done():
+			}
+		}
 	}
 	return nil, true
 }
@@ -427,22 +519,33 @@ func (s *SpeechLibrary) startStreamingAction(ctx context.Context, action SpeechA
 	}
 	var nonce [8]byte
 	_, _ = rand.Read(nonce[:])
-	outPath := filepath.Join(jobDir, fmt.Sprintf("speech-%s-%s.jsonl", action.Name, hex.EncodeToString(nonce[:])))
+	tag := fmt.Sprintf("speech-%s-%s", action.Name, hex.EncodeToString(nonce[:]))
+	outPath := filepath.Join(jobDir, tag+".jsonl")
+	errPath := filepath.Join(jobDir, tag+".err")
 	outFile, err := os.OpenFile(outPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
 	if err != nil {
 		return &wire.LocalSpeechActionRefusal{Code: CodeToolFailed, Detail: err.Error()}, true
 	}
-	cmd := s.tool.commandArgs(s.environment, s.speechActionArgs(action))
-	process.Prepare(cmd)
-	var stderrBuf bytes.Buffer
-	cmd.Stdout = outFile
-	cmd.Stderr = &stderrBuf
-	if err := cmd.Start(); err != nil {
+	errFile, err := os.OpenFile(errPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
+	if err != nil {
 		_ = outFile.Close()
 		_ = os.Remove(outPath)
 		return &wire.LocalSpeechActionRefusal{Code: CodeToolFailed, Detail: err.Error()}, true
 	}
+	cmd := s.tool.commandArgs(s.environment, s.speechActionArgs(action))
+	s.prepareSpeechCommand(cmd)
+	process.Prepare(cmd)
+	cmd.Stdout = outFile
+	cmd.Stderr = errFile
+	if err := cmd.Start(); err != nil {
+		_ = outFile.Close()
+		_ = errFile.Close()
+		_ = os.Remove(outPath)
+		_ = os.Remove(errPath)
+		return &wire.LocalSpeechActionRefusal{Code: CodeToolFailed, Detail: err.Error()}, true
+	}
 	_ = outFile.Close()
+	_ = errFile.Close()
 
 	doneCh := make(chan error, 1)
 	go func() {
@@ -455,6 +558,18 @@ func (s *SpeechLibrary) startStreamingAction(ctx context.Context, action SpeechA
 	var firstLine string
 	var exitErr error
 	exited := false
+	cleanupAsync := func() {
+		if exited {
+			_ = os.Remove(outPath)
+			_ = os.Remove(errPath)
+			return
+		}
+		go func() {
+			<-doneCh
+			_ = os.Remove(outPath)
+			_ = os.Remove(errPath)
+		}()
+	}
 waitFirst:
 	for {
 		if line := readFirstNonEmptyLine(outPath); line != "" {
@@ -467,14 +582,14 @@ waitFirst:
 			firstLine = readFirstNonEmptyLine(outPath)
 			break waitFirst
 		case <-ctx.Done():
-			s.superviseStreamingAction(doneCh, outPath)
+			s.superviseStreamingAction(action.Model, doneCh, outPath, errPath, cleanupAsync)
 			return nil, false
 		case <-pollTicker.C:
 			if !deadline.After(s.now()) {
 				// The kit is still starting (a slow interpreter start or host
 				// probe) and keeps running after the answer is missed, so its
 				// progress must still reach TeamHub.
-				s.superviseStreamingAction(doneCh, outPath)
+				s.superviseStreamingAction(action.Model, doneCh, outPath, errPath, cleanupAsync)
 				return nil, false
 			}
 		}
@@ -489,11 +604,14 @@ waitFirst:
 				if ev.Code != "" {
 					code = sanitizeSpeechRefusalCode(ev.Code)
 				}
+				cleanupAsync()
 				return &wire.LocalSpeechActionRefusal{Code: code, Detail: clip(ev.Message, 4000)}, true
 			}
 		}
 	} else if exited && exitErr != nil {
-		stderrText := stderrBuf.String()
+		stderrBytes, _ := readBounded(errPath, 4096)
+		stderrText := string(stderrBytes)
+		cleanupAsync()
 		if ref := parseSpeechRefusal("", stderrText); ref != nil {
 			return ref, true
 		}
@@ -510,25 +628,44 @@ waitFirst:
 		if s.track(1) {
 			go func() {
 				defer s.wg.Done()
-				defer func() { _ = os.Remove(outPath) }()
+				defer func() {
+					_ = os.Remove(outPath)
+					_ = os.Remove(errPath)
+				}()
 				s.Refresh(s.ctx)
 			}()
+		} else {
+			cleanupAsync()
 		}
 		return nil, true
 	}
-	s.superviseStreamingAction(doneCh, outPath)
+	s.superviseStreamingAction(action.Model, doneCh, outPath, errPath, cleanupAsync)
 	return nil, true
 }
 
 // superviseStreamingAction refreshes snapshots while a started download or
 // load runs and once it exits, so its progress reaches Web.
-func (s *SpeechLibrary) superviseStreamingAction(doneCh <-chan error, outPath string) {
+func (s *SpeechLibrary) superviseStreamingAction(modelID string, doneCh <-chan error, outPath, errPath string, cleanupAsync func()) {
 	if !s.track(1) {
+		cleanupAsync()
 		return
+	}
+	if modelID != "" {
+		s.mu.Lock()
+		s.jobs[modelID] = struct{}{}
+		s.mu.Unlock()
 	}
 	go func() {
 		defer s.wg.Done()
-		defer func() { _ = os.Remove(outPath) }()
+		defer func() {
+			if modelID != "" {
+				s.mu.Lock()
+				delete(s.jobs, modelID)
+				s.mu.Unlock()
+			}
+			_ = os.Remove(outPath)
+			_ = os.Remove(errPath)
+		}()
 		s.Refresh(s.ctx)
 		ticker := time.NewTicker(s.progressInterval)
 		defer ticker.Stop()
@@ -642,6 +779,8 @@ func speechFailureChangesRuntime(err error) bool {
 func (s *SpeechLibrary) ensureSidecar(ctx context.Context, forceRestart bool) (baseURL, keyFile string, err error) {
 	s.startMu.Lock()
 	defer s.startMu.Unlock()
+
+	s.ensureSpeechPlatformPreload()
 
 	if !forceRestart {
 		s.mu.Lock()
@@ -860,19 +999,27 @@ func (s *SpeechLibrary) postTranscription(
 }
 
 func (s *SpeechLibrary) runTool(ctx context.Context, args []string) (stdout, stderr string, err error) {
-	cmd := s.tool.commandArgs(s.environment, args)
-	var outBuf, errBuf bytes.Buffer
-	cmd.Stdout = &outBuf
-	cmd.Stderr = &errBuf
-	if err := cmd.Start(); err != nil {
-		return "", "", err
+	var customize func(*exec.Cmd)
+	if sub := localmodelsSubcommand(args); len(sub) > 0 && sub[0] == "speech" {
+		customize = s.prepareSpeechCommand
 	}
-	waitErr := cmd.Wait()
-	if ctx.Err() != nil {
-		_ = cmd.Process.Kill()
-		return outBuf.String(), errBuf.String(), ctx.Err()
+	outBytes, errBytes, code, runErr := s.tool.runBufferedWith(
+		ctx,
+		s.environment,
+		s.jobDirectory,
+		"speech",
+		maxSpeechResponseBytes,
+		args,
+		nil,
+		customize,
+	)
+	if runErr != nil {
+		return string(outBytes), string(errBytes), runErr
 	}
-	return outBuf.String(), errBuf.String(), waitErr
+	if code != 0 {
+		return string(outBytes), string(errBytes), fmt.Errorf("localmodels exited with code %d", code)
+	}
+	return string(outBytes), string(errBytes), nil
 }
 
 type speechStatusDoc struct {
@@ -886,21 +1033,21 @@ type speechStatusDoc struct {
 		Language          string  `json:"language"`
 	} `json:"config"`
 	Runtime *struct {
-		Running              bool    `json:"running"`
-		State                string  `json:"state"`
-		BaseURL              *string `json:"base_url"`
-		KeyFile              *string `json:"key_file"`
-		ActiveModel          *string `json:"active_model"`
-		Engine               *string `json:"engine"`
-		RequestedDevice      string  `json:"requested_device"`
-		EffectiveDevice      *string `json:"effective_device"`
-		FallbackReason       *string `json:"fallback_reason"`
-		FallbackDetail       *string `json:"fallback_detail"`
-		VRAMUsedBytes        uint64  `json:"vram_used_bytes"`
-		RAMUsedBytes         uint64  `json:"ram_used_bytes"`
-		KeepLoadedSeconds    int64   `json:"keep_loaded_seconds"`
-		IdleRemainingSeconds *int64  `json:"idle_remaining_seconds"`
-		ActiveSessions       uint64  `json:"active_sessions"`
+		Running              bool            `json:"running"`
+		State                string          `json:"state"`
+		BaseURL              *string         `json:"base_url"`
+		KeyFile              *string         `json:"key_file"`
+		ActiveModel          *string         `json:"active_model"`
+		Engine               *string         `json:"engine"`
+		RequestedDevice      string          `json:"requested_device"`
+		EffectiveDevice      *string         `json:"effective_device"`
+		FallbackReason       *string         `json:"fallback_reason"`
+		FallbackDetail       json.RawMessage `json:"fallback_detail"`
+		VRAMUsedBytes        uint64          `json:"vram_used_bytes"`
+		RAMUsedBytes         uint64          `json:"ram_used_bytes"`
+		KeepLoadedSeconds    int64           `json:"keep_loaded_seconds"`
+		IdleRemainingSeconds *int64          `json:"idle_remaining_seconds"`
+		ActiveSessions       uint64          `json:"active_sessions"`
 		Error                *struct {
 			Code    string `json:"code"`
 			Message string `json:"message"`
@@ -1009,8 +1156,8 @@ func mapSpeechStatus(raw string, now time.Time) (snap wire.LocalSpeechSnapshot, 
 		if rt.FallbackReason != nil && slices.Contains(speechFallbackReasons, *rt.FallbackReason) {
 			wireRT.FallbackReason = *rt.FallbackReason
 		}
-		if rt.FallbackDetail != nil {
-			wireRT.FallbackDetail = clip(strings.TrimSpace(*rt.FallbackDetail), 1000)
+		if detail := decodeSpeechFallbackDetail(rt.FallbackDetail); detail != "" {
+			wireRT.FallbackDetail = detail
 		}
 		if rt.IdleRemainingSeconds != nil && *rt.IdleRemainingSeconds >= 0 && *rt.IdleRemainingSeconds <= 86400 {
 			v := uint64(*rt.IdleRemainingSeconds)
@@ -1456,6 +1603,22 @@ func readFirstNonEmptyLine(path string) string {
 		}
 	}
 	return ""
+}
+
+func decodeSpeechFallbackDetail(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var asString string
+	if err := json.Unmarshal(trimmed, &asString); err == nil {
+		return clip(strings.TrimSpace(asString), 1000)
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, trimmed); err == nil {
+		return clip(compact.String(), 1000)
+	}
+	return clip(string(trimmed), 1000)
 }
 
 func isRetryableSidecarDialError(err error) bool {
