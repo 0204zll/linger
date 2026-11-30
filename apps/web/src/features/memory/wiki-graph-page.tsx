@@ -21,7 +21,10 @@ import {
   useWikiDisplayState,
 } from "@/features/wiki/wiki-display-state";
 import { usePersonalWikiRefresh } from "@/features/wiki/wiki-refresh";
-import { WikiRefreshBanner } from "@/features/wiki/wiki-refresh-status";
+import {
+  WikiRefreshBanner,
+  WikiRefreshFailureNotice,
+} from "@/features/wiki/wiki-refresh-status";
 import { useAnotherMeActorId } from "@/features/wiki/wiki-working-card";
 import { nodeMoments, parseEmbeddedWikiGraph } from "./wiki-graph-model";
 import { WikiBack } from "@/features/wiki/wiki-home-page";
@@ -95,7 +98,10 @@ export function WikiGraphPage() {
     <main className="wiki-graph-page flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-app-surface">
       <header className="wiki-graph-page-header px-4 pt-4 pb-6">
         <WikiBack />
-        <h1 className="text-2xl text-foreground">{t(m.dailyReport)}</h1>
+        <div className="flex items-center justify-between gap-3">
+          <h1 className="text-2xl text-foreground">{t(m.dailyReport)}</h1>
+          <WikiRefreshFailureNotice {...refresh} tenantId={tenantId} />
+        </div>
       </header>
 
       <div className="px-3 md:px-4">

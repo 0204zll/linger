@@ -1,16 +1,13 @@
-import { AlertCircleIcon, Cancel01Icon } from "@hugeicons/core-free-icons";
 import type { components } from "@linger/wire-contracts/teamhub-public/types";
 import { useQuery } from "@tanstack/react-query";
-import { useState, useSyncExternalStore } from "react";
-import { Link } from "react-router";
+import { useSyncExternalStore } from "react";
 
-import { Button } from "@/components/ui/button";
-import { Icon } from "@/components/ui/icon";
+import { HeaderAlertNotice } from "@/components/ui/header-alert-notice";
 import { appNames } from "@/features/local-computer/computer-readiness";
+import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 import type { TeamHubLocalRuntimeType } from "@/features/teamhub/teamhub-types";
 import type { Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
-import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 
 import { anotherMeQueryOptions } from "../room-queries";
 import {
@@ -62,7 +59,6 @@ export function AnotherMeBackgroundFailureBanner({
   tenantId: string;
 }) {
   const t = useT();
-  const [open, setOpen] = useState(false);
   const { data } = useQuery(anotherMeQueryOptions(client, tenantId));
   const failure =
     data?.room_id === roomId ? data.background_failure : undefined;
@@ -76,66 +72,17 @@ export function AnotherMeBackgroundFailureBanner({
   const app = runtimeType ? appNames[runtimeType] : undefined;
   const text = backgroundFailureText(t, failure.reason, app);
   return (
-    <div
-      className="relative shrink-0"
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) {
-          setOpen(false);
-        }
+    <HeaderAlertNotice
+      action={{
+        label: t(m.openComputerSettings),
+        to: `/t/${encodeURIComponent(tenantId)}/settings/computers`,
       }}
-      onFocus={() => setOpen(true)}
-      onPointerEnter={() => setOpen(true)}
-      onPointerLeave={() => setOpen(false)}
-    >
-      <Button
-        aria-expanded={open}
-        aria-label={text}
-        className="!rounded-lg border-0 text-app-danger"
-        onClick={() => setOpen((current) => !current)}
-        size="compactIcon"
-        tone="ghost"
-        type="button"
-      >
-        <Icon icon={AlertCircleIcon} size={16} />
-      </Button>
-      {open ? (
-        <div className="absolute top-full right-0 z-30 pt-1.5">
-          <div
-            className="flex w-72 items-start gap-2 rounded-xl bg-app-surface px-3 py-2.5 text-xs text-app-ink shadow-lg"
-            role="alert"
-          >
-            <span
-              aria-hidden="true"
-              className="mt-1.5 size-1.5 shrink-0 rounded-full bg-app-danger"
-            />
-            <div className="min-w-0 flex-1 leading-5">
-              <p>{text}</p>
-              <Link
-                className="mt-1 inline-block font-medium text-app-link underline-offset-2 hover:underline"
-                onClick={() => setOpen(false)}
-                to={`/t/${encodeURIComponent(tenantId)}/settings/computers`}
-              >
-                {t(m.openComputerSettings)}
-              </Link>
-            </div>
-            <Button
-              aria-label={t(m.dismissBackgroundFailureNotice)}
-              className="-mt-0.5 -mr-1 size-7 shrink-0 text-app-subtle hover:text-app-ink"
-              data-voice-close=""
-              onClick={() => {
-                setOpen(false);
-                dismissBackgroundFailure(tenantId, roomId, failure.reason);
-              }}
-              size="compactIcon"
-              title={t(m.dismissBackgroundFailureNotice)}
-              tone="ghost"
-              type="button"
-            >
-              <Icon icon={Cancel01Icon} size={14} />
-            </Button>
-          </div>
-        </div>
-      ) : null}
-    </div>
+      dismissLabel={t(m.dismissBackgroundFailureNotice)}
+      key={`${tenantId}:${roomId}`}
+      onDismiss={() =>
+        dismissBackgroundFailure(tenantId, roomId, failure.reason)
+      }
+      text={text}
+    />
   );
 }

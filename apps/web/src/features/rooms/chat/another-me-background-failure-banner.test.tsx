@@ -292,4 +292,31 @@ describe("Another Me background failure banner", () => {
     await openIndicator(/check sign-in status/i);
     expect(screen.getByRole("alert")).toBeVisible();
   });
+
+  it("pins the popover open when clicking after hovering instead of closing it", async () => {
+    renderBanner({
+      ...chat,
+      background_failure: {
+        consecutive_failures: 3,
+        reason: "runtime_auth_required",
+      },
+    });
+    const trigger = await screen.findByRole("button", {
+      name: /check sign-in status/i,
+    });
+    fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
+    expect(screen.getByRole("alert")).toBeVisible();
+
+    fireEvent.pointerDown(trigger, { pointerType: "mouse" });
+    fireEvent.focus(trigger);
+    fireEvent.pointerUp(trigger, { pointerType: "mouse" });
+    fireEvent.click(trigger);
+    fireEvent.pointerLeave(trigger, { pointerType: "mouse" });
+    expect(screen.getByRole("alert")).toBeVisible();
+
+    fireEvent.pointerDown(trigger, { pointerType: "mouse" });
+    fireEvent.pointerUp(trigger, { pointerType: "mouse" });
+    fireEvent.click(trigger);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 });

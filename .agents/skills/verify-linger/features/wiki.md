@@ -177,7 +177,7 @@ The UI entry is `apps/web/src/features/rooms/pocket-notes/pocket-note-panel.tsx`
 The current Wiki route is `/t/{tenantId}/library/wiki`.
 The main route opens Profile by default (with `Edit profile` toggling `?edit=1`). Use the Wiki tab (`?tab=wiki`) for generated collections.
 Profile's Add source opens the account source dialog; it is not proof of Wiki publication.
-While a refresh runs, the Wiki tab shows `Another Me is writing your Wiki`; after a failure it shows `Wiki update failed` (appending the actionable `failure_reason` suffix when present, such as `— Your Computer was offline.`, `— Runtime sign-in required.`, `— Runtime incompatible. Update your local CLI or Linger.`, or `— Local Runtime is unavailable.`).
+While a refresh runs, the Wiki tab shows `Another Me is writing your Wiki`; after a failure, the Wiki and Daily report headers show a collapsed alert icon that reveals the explanation popover (with `Open Settings › Computers` for actionable `failure_reason` values such as `computer_offline`, `runtime_auth_required`, `runtime_incompatible`, and `runtime_unavailable`, plus a session-scoped dismiss button). Transient or unknown generic failures stay silent when a published Wiki already exists.
 Pages being generated appear as ordinary section cards that open on the `/t/{tenantId}/wiki-preview` route; there is no separate preview region.
 Do not infer success from a progress message alone.
 Resolve IDs from the current run and clean up only its owned Documents and resources.

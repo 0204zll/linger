@@ -278,6 +278,7 @@ describe("WikiGraphPage", () => {
     const { queryClient } = renderPage(runtime);
     const frame = await screen.findByTitle("Personal knowledge graph");
     wiki = wikiStatus({
+      failure_reason: "runtime_auth_required",
       published_generation: 1,
       state: "failed",
       updated_at: "2026-09-18T12:00:00Z",
@@ -285,7 +286,14 @@ describe("WikiGraphPage", () => {
     await queryClient.refetchQueries({
       queryKey: ["teamhub", "tenant-northstar", "personal-wiki", "status"],
     });
-    expect(await screen.findByText("Wiki update failed")).toBeVisible();
+    const trigger = await screen.findByRole("button", {
+      name: "Wiki update paused — sign in to your local Runtime to resume.",
+    });
+    expect(trigger).toBeVisible();
+    fireEvent.click(trigger);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Wiki update paused — sign in to your local Runtime to resume.",
+    );
     expect(screen.getByTitle("Personal knowledge graph")).toBe(frame);
     expect(frame).toHaveAttribute("srcdoc", html);
   });

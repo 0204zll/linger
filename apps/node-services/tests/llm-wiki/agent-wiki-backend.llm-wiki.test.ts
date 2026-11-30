@@ -11,6 +11,7 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { ActorAssetError } from "../../src/llm-wiki/actor-wiki/actor-asset-client.js";
 import { AgentWikiBackend } from "../../src/llm-wiki/agent-wiki-backend.js";
 import type {
   LlmWikiGenerateRequest,
@@ -25,6 +26,7 @@ import {
 } from "../../src/llm-wiki/wiki-page-template.js";
 import { renderSessionSource } from "../../src/llm-wiki/wiki-session-source.js";
 import {
+  COMPUTER_OFFLINE_MESSAGE,
   ModelCallError,
   ModelRunBudget,
   type ModelChainCallRequest,
@@ -591,6 +593,22 @@ describe("AgentWikiBackend", () => {
       "utf8",
     );
     expect(session).toContain("teamhub://documents/doc9/versions/v9");
+  });
+
+  it("maps an offline contextWindow failure to WIKI_COMPUTER_OFFLINE", async () => {
+    const model = fakeModel();
+    model.modelCall.contextWindow = vi.fn(async () => {
+      throw new ModelCallError("computer_offline", COMPUTER_OFFLINE_MESSAGE);
+    });
+    const failure = await generate(
+      async (directory) => [await chatInput(directory)],
+      model,
+    ).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(ActorAssetError);
+    expect(failure).toMatchObject({
+      code: "WIKI_COMPUTER_OFFLINE",
+      disposition: "retryable",
+    });
   });
 });
 

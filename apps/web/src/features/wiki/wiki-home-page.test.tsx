@@ -146,9 +146,17 @@ it("shows the actionable failure reason when the latest Wiki refresh failed", as
       </TeamHubRuntimeProvider>
     </QueryClientProvider>,
   );
-  expect(await screen.findByRole("alert")).toHaveTextContent(
-    "Wiki update failed — Runtime incompatible, or its model isn't available to your account. Update your local CLI or Linger, or check its model setting.",
+  const trigger = await screen.findByRole("button", {
+    name: "Wiki update paused — update your local Runtime or check its model setting.",
+  });
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.click(trigger);
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Wiki update paused — update your local Runtime or check its model setting.",
   );
+  expect(
+    screen.getByRole("link", { name: "Open Settings › Computers" }),
+  ).toHaveAttribute("href", "/t/tenant-northstar/settings/computers");
 });
 
 it("does not request the personal wiki graph before a Wiki generation is published", async () => {

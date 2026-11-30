@@ -26,7 +26,10 @@ import {
 } from "./wiki-preview-pages";
 import { WikiProfileEditButton } from "./wiki-profile-edit-button";
 import { usePersonalWikiRefresh, type WikiRefreshStatus } from "./wiki-refresh";
-import { WikiRefreshBanner } from "./wiki-refresh-status";
+import {
+  WikiRefreshBanner,
+  WikiRefreshFailureNotice,
+} from "./wiki-refresh-status";
 import { useAnotherMeActorId } from "./wiki-working-card";
 import { wikiPreviewPath } from "./wiki-preview-page";
 import {
@@ -186,7 +189,13 @@ export function WikiHomePage() {
             ))}
             {indicator}
           </div>
-          {tab === "wiki" ? null : (
+          {tab === "wiki" ? (
+            <WikiRefreshFailureNotice
+              className="ml-auto"
+              {...refresh}
+              tenantId={tenantId}
+            />
+          ) : (
             <WikiProfileEditButton tenantId={tenantId} />
           )}
         </header>
