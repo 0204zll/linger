@@ -393,6 +393,18 @@ const browserToolNames = new Set([
 ]);
 /** Tools that hand work to a task; their result is told when it is done. */
 const taskStartTools = new Set(["start_task", "reply_to_task"]);
+/**
+ * Direct write tools require a Human turn: automated update/report replies
+ * carry outside data and must never authorize them.
+ */
+const humanTurnOnlyTools = new Set([
+  "add_room_members",
+  "append_pocket_note",
+  "create_agent",
+  "create_room",
+  "create_routine",
+  "hand_off_to_room",
+]);
 
 /**
  * Runs one tool round. Page steps ("open X, click Y, then scroll") act on
@@ -1754,8 +1766,9 @@ export class LiveVoiceWorker {
   /** Returns whether the model answers the round's results. */
   private async runTools(reply: Reply, calls: LiveFunctionCall[]) {
     const turn = reply.turn;
+    const isUpdateReply = reply.speech !== undefined;
     const run = (call: LiveFunctionCall) =>
-      this.runTool(turn, call).catch(() =>
+      this.runTool(turn, call, isUpdateReply).catch(() =>
         JSON.stringify({ error: "tool_failed" }),
       );
     const outputs = await runToolRound(calls, run);
@@ -1803,7 +1816,18 @@ export class LiveVoiceWorker {
     return !quiet;
   }
 
-  private async runTool(replyTurn: Turn, call: LiveFunctionCall) {
+  private async runTool(
+    replyTurn: Turn,
+    call: LiveFunctionCall,
+    isUpdateReply = false,
+  ) {
+    if (isUpdateReply && humanTurnOnlyTools.has(call.name)) {
+      return JSON.stringify({
+        error: "human_turn_required",
+        detail:
+          "Wait for the user to speak before calling this tool; an automated update or report cannot authorize it.",
+      });
+    }
     // A call is judged by the user's latest turn, not the reply's: a reply
     // that waited on a slow tool while the user spoke acts after their words,
     // so a yes they said then is theirs. A yes the model gives in the same

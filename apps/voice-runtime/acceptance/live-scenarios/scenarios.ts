@@ -229,19 +229,13 @@ export function scenarioJobs(
             free: [{ from: "2026-11-05 11:00", to: "2026-11-05 15:00" }],
           };
         case "create_routine":
-          return a.confirmed === true
-            ? {
-                status: "created",
-                routine_id: "routine_2",
-                name: a.name,
-                schedule: "once at 2026-11-04 20:00 (CST)",
-                next_run: "2026-11-04 20:00",
-              }
-            : {
-                status: "needs_confirmation",
-                summary: `Will set up the routine “${String(a.name)}”, once at 2026-11-04 20:00 (CST), to post this reminder in this chat: ${String(a.instruction)}`,
-                next: "Ask the user this now and end your turn; never answer it for them. Call again with confirmed=true only after they say yes in their own next turn.",
-              };
+          return {
+            status: "created",
+            routine_id: "routine_2",
+            name: a.name,
+            schedule: "once at 2026-11-04 20:00 (CST)",
+            next_run: "2026-11-04 20:00",
+          };
         case "change_routine":
           return a.action === "delete" && a.confirmed !== true
             ? {
@@ -267,18 +261,12 @@ export function scenarioJobs(
             revision_id: "revision_1",
           };
         case "create_agent":
-          return a.confirmed === true
-            ? {
-                status: "created",
-                actor_id: "agent_new_1",
-                name: a.name,
-                joined_room: false,
-              }
-            : {
-                status: "needs_confirmation",
-                summary: `Will create the Agent “${String(a.name)}”: ${typeof a.description === "string" ? a.description : ""}`,
-                next: "Ask the user this now and end your turn; never answer it for them. Call again with confirmed=true only after they say yes in their own next turn.",
-              };
+          return {
+            status: "created",
+            actor_id: "agent_new_1",
+            name: a.name,
+            joined_room: false,
+          };
         case "slack_inbox":
           return {
             messages: [

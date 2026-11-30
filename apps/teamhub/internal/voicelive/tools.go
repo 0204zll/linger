@@ -136,21 +136,20 @@ var Tools = append([]Tool{
 		Name: ToolAppendPocketNote,
 		Description: "Append a note to the end of the user's own Pocket Notes page for today, for requests to note something down or add it to Pocket Notes. " +
 			"It only writes text and sets no alarm: a reminder at a set time is create_routine, and a note is never called a reminder. " +
-			"When the user lists several things in a row (note this … and also …), merge them into one note, confirm once and call once. " +
-			"This is a write: read back what will be noted and ask the user to confirm, and only then set confirmed=true; it is noted only when the result is appended.",
-		Parameters: objectSchema([]string{"text", "confirmed"}, map[string]any{
-			"text":      stringProperty("What to note, in the user's meaning, as one sentence or a few short lines"),
-			"time":      stringProperty("Optional time phrase kept as the user said it, such as “8 tonight”, not converted to a date format; it is written at the start of the note"),
-			"confirmed": map[string]any{"type": "boolean", "description": "Whether the user has confirmed out loud"},
+			"When the user lists several things in a row (note this … and also …), merge them into one note and call once. " +
+			"Runs right away when the user asks; no separate confirmation round is needed; it is noted only when the result is appended.",
+		Parameters: objectSchema([]string{"text"}, map[string]any{
+			"text": stringProperty("What to note, in the user's meaning, as one sentence or a few short lines"),
+			"time": stringProperty("Optional time phrase kept as the user said it, such as “8 tonight”, not converted to a date format; it is written at the start of the note"),
 		}),
 	},
 	{
 		Name: ToolCreateRoom,
-		Description: "Create a collaboration Room (group chat) as the user, who becomes its owner. Call it when the user asks to create a group, a new room or a project group. " +
+		Description: "Create a collaboration Room (group chat) as the user, who becomes its owner. Call it right away when the user asks to create a group, a new room or a project group; no separate confirmation round is needed. " +
 			"name is required: if the user did not give one, ask what to call it; never make one up. members is optional: fill in the colleagues or Agents to add, as the user called them; if none were mentioned, leave it empty and do not ask. " +
-			"This is a write: read back the room name and members and ask the user to confirm, and only then set confirmed=true; it is created only when the result is created, after which you may ask whether to open it. " +
+			"It is created only when the result is created, after which you may ask whether to open it. " +
 			"On room_name_taken, use find_rooms to locate the existing room if the user meant to add members there; ask for a different name only if they want a new room; on member_not_found or member_ambiguous, ask which person was meant using candidates; never guess.",
-		Parameters: objectSchema([]string{"name", "confirmed"}, map[string]any{
+		Parameters: objectSchema([]string{"name"}, map[string]any{
 			"name":        stringProperty("Room name as the user said it, at most 120 characters"),
 			"description": stringProperty("Optional room description, only when the user said what it is for"),
 			"members": map[string]any{
@@ -158,28 +157,26 @@ var Tools = append([]Tool{
 				"items":       map[string]any{"type": "string"},
 				"description": "Optional names of people or Agents to add; the user and the call's Agent join automatically",
 			},
-			"confirmed": map[string]any{"type": "boolean", "description": "Whether the user has confirmed out loud"},
 		}),
 	},
 	{
 		Name:        ToolHandOffToRoom,
-		Description: "From the private chat with the user's AnotherMe, ask yourself in another group Room to speak, mention the relevant Agents, and follow the discussion. Use this for Room coordination; create_room and add_room_members stay direct tools. Both the user and you must be members of the target Room; if you are missing, add yourself with add_room_members after confirmation. Only include the user's instruction and background they want shared. When the user's own turn tells you to pass it to that Room, call with confirmed=true and it is handed off without asking again. When you are not sure they want it handed off now, call without confirmed: it returns needs_confirmation with the Room and the gist of the request; ask, and after they say yes in their next turn call again with the same arguments and confirmed=true. Accepted means handed off, not finished. Questions and results arrive as Room reports; pass the user's answer with the same room_id and handoff_id. Use search_messages to read recent discussion when asked. Never use start_task to create a Room or speak in one.",
-		Parameters: objectSchema([]string{"room_id", "instruction", "confirmed"}, map[string]any{
+		Description: "From the private chat with the user's AnotherMe, ask yourself in another group Room to speak, mention the relevant Agents, and follow the discussion. Use this for Room coordination; create_room and add_room_members stay direct tools. Both the user and you must be members of the target Room; if you are missing, add yourself with add_room_members. Only include the user's instruction and background they want shared. Call it right away when the user asks to pass a request or reply to that Room; no separate confirmation round is needed. Accepted means handed off, not finished. Questions and results arrive as Room reports; pass the user's answer with the same room_id and handoff_id. Use search_messages to read recent discussion when asked. Never use start_task to create a Room or speak in one.",
+		Parameters: objectSchema([]string{"room_id", "instruction"}, map[string]any{
 			"room_id":     stringProperty("Target group Room ID from find_rooms or create_room"),
 			"instruction": stringProperty("Self-contained request, at most 8000 characters; share only relevant authorized context"),
 			"handoff_id":  stringProperty("Existing handoff ID when answering a Room report or continuing that request"),
-			"confirmed":   map[string]any{"type": "boolean", "description": "true when the user, in their own latest turn, told you to hand it off or said yes to the preview"},
 		}),
 	},
 	{
 		Name: ToolAddRoomMembers,
-		Description: "Add existing people or Agents to an existing group room as the user. Use the room_id from create_room or find_rooms and actor_ids from context or create_agent. When only names are known, pass them in members; clarify ambiguous matches. " +
-			"First call with confirmed=false. Ask once using the returned room and member names. On the user's agreement in a later turn call with the same IDs and confirmed=true. Report membership only after status=updated.",
-		Parameters: objectSchema([]string{"room_id", "confirmed"}, map[string]any{
+		Description: "Add existing people or Agents to an existing group room as the user. Adding Agents runs right away; adding another person grants them the room's history and returns needs_confirmation first, so ask and call again with confirmed=true after the user agrees. Use the room_id from create_room or find_rooms and actor_ids from context or create_agent. When only names are known, pass them in members; clarify ambiguous matches. " +
+			"Report membership only after status=updated.",
+		Parameters: objectSchema([]string{"room_id"}, map[string]any{
 			"room_id":   stringProperty("Existing target group Room ID"),
 			"members":   map[string]any{"type": "array", "maxItems": MaxRoomMembers, "items": map[string]any{"type": "string"}, "description": "Spoken member names when their Actor IDs are unknown"},
 			"actor_ids": map[string]any{"type": "array", "minItems": 1, "maxItems": MaxRoomMembers, "items": map[string]any{"type": "string"}, "description": "Existing Actor IDs to admit"},
-			"confirmed": map[string]any{"type": "boolean", "description": "Whether the user confirmed the returned proposal"},
+			"confirmed": map[string]any{"type": "boolean", "description": "When adding another person: whether the user confirmed out loud after needs_confirmation"},
 		}),
 	},
 	{
@@ -264,11 +261,10 @@ type DeletePocketNoteArguments struct {
 	Confirmed LooseBool `json:"confirmed"`
 }
 
-// AppendPocketNoteArguments holds note text, time and explicit user confirmation.
+// AppendPocketNoteArguments holds note text and an optional time phrase.
 type AppendPocketNoteArguments struct {
-	Text      string    `json:"text"`
-	Time      string    `json:"time"`
-	Confirmed LooseBool `json:"confirmed"`
+	Text string `json:"text"`
+	Time string `json:"time"`
 }
 
 // ReadPocketNotesArguments bounds the note dates to read.
@@ -282,10 +278,9 @@ const MaxRoomMembers = 20
 
 // CreateRoomArguments holds the proposed Room and invited member names.
 type CreateRoomArguments struct {
-	Name        string    `json:"name"`
-	Description string    `json:"description"`
-	Members     []string  `json:"members"`
-	Confirmed   LooseBool `json:"confirmed"`
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	Members     []string `json:"members"`
 }
 
 // DirectoryActor is one person or Agent the session Human can see.
@@ -382,9 +377,8 @@ func Output(value any) string {
 // DirectYesTools are writes the user can order outright: the user telling the
 // model to do it in their own turn is their yes, unless that turn asked about
 // it or wrote the content. Sending an email canvas shows exactly what goes out
-// beside the chat; a Room handoff passes the user's own request to a Room they
-// belong to and reports back. The others read their details back for a yes first.
-var DirectYesTools = map[string]bool{ToolSendEmailCanvas: true, ToolHandOffToRoom: true}
+// beside the chat. The others read their details back for a yes first.
+var DirectYesTools = map[string]bool{ToolSendEmailCanvas: true}
 
 // SentNext tells the live model to report a completed send: without it the
 // model can take the result as context and stay silent.

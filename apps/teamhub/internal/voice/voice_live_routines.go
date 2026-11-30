@@ -97,10 +97,6 @@ func (s *Service) createVoiceLiveRoutine(ctx context.Context, session voicelive.
 		}
 		return voicelive.ErrorOutput("invalid_schedule"), nil
 	}
-	prompt := voicelive.NeedsConfirmation(voicelive.RoutineSummary(name, instruction, cadence, bool(args.AgentDoesIt)))
-	if confirmed, err := s.voiceLiveConfirmed(ctx, session, request, bool(args.Confirmed), prompt); err != nil || !confirmed {
-		return prompt, err
-	}
 	var mention *string
 	if args.AgentDoesIt {
 		mention = &session.Agent.ID
@@ -109,7 +105,7 @@ func (s *Service) createVoiceLiveRoutine(ctx context.Context, session voicelive.
 	if err != nil {
 		return "", err
 	}
-	// The same confirmed routine in one turn is one Routine even under new call IDs.
+	// The same routine in one turn is one Routine even under new call IDs.
 	key, hash := voiceLiveTurnKey(session, request, encoded)
 	result, err := s.reminders.Create(ctx, reminder.AgentCaller(room), room.RoomID, key, hash, reminder.CreateInput{
 		Name: name, Instruction: instruction, MentionActorID: mention, Cadence: cadence,
@@ -202,8 +198,8 @@ func voiceLiveRoutineError(err error) (string, bool) {
 	return voicelive.ErrorOutput(code), true
 }
 
-// voiceLiveTurnKey makes one confirmed write in a turn one write even under
-// new call IDs: its idempotency key and the hash of what it writes.
+// voiceLiveTurnKey makes one write in a turn idempotent even under new call
+// IDs: its idempotency key and the hash of what it writes.
 func voiceLiveTurnKey(session voicelive.Session, request teamhubinternal.VoiceLiveToolCall, payload []byte) (string, []byte) {
 	hash := sha256.Sum256(payload)
 	digest := sha256.Sum256([]byte(session.ID + "\x00" + request.TurnId + "\x00" + request.Name + "\x00" + hex.EncodeToString(hash[:])))

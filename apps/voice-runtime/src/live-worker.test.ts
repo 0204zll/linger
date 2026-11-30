@@ -2234,6 +2234,59 @@ describe("LiveVoiceWorker background work", () => {
     await test.shutdown();
   });
 
+  it("blocks direct write tools during automated update replies while allowing report tools", async () => {
+    const test = await harness({
+      toolOutput: (call) =>
+        call.name === "start_task" ? started() : '{"status":"delivered"}',
+    });
+    await handedOff(test);
+    test.client.executeLiveToolCall.mockClear();
+    test.setTasks([done()]);
+    await vi.waitFor(() => expect(test.session().tell).toHaveBeenCalledOnce());
+    test.session().emit(
+      {
+        type: "function_calls",
+        update: true,
+        calls: [
+          {
+            callId: "blocked-1",
+            name: "add_room_members",
+            arguments: '{"room_id":"room_1","actor_ids":["actor_bob"]}',
+          },
+          {
+            callId: "blocked-2",
+            name: "create_agent",
+            arguments: '{"name":"Rogue","prompt":"Do stuff"}',
+          },
+          { callId: "allowed-1", name: "send_card", arguments: "{}" },
+        ],
+      },
+      { type: "response_finished", canceled: false },
+    );
+    await vi.waitFor(() =>
+      expect(test.session().sendToolResults).toHaveBeenLastCalledWith(
+        [
+          {
+            callId: "blocked-1",
+            output: expect.stringContaining('"error":"human_turn_required"'),
+          },
+          {
+            callId: "blocked-2",
+            output: expect.stringContaining('"error":"human_turn_required"'),
+          },
+          { callId: "allowed-1", output: '{"status":"delivered"}' },
+        ],
+        { reply: true },
+      ),
+    );
+    expect(test.client.executeLiveToolCall).toHaveBeenCalledTimes(1);
+    expect(test.client.executeLiveToolCall).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "send_card" }),
+      expect.anything(),
+    );
+    await test.shutdown();
+  });
+
   it("tells a report that first reads and publishes its result as one update, once", async () => {
     const test = await harness({
       toolOutput: (call) =>

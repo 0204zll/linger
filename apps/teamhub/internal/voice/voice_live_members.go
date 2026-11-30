@@ -51,6 +51,7 @@ func (s *Service) addVoiceLiveRoomMembers(ctx context.Context, session voicelive
 	slices.Sort(args.ActorIDs)
 	ids := slices.Compact(args.ActorIDs)
 	names := make([]string, 0, len(ids))
+	addsOtherHuman := false
 	for _, id := range ids {
 		actor, err := s.queries.GetActorForTenantAccount(ctx, store.GetActorForTenantAccountParams{ID: id, TenantID: session.TenantID, AccountID: account})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -59,13 +60,20 @@ func (s *Service) addVoiceLiveRoomMembers(ctx context.Context, session voicelive
 		if err != nil {
 			return "", err
 		}
-		names = append(names, actor.DisplayName)
+		name := actor.DisplayName
+		if name == "" {
+			name = actor.ID
+		}
+		names = append(names, name)
+		if actor.Kind == "human" && actor.ID != session.HumanActorID {
+			addsOtherHuman = true
+		}
 	}
-	prompt := voicelive.NeedsConfirmation("Will add " + strings.Join(names, ", ") + " to the room “" + room.Name + "”")
-	// Names in the spoken preview can coincide. Bind approval to the exact room and Actors.
-	key := prompt + "\x00" + room.ID + "\x00" + strings.Join(ids, "\x00")
-	if confirmed, err := s.voiceLiveConfirmed(ctx, session, request, bool(args.Confirmed), key); err != nil || !confirmed {
-		return prompt, err
+	if addsOtherHuman {
+		prompt := voicelive.NeedsConfirmation("Will add " + strings.Join(names, ", ") + " to “" + room.Name + "”")
+		if confirmed, err := s.voiceLiveConfirmed(ctx, session, request, bool(args.Confirmed), prompt+"\x00"+room.ID+"\x00"+strings.Join(ids, ",")); err != nil || !confirmed {
+			return prompt, err
+		}
 	}
 	result, err := s.collaboration.AddRoomMembers(ctx, session.AccountID, room.ID, ids, collaboration.AddedByAgent{ActorID: session.Agent.ID})
 	switch {

@@ -1,7 +1,6 @@
 package voicelive
 
 import (
-	"strings"
 	"testing"
 	"time"
 )
@@ -58,15 +57,5 @@ func TestRoutineCadenceRejectsIncompleteSchedules(t *testing.T) {
 		if _, err := RoutineCadence(args); err == nil && name != "once in the past" {
 			t.Fatalf("%s accepted", name)
 		}
-	}
-}
-
-func TestRoutineSummarySaysWhenAndWhat(t *testing.T) {
-	cadence, _ := RoutineCadence(RoutineArguments{Kind: "daily", Time: "20:00", Timezone: "Asia/Shanghai"})
-	reminder := RoutineSummary("Call", "Reminder: call Mom", cadence, false)
-	work := RoutineSummary("Schedule", "Read today's schedule", cadence, true)
-	if !strings.Contains(reminder, "every day at 20:00") || !strings.Contains(reminder, "post this reminder") ||
-		!strings.Contains(work, "wake the Agent") || reminder == work {
-		t.Fatalf("summaries %q %q", reminder, work)
 	}
 }

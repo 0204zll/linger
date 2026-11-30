@@ -17,10 +17,10 @@ import (
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
 
-// createVoiceLiveAgent creates a General Agent of the user, as the call's
-// Agent's agent create does once its Sponsor approves the card: the user's
-// spoken yes is that approval. Like the CLI, the Agent joins a group Room at
-// once; a Direct Room has fixed members, so there it is only announced.
+// createVoiceLiveAgent creates a General Agent of the user directly when asked
+// in a Live call, matching Meta Agent creation. It opens the new Agent's Direct
+// Room so the sidebar lists it immediately; in a group Room it also joins that
+// Room, while in a Direct Room it posts the creation notice.
 func (s *Service) createVoiceLiveAgent(ctx context.Context, session voicelive.Session, request teamhubinternal.VoiceLiveToolCall) (string, error) {
 	var args voicelive.CreateAgentArguments
 	if voicelive.DecodeArguments(request.Arguments, &args) != nil {
@@ -47,22 +47,11 @@ func (s *Service) createVoiceLiveAgent(ctx context.Context, session voicelive.Se
 	if err != nil {
 		return "", err
 	}
-	summary := "Will create the Agent “" + *change.Name + "”"
-	if *change.Description != "" {
-		summary += ": " + voicelive.Snippet(*change.Description)
-	}
-	if !direct {
-		summary += ", and add it to this room"
-	}
-	prompt := voicelive.NeedsConfirmation(summary)
-	if confirmed, err := s.voiceLiveConfirmed(ctx, session, request, bool(args.Confirmed), prompt); err != nil || !confirmed {
-		return prompt, err
-	}
 	encoded, err := json.Marshal(change)
 	if err != nil {
 		return "", err
 	}
-	// The same confirmed Agent in one turn is one Agent even under new call IDs.
+	// The same Agent creation in one turn is one Agent even under new call IDs.
 	key, _ := voiceLiveTurnKey(session, request, encoded)
 	actorID, err := s.agents.CreateSponsorAgent(ctx, session.AccountID, session.TenantID, session.Agent.ID, change, key)
 	switch {
@@ -74,6 +63,11 @@ func (s *Service) createVoiceLiveAgent(ctx context.Context, session voicelive.Se
 		return voicelive.ErrorOutput("conflict"), nil
 	case err != nil:
 		return "", err
+	}
+	// The sidebar lists Agents by their Direct Room; open it whether the call
+	// is in a Direct Room or a group Room so the new Agent appears outside.
+	if _, err := s.collaboration.OpenDirectRoom(ctx, session.AccountID, session.TenantID, actorID); err != nil && s.logger != nil {
+		s.logger.Warn("live Agent direct room not opened", "voice_session_id", session.ID, "error_type", fmt.Sprintf("%T", err))
 	}
 	output := map[string]any{"status": "created", "actor_id": actorID, "name": *change.Name, "joined_room": false, "next": voicelive.DoneNext}
 	if !direct {
@@ -90,17 +84,13 @@ func (s *Service) createVoiceLiveAgent(ctx context.Context, session voicelive.Se
 	return voicelive.Output(output), nil
 }
 
-// announceVoiceLiveAgent posts the notice an approved creation card posts,
-// from the call's Agent, approved by the user.
+// announceVoiceLiveAgent posts the creation notice in the Direct Room, matching
+// Meta Agent creation.
 func (s *Service) announceVoiceLiveAgent(ctx context.Context, session voicelive.Session, actorID string) error {
-	actors := make([]store.Actor, 0, 2)
-	for _, id := range []string{actorID, session.HumanActorID} {
-		actor, err := s.queries.GetActor(ctx, store.GetActorParams{ID: id, TenantID: session.TenantID})
-		if err != nil {
-			return err
-		}
-		actors = append(actors, actor)
+	actor, err := s.queries.GetActor(ctx, store.GetActorParams{ID: actorID, TenantID: session.TenantID})
+	if err != nil {
+		return err
 	}
-	_, err := messagecreation.CreateNotice(ctx, s.queries, session.TenantID, session.RoomID, session.Agent, messagecreation.AgentCreated(actors[0], &actors[1]))
+	_, err = messagecreation.CreateNotice(ctx, s.queries, session.TenantID, session.RoomID, session.Agent, messagecreation.AgentCreated(actor, nil))
 	return err
 }

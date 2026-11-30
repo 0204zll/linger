@@ -417,10 +417,6 @@ func (s *Service) appendVoiceLivePocketNote(ctx context.Context, session voiceli
 	if when != "" && !strings.Contains(text, when) {
 		line = when + " " + text
 	}
-	prompt := voicelive.NeedsConfirmation("Will add to today's Pocket Notes: " + line)
-	if confirmed, err := s.voiceLiveConfirmed(ctx, session, request, bool(args.Confirmed), prompt); err != nil || !confirmed {
-		return prompt, err
-	}
 	day := pgtype.Date{Time: PocketNoteDay(time.Now()), Valid: true}
 	rows, err := s.queries.ListPocketNotes(ctx, store.ListPocketNotesParams{
 		TenantID: session.TenantID, OwnerActorID: session.HumanActorID,
@@ -491,19 +487,11 @@ func (s *Service) createVoiceLiveRoom(ctx context.Context, session voicelive.Ses
 		members.IDs = append(members.IDs, session.Agent.ID)
 		members.Names = append(members.Names, session.Agent.DisplayName)
 	}
-	summary := "Will create the room “" + name + "” as the user"
-	if len(members.Names) > 0 {
-		summary += ", adding " + strings.Join(members.Names, ", ")
-	}
-	prompt := voicelive.NeedsConfirmation(summary)
-	if confirmed, err := s.voiceLiveConfirmed(ctx, session, request, bool(args.Confirmed), prompt+"\x00"+strings.Join(members.IDs, "\x00")); err != nil || !confirmed {
-		return prompt, err
-	}
 	input := httpapi.HumanRoomCreateRequest{Name: name}
 	if description != "" {
 		input.Description = &description
 	}
-	// The same confirmed creation in one turn is one Room even under new call IDs.
+	// The same Room creation in one turn is one Room even under new call IDs.
 	digest := sha256.Sum256([]byte(session.ID + "\x00" + request.TurnId + "\x00" + strings.ToLower(name) + "\x00" + strings.Join(members.IDs, ",")))
 	key := "voice-live-room:" + hex.EncodeToString(digest[:16])
 	result, err := s.collaboration.CreateRoom(ctx, session.AccountID, session.TenantID, input, key, members.IDs...)

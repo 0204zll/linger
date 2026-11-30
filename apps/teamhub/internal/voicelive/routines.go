@@ -32,9 +32,9 @@ var RoutineTools = []Tool{
 			"kind once fires one time at run_at, RFC 3339 with the offset of the current local time; daily and weekly fire at time (HH:MM) in timezone, the zone the current local time names, weekly on weekdays; every_n_minutes repeats every interval_minutes (10 to 10080, multiples of 10) from now. " +
 			"instruction is what it says or does, in the user's language: for a reminder, the reminder itself; with agent_does_it=true it wakes the Agent to do the work, so write the work to do. " +
 			"When it fires it posts in this chat; there is no phone or desktop notification, so never promise one. " +
-			"This is a write: first call without confirmed; it returns needs_confirmation with when and what: say that and ask. Only after the user says yes in their next turn, call again with the same arguments and confirmed=true. " +
+			"Runs right away when the user asks; no separate confirmation round is needed. " +
 			"invalid_schedule: a time is missing, past, malformed, or interval_minutes is not a multiple of 10 between 10 and 10080 (7 days); ask or fix it. routine_limit: too many routines here; offer to delete one.",
-		Parameters: objectSchema([]string{"name", "instruction", "kind", "confirmed"}, map[string]any{
+		Parameters: objectSchema([]string{"name", "instruction", "kind"}, map[string]any{
 			"name":             stringProperty("Short name, one line"),
 			"instruction":      stringProperty("What it says or does when it fires"),
 			"kind":             map[string]any{"type": "string", "enum": []string{"once", "daily", "weekly", "every_n_minutes"}, "description": "How often it fires"},
@@ -44,7 +44,6 @@ var RoutineTools = []Tool{
 			"weekdays":         map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": routineWeekdays}, "description": "weekly: the days"},
 			"interval_minutes": map[string]any{"type": "integer", "description": "every_n_minutes: 10 to 10080, in 10-minute increments"},
 			"agent_does_it":    map[string]any{"type": "boolean", "description": "Wake the Agent to do instruction, instead of posting it as a reminder"},
-			"confirmed":        map[string]any{"type": "boolean", "description": "Whether the user said yes to it, in their own next turn"},
 		}),
 	},
 	{
@@ -152,13 +151,4 @@ func RoutineWhen(cadence reminder.Cadence) string {
 		}
 	}
 	return cadence.Kind
-}
-
-// RoutineSummary is what the user confirms before a Routine is set up.
-func RoutineSummary(name, instruction string, cadence reminder.Cadence, agentDoesIt bool) string {
-	what := "post this reminder in this chat: "
-	if agentDoesIt {
-		what = "wake the Agent to do this: "
-	}
-	return "Will set up the routine “" + name + "”, " + RoutineWhen(cadence) + ", to " + what + Snippet(instruction)
 }

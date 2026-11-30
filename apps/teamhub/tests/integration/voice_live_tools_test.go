@@ -39,9 +39,9 @@ func liveToolCaller(t *testing.T, env *testEnv, sessionID string) func(turnID, c
 	}
 }
 
-// The live voice sets up a one-time reminder only after the user said yes in
-// a later turn, lists it with its ID, pauses it, and deletes it after another yes.
-func TestVoiceLiveSetsUpAndChangesRoutinesAfterConfirmation(t *testing.T) {
+// The live voice sets up routines directly without a separate confirmation
+// round, lists and pauses them, and deletes only after confirmation.
+func TestVoiceLiveSetsUpRoutinesDirectlyAndDeletesAfterConfirmation(t *testing.T) {
 	allowParallelIntegrationTest(t)
 	env, _, roomID, sessionID := newVoiceLiveRoom(t)
 	call := liveToolCaller(t, env, sessionID)
@@ -52,22 +52,14 @@ func TestVoiceLiveSetsUpAndChangesRoutinesAfterConfirmation(t *testing.T) {
 	if bad := call("lt_bad", "routine-0", "create_routine", map[string]any{"name": "x", "instruction": "y", "kind": "once"}); bad["error"] != "invalid_schedule" {
 		t.Fatalf("no time=%v", bad)
 	}
-	asked := call("lt_ask", "routine-1", "create_routine", reminder)
-	if asked["status"] != "needs_confirmation" || !strings.Contains(asked["summary"].(string), "post this reminder") {
-		t.Fatalf("ask=%v", asked)
-	}
-	reminder["confirmed"] = true
-	if early := call("lt_ask", "routine-2", "create_routine", reminder); early["status"] != "awaiting_answer" {
-		t.Fatalf("same-turn yes=%v", early)
-	}
-	created := call("lt_yes", "routine-3", "create_routine", reminder)
+	created := call("lt_create", "routine-1", "create_routine", reminder)
 	routineID, _ := created["routine_id"].(string)
 	if created["status"] != "created" || routineID == "" || created["next_run"] == nil {
 		t.Fatalf("create=%v", created)
 	}
-	// The same yes again in that turn is the same Routine.
-	if again := call("lt_yes", "routine-4", "create_routine", reminder); again["routine_id"] != routineID {
-		t.Fatalf("replayed yes=%v", again)
+	// A retry in the same turn returns the same Routine.
+	if again := call("lt_create", "routine-2", "create_routine", reminder); again["routine_id"] != routineID {
+		t.Fatalf("replayed create=%v", again)
 	}
 	if got := countRows(t, env, `SELECT count(*) FROM room_reminders WHERE room_id=$1 AND created_by_actor_id='actor_acme_official' AND mention_actor_id IS NULL`, roomID); got != 1 {
 		t.Fatalf("routines=%d", got)
@@ -96,7 +88,7 @@ func TestVoiceLiveSetsUpAndChangesRoutinesAfterConfirmation(t *testing.T) {
 		t.Fatalf("missing=%v", missing)
 	}
 
-	// Minute-interval routines: reject <10, non-multiple of 10, >7d; accept 10 and 60 minutes.
+	// Minute-interval routines: reject <10, non-multiple of 10, >7d; accept 10 and 60 minutes directly.
 	for idx, badMinutes := range []int{5, 15, 10090} {
 		bad := call("lt_bad_min", "routine-bad-"+strconv.Itoa(idx), "create_routine", map[string]any{
 			"name": "Bad", "instruction": "Check", "kind": "every_n_minutes", "interval_minutes": badMinutes,
@@ -108,21 +100,13 @@ func TestVoiceLiveSetsUpAndChangesRoutinesAfterConfirmation(t *testing.T) {
 	tenMin := map[string]any{
 		"name": "Check build", "instruction": "Check CI status", "kind": "every_n_minutes", "interval_minutes": 10,
 	}
-	if askTen := call("lt_ten_ask", "routine-10", "create_routine", tenMin); askTen["status"] != "needs_confirmation" || !strings.Contains(fmt.Sprint(askTen["summary"]), "every 10 minutes") {
-		t.Fatalf("ask ten=%v", askTen)
-	}
-	tenMin["confirmed"] = true
-	if createdTen := call("lt_ten_yes", "routine-11", "create_routine", tenMin); createdTen["status"] != "created" || createdTen["schedule"] != "every 10 minutes" {
+	if createdTen := call("lt_ten", "routine-10", "create_routine", tenMin); createdTen["status"] != "created" || createdTen["schedule"] != "every 10 minutes" {
 		t.Fatalf("create ten=%v", createdTen)
 	}
 	sixtyMin := map[string]any{
 		"name": "Hourly ping", "instruction": "Ping status", "kind": "every_n_minutes", "interval_minutes": 60,
 	}
-	if askSixty := call("lt_sixty_ask", "routine-12", "create_routine", sixtyMin); askSixty["status"] != "needs_confirmation" || !strings.Contains(fmt.Sprint(askSixty["summary"]), "every 60 minutes") {
-		t.Fatalf("ask sixty=%v", askSixty)
-	}
-	sixtyMin["confirmed"] = true
-	if createdSixty := call("lt_sixty_yes", "routine-13", "create_routine", sixtyMin); createdSixty["status"] != "created" || createdSixty["schedule"] != "every 60 minutes" {
+	if createdSixty := call("lt_sixty", "routine-11", "create_routine", sixtyMin); createdSixty["status"] != "created" || createdSixty["schedule"] != "every 60 minutes" {
 		t.Fatalf("create sixty=%v", createdSixty)
 	}
 }
@@ -157,33 +141,30 @@ func TestVoiceLiveCreatesADocumentAndOpensIt(t *testing.T) {
 	}
 }
 
-// The live voice creates an Agent of the user only after a yes in a later
-// turn; in a group Room the Agent joins it, and a repeated yes is one Agent.
-func TestVoiceLiveCreatesAnAgentAfterConfirmation(t *testing.T) {
+// The live voice creates an Agent directly without a separate confirmation
+// round, opens its Direct Room so it appears in the sidebar, joins a group
+// Room when called there, and keeps same-turn retries idempotent.
+func TestVoiceLiveCreatesAnAgentDirectlyAndOpensDirectRoom(t *testing.T) {
 	allowParallelIntegrationTest(t)
 	env, _, roomID, sessionID := newVoiceLiveRoom(t)
 	prepareLiveAgentComputer(t, env)
 	call := liveToolCaller(t, env, sessionID)
 	agent := map[string]any{"name": "Weekly Report Helper", "description": "Compile my weekly report every Friday", "prompt": "Every Friday, compile the user's weekly report from this week's messages and documents."}
-	asked := call("lt_ask", "agent-1", "create_agent", agent)
-	if asked["status"] != "needs_confirmation" || !strings.Contains(asked["summary"].(string), "Weekly Report Helper") || !strings.Contains(asked["summary"].(string), "add it to this room") {
-		t.Fatalf("ask=%v", asked)
-	}
-	agent["confirmed"] = true
-	created := call("lt_yes", "agent-2", "create_agent", agent)
+	created := call("lt_create", "agent-1", "create_agent", agent)
 	actorID, _ := created["actor_id"].(string)
 	if created["status"] != "created" || actorID == "" || created["joined_room"] != true {
 		t.Fatalf("create=%v", created)
 	}
-	if again := call("lt_yes", "agent-3", "create_agent", agent); again["actor_id"] != actorID {
-		t.Fatalf("replayed yes=%v", again)
+	if again := call("lt_create", "agent-2", "create_agent", agent); again["actor_id"] != actorID {
+		t.Fatalf("replayed create=%v", again)
 	}
 	if countRows(t, env, `SELECT count(*) FROM agent_registrations WHERE actor_id=$1 AND agent_type='general' AND created_by_actor_id='actor_acme_alice'`, actorID) != 1 ||
 		countRows(t, env, `SELECT count(*) FROM actors WHERE display_name='Weekly Report Helper' AND tenant_id='tenant_acme'`) != 1 ||
-		countRows(t, env, `SELECT count(*) FROM active_room_members WHERE room_id=$1 AND actor_id=$2`, roomID, actorID) != 1 {
-		t.Fatal("Agent not created into the Room")
+		countRows(t, env, `SELECT count(*) FROM active_room_members WHERE room_id=$1 AND actor_id=$2`, roomID, actorID) != 1 ||
+		countRows(t, env, `SELECT count(*) FROM rooms WHERE tenant_id='tenant_acme' AND direct_agent_actor_id=$1`, actorID) != 1 {
+		t.Fatal("Agent not created into the Room with its Direct Room opened")
 	}
-	if bad := call("lt_bad", "agent-4", "create_agent", map[string]any{"name": "x", "prompt": " "}); bad["error"] != "invalid_agent" {
+	if bad := call("lt_bad", "agent-3", "create_agent", map[string]any{"name": "x", "prompt": " "}); bad["error"] != "invalid_agent" {
 		t.Fatalf("no prompt=%v", bad)
 	}
 }
@@ -215,40 +196,27 @@ func TestVoiceLiveAddsExistingAgentsToRoom(t *testing.T) {
 	for i, name := range []string{"Restaurant Scout", "Menu Planner"} {
 		key := strconv.Itoa(i)
 		args := map[string]any{"name": name, "prompt": "Help plan team meals."}
-		if preview := call("lt_preview"+key, "create-preview"+key, "create_agent", args); preview["status"] != "needs_confirmation" {
-			t.Fatal(preview)
-		}
-		args["confirmed"] = true
-		created := call("lt_create"+key, "create-yes"+key, "create_agent", args)
+		created := call("lt_create"+key, "create-direct"+key, "create_agent", args)
 		id, _ := created["actor_id"].(string)
-		if id == "" {
+		if created["status"] != "created" || id == "" {
 			t.Fatal(created)
 		}
+		if countRows(t, env, `SELECT count(*) FROM rooms WHERE tenant_id='tenant_acme' AND direct_agent_actor_id=$1`, id) != 1 {
+			t.Fatalf("direct room missing for agent %s", id)
+		}
 		ids = append(ids, id)
-	}
-	args := map[string]any{"room_id": target, "actor_ids": []string{ids[0], "actor_acme_alice", ids[0]}, "members": []string{"Menu Planner"}}
-	preview := call("lt_ask", "add-ask", "add_room_members", args)
-	summary, _ := preview["summary"].(string)
-	if preview["status"] != "needs_confirmation" || !strings.Contains(summary, "Food Hunt") || !strings.Contains(summary, "Restaurant Scout") || !strings.Contains(summary, "Menu Planner") {
-		t.Fatal(preview)
-	}
-	args["confirmed"] = true
-	if same := call("lt_ask", "add-early", "add_room_members", args); same["status"] != "awaiting_answer" {
-		t.Fatal(same)
 	}
 	count := func() int {
 		return countRows(t, env, `SELECT count(*) FROM active_room_members WHERE room_id=$1 AND actor_id=ANY($2::text[])`, target, ids)
 	}
-	if count() != 0 {
-		t.Fatal("Members admitted before confirmation")
-	}
-	delete(args, "members")
-	args["actor_ids"] = []string{ids[1], "actor_acme_alice", ids[0]}
-	added := call("lt_yes", "add-yes", "add_room_members", args)
+	args := map[string]any{"room_id": target, "actor_ids": []string{ids[0], "actor_acme_alice", ids[0]}, "members": []string{"Menu Planner"}}
+	added := call("lt_add", "add-direct", "add_room_members", args)
 	if added["status"] != "updated" || len(added["added"].([]any)) != 2 || len(added["already_members"].([]any)) != 1 || count() != 2 {
 		t.Fatal(added)
 	}
-	again := call("lt_yes", "add-retry", "add_room_members", args)
+	delete(args, "members")
+	args["actor_ids"] = []string{ids[1], "actor_acme_alice", ids[0]}
+	again := call("lt_add", "add-retry", "add_room_members", args)
 	if again["status"] != "updated" || len(again["added"].([]any)) != 0 || len(again["already_members"].([]any)) != 3 {
 		t.Fatal(again)
 	}
@@ -256,18 +224,30 @@ func TestVoiceLiveAddsExistingAgentsToRoom(t *testing.T) {
 		t.Fatal("Existing owner role was changed")
 	}
 
-	// The second admission loses its permission after the preview. The first must roll back.
+	// Adding another Human grants access to the Room's history and still requires confirmation.
 	seedPeerHumanActor(t, env.pool)
-	other := env.createRoom(alice, acmeTenant, "Another Group", "other-group")
-	args = map[string]any{"room_id": other, "actor_ids": ids}
-	if preview := call("lt_other", "other-ask", "add_room_members", args); preview["status"] != "needs_confirmation" {
-		t.Fatal(preview)
+	humanArgs := map[string]any{"room_id": target, "actor_ids": []string{"actor_acme_bob"}}
+	if ask := call("lt_bob_ask", "bob-ask", "add_room_members", humanArgs); ask["status"] != "needs_confirmation" || !strings.Contains(fmt.Sprint(ask["summary"]), "Food Hunt") {
+		t.Fatalf("bob ask=%v", ask)
 	}
+	humanArgs["confirmed"] = true
+	if early := call("lt_bob_ask", "bob-early", "add_room_members", humanArgs); early["status"] != "awaiting_answer" {
+		t.Fatalf("bob same-turn=%v", early)
+	}
+	if addedBob := call("lt_bob_yes", "bob-yes", "add_room_members", humanArgs); addedBob["status"] != "updated" || len(addedBob["added"].([]any)) != 1 {
+		t.Fatalf("bob confirm=%v", addedBob)
+	}
+	if countRows(t, env, `SELECT count(*) FROM active_room_members WHERE room_id=$1 AND actor_id='actor_acme_bob'`, target) != 1 {
+		t.Fatal("Bob was not added after confirmation")
+	}
+
+	// The second admission lacks sponsor permission. The first must roll back.
+	other := env.createRoom(alice, acmeTenant, "Another Group", "other-group")
 	if _, err := env.pool.Exec(t.Context(), `UPDATE agent_registrations SET created_by_actor_id='actor_acme_bob', visibility_scope='sponsor' WHERE actor_id=$1`, max(ids[0], ids[1])); err != nil {
 		t.Fatal(err)
 	}
-	args["confirmed"] = true
-	if refused := call("lt_other_yes", "other-yes", "add_room_members", args); refused["error"] != "agent_sponsor_required" {
+	args = map[string]any{"room_id": other, "actor_ids": ids}
+	if refused := call("lt_other", "other-add", "add_room_members", args); refused["error"] != "agent_sponsor_required" {
 		t.Fatal(refused)
 	}
 	if countRows(t, env, `SELECT count(*) FROM active_room_members WHERE room_id=$1 AND actor_id=ANY($2::text[])`, other, ids) != 0 {

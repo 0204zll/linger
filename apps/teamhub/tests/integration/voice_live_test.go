@@ -353,7 +353,7 @@ func TestVoiceLiveToolCallsReplayByCallIDAndStopAfterMembershipRevocation(t *tes
 	}, http.StatusNotFound)
 }
 
-func TestVoiceLiveCreateRoomRunsAsTheHumanAfterConfirmation(t *testing.T) {
+func TestVoiceLiveCreateRoomRunsDirectlyAsTheHuman(t *testing.T) {
 	allowParallelIntegrationTest(t)
 	env, _, _, sessionID := newVoiceLiveRoom(t)
 	// The spoken member is a second Human.
@@ -369,14 +369,10 @@ func TestVoiceLiveCreateRoomRunsAsTheHumanAfterConfirmation(t *testing.T) {
 	rooms := func() int {
 		return countRows(t, env, `SELECT count(*) FROM rooms WHERE name='Room made by voice'`)
 	}
-	if output := call("room-1", "lt_room_ask", `{"name":"Room made by voice","members":["bob"]}`); !strings.Contains(output, "needs_confirmation") ||
-		!strings.Contains(output, "bob") || rooms() != 0 {
-		t.Fatalf("unconfirmed create=%s rooms=%d", output, rooms())
-	}
-	if output := call("room-2", "lt_room", `{"name":"Room made by voice","members":["Nobody by that name"],"confirmed":true}`); !strings.Contains(output, "member_not_found") || rooms() != 0 {
+	if output := call("room-1", "lt_room", `{"name":"Room made by voice","members":["Nobody by that name"]}`); !strings.Contains(output, "member_not_found") || rooms() != 0 {
 		t.Fatalf("unknown member=%s", output)
 	}
-	created := call("room-3", "lt_room", `{"name":"Room made by voice","members":["bob"],"confirmed":true}`)
+	created := call("room-2", "lt_room", `{"name":"Room made by voice","members":["bob"]}`)
 	var result struct {
 		Status, RoomID, Room string
 	}
@@ -385,18 +381,39 @@ func TestVoiceLiveCreateRoomRunsAsTheHumanAfterConfirmation(t *testing.T) {
 		RoomID *string `json:"room_id"`
 		Room   *string `json:"room"`
 	}{&result.Status, &result.RoomID, &result.Room}); err != nil || result.Status != "created" || result.Room != "Room made by voice" || result.RoomID == "" {
-		t.Fatalf("confirmed create=%s", created)
+		t.Fatalf("create=%s", created)
 	}
-	// A retried confirmation in the same turn is the same Room.
-	if again := call("room-4", "lt_room", `{"name":"Room made by voice","members":["bob"],"confirmed":true}`); !strings.Contains(again, result.RoomID) || rooms() != 1 {
+	// A retried creation in the same turn is the same Room.
+	if again := call("room-3", "lt_room", `{"name":"Room made by voice","members":["bob"]}`); !strings.Contains(again, result.RoomID) || rooms() != 1 {
 		t.Fatalf("retried create=%s rooms=%d", again, rooms())
 	}
 	if countRows(t, env, `SELECT count(*) FROM active_room_members WHERE room_id=$1 AND actor_id IN ('actor_acme_alice','actor_acme_bob','actor_acme_official')`, result.RoomID) != 3 {
 		t.Fatal("creator, AnotherMe and spoken member were not all admitted")
 	}
-	call("room-5a", "lt_room_ask_again", `{"name":"Room made by voice"}`)
-	if output := call("room-5", "lt_room_again", `{"name":"Room made by voice","confirmed":true}`); !strings.Contains(output, "room_name_taken") || rooms() != 1 {
+	if output := call("room-4", "lt_room_again", `{"name":"Room made by voice"}`); !strings.Contains(output, "room_name_taken") || rooms() != 1 {
 		t.Fatalf("duplicate name=%s", output)
+	}
+}
+
+func TestVoiceLiveAppendsPocketNoteDirectly(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env, _, _, sessionID := newVoiceLiveRoom(t)
+	call := liveToolCaller(t, env, sessionID)
+	first := call("lt_note_1", "note-1", "append_pocket_note", map[string]any{"text": "Buy coffee beans", "time": "8 tonight"})
+	if first["status"] != "appended" || first["note"] != "8 tonight Buy coffee beans" {
+		t.Fatalf("append=%v", first)
+	}
+	// A retry with the same line deduplicates instead of duplicating the entry.
+	again := call("lt_note_1", "note-2", "append_pocket_note", map[string]any{"text": "Buy coffee beans", "time": "8 tonight"})
+	if again["status"] != "appended" {
+		t.Fatalf("retry=%v", again)
+	}
+	var body string
+	if err := env.pool.QueryRow(t.Context(), `SELECT body FROM pocket_notes WHERE tenant_id='tenant_acme' AND owner_actor_id='actor_acme_alice' ORDER BY note_date DESC LIMIT 1`).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body != "- 8 tonight Buy coffee beans" {
+		t.Fatalf("body=%q", body)
 	}
 }
 

@@ -46,19 +46,24 @@ func TestToolCatalogMatchesContract(t *testing.T) {
 			t.Fatalf("tool %q parameters are not a JSON Schema object", tool.Name)
 		}
 	}
-	writes := []string{ToolSendMessage, ToolAppendPocketNote, ToolDeletePocketNote, ToolCreateRoom, ToolAddRoomMembers, ToolCreateRoutine, ToolCreateAgent, ToolSendSlack, ToolDecideApproval}
+	writes := []string{ToolSendMessage, ToolDeletePocketNote, ToolSendSlack, ToolDecideApproval}
+	directTools := []string{ToolCreateRoom, ToolAddRoomMembers, ToolCreateAgent, ToolAppendPocketNote, ToolCreateRoutine, ToolHandOffToRoom}
 	for _, tool := range served {
-		if !slices.Contains(writes, tool.Name) {
-			continue
-		}
 		required := tool.Parameters["required"].([]string)
-		if !strings.Contains(strings.Join(required, ","), "confirmed") {
-			t.Fatalf("write tool %q must require confirmed", tool.Name)
+		if slices.Contains(writes, tool.Name) {
+			if !strings.Contains(strings.Join(required, ","), "confirmed") {
+				t.Fatalf("write tool %q must require confirmed", tool.Name)
+			}
+		}
+		if slices.Contains(directTools, tool.Name) {
+			if slices.Contains(required, "confirmed") {
+				t.Fatalf("direct tool %q must not require confirmed", tool.Name)
+			}
 		}
 	}
-	for _, name := range writes {
+	for _, name := range append(writes, directTools...) {
 		if !seen[name] {
-			t.Fatalf("write tool %q is missing", name)
+			t.Fatalf("tool %q is missing", name)
 		}
 	}
 }
@@ -80,17 +85,17 @@ func TestDecodeArgumentsAcceptsEmptyAndRejectsMalformed(t *testing.T) {
 	}
 }
 
-func TestAppendPocketNoteToolIsAConfirmedWrite(t *testing.T) {
+func TestAppendPocketNoteToolRunsDirectly(t *testing.T) {
 	for _, tool := range Tools {
 		if tool.Name != ToolAppendPocketNote {
 			continue
 		}
 		required, _ := tool.Parameters["required"].([]string)
-		if strings.Join(required, ",") != "text,confirmed" {
+		if strings.Join(required, ",") != "text" {
 			t.Fatalf("required = %v", required)
 		}
 		var args AppendPocketNoteArguments
-		if err := DecodeArguments(`{"text":"Dinner at West Lake","time":"8 pm tonight","confirmed":true}`, &args); err != nil || !args.Confirmed || args.Time != "8 pm tonight" {
+		if err := DecodeArguments(`{"text":"Dinner at West Lake","time":"8 pm tonight","confirmed":true}`, &args); err != nil || args.Text != "Dinner at West Lake" || args.Time != "8 pm tonight" {
 			t.Fatalf("args = %+v, err = %v", args, err)
 		}
 		return
@@ -103,10 +108,10 @@ func TestConfirmedAcceptsStringBooleans(t *testing.T) {
 		`{"text":"a","confirmed":"True"}`: true, `{"text":"a","confirmed":"true"}`: true,
 		`{"text":"a","confirmed":true}`: true, `{"text":"a","confirmed":"False"}`: false, `{"text":"a"}`: false,
 	} {
-		var note AppendPocketNoteArguments
+		var routine RoutineArguments
 		var send SendMessageArguments
-		if DecodeArguments(raw, &note) != nil || DecodeArguments(raw, &send) != nil || bool(note.Confirmed) != want || bool(send.Confirmed) != want {
-			t.Fatalf("%s: note=%v send=%v want %v", raw, note.Confirmed, send.Confirmed, want)
+		if DecodeArguments(raw, &routine) != nil || DecodeArguments(raw, &send) != nil || bool(routine.Confirmed) != want || bool(send.Confirmed) != want {
+			t.Fatalf("%s: routine=%v send=%v want %v", raw, routine.Confirmed, send.Confirmed, want)
 		}
 	}
 }
@@ -224,13 +229,13 @@ func TestQueryVariantsJoinsSpokenNames(t *testing.T) {
 	}
 }
 
-func TestCreateRoomToolIsAConfirmedWriteWithOptionalMembers(t *testing.T) {
+func TestCreateRoomToolRunsDirectlyWithOptionalMembers(t *testing.T) {
 	for _, tool := range Tools {
 		if tool.Name != ToolCreateRoom {
 			continue
 		}
 		required, _ := tool.Parameters["required"].([]string)
-		if strings.Join(required, ",") != "name,confirmed" {
+		if strings.Join(required, ",") != "name" {
 			t.Fatalf("required = %v", required)
 		}
 		properties := tool.Parameters["properties"].(map[string]any)
@@ -239,8 +244,8 @@ func TestCreateRoomToolIsAConfirmedWriteWithOptionalMembers(t *testing.T) {
 			t.Fatalf("members schema = %v", members)
 		}
 		var args CreateRoomArguments
-		if err := DecodeArguments(`{"name":"Launch group","members":["bob","Codex"],"confirmed":"true"}`, &args); err != nil ||
-			!args.Confirmed || args.Name != "Launch group" || len(args.Members) != 2 {
+		if err := DecodeArguments(`{"name":"Launch group","members":["bob","Codex"]}`, &args); err != nil ||
+			args.Name != "Launch group" || len(args.Members) != 2 {
 			t.Fatalf("args = %+v, err = %v", args, err)
 		}
 		return

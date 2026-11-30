@@ -108,10 +108,11 @@ describe("realtime session rules", () => {
     ]);
     for (const want of [
       "create_document, written from what they said",
-      "create_routine; which ones exist is list_routines",
+      "create_routine right away; which ones exist is list_routines",
       "with no phone notification",
-      "create_agent, with complete instructions",
+      "create_agent right away, with complete instructions",
       "use add_room_members with that room ID",
+      "creating rooms, Agents or routines, adding Agents to a room, handing off to a room, and appending Pocket Notes run at once when the user asks",
       "slack_inbox for what came to them",
       "Sending a Slack message is send_slack",
       "Slack is send_slack, and replying or posting in Feishu",

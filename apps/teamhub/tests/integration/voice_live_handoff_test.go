@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentcredential"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentmessages"
@@ -54,18 +53,11 @@ func TestVoiceLiveRoomHandoffReportsAndFollowups(t *testing.T) {
 	handoff := func(room, key string) string {
 		t.Helper()
 		args := map[string]any{"room_id": room, "instruction": "Ask the travel Agents to plan the offsite and report decisions."}
-		if preview := call(key+"_ask", key+"_preview", "hand_off_to_room", args); preview["status"] != "needs_confirmation" || !strings.HasPrefix(preview["summary"].(string), "Pass to the room") {
-			t.Fatalf("preview=%v", preview)
-		}
-		args["confirmed"] = true
-		if early := call(key+"_ask", key+"_early", "hand_off_to_room", args); early["status"] != "awaiting_answer" {
-			t.Fatalf("same-turn confirmation=%v", early)
-		}
-		first := call(key+"_yes", key+"_commit", "hand_off_to_room", args)
+		first := call(key+"_direct", key+"_commit", "hand_off_to_room", args)
 		if first["status"] != "accepted" || first["next"] == nil {
 			t.Fatalf("handoff=%v", first)
 		}
-		again := call(key+"_yes", key+"_retry", "hand_off_to_room", args)
+		again := call(key+"_direct", key+"_retry", "hand_off_to_room", args)
 		if again["handoff_id"] != first["handoff_id"] {
 			t.Fatalf("duplicate=%v first=%v", again, first)
 		}
@@ -85,9 +77,7 @@ func TestVoiceLiveRoomHandoffReportsAndFollowups(t *testing.T) {
 
 	// Creation uses the same member admission and includes the call's Agent.
 	create := map[string]any{"name": "Second voice group"}
-	call("create_ask", "create_preview", "create_room", create)
-	create["confirmed"] = true
-	created := call("create_yes", "create_commit", "create_room", create)
+	created := call("create_direct", "create_commit", "create_room", create)
 	secondRoom, ok := created["room_id"].(string)
 	if !ok || created["next"] == nil {
 		t.Fatalf("create=%v", created)
@@ -168,32 +158,25 @@ func TestVoiceLiveRoomHandoffReportsAndFollowups(t *testing.T) {
 		t.Fatalf("report text=%s", reports[0].Text)
 	}
 	args := map[string]any{"room_id": targetRoom, "handoff_id": handoffID, "instruction": "The accommodation budget is 1000. Continue with that limit."}
-	call("follow_ask", "follow_preview", "hand_off_to_room", args)
-	args["confirmed"] = true
-	continued := call("follow_yes", "follow_commit", "hand_off_to_room", args)
+	continued := call("follow_direct", "follow_commit", "hand_off_to_room", args)
 	if continued["handoff_id"] != handoffID {
 		t.Fatalf("followup=%v", continued)
 	}
 	if n := countRows(t, env, `SELECT count(*) FROM messages WHERE room_id=$1 AND message_kind='agent_runtime' AND body LIKE '%The accommodation budget is 1000%'`, targetRoom); n != 1 {
 		t.Fatalf("followup messages=%d", n)
 	}
-	// A long request previews only its gist; the confirmation still binds the
-	// whole instruction.
+	// A long request and a legacy confirmed=true call both hand off directly.
 	long := map[string]any{"room_id": targetRoom, "handoff_id": handoffID, "instruction": "Compare every hotel near the venue. " + strings.Repeat("Check the reviews, the price and the walk. ", 40)}
-	if preview := call("long_ask", "long_preview", "hand_off_to_room", long); utf8.RuneCountInString(preview["summary"].(string)) > 200 || !strings.HasSuffix(preview["summary"].(string), "…") {
-		t.Fatalf("long preview=%v", preview)
+	if acceptedLong := call("long_direct", "long_commit", "hand_off_to_room", long); acceptedLong["status"] != "accepted" || acceptedLong["handoff_id"] != handoffID {
+		t.Fatalf("long handoff=%v", acceptedLong)
 	}
-	// The user telling the voice to hand it off in their own turn is the yes.
 	ordered := map[string]any{"room_id": targetRoom, "handoff_id": handoffID, "instruction": "Book the hotel closest to the station.", "confirmed": true}
 	if accepted := call("direct_yes", "direct_commit", "hand_off_to_room", ordered); accepted["status"] != "accepted" || accepted["handoff_id"] != handoffID {
 		t.Fatalf("direct handoff=%v", accepted)
 	}
 	// A handoff cannot be retargeted, even to another authorized Room.
 	args["room_id"] = secondRoom
-	args["confirmed"] = false
-	call("wrong_ask", "wrong_preview", "hand_off_to_room", args)
-	args["confirmed"] = true
-	if refused := call("wrong_yes", "wrong_commit", "hand_off_to_room", args); refused["error"] != "room_or_handoff_unavailable" {
+	if refused := call("wrong_direct", "wrong_commit", "hand_off_to_room", args); refused["error"] != "room_or_handoff_unavailable" {
 		t.Fatalf("retarget=%v", refused)
 	}
 	messageID := firstReport["message_ids"].([]any)[0].(string)
