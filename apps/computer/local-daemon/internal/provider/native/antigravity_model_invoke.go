@@ -307,7 +307,10 @@ func InvokeAntigravityModel(
 		if errors.Is(promptErr, errACPClosed) {
 			return failed("", "Antigravity exited before the turn finished"), reportedModel, nil
 		}
-		return failed("", "Antigravity session/prompt failed: "+promptErr.Error()), reportedModel, nil
+		code, diag := acpErrorFailure(promptErr)
+		out := failed(code, "Antigravity session/prompt failed: "+promptErr.Error())
+		out.Diagnostics = diag
+		return out, reportedModel, nil
 	}
 
 	var result struct {

@@ -216,9 +216,8 @@ func (t *piTurn) finish(began time.Time, status, failure string, interrupted boo
 	}
 	outcome := t.outcomeFor(began, status, failure)
 	outcome.ExitConfirmed, outcome.ExitUnconfirmed = confirmed, !confirmed
-	if status == statusFailed && !interrupted && !p.terminated.Load() {
-		exit := processExitDiagnostics(p.cmd.ProcessState)
-		outcome.Diagnostics.ExitCode, outcome.Diagnostics.Signal = exit.ExitCode, exit.Signal
+	if status == statusFailed && !interrupted && !p.terminated.Load() && p.cmd != nil {
+		mergeProcessExitDiagnostics(&outcome.Diagnostics, p.cmd.ProcessState)
 	}
 	p.unbind(t)
 	if confirmed {
@@ -240,7 +239,7 @@ func (t *piTurn) outcomeFor(began time.Time, status, failure string) Outcome {
 		outcome.PublicDetail = failure
 		if status == statusFailed && t.failure != "" && failure == t.failure {
 			outcome.FailureCode = t.failureCode
-			outcome.Diagnostics = t.diagnostics
+			outcome.Diagnostics = t.diagnostics.clone()
 		}
 	}
 	t.mu.Unlock()

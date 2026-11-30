@@ -574,3 +574,378 @@ func TestPiEventsCompactionAndFailureClassification(t *testing.T) {
 		}
 	})
 }
+
+func TestPiMessageDiagnosticsExtractionAndTurnPropagation(t *testing.T) {
+	status := func(code int) *int { return &code }
+	parseMessage := func(t *testing.T, payload map[string]any) piWireMessage {
+		t.Helper()
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var message piWireMessage
+		if err := json.Unmarshal(raw, &message); err != nil {
+			t.Fatal(err)
+		}
+		return message
+	}
+	assertDiag := func(t *testing.T, got, want RuntimeFailureDiagnostics) {
+		t.Helper()
+		if got.Code != want.Code || got.Signal != want.Signal {
+			t.Fatalf("diagnostics = %+v, want %+v", got, want)
+		}
+		if (got.StatusCode == nil) != (want.StatusCode == nil) || (got.StatusCode != nil && *got.StatusCode != *want.StatusCode) {
+			t.Fatalf("diagnostics statusCode = %v, want %v (full=%+v)", got.StatusCode, want.StatusCode, got)
+		}
+		if (got.ExitCode == nil) != (want.ExitCode == nil) || (got.ExitCode != nil && *got.ExitCode != *want.ExitCode) {
+			t.Fatalf("diagnostics exitCode = %v, want %v (full=%+v)", got.ExitCode, want.ExitCode, got)
+		}
+	}
+
+	t.Run("extracts_structured_status_and_codes_ignoring_prose", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			payload map[string]any
+			want    StructuredAPIError
+			wantOK  bool
+		}{
+			{
+				name: "http_429_from_details_status",
+				payload: map[string]any{
+					"diagnostics": []any{
+						map[string]any{
+							"type":    "provider_error",
+							"error":   map[string]any{"code": "RESOURCE_EXHAUSTED", "message": "HTTP 401 unauthorized"},
+							"details": map[string]any{"status": 429},
+						},
+					},
+				},
+				want:   StructuredAPIError{Code: "RESOURCE_EXHAUSTED", StatusCode: status(429)},
+				wantOK: true,
+			},
+			{
+				name: "http_503_from_httpStatusCode_and_details_code",
+				payload: map[string]any{
+					"diagnostics": []any{
+						map[string]any{
+							"type":    "provider_error",
+							"details": map[string]any{"httpStatusCode": 503, "code": "UNAVAILABLE"},
+						},
+					},
+				},
+				want:   StructuredAPIError{Code: "UNAVAILABLE", StatusCode: status(503)},
+				wantOK: true,
+			},
+			{
+				name: "http_401_from_numeric_error_code_without_leaking_entry_type",
+				payload: map[string]any{
+					"diagnostics": []any{
+						map[string]any{
+							"type":  "unauthorized",
+							"error": map[string]any{"code": 401},
+						},
+					},
+				},
+				want:   StructuredAPIError{StatusCode: status(401)},
+				wantOK: true,
+			},
+			{
+				name: "http_401_from_snake_http_status_code_without_leaking_entry_type",
+				payload: map[string]any{
+					"diagnostics": []any{
+						map[string]any{
+							"type":    "provider_error",
+							"details": map[string]any{"http_status_code": 401},
+						},
+					},
+				},
+				want:   StructuredAPIError{StatusCode: status(401)},
+				wantOK: true,
+			},
+			{
+				name: "bedrock_response_failure_extracts_details_errorCode",
+				payload: map[string]any{
+					"diagnostics": []any{
+						map[string]any{
+							"type":    "bedrock_response_failure",
+							"details": map[string]any{"status": 429, "errorCode": "ThrottlingException"},
+						},
+					},
+				},
+				want:   StructuredAPIError{Code: "ThrottlingException", StatusCode: status(429)},
+				wantOK: true,
+			},
+			{
+				name: "recovered_transport_fallback_is_ignored",
+				payload: map[string]any{
+					"diagnostics": []any{
+						map[string]any{
+							"type":    "provider_transport_failure",
+							"error":   map[string]any{"code": "ECONNRESET"},
+							"details": map[string]any{"fallbackTransport": "sse"},
+						},
+					},
+				},
+				wantOK: false,
+			},
+			{
+				name: "transport_error_code_without_status",
+				payload: map[string]any{
+					"diagnostics": []any{
+						map[string]any{
+							"type":  "provider_transport_failure",
+							"error": map[string]any{"code": "ECONNRESET"},
+						},
+					},
+				},
+				want:   StructuredAPIError{Code: "ECONNRESET"},
+				wantOK: true,
+			},
+			{
+				name: "transport_type_fallback_when_error_code_missing",
+				payload: map[string]any{
+					"diagnostics": []any{
+						map[string]any{"type": "provider_transport_failure"},
+					},
+				},
+				want:   StructuredAPIError{Code: "provider_transport_failure"},
+				wantOK: true,
+			},
+			{
+				name: "non_error_diagnostics_are_ignored_and_do_not_leak_or_overwrite",
+				payload: map[string]any{
+					"diagnostics": []any{
+						map[string]any{"type": "pi_messages_rewrite", "details": map[string]any{"rewritten": true}},
+						map[string]any{
+							"type":    "provider_error",
+							"error":   map[string]any{"code": "RESOURCE_EXHAUSTED"},
+							"details": map[string]any{"status": 429},
+						},
+						map[string]any{"type": "anthropic_thread_fallback"},
+						map[string]any{"type": "anthropic_strict_tools_fallback"},
+						map[string]any{"type": "bedrock_strict_tools_fallback"},
+					},
+				},
+				want:   StructuredAPIError{Code: "RESOURCE_EXHAUSTED", StatusCode: status(429)},
+				wantOK: true,
+			},
+			{
+				name: "only_non_error_diagnostics_produce_empty_diagnostics",
+				payload: map[string]any{
+					"diagnostics": []any{
+						map[string]any{"type": "pi_messages_rewrite"},
+						map[string]any{"type": "anthropic_thread_fallback"},
+						map[string]any{"type": "bedrock_strict_tools_fallback"},
+					},
+				},
+				wantOK: false,
+			},
+			{
+				name: "two_failure_entries_keep_last_coherent_entry_without_mixing",
+				payload: map[string]any{
+					"diagnostics": []any{
+						map[string]any{
+							"type":    "provider_error",
+							"error":   map[string]any{"code": "UNAVAILABLE"},
+							"details": map[string]any{"statusCode": 503},
+						},
+						map[string]any{
+							"type":  "provider_transport_failure",
+							"error": map[string]any{"code": "ECONNRESET"},
+						},
+					},
+				},
+				want:   StructuredAPIError{Code: "ECONNRESET"},
+				wantOK: true,
+			},
+			{
+				name: "ignores_malformed_and_prose_fields",
+				payload: map[string]any{
+					"errorMessage": "HTTP 429 RESOURCE_EXHAUSTED",
+					"diagnostics": []any{
+						map[string]any{
+							"type":  "not a valid code",
+							"error": map[string]any{"code": "too many requests", "message": "HTTP 503 UNAVAILABLE"},
+							"details": map[string]any{
+								"status":           "429",
+								"statusCode":       429.5,
+								"httpStatusCode":   200,
+								"http_status_code": 600,
+								"code":             "bad code with spaces",
+							},
+						},
+					},
+				},
+				wantOK: false,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				msg := parseMessage(t, tc.payload)
+				got, ok := piStructuredErrorFromDiagnostics(msg.Diagnostics)
+				if ok != tc.wantOK || got.Code != tc.want.Code ||
+					(got.StatusCode == nil) != (tc.want.StatusCode == nil) ||
+					(got.StatusCode != nil && *got.StatusCode != *tc.want.StatusCode) {
+					t.Fatalf("piStructuredErrorFromDiagnostics = (%+v, %v), want (%+v, %v)", got, ok, tc.want, tc.wantOK)
+				}
+			})
+		}
+	})
+
+	t.Run("combines_error_message_and_diagnostics_through_unified_classifier", func(t *testing.T) {
+		now := time.Unix(1_700_000_000, 0)
+		cases := []struct {
+			name            string
+			errorMessage    string
+			diagnostics     []any
+			wantFailureCode string
+			wantDiag        RuntimeFailureDiagnostics
+		}{
+			{
+				name:            "structured_error_message_with_empty_diagnostics",
+				errorMessage:    `400 {"error":{"code":"context_length_exceeded"}}`,
+				wantFailureCode: "context_too_long",
+				wantDiag:        RuntimeFailureDiagnostics{Code: "contextWindowExceeded", StatusCode: status(400)},
+			},
+			{
+				name:         "prose_error_message_with_fatal_transport_diagnostic",
+				errorMessage: "Connection error.",
+				diagnostics: []any{
+					map[string]any{
+						"type":  "provider_transport_failure",
+						"error": map[string]any{"code": "ECONNRESET"},
+					},
+				},
+				wantFailureCode: "network_error",
+				wantDiag:        RuntimeFailureDiagnostics{Code: "ECONNRESET"},
+			},
+			{
+				name:         "error_message_wins_over_recovered_transport_fallback",
+				errorMessage: `401 {"error":{"code":"invalid_api_key"}}`,
+				diagnostics: []any{
+					map[string]any{
+						"type":    "provider_transport_failure",
+						"error":   map[string]any{"code": "ECONNRESET"},
+						"details": map[string]any{"fallbackTransport": "sse"},
+					},
+				},
+				wantFailureCode: "authentication_required",
+				wantDiag:        RuntimeFailureDiagnostics{StatusCode: status(401)},
+			},
+			{
+				name:         "bedrock_throttling_preserves_http_429",
+				errorMessage: "ThrottlingException",
+				diagnostics: []any{
+					map[string]any{
+						"type":    "bedrock_response_failure",
+						"details": map[string]any{"status": 429, "errorCode": "ThrottlingException"},
+					},
+				},
+				wantFailureCode: "",
+				wantDiag:        RuntimeFailureDiagnostics{StatusCode: status(429)},
+			},
+			{
+				name:         "error_message_classification_fills_missing_status_from_diagnostics",
+				errorMessage: `{"error":{"code":"invalid_api_key"}}`,
+				diagnostics: []any{
+					map[string]any{
+						"type":    "provider_error",
+						"details": map[string]any{"status": 401},
+					},
+				},
+				wantFailureCode: "authentication_required",
+				wantDiag:        RuntimeFailureDiagnostics{StatusCode: status(401)},
+			},
+			{
+				name:         "http_status_from_error_message_prevents_network_error_on_transport_diagnostic",
+				errorMessage: "503: upstream busy",
+				diagnostics: []any{
+					map[string]any{
+						"type":  "provider_transport_failure",
+						"error": map[string]any{"code": "ECONNRESET"},
+					},
+				},
+				wantFailureCode: "",
+				wantDiag:        RuntimeFailureDiagnostics{StatusCode: status(503)},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				turn := newTestPiTurn(t)
+				msg := parseMessage(t, map[string]any{
+					"role":         "assistant",
+					"model":        "fixture/model",
+					"stopReason":   "error",
+					"errorMessage": tc.errorMessage,
+					"diagnostics":  tc.diagnostics,
+				})
+				turn.applyMessageEnd(msg, now)
+				if turn.failureCode != tc.wantFailureCode {
+					t.Fatalf("failureCode = %q, want %q (diag=%+v)", turn.failureCode, tc.wantFailureCode, turn.diagnostics)
+				}
+				assertDiag(t, turn.diagnostics, tc.wantDiag)
+			})
+		}
+	})
+
+	t.Run("turn_stores_resets_and_copies_only_on_failure", func(t *testing.T) {
+		now := time.Unix(1_700_000_000, 0)
+		turn := newTestPiTurn(t)
+
+		errMsg := parseMessage(t, map[string]any{
+			"role":         "assistant",
+			"model":        "fixture/model",
+			"stopReason":   "error",
+			"errorMessage": "rate limit hit",
+			"diagnostics": []any{
+				map[string]any{
+					"type":    "provider_error",
+					"error":   map[string]any{"code": "RESOURCE_EXHAUSTED"},
+					"details": map[string]any{"status": 429},
+				},
+			},
+		})
+		turn.applyMessageEnd(errMsg, now)
+
+		failedOutcome := turn.outcomeFor(now, statusFailed, "rate limit hit")
+		if failedOutcome.FailureCode != "rate_limited" {
+			t.Fatalf("failureCode = %q, want rate_limited", failedOutcome.FailureCode)
+		}
+		assertDiag(t, failedOutcome.Diagnostics, RuntimeFailureDiagnostics{StatusCode: status(429)})
+
+		// Non-failed outcomes must never carry failure code or diagnostics.
+		completed := turn.outcomeFor(now, statusCompleted, "")
+		if completed.FailureCode != "" {
+			t.Fatalf("completed failureCode = %q, want empty", completed.FailureCode)
+		}
+		assertDiag(t, completed.Diagnostics, RuntimeFailureDiagnostics{})
+
+		aborted := turn.outcomeFor(now, statusAborted, "aborted")
+		if aborted.FailureCode != "" {
+			t.Fatalf("aborted failureCode = %q, want empty", aborted.FailureCode)
+		}
+		assertDiag(t, aborted.Diagnostics, RuntimeFailureDiagnostics{})
+
+		// Continuation reset clears stored failure state.
+		turn.resetForContinuation()
+		afterReset := turn.outcomeFor(now, statusFailed, "later")
+		if afterReset.FailureCode != "" {
+			t.Fatalf("after reset failureCode = %q, want empty", afterReset.FailureCode)
+		}
+		assertDiag(t, afterReset.Diagnostics, RuntimeFailureDiagnostics{})
+
+		// A later successful assistant message resets prior error diagnostics.
+		turn.applyMessageEnd(errMsg, now)
+		okMsg := parseMessage(t, map[string]any{
+			"role":       "assistant",
+			"model":      "fixture/model",
+			"stopReason": "stop",
+		})
+		turn.applyMessageEnd(okMsg, now)
+		afterOK := turn.outcomeFor(now, statusFailed, "later")
+		if afterOK.FailureCode != "" {
+			t.Fatalf("after ok failureCode = %q, want empty", afterOK.FailureCode)
+		}
+		assertDiag(t, afterOK.Diagnostics, RuntimeFailureDiagnostics{})
+	})
+}

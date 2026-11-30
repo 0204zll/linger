@@ -34,11 +34,20 @@ type piEventFrame struct {
 	ErrorMessage string          `json:"errorMessage"`
 }
 
+type piWireDiagnostic struct {
+	Type  string `json:"type"`
+	Error *struct {
+		Code json.RawMessage `json:"code"`
+	} `json:"error"`
+	Details map[string]json.RawMessage `json:"details"`
+}
+
 type piWireMessage struct {
-	Role         string `json:"role"`
-	Model        string `json:"model"`
-	StopReason   string `json:"stopReason"`
-	ErrorMessage string `json:"errorMessage"`
+	Role         string             `json:"role"`
+	Model        string             `json:"model"`
+	StopReason   string             `json:"stopReason"`
+	ErrorMessage string             `json:"errorMessage"`
+	Diagnostics  []piWireDiagnostic `json:"diagnostics"`
 	Usage        *struct {
 		Input      float64 `json:"input"`
 		Output     float64 `json:"output"`
@@ -46,6 +55,55 @@ type piWireMessage struct {
 		CacheWrite float64 `json:"cacheWrite"`
 	} `json:"usage"`
 	Content json.RawMessage `json:"content"`
+}
+
+var piDiagnosticCodeKeys = []string{"errorCode", "error_code", "code"}
+
+// piStructuredErrorFromDiagnostics extracts only structured HTTP error status
+// and error codes from Pi's assistant message diagnostics. It skips recovered
+// transport fallbacks and non-error diagnostics, and keeps the last coherent
+// failure entry whole so fields from separate events are never mixed.
+func piStructuredErrorFromDiagnostics(entries []piWireDiagnostic) (StructuredAPIError, bool) {
+	var out StructuredAPIError
+	found := false
+	for _, entry := range entries {
+		if entry.Type == "provider_transport_failure" {
+			var fallback string
+			if raw, ok := entry.Details["fallbackTransport"]; ok && json.Unmarshal(raw, &fallback) == nil && strings.TrimSpace(fallback) != "" {
+				continue
+			}
+		}
+		var candidate StructuredAPIError
+		candidate.StatusCode = structuredHTTPErrorStatus(entry.Details)
+		if candidate.StatusCode == nil && entry.Error != nil {
+			if n, ok := integralNumber(entry.Error.Code); ok && isHTTPErrorStatus(n) {
+				candidate.StatusCode = intPointer(int(n))
+			}
+		}
+		if entry.Error != nil {
+			candidate.Code = structuredDiagnosticCode(entry.Error.Code)
+		}
+		if candidate.Code == "" {
+			for _, key := range piDiagnosticCodeKeys {
+				raw, ok := entry.Details[key]
+				if !ok {
+					continue
+				}
+				if code := structuredDiagnosticCode(raw); code != "" {
+					candidate.Code = code
+					break
+				}
+			}
+		}
+		if candidate.Code == "" && entry.Type == "provider_transport_failure" {
+			candidate.Code = entry.Type
+		}
+		if candidate.Code != "" || candidate.StatusCode != nil {
+			out = candidate
+			found = true
+		}
+	}
+	return out, found
 }
 
 func (t *piTurn) apply(event piEventFrame, observed time.Time) {
@@ -234,6 +292,19 @@ func (t *piTurn) applyMessageEnd(message piWireMessage, observed time.Time) {
 	if message.StopReason == "error" {
 		if apiErr, ok := ParseStructuredAPIError(message.ErrorMessage); ok {
 			errorFailureCode, errorDiagnostics = ClassifyStructuredAPIError(apiErr)
+		}
+		if diagErr, ok := piStructuredErrorFromDiagnostics(message.Diagnostics); ok {
+			if errorFailureCode != "" {
+				_, diagDiag := ClassifyStructuredAPIError(diagErr)
+				if errorDiagnostics.StatusCode == nil && diagDiag.StatusCode != nil {
+					errorDiagnostics.StatusCode = intPointer(*diagDiag.StatusCode)
+				}
+			} else {
+				if diagErr.StatusCode == nil && errorDiagnostics.StatusCode != nil {
+					diagErr.StatusCode = intPointer(*errorDiagnostics.StatusCode)
+				}
+				errorFailureCode, errorDiagnostics = ClassifyStructuredAPIError(diagErr)
+			}
 		}
 	}
 	t.mu.Lock()

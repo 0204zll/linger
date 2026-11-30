@@ -193,6 +193,41 @@ func TestInvokeAntigravityModelFailuresAndCancel(t *testing.T) {
 		}
 	})
 
+	t.Run("prompt_auth_error", func(t *testing.T) {
+		base := t.TempDir()
+		outcome, _, err := InvokeAntigravityModel(
+			t.Context(),
+			Profile{Program: program, Env: map[string]string{"HOME": base, agyFakeEnv: "prompt-auth-error"}},
+			base,
+			t.TempDir(),
+			"",
+			"",
+			"hi",
+			"low",
+		)
+		if err != nil || outcome.Status != statusFailed || outcome.FailureCode != "authentication_required" || !outcome.ExitConfirmed {
+			t.Fatalf("prompt_auth_error outcome=%+v err=%v", outcome, err)
+		}
+	})
+
+	t.Run("prompt_structured_429", func(t *testing.T) {
+		base := t.TempDir()
+		outcome, _, err := InvokeAntigravityModel(
+			t.Context(),
+			Profile{Program: program, Env: map[string]string{"HOME": base, agyFakeEnv: "prompt-error-429"}},
+			base,
+			t.TempDir(),
+			"",
+			"",
+			"hi",
+			"low",
+		)
+		if err != nil || outcome.Status != statusFailed || outcome.FailureCode != "rate_limited" ||
+			outcome.Diagnostics.StatusCode == nil || *outcome.Diagnostics.StatusCode != 429 || !outcome.ExitConfirmed {
+			t.Fatalf("prompt_structured_429 outcome=%+v err=%v", outcome, err)
+		}
+	})
+
 	t.Run("cancel", func(t *testing.T) {
 		base := t.TempDir()
 		recordPath := filepath.Join(base, "requests.jsonl")

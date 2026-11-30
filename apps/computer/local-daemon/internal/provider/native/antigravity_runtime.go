@@ -749,7 +749,7 @@ func (t *antigravityTurn) park(outcome Outcome) bool {
 func (t *antigravityTurn) drive(prompt string, servers []any) {
 	outcome := t.exchange(prompt, servers)
 	if status := interruptedStatus(t.runCtx); status != "" && outcome.Status != statusCompleted {
-		outcome.Status, outcome.FailureCode = status, ""
+		outcome.Status, outcome.FailureCode, outcome.Diagnostics = status, "", RuntimeFailureDiagnostics{}
 		if outcome.Error == "" {
 			outcome.Error = "Antigravity turn was " + status
 		}
@@ -773,8 +773,8 @@ func (t *antigravityTurn) drive(prompt string, servers []any) {
 	} else {
 		antigravityResidents.hold(t.proc)
 	}
-	if outcome.Status == statusFailed && outcome.Diagnostics.empty() && exitedBeforeStop && t.proc.cmd.ProcessState != nil {
-		outcome.Diagnostics = processExitDiagnostics(t.proc.cmd.ProcessState)
+	if outcome.Status == statusFailed && exitedBeforeStop && t.proc.cmd.ProcessState != nil {
+		mergeProcessExitDiagnostics(&outcome.Diagnostics, t.proc.cmd.ProcessState)
 	}
 	t.finish(outcome)
 }
@@ -1030,8 +1030,9 @@ func (t *antigravityTurn) exchange(prompt string, servers []any) Outcome {
 	hasNonzeroUsage := false
 	appDataDir := antigravityAppDataDir(spec.RuntimeHome, t.profile.Env)
 	transcriptOffset := antigravityTranscriptOffset(appDataDir, sessionID)
-	promptFailed := func(code, message string) Outcome {
+	promptFailed := func(code, message string, diagnostics RuntimeFailureDiagnostics) Outcome {
 		outcome := failed(code, message)
+		outcome.Diagnostics = diagnostics
 		compactions := countAntigravityTurnCheckpoints(appDataDir, sessionID, transcriptOffset)
 		outcome.CompactionCount = &compactions
 		if hasUsage {
@@ -1040,13 +1041,17 @@ func (t *antigravityTurn) exchange(prompt string, servers []any) Outcome {
 		}
 		return outcome
 	}
+	promptErrOutcome := func(err error) Outcome {
+		if errors.Is(err, errACPClosed) {
+			return promptFailed("", "Antigravity exited before the turn finished", RuntimeFailureDiagnostics{})
+		}
+		code, diag := acpErrorFailure(err)
+		return promptFailed(code, "Antigravity session/prompt failed: "+err.Error(), diag)
+	}
 	results := make(chan acpPromptResult, 8)
 	var activeGen uint64 = 1
 	if err := t.launchPrompt(sessionID, prompt, activeGen, results); err != nil {
-		if errors.Is(err, errACPClosed) {
-			return promptFailed("", "Antigravity exited before the turn finished")
-		}
-		return promptFailed("", "Antigravity session/prompt failed: "+err.Error())
+		return promptErrOutcome(err)
 	}
 
 	var stopReason string
@@ -1057,36 +1062,30 @@ func (t *antigravityTurn) exchange(prompt string, servers []any) Outcome {
 		case <-t.wakeCh:
 			_, wakeErr := t.sendWakePrompt(sessionID, &activeGen, results)
 			if wakeErr != nil {
-				if errors.Is(wakeErr, errACPClosed) {
-					return promptFailed("", "Antigravity exited before the turn finished")
-				}
-				return promptFailed("", "Antigravity session/prompt failed: "+wakeErr.Error())
+				return promptErrOutcome(wakeErr)
 			}
 			continue
 		case <-t.runCtx.Done():
 			_, _ = t.cancelPrompt(sessionID)
-			return promptFailed("", "Antigravity session/prompt failed: "+t.runCtx.Err().Error())
+			return promptFailed("", "Antigravity session/prompt failed: "+t.runCtx.Err().Error(), RuntimeFailureDiagnostics{})
 		case <-t.proc.conn.closed:
 			select {
 			case res = <-results:
 			default:
-				return promptFailed("", "Antigravity exited before the turn finished")
+				return promptFailed("", "Antigravity exited before the turn finished", RuntimeFailureDiagnostics{})
 			}
 		}
 		if res.err != nil {
 			if res.gen < activeGen {
 				if errors.Is(res.err, errACPClosed) {
-					return promptFailed("", "Antigravity exited before the turn finished")
+					return promptFailed("", "Antigravity exited before the turn finished", RuntimeFailureDiagnostics{})
 				}
 				continue
 			}
 			if t.runCtx.Err() != nil {
 				_, _ = t.cancelPrompt(sessionID)
 			}
-			if errors.Is(res.err, errACPClosed) {
-				return promptFailed("", "Antigravity exited before the turn finished")
-			}
-			return promptFailed("", "Antigravity session/prompt failed: "+res.err.Error())
+			return promptErrOutcome(res.err)
 		}
 		reason, gotUsage, nonzeroUsage := t.recordPromptUsage(modelName, res.raw, totalUsage, lastUsage)
 		if gotUsage {
@@ -1122,10 +1121,7 @@ func (t *antigravityTurn) exchange(prompt string, servers []any) Outcome {
 				t.mu.Unlock()
 				sent, wakeErr := t.sendWakePrompt(sessionID, &activeGen, results)
 				if wakeErr != nil {
-					if errors.Is(wakeErr, errACPClosed) {
-						return promptFailed("", "Antigravity exited before the turn finished")
-					}
-					return promptFailed("", "Antigravity session/prompt failed: "+wakeErr.Error())
+					return promptErrOutcome(wakeErr)
 				}
 				if sent {
 					sentWakePrompt = true
@@ -1146,10 +1142,7 @@ func (t *antigravityTurn) exchange(prompt string, servers []any) Outcome {
 			if errors.Is(bgErr, errAntigravityWake) {
 				sent, wakeErr := t.sendWakePrompt(sessionID, &activeGen, results)
 				if wakeErr != nil {
-					if errors.Is(wakeErr, errACPClosed) {
-						return promptFailed("", "Antigravity exited before the turn finished")
-					}
-					return promptFailed("", "Antigravity session/prompt failed: "+wakeErr.Error())
+					return promptErrOutcome(wakeErr)
 				}
 				if sent {
 					sentWakePrompt = true
@@ -1158,7 +1151,7 @@ func (t *antigravityTurn) exchange(prompt string, servers []any) Outcome {
 				continue
 			}
 			if errors.Is(bgErr, errACPClosed) {
-				return promptFailed("", "Antigravity exited before the turn finished")
+				return promptFailed("", "Antigravity exited before the turn finished", RuntimeFailureDiagnostics{})
 			}
 			if bgErr != nil {
 				_, _ = t.cancelPrompt(sessionID)

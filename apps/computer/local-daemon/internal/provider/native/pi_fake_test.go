@@ -71,11 +71,23 @@ func (f *piFakeProcess) assistantEnd(text, stopReason, errorMessage string) {
 }
 
 func (f *piFakeProcess) assistantEndWithUsage(text, stopReason, errorMessage string, inputTokens, outputTokens int) {
-	f.send(map[string]any{"type": "message_end", "message": map[string]any{
+	f.assistantEndWithDetails(text, stopReason, errorMessage, inputTokens, outputTokens, nil)
+}
+
+func (f *piFakeProcess) assistantEndWithDiagnostics(text, stopReason, errorMessage string, diagnostics []any) {
+	f.assistantEndWithDetails(text, stopReason, errorMessage, 2, 3, diagnostics)
+}
+
+func (f *piFakeProcess) assistantEndWithDetails(text, stopReason, errorMessage string, inputTokens, outputTokens int, diagnostics []any) {
+	message := map[string]any{
 		"role": "assistant", "model": "fixture/model", "stopReason": stopReason, "errorMessage": errorMessage,
 		"content": []any{map[string]any{"type": "text", "text": text}},
 		"usage":   map[string]any{"input": inputTokens, "output": outputTokens, "cacheRead": 0, "cacheWrite": 0, "totalTokens": inputTokens + outputTokens},
-	}})
+	}
+	if len(diagnostics) > 0 {
+		message["diagnostics"] = diagnostics
+	}
+	f.send(map[string]any{"type": "message_end", "message": message})
 }
 
 func (f *piFakeProcess) providerStatus(requestMaxTokens, modelMaxTokens, contextWindow int) {
@@ -318,6 +330,24 @@ func (f *piFakeProcess) act() int {
 	case "model-error":
 		f.assistantEnd("", "error", "Request was aborted")
 		f.send(map[string]any{"type": "agent_settled", "aborted": false})
+	case "model-error-diagnostics":
+		f.assistantEndWithDiagnostics("", "error", "Quota exceeded", []any{
+			map[string]any{
+				"type":    "provider_error",
+				"error":   map[string]any{"code": "RESOURCE_EXHAUSTED"},
+				"details": map[string]any{"status": 429},
+			},
+		})
+		f.send(map[string]any{"type": "agent_settled", "aborted": false})
+	case "model-error-diagnostics-crash":
+		f.assistantEndWithDiagnostics("", "error", "Upstream unavailable", []any{
+			map[string]any{
+				"type":    "provider_error",
+				"error":   map[string]any{"code": "UNAVAILABLE"},
+				"details": map[string]any{"httpStatusCode": 503},
+			},
+		})
+		return 23
 	case "api-error-llama-numeric":
 		f.assistantEnd("", "error", `400: {"type":"exceed_context_size_error","code":400,"message":"request exceeds context"}`)
 		f.send(map[string]any{"type": "agent_end"})

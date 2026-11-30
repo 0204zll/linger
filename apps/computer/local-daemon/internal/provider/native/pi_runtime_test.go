@@ -1147,6 +1147,27 @@ func TestPiEffortSupportDefaults(t *testing.T) {
 	}
 }
 
+func TestPiRuntimePropagatesStructuredDiagnosticsAndMergesProcessExit(t *testing.T) {
+	t.Run("settled_error_propagates_diagnostics", func(t *testing.T) {
+		h := piNewHarness(t, "model-error-diagnostics", nil)
+		_, outcome := piCollect(t, h.start(t.Context(), "go", RunSpec{Model: piDefaultModel}))
+		if outcome.Status != statusFailed || outcome.FailureCode != "rate_limited" ||
+			outcome.Diagnostics.StatusCode == nil || *outcome.Diagnostics.StatusCode != 429 {
+			t.Fatalf("outcome = %+v, diagnostics = %+v", outcome, outcome.Diagnostics)
+		}
+	})
+
+	t.Run("crash_after_error_merges_exit_code_without_overwriting_structured_fields", func(t *testing.T) {
+		h := piNewHarness(t, "model-error-diagnostics-crash", nil)
+		_, outcome := piCollect(t, h.start(t.Context(), "go", RunSpec{Model: piDefaultModel}))
+		if outcome.Status != statusFailed || outcome.FailureCode != "model_service_error" ||
+			outcome.Diagnostics.StatusCode == nil || *outcome.Diagnostics.StatusCode != 503 ||
+			outcome.Diagnostics.ExitCode == nil || *outcome.Diagnostics.ExitCode != 23 {
+			t.Fatalf("outcome = %+v, diagnostics = %+v", outcome, outcome.Diagnostics)
+		}
+	})
+}
+
 func TestPiErrorClassificationAndCompactionEndOutcomes(t *testing.T) {
 	t.Run("structured_api_error_and_length_outcomes_skip_stop_hook", func(t *testing.T) {
 		for _, tc := range []struct {

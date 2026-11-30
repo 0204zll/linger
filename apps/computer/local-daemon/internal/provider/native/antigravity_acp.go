@@ -24,12 +24,30 @@ var errACPClosed = errors.New("Antigravity ACP stream closed")
 
 // acpError is a JSON-RPC error object.
 type acpError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data,omitempty"`
 }
 
 func (e *acpError) Error() string {
 	return fmt.Sprintf("Antigravity ACP error %d: %s", e.Code, e.Message)
+}
+
+// acpErrorFailure maps a JSON-RPC error returned by Antigravity ACP to a
+// structured failure code and diagnostics without inspecting prose messages.
+func acpErrorFailure(err error) (string, RuntimeFailureDiagnostics) {
+	if acpNeedsAuth(err) {
+		return "authentication_required", RuntimeFailureDiagnostics{}
+	}
+	var rpc *acpError
+	if !errors.As(err, &rpc) {
+		return "", RuntimeFailureDiagnostics{}
+	}
+	apiErr, ok := decodeAPIErrorData(rpc.Data)
+	if !ok {
+		return "", RuntimeFailureDiagnostics{}
+	}
+	return ClassifyStructuredAPIError(apiErr)
 }
 
 // acpFrame is the union of the request, response and notification fields.

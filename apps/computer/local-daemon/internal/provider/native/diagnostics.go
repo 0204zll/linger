@@ -50,6 +50,20 @@ func (d RuntimeFailureDiagnostics) empty() bool {
 	return d.Code == "" && d.Signal == "" && d.StatusCode == nil && d.ExitCode == nil
 }
 
+func (d RuntimeFailureDiagnostics) clone() RuntimeFailureDiagnostics {
+	out := RuntimeFailureDiagnostics{
+		Code:   d.Code,
+		Signal: d.Signal,
+	}
+	if d.StatusCode != nil {
+		out.StatusCode = intPointer(*d.StatusCode)
+	}
+	if d.ExitCode != nil {
+		out.ExitCode = intPointer(*d.ExitCode)
+	}
+	return out
+}
+
 func intPointer(value int) *int { return &value }
 
 func validHTTPStatus(value int64) bool { return value >= 100 && value <= 599 }
@@ -67,6 +81,18 @@ func processExitDiagnostics(state *os.ProcessState) RuntimeFailureDiagnostics {
 		return RuntimeFailureDiagnostics{ExitCode: intPointer(state.ExitCode())}
 	}
 	return RuntimeFailureDiagnostics{}
+}
+
+// mergeProcessExitDiagnostics adds reaped process exit metadata without
+// overwriting structured provider codes or HTTP status codes.
+func mergeProcessExitDiagnostics(dst *RuntimeFailureDiagnostics, state *os.ProcessState) {
+	exit := processExitDiagnostics(state)
+	if dst.ExitCode == nil {
+		dst.ExitCode = exit.ExitCode
+	}
+	if dst.Signal == "" {
+		dst.Signal = exit.Signal
+	}
 }
 
 // CodexErrorDiagnostics maps a Codex error object's codexErrorInfo value:
