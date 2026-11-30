@@ -70,7 +70,7 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   downloadProgressLabel: "{name} download progress",
   downloadStepVerify: "Verifying…",
   // The kit probes its download mirrors before the first byte arrives, which
-  // takes up to about half a minute on a slow network.
+  // can take up to a minute on a slow network.
   downloadStarting:
     "Choosing the fastest download source (up to a minute on a slow network)…",
   downloadProgressStats: "{percent}% · {done} / {total}",

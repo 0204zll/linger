@@ -169,9 +169,10 @@ export function VoiceModeControls(props: {
       <>
         {waitingForLocal ? (
           // The button stays disabled for up to 15 s while the Computer
-          // reconnects; say so beside it, not only in its hover hint.
+          // reconnects; say so beside it, not only in its hover hint. The
+          // toolbar side does not shrink, so the status caps its own width.
           <span
-            className="mr-2 inline-flex min-w-0 items-center gap-1.5 text-xs text-app-muted"
+            className="mr-2 inline-flex min-w-0 max-w-56 items-center gap-1.5 text-xs text-app-muted"
             role="status"
           >
             <Icon
