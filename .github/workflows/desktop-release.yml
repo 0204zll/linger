@@ -102,9 +102,10 @@ jobs:
             -o "$RUNNER_TEMP/window-share/linger-window-share"
           chmod 0755 "$RUNNER_TEMP/window-share/linger-window-share"
           file "$RUNNER_TEMP/window-share/linger-window-share"
+      # An unarchived artifact takes the file's name and ignores `name`, so
+      # the download below asks for linger-window-share.
       - uses: actions/upload-artifact@v7
         with:
-          name: linger-window-share-darwin-arm64
           path: ${{ runner.temp }}/window-share/linger-window-share
           archive: false
           if-no-files-found: error
@@ -137,7 +138,7 @@ jobs:
       - uses: actions/download-artifact@v8
         if: matrix.target == 'darwin-arm64'
         with:
-          name: linger-window-share-darwin-arm64
+          name: linger-window-share
           path: ${{ runner.temp }}/window-share
           skip-decompress: true
       - name: Mark macOS window-share helper executable
