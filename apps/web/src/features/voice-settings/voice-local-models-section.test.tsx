@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -8,7 +9,7 @@ import {
   within,
 } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import type {
@@ -19,8 +20,10 @@ import {
   createTestTeamHubRuntime,
   type TestTeamHubRuntime,
 } from "@/test/teamhub-test-runtime";
+import { teamHubErrorResponse } from "@/test/teamhub-test-server";
 
 import { VoiceLocalModelsSection } from "./voice-local-models-section";
+import { localSpeechQueryKey } from "./voice-settings-queries";
 
 const tenantId = "tenant-northstar";
 const computerId = "comp-studio";
@@ -57,18 +60,43 @@ function senseVoice(
 function speechView(
   model: TeamHubLocalSpeechModel,
   observedAt: string,
+  targetComputerId = computerId,
+  displayName = "Studio",
 ): TeamHubLocalSpeechView {
   return {
     available: true,
     computer: {
-      computer_id: computerId,
-      display_name: "Studio",
+      computer_id: targetComputerId,
+      display_name: displayName,
       status: "online",
     },
     models: [model],
     observed_at: observedAt,
     viewer_is_owner: true,
   };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+function acceptedActionResponse(
+  action: string,
+  modelId: string,
+  targetComputerId = computerId,
+) {
+  return Response.json(
+    {
+      action,
+      computer_id: targetComputerId,
+      model_id: modelId,
+    },
+    { status: 202 },
+  );
 }
 
 function setup(
@@ -79,9 +107,16 @@ function setup(
     local_computer_id?: string;
     local_model_id?: string;
   },
+  compact = true,
 ) {
   const runtime = createTestTeamHubRuntime();
-  const state = { view };
+  const state = {
+    view,
+    viewsByComputer: { [computerId]: view } as Record<
+      string,
+      TeamHubLocalSpeechView
+    >,
+  };
   const settingsUpdates: unknown[] = [];
   runtime.server
     .on("GET", voicePolicyPath, () => ({
@@ -103,8 +138,12 @@ function setup(
       settingsUpdates.push(body);
       return body;
     })
-    .on("GET", localSpeechPath, () => state.view)
-    .on("POST", localSpeechActionPath, ({ body }) =>
+    .on("GET", localSpeechPath, ({ params }) =>
+      params.computerId && params.computerId !== computerId
+        ? state.viewsByComputer[params.computerId]
+        : state.view,
+    )
+    .on("POST", localSpeechActionPath, ({ body, params }) =>
       actionError
         ? Response.json(
             {
@@ -116,13 +155,10 @@ function setup(
             },
             { status: actionError.status },
           )
-        : Response.json(
-            {
-              action: (body as { action: string }).action,
-              computer_id: computerId,
-              model_id: "sensevoice-small",
-            },
-            { status: 202 },
+        : acceptedActionResponse(
+            (body as { action: string }).action,
+            (body as { model_id?: string }).model_id ?? "sensevoice-small",
+            params.computerId ?? computerId,
           ),
     );
   const queryClient = new QueryClient({
@@ -131,12 +167,12 @@ function setup(
   // No TeamHubEventSync: while the realtime stream is down (reconnecting, or
   // closed on a hidden page) no local-speech hint arrives, so only the
   // section's own reads can show the action's effect.
-  render(
+  const rendered = render(
     <QueryClientProvider client={queryClient}>
       <TeamHubRuntimeProvider runtime={runtime}>
         <MemoryRouter>
           <VoiceLocalModelsSection
-            compact
+            compact={compact}
             computerId={computerId}
             tenantId={tenantId}
           />
@@ -144,7 +180,24 @@ function setup(
       </TeamHubRuntimeProvider>
     </QueryClientProvider>,
   );
-  return { runtime, settingsUpdates, state };
+
+  function rerenderComputer(nextComputerId: string) {
+    rendered.rerender(
+      <QueryClientProvider client={queryClient}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <MemoryRouter>
+            <VoiceLocalModelsSection
+              compact={compact}
+              computerId={nextComputerId}
+              tenantId={tenantId}
+            />
+          </MemoryRouter>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+  }
+
+  return { queryClient, rerenderComputer, runtime, settingsUpdates, state };
 }
 
 async function requestDownload(runtime: TestTeamHubRuntime) {
@@ -167,10 +220,893 @@ async function requestDownload(runtime: TestTeamHubRuntime) {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
 });
 
 describe("VoiceLocalModelsSection", () => {
+  it("keeps the first row following its download when a second row starts and finishes first", async () => {
+    const second = senseVoice({
+      id: "sensevoice-large",
+      name: "SenseVoice Large",
+    });
+    const view = speechView(senseVoice(), "2026-11-28T10:00:00Z");
+    view.models = [senseVoice(), second];
+    const { runtime, state } = setup(senseVoice(), view);
+    const first = await requestDownload(runtime);
+    expect(within(first).getByText("Downloading…")).toBeInTheDocument();
+
+    const secondRow = screen
+      .getByText("SenseVoice Large")
+      .closest("[data-speech-model]") as HTMLElement;
+    const readsBeforeSecond = runtime.server.requestsTo(
+      "GET",
+      localSpeechPath,
+    ).length;
+    fireEvent.click(
+      within(secondRow).getByRole("button", {
+        name: "Download SenseVoice Large",
+      }),
+    );
+    await waitFor(() => {
+      expect(
+        runtime.server.requestsTo("POST", localSpeechActionPath),
+      ).toHaveLength(2);
+      expect(
+        runtime.server.requestsTo("GET", localSpeechPath).length,
+      ).toBeGreaterThanOrEqual(readsBeforeSecond + 1);
+    });
+    expect(within(secondRow).getByText("Downloading…")).toBeInTheDocument();
+
+    // The first row keeps following its own download instead of falling back
+    // to the snapshot the Computer reported before it started.
+    expect(within(first).getByText("Downloading…")).toBeInTheDocument();
+
+    // Row 2 finishes first while row 1 is still absent: row 2 settles to
+    // Downloaded while row 1 stays Downloading and continues polling.
+    const secondDone = senseVoice({
+      id: "sensevoice-large",
+      name: "SenseVoice Large",
+      state: "idle",
+    });
+    state.view = speechView(senseVoice(), "2026-11-28T10:00:10Z");
+    state.view.models = [senseVoice(), secondDone];
+    expect(
+      await within(secondRow).findByText("Downloaded"),
+    ).toBeInTheDocument();
+    expect(within(first).getByText("Downloading…")).toBeInTheDocument();
+
+    state.view = speechView(
+      senseVoice({ state: "idle" }),
+      "2026-11-28T10:00:20Z",
+    );
+    state.view.models = [senseVoice({ state: "idle" }), secondDone];
+    expect(await within(first).findByText("Downloaded")).toBeInTheDocument();
+  });
+
+  it("keeps row 1 pending while its POST is still in flight after row 2 settles", async () => {
+    const second = senseVoice({
+      id: "sensevoice-large",
+      name: "SenseVoice Large",
+    });
+    const view = speechView(senseVoice(), "2026-11-28T10:00:00Z");
+    view.models = [senseVoice(), second];
+    const { runtime } = setup(senseVoice(), view);
+
+    const firstPost = deferred<Response>();
+    const secondPost = deferred<Response>();
+    runtime.server.on("POST", localSpeechActionPath, ({ body }) => {
+      const modelId = (body as { model_id?: string }).model_id;
+      return modelId === "sensevoice-large"
+        ? secondPost.promise
+        : firstPost.promise;
+    });
+
+    const first = (await screen.findByText("SenseVoice Small")).closest(
+      "[data-speech-model]",
+    ) as HTMLElement;
+    const secondRow = screen
+      .getByText("SenseVoice Large")
+      .closest("[data-speech-model]") as HTMLElement;
+
+    fireEvent.click(
+      within(first).getByRole("button", { name: "Download SenseVoice Small" }),
+    );
+    fireEvent.click(
+      within(secondRow).getByRole("button", {
+        name: "Download SenseVoice Large",
+      }),
+    );
+    expect(within(first).getByText("Downloading…")).toBeInTheDocument();
+    expect(within(secondRow).getByText("Downloading…")).toBeInTheDocument();
+
+    await waitFor(() =>
+      expect(
+        runtime.server.requestsTo("POST", localSpeechActionPath),
+      ).toHaveLength(2),
+    );
+    const readsBeforeSecondSettle = runtime.server.requestsTo(
+      "GET",
+      localSpeechPath,
+    ).length;
+
+    secondPost.resolve(acceptedActionResponse("download", "sensevoice-large"));
+    await waitFor(() =>
+      expect(
+        runtime.server.requestsTo("GET", localSpeechPath).length,
+      ).toBeGreaterThanOrEqual(readsBeforeSecondSettle + 1),
+    );
+
+    // Row 1's own POST has not settled yet, so row 2 settling must not clear
+    // row 1's pending state.
+    expect(within(first).getByText("Downloading…")).toBeInTheDocument();
+    expect(within(secondRow).getByText("Downloading…")).toBeInTheDocument();
+
+    firstPost.resolve(teamHubErrorResponse(500, "LOCAL_SPEECH_ACTION_FAILED"));
+    expect(
+      await within(first).findByRole("button", {
+        name: "Download SenseVoice Small",
+      }),
+    ).toBeInTheDocument();
+    expect(within(secondRow).getByText("Downloading…")).toBeInTheDocument();
+  });
+
+  it("does not let an earlier in-flight action clear a newer overlapping pending action on the same row", async () => {
+    const { runtime, state } = setup();
+    const downloadPost = deferred<Response>();
+    const cancelPost = deferred<Response>();
+    runtime.server.on("POST", localSpeechActionPath, ({ body }) => {
+      const action = (body as { action: string }).action;
+      return action === "cancel" ? cancelPost.promise : downloadPost.promise;
+    });
+
+    const row = (await screen.findByText("SenseVoice Small")).closest(
+      "[data-speech-model]",
+    ) as HTMLElement;
+
+    fireEvent.click(
+      within(row).getByRole("button", { name: "Download SenseVoice Small" }),
+    );
+    expect(within(row).getByText("Downloading…")).toBeInTheDocument();
+
+    fireEvent.click(
+      within(row).getByRole("button", { name: "Cancel SenseVoice Small" }),
+    );
+    expect(within(row).getByText("Cancelling…")).toBeInTheDocument();
+
+    await waitFor(() =>
+      expect(
+        runtime.server.requestsTo("POST", localSpeechActionPath),
+      ).toHaveLength(2),
+    );
+    const readsBeforeDownloadSettle = runtime.server.requestsTo(
+      "GET",
+      localSpeechPath,
+    ).length;
+
+    downloadPost.resolve(
+      acceptedActionResponse("download", "sensevoice-small"),
+    );
+    await waitFor(() =>
+      expect(
+        runtime.server.requestsTo("GET", localSpeechPath).length,
+      ).toBeGreaterThanOrEqual(readsBeforeDownloadSettle + 1),
+    );
+
+    // Settling the earlier download POST must leave the newer cancel pending
+    // entry intact instead of reverting the row to Downloading.
+    expect(within(row).getByText("Cancelling…")).toBeInTheDocument();
+    expect(within(row).queryByText("Downloading…")).not.toBeInTheDocument();
+
+    const readsBeforeCancelSettle = runtime.server.requestsTo(
+      "GET",
+      localSpeechPath,
+    ).length;
+    cancelPost.resolve(acceptedActionResponse("cancel", "sensevoice-small"));
+    await waitFor(() =>
+      expect(
+        runtime.server.requestsTo("GET", localSpeechPath).length,
+      ).toBeGreaterThanOrEqual(readsBeforeCancelSettle + 1),
+    );
+    expect(within(row).getByText("Cancelling…")).toBeInTheDocument();
+
+    state.view = speechView(senseVoice(), "2026-11-28T10:00:05Z");
+    await waitFor(() =>
+      expect(within(row).queryByText("Cancelling…")).not.toBeInTheDocument(),
+    );
+    expect(
+      within(row).getByRole("button", { name: "Download SenseVoice Small" }),
+    ).toBeEnabled();
+  });
+
+  it("expires each accepted row on its own 60s deadline without resetting earlier rows", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-28T10:00:00Z"));
+    try {
+      const second = senseVoice({
+        id: "sensevoice-large",
+        name: "SenseVoice Large",
+      });
+      const view = speechView(senseVoice(), "2026-11-28T10:00:00Z");
+      view.models = [senseVoice(), second];
+      const { runtime } = setup(senseVoice(), view);
+
+      runtime.server.on("POST", localSpeechActionPath, ({ body }) => {
+        const modelId = (body as { model_id?: string }).model_id;
+        if (modelId === "sensevoice-small") {
+          return teamHubErrorResponse(504, "LOCAL_SPEECH_ACTION_UNCONFIRMED");
+        }
+        return acceptedActionResponse(
+          "download",
+          modelId ?? "sensevoice-large",
+        );
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      const first = screen
+        .getByText("SenseVoice Small")
+        .closest("[data-speech-model]") as HTMLElement;
+      const secondRow = screen
+        .getByText("SenseVoice Large")
+        .closest("[data-speech-model]") as HTMLElement;
+
+      // t = 0: start unconfirmed download on row 1.
+      fireEvent.click(
+        within(first).getByRole("button", {
+          name: "Download SenseVoice Small",
+        }),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(within(first).getByText("Downloading…")).toBeInTheDocument();
+      expect(screen.queryByText(/did not confirm/)).not.toBeInTheDocument();
+
+      // t = 50s: start accepted download on row 2; row 1's 60s deadline stays at t = 60s.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50_000);
+      });
+      expect(within(first).getByText("Downloading…")).toBeInTheDocument();
+
+      fireEvent.click(
+        within(secondRow).getByRole("button", {
+          name: "Download SenseVoice Large",
+        }),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(within(first).getByText("Downloading…")).toBeInTheDocument();
+      expect(within(secondRow).getByText("Downloading…")).toBeInTheDocument();
+
+      // t = 60s: row 1 expires right on time and surfaces the unconfirmed error,
+      // while row 2 stays Downloading.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(within(first).queryByText("Downloading…")).not.toBeInTheDocument();
+      expect(
+        within(first).getByRole("button", {
+          name: "Download SenseVoice Small",
+        }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText(
+          "The Computer did not confirm the action in time. Try again.",
+        ),
+      ).toBeInTheDocument();
+      expect(within(secondRow).getByText("Downloading…")).toBeInTheDocument();
+
+      // t = 109s: row 2 still has 1s remaining.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(49_000);
+      });
+      expect(within(secondRow).getByText("Downloading…")).toBeInTheDocument();
+
+      // t = 110s: row 2 expires cleanly and polling stops.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      expect(
+        within(secondRow).queryByText("Downloading…"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(secondRow).getByRole("button", {
+          name: "Download SenseVoice Large",
+        }),
+      ).toBeInTheDocument();
+
+      const readsAfterExpiry = runtime.server.requestsTo(
+        "GET",
+        localSpeechPath,
+      ).length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(runtime.server.requestsTo("GET", localSpeechPath).length).toBe(
+        readsAfterExpiry,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("isolates accepted tracking and polling across Computer switches without false unconfirmed errors", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-28T10:00:00Z"));
+    try {
+      const laptopId = "comp-laptop";
+      const second = senseVoice({
+        id: "sensevoice-large",
+        name: "SenseVoice Large",
+      });
+      const studioView = speechView(senseVoice(), "2026-11-28T10:00:00Z");
+      studioView.models = [senseVoice(), second];
+      const { rerenderComputer, runtime, state } = setup(
+        senseVoice(),
+        studioView,
+      );
+      state.viewsByComputer[laptopId] = speechView(
+        senseVoice(),
+        "2026-11-28T10:00:00Z",
+        laptopId,
+        "Laptop",
+      );
+
+      runtime.server.on("POST", localSpeechActionPath, ({ body, params }) => {
+        const modelId = (body as { model_id?: string }).model_id;
+        if (modelId === "sensevoice-large") {
+          return teamHubErrorResponse(504, "LOCAL_SPEECH_ACTION_UNCONFIRMED");
+        }
+        return acceptedActionResponse(
+          (body as { action: string }).action,
+          modelId ?? "sensevoice-small",
+          params.computerId ?? computerId,
+        );
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      const studioSmall = screen
+        .getByText("SenseVoice Small")
+        .closest("[data-speech-model]") as HTMLElement;
+      const studioLarge = screen
+        .getByText("SenseVoice Large")
+        .closest("[data-speech-model]") as HTMLElement;
+
+      // t = 0: start unconfirmed download on SenseVoice Large (expires at t = 60s).
+      fireEvent.click(
+        within(studioLarge).getByRole("button", {
+          name: "Download SenseVoice Large",
+        }),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(within(studioLarge).getByText("Downloading…")).toBeInTheDocument();
+
+      // t = 20s: start accepted download on SenseVoice Small (expires at t = 80s).
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+      fireEvent.click(
+        within(studioSmall).getByRole("button", {
+          name: "Download SenseVoice Small",
+        }),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(within(studioSmall).getByText("Downloading…")).toBeInTheDocument();
+
+      // Switch the same mounted section to comp-laptop.
+      rerenderComputer(laptopId);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      const laptopSmall = screen
+        .getByText("SenseVoice Small")
+        .closest("[data-speech-model]") as HTMLElement;
+      expect(
+        within(laptopSmall).getByRole("button", {
+          name: "Download SenseVoice Small",
+        }),
+      ).toBeInTheDocument();
+      expect(
+        within(laptopSmall).queryByText("Downloading…"),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByText(/did not confirm/)).not.toBeInTheDocument();
+
+      const laptopReadsBeforeExpiry = runtime.server
+        .requestsTo("GET", localSpeechPath)
+        .filter((request) => request.url.includes(`/${laptopId}/`)).length;
+
+      // Meanwhile comp-studio actually finishes downloading SenseVoice Large,
+      // even though comp-studio is not being polled while viewing comp-laptop.
+      state.view = speechView(senseVoice(), "2026-11-28T10:00:50Z");
+      state.view.models = [
+        senseVoice(),
+        senseVoice({
+          id: "sensevoice-large",
+          name: "SenseVoice Large",
+          state: "idle",
+        }),
+      ];
+
+      // Advance to t = 60s while viewing comp-laptop: comp-studio's unconfirmed
+      // entry is evicted without polling comp-laptop or recording a false error
+      // from comp-studio's stale unpolled cache.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(40_000);
+      });
+      expect(screen.queryByText(/did not confirm/)).not.toBeInTheDocument();
+      expect(
+        within(laptopSmall).getByRole("button", {
+          name: "Download SenseVoice Small",
+        }),
+      ).toBeInTheDocument();
+      expect(
+        runtime.server
+          .requestsTo("GET", localSpeechPath)
+          .filter((request) => request.url.includes(`/${laptopId}/`)).length,
+      ).toBe(laptopReadsBeforeExpiry);
+
+      // Switch back to comp-studio within SenseVoice Small's 60s window.
+      rerenderComputer(computerId);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      const restoredSmall = screen
+        .getByText("SenseVoice Small")
+        .closest("[data-speech-model]") as HTMLElement;
+      const restoredLarge = screen
+        .getByText("SenseVoice Large")
+        .closest("[data-speech-model]") as HTMLElement;
+      expect(
+        within(restoredSmall).getByText("Downloading…"),
+      ).toBeInTheDocument();
+      expect(within(restoredLarge).getByText("Downloaded")).toBeInTheDocument();
+      expect(screen.queryByText(/did not confirm/)).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores stale out-of-order responses from an earlier action on the same row", async () => {
+    const second = senseVoice({
+      id: "sensevoice-large",
+      name: "SenseVoice Large",
+    });
+    const third = senseVoice({
+      id: "whisper-large-v3-turbo",
+      name: "Whisper Large v3 Turbo",
+      quality_rating: "high-multilingual",
+    });
+    const view = speechView(senseVoice(), "2026-11-28T10:00:00Z");
+    view.models = [senseVoice(), second, third];
+    const { runtime } = setup(senseVoice(), view);
+
+    const downloadPosts = new Map<
+      string,
+      ReturnType<typeof deferred<Response>>
+    >([
+      ["sensevoice-small", deferred<Response>()],
+      ["sensevoice-large", deferred<Response>()],
+      ["whisper-large-v3-turbo", deferred<Response>()],
+    ]);
+    const cancelPosts = new Map<string, ReturnType<typeof deferred<Response>>>([
+      ["sensevoice-small", deferred<Response>()],
+      ["sensevoice-large", deferred<Response>()],
+      ["whisper-large-v3-turbo", deferred<Response>()],
+    ]);
+    runtime.server.on("POST", localSpeechActionPath, ({ body }) => {
+      const payload = body as { action: string; model_id: string };
+      return payload.action === "cancel"
+        ? cancelPosts.get(payload.model_id)!.promise
+        : downloadPosts.get(payload.model_id)!.promise;
+    });
+
+    const firstRow = (await screen.findByText("SenseVoice Small")).closest(
+      "[data-speech-model]",
+    ) as HTMLElement;
+    const secondRow = screen
+      .getByText("SenseVoice Large")
+      .closest("[data-speech-model]") as HTMLElement;
+    const thirdRow = screen
+      .getByText("Whisper Large v3 Turbo")
+      .closest("[data-speech-model]") as HTMLElement;
+
+    // Start download then overlapping cancel on all three rows.
+    for (const [row, name] of [
+      [firstRow, "SenseVoice Small"],
+      [secondRow, "SenseVoice Large"],
+      [thirdRow, "Whisper Large v3 Turbo"],
+    ] as const) {
+      fireEvent.click(
+        within(row).getByRole("button", { name: `Download ${name}` }),
+      );
+      expect(within(row).getByText("Downloading…")).toBeInTheDocument();
+      fireEvent.click(
+        within(row).getByRole("button", { name: `Cancel ${name}` }),
+      );
+      expect(within(row).getByText("Cancelling…")).toBeInTheDocument();
+    }
+
+    await waitFor(() =>
+      expect(
+        runtime.server.requestsTo("POST", localSpeechActionPath),
+      ).toHaveLength(6),
+    );
+
+    // Resolve every newer cancel POST FIRST.
+    const readsBeforeCancel = runtime.server.requestsTo(
+      "GET",
+      localSpeechPath,
+    ).length;
+    cancelPosts
+      .get("sensevoice-small")!
+      .resolve(acceptedActionResponse("cancel", "sensevoice-small"));
+    cancelPosts
+      .get("sensevoice-large")!
+      .resolve(acceptedActionResponse("cancel", "sensevoice-large"));
+    cancelPosts
+      .get("whisper-large-v3-turbo")!
+      .resolve(acceptedActionResponse("cancel", "whisper-large-v3-turbo"));
+    await waitFor(() =>
+      expect(
+        runtime.server.requestsTo("GET", localSpeechPath).length,
+      ).toBeGreaterThanOrEqual(readsBeforeCancel + 1),
+    );
+
+    // Now resolve the stale earlier download POSTs SECOND across all three
+    // outcomes: 202 accepted, 504 unconfirmed, and 500 failure.
+    const readsBeforeStaleDownload = runtime.server.requestsTo(
+      "GET",
+      localSpeechPath,
+    ).length;
+    downloadPosts
+      .get("sensevoice-small")!
+      .resolve(acceptedActionResponse("download", "sensevoice-small"));
+    downloadPosts
+      .get("sensevoice-large")!
+      .resolve(teamHubErrorResponse(504, "LOCAL_SPEECH_ACTION_UNCONFIRMED"));
+    downloadPosts
+      .get("whisper-large-v3-turbo")!
+      .resolve(teamHubErrorResponse(500, "LOCAL_SPEECH_ACTION_FAILED"));
+    await waitFor(() =>
+      expect(
+        runtime.server.requestsTo("GET", localSpeechPath).length,
+      ).toBeGreaterThanOrEqual(readsBeforeStaleDownload + 1),
+    );
+
+    // None of the rows snap back to Downloading, and no error banner appears.
+    for (const row of [firstRow, secondRow, thirdRow]) {
+      expect(within(row).getByText("Cancelling…")).toBeInTheDocument();
+      expect(within(row).queryByText("Downloading…")).not.toBeInTheDocument();
+    }
+    expect(
+      screen.queryByText(/could not complete|did not confirm/i),
+    ).not.toBeInTheDocument();
+  });
+
+  it("still clears active voice settings when another action and Computer switch happen during delete", async () => {
+    const laptopId = "comp-laptop";
+    const second = senseVoice({
+      id: "sensevoice-large",
+      name: "SenseVoice Large",
+      state: "absent",
+    });
+    const activeSmall = senseVoice({ active: true, state: "idle" });
+    const studioView = speechView(activeSmall, "2026-11-28T10:00:00Z");
+    studioView.models = [activeSmall, second];
+    const { rerenderComputer, runtime, settingsUpdates, state } = setup(
+      activeSmall,
+      studioView,
+      undefined,
+      {
+        local_computer_id: computerId,
+        local_model_id: "sensevoice-small",
+      },
+    );
+    state.viewsByComputer[laptopId] = speechView(
+      senseVoice(),
+      "2026-11-28T10:00:00Z",
+      laptopId,
+      "Laptop",
+    );
+
+    const removePost = deferred<Response>();
+    runtime.server.on("POST", localSpeechActionPath, ({ body, params }) => {
+      const payload = body as { action: string; model_id: string };
+      if (payload.action === "remove") return removePost.promise;
+      return acceptedActionResponse(
+        payload.action,
+        payload.model_id,
+        params.computerId ?? computerId,
+      );
+    });
+
+    const firstRow = (await screen.findByText("SenseVoice Small")).closest(
+      "[data-speech-model]",
+    ) as HTMLElement;
+    fireEvent.click(
+      within(firstRow).getByRole("button", { name: "SenseVoice Small" }),
+    );
+    fireEvent.click(
+      within(firstRow).getByRole("button", {
+        name: "Remove from Computer SenseVoice Small",
+      }),
+    );
+    fireEvent.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "Delete",
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        runtime.server.requestsTo("POST", localSpeechActionPath),
+      ).toHaveLength(1),
+    );
+
+    // While remove is in flight, fire another actionMutation on row 2 AND
+    // switch to another Computer (which changes the mutationKey).
+    const secondRow = screen
+      .getByText("SenseVoice Large")
+      .closest("[data-speech-model]") as HTMLElement;
+    fireEvent.click(
+      within(secondRow).getByRole("button", {
+        name: "Download SenseVoice Large",
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        runtime.server.requestsTo("POST", localSpeechActionPath),
+      ).toHaveLength(2),
+    );
+
+    rerenderComputer(laptopId);
+    expect(
+      await screen.findByRole("button", { name: "Download SenseVoice Small" }),
+    ).toBeInTheDocument();
+
+    removePost.resolve(acceptedActionResponse("remove", "sensevoice-small"));
+    await waitFor(() =>
+      expect(settingsUpdates).toEqual([
+        { local_model_id: "", speech_provider: "auto" },
+      ]),
+    );
+  });
+
+  it("dismisses open Delete and License confirmation modals when switching Computers", async () => {
+    const laptopId = "comp-laptop";
+    const licensedModel = senseVoice({
+      commercial_notice: "Custom non-commercial terms apply.",
+      id: "custom-asr",
+      license: "FunASR-MODEL-LICENSE-1.1",
+      name: "Custom ASR (INT8)",
+      state: "absent",
+    });
+    const studioView = speechView(
+      senseVoice({ state: "idle" }),
+      "2026-11-28T10:00:00Z",
+    );
+    studioView.models = [senseVoice({ state: "idle" }), licensedModel];
+    const { rerenderComputer, state } = setup(
+      senseVoice({ state: "idle" }),
+      studioView,
+    );
+    state.viewsByComputer[laptopId] = speechView(
+      senseVoice({ state: "idle" }),
+      "2026-11-28T10:00:00Z",
+      laptopId,
+      "Laptop",
+    );
+
+    // Open Delete dialog on comp-studio, switch to comp-laptop, and switch back:
+    // the dialog is dismissed and must not reopen on return.
+    const row = (await screen.findByText("SenseVoice Small")).closest(
+      "[data-speech-model]",
+    ) as HTMLElement;
+    fireEvent.click(
+      within(row).getByRole("button", { name: "SenseVoice Small" }),
+    );
+    fireEvent.click(
+      within(row).getByRole("button", {
+        name: "Remove from Computer SenseVoice Small",
+      }),
+    );
+    expect(await screen.findByRole("dialog")).toHaveTextContent(
+      "Delete speech model?",
+    );
+
+    rerenderComputer(laptopId);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    rerenderComputer(computerId);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    // Open License dialog on comp-studio, switch to comp-laptop, and switch back:
+    // the dialog is dismissed and must not reopen on return.
+    const licensedRow = screen
+      .getByText("Custom ASR")
+      .closest("[data-speech-model]") as HTMLElement;
+    fireEvent.click(
+      within(licensedRow).getByRole("button", { name: "Download Custom ASR" }),
+    );
+    expect(await screen.findByRole("dialog")).toHaveTextContent(
+      "Review model license",
+    );
+
+    rerenderComputer(laptopId);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    rerenderComputer(computerId);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("tracks each Computer's Refresh loading indicator independently across switches", async () => {
+    const laptopId = "comp-laptop";
+    const { rerenderComputer, runtime, state } = setup(
+      senseVoice(),
+      undefined,
+      undefined,
+      undefined,
+      false,
+    );
+    state.viewsByComputer[laptopId] = speechView(
+      senseVoice(),
+      "2026-11-28T10:00:00Z",
+      laptopId,
+      "Laptop",
+    );
+
+    const studioRefresh = deferred<Response>();
+    const laptopRefresh = deferred<Response>();
+    runtime.server.on("POST", localSpeechPath, ({ params }) =>
+      params.computerId === laptopId
+        ? laptopRefresh.promise
+        : studioRefresh.promise,
+    );
+
+    const studioRefreshButton = await screen.findByRole("button", {
+      name: "Refresh",
+    });
+    fireEvent.click(studioRefreshButton);
+    expect(studioRefreshButton).toHaveAttribute("aria-busy", "true");
+    expect(studioRefreshButton).toBeDisabled();
+
+    // Switch to comp-laptop: its Refresh button starts idle and runs independently.
+    rerenderComputer(laptopId);
+    const laptopRefreshButton = await screen.findByRole("button", {
+      name: "Refresh",
+    });
+    expect(laptopRefreshButton).not.toHaveAttribute("aria-busy");
+    expect(laptopRefreshButton).toBeEnabled();
+
+    fireEvent.click(laptopRefreshButton);
+    expect(laptopRefreshButton).toHaveAttribute("aria-busy", "true");
+    expect(laptopRefreshButton).toBeDisabled();
+
+    laptopRefresh.resolve(
+      Response.json({
+        computer_id: laptopId,
+        observed_at: "2026-11-28T10:00:05Z",
+      }),
+    );
+    await waitFor(() => expect(laptopRefreshButton).toBeEnabled());
+    expect(laptopRefreshButton).not.toHaveAttribute("aria-busy");
+
+    // Switch back to comp-studio: its Refresh button is still loading until its
+    // own refresh settles.
+    rerenderComputer(computerId);
+    const restoredStudioRefreshButton = screen.getByRole("button", {
+      name: "Refresh",
+    });
+    expect(restoredStudioRefreshButton).toHaveAttribute("aria-busy", "true");
+    expect(restoredStudioRefreshButton).toBeDisabled();
+
+    studioRefresh.resolve(
+      Response.json({
+        computer_id: computerId,
+        observed_at: "2026-11-28T10:00:06Z",
+      }),
+    );
+    await waitFor(() => expect(restoredStudioRefreshButton).toBeEnabled());
+    expect(restoredStudioRefreshButton).not.toHaveAttribute("aria-busy");
+  });
+
+  it("routes in-flight mutation errors and invalidations to the originating Computer", async () => {
+    const laptopId = "comp-laptop";
+    const { queryClient, rerenderComputer, runtime, state } = setup();
+    state.viewsByComputer[laptopId] = speechView(
+      senseVoice(),
+      "2026-11-28T10:00:00Z",
+      laptopId,
+      "Laptop",
+    );
+
+    const studioPost = deferred<Response>();
+    runtime.server.on("POST", localSpeechActionPath, () => studioPost.promise);
+
+    const studioRow = (await screen.findByText("SenseVoice Small")).closest(
+      "[data-speech-model]",
+    ) as HTMLElement;
+    fireEvent.click(
+      within(studioRow).getByRole("button", {
+        name: "Download SenseVoice Small",
+      }),
+    );
+    expect(within(studioRow).getByText("Downloading…")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        runtime.server.requestsTo("POST", localSpeechActionPath),
+      ).toHaveLength(1),
+    );
+
+    // Switch Computers while the studio POST is still in flight.
+    rerenderComputer(laptopId);
+    const laptopRow = (await screen.findByText("SenseVoice Small")).closest(
+      "[data-speech-model]",
+    ) as HTMLElement;
+    expect(
+      await within(laptopRow).findByRole("button", {
+        name: "Download SenseVoice Small",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      within(laptopRow).queryByText("Downloading…"),
+    ).not.toBeInTheDocument();
+
+    const laptopReadsBeforeSettle = runtime.server
+      .requestsTo("GET", localSpeechPath)
+      .filter((request) => request.url.includes(`/${laptopId}/`)).length;
+
+    studioPost.resolve(
+      teamHubErrorResponse(409, "LOCAL_SPEECH_DISK_INSUFFICIENT"),
+    );
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryState(localSpeechQueryKey(tenantId, computerId))
+          ?.isInvalidated,
+      ).toBe(true),
+    );
+
+    // The error and invalidation belong to comp-studio, not comp-laptop.
+    expect(
+      screen.queryByText(
+        "Not enough free disk space on this Computer to download this model.",
+      ),
+    ).not.toBeInTheDocument();
+    expect(
+      runtime.server
+        .requestsTo("GET", localSpeechPath)
+        .filter((request) => request.url.includes(`/${laptopId}/`)).length,
+    ).toBe(laptopReadsBeforeSettle);
+
+    // Switching back to comp-studio shows its scoped error and cleared row.
+    rerenderComputer(computerId);
+    expect(
+      await screen.findByText(
+        "Not enough free disk space on this Computer to download this model.",
+      ),
+    ).toBeInTheDocument();
+    const restoredStudioRow = screen
+      .getByText("SenseVoice Small")
+      .closest("[data-speech-model]") as HTMLElement;
+    expect(
+      within(restoredStudioRow).getByRole("button", {
+        name: "Download SenseVoice Small",
+      }),
+    ).toBeInTheDocument();
+  });
+
   it("follows an accepted download to Downloaded without a realtime hint", async () => {
     const { runtime, state } = setup();
     const row = await requestDownload(runtime);
