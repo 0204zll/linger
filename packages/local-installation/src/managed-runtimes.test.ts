@@ -20,6 +20,7 @@ import {
   prepareRuntime,
   runtimeEnvironmentFromDescriptors,
 } from "./managed-runtimes.js";
+import { atomicPrivate, privateDirectory } from "./instance.js";
 const noDaemon = async () => null;
 const roots: string[] = [];
 afterEach(async () => {
@@ -1182,8 +1183,9 @@ it("prepareRuntime with reuseInstalledIfCompatible reuses compatible installed r
   const stateDir = path.join(options.home, "runtime", "localmodels", "state");
   const codexHome = path.join(options.home, "profiles", "codex");
   const claudeDir = path.join(options.home, "profiles", "claude");
-  await mkdir(stateDir, { recursive: true });
-  await writeFile(
+  // model-source.json is read only as a private file, as localmodels writes it.
+  await privateDirectory(stateDir);
+  await atomicPrivate(
     path.join(stateDir, "model-source.json"),
     JSON.stringify({
       schema: "localmodels.model-source/v1",

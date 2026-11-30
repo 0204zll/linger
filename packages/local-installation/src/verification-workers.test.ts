@@ -22,6 +22,19 @@ import {
   NATIVE_RUNTIME_FILES,
 } from "./native-runtime.js";
 
+// Unpacking normally hashes kit files as it writes them, so verification reads
+// none; dropping that hook makes it read each file, the case that must drain.
+vi.mock("tar", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("tar")>();
+  return {
+    ...actual,
+    x: ((options: Record<string, unknown>, ...rest: unknown[]) => {
+      const { transform: _transform, ...plain } = options;
+      return (actual.x as (...args: unknown[]) => unknown)(plain, ...rest);
+    }) as typeof actual.x,
+  };
+});
+
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   return { ...actual, createReadStream: vi.fn(actual.createReadStream) };

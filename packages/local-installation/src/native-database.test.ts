@@ -141,27 +141,7 @@ describe("prepareNativeDatabase on Windows", () => {
       executable: path.join(options.postgresBin, "postgres.exe"),
       withoutAdministrators: false,
     });
-    expect(vi.mocked(inspectNativeProcess)).not.toHaveBeenCalled();
-  });
-
-  it("checks process liveness only after pg_isready reports not ready", async () => {
-    asWindows();
-    let isReadyCalls = 0;
-    run.mockImplementation(async (command) => {
-      if (command.endsWith("whoami.exe")) {
-        return ok(
-          '"Mandatory Label\\Medium Mandatory Level","Label","S-1-16-8192",""',
-        );
-      }
-      if (command.endsWith("pg_isready.exe")) {
-        isReadyCalls += 1;
-        return isReadyCalls === 1 ? { code: 2, stdout: "", stderr: "" } : ok();
-      }
-      return ok();
-    });
-    await prepareNativeDatabase(options);
-    expect(isReadyCalls).toBe(2);
-    expect(vi.mocked(inspectNativeProcess)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(inspectNativeProcess)).toHaveBeenCalled();
   });
 
   it("starts postgres with Administrators disabled when Linger runs as administrator", async () => {
@@ -471,6 +451,31 @@ describe("prepareNativeDatabase initdb", () => {
           "psql",
         ]);
       }
+    });
+
+    it("checks process liveness only after the fallback pg_isready reports not ready", async () => {
+      let isReadyCalls = 0;
+      run.mockImplementationOnce(async () => ({
+        code: 2,
+        stdout: "",
+        stderr: "starting up",
+      }));
+      run.mockImplementation(async (command, args) => {
+        if (path.basename(command) === "pg_isready") {
+          isReadyCalls += 1;
+          return isReadyCalls === 1
+            ? { code: 2, stdout: "", stderr: "" }
+            : ok();
+        }
+        if (args.some((arg) => arg.includes("pg_database"))) return ok("1\n");
+        if (args.some((arg) => arg.includes("to_regclass"))) return ok("t|t\n");
+        if (args.some((arg) => arg.includes("goose_db_version")))
+          return ok("t\n");
+        return ok();
+      });
+      expect(await prepare()).toEqual({});
+      expect(isReadyCalls).toBe(2);
+      expect(vi.mocked(inspectNativeProcess)).toHaveBeenCalledTimes(1);
     });
 
     it("propagates abort instead of falling back when cancelled during the warm probe", async () => {
