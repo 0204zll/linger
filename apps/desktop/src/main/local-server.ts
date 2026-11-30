@@ -3451,32 +3451,16 @@ export class LocalServerModule implements Module {
           installerDirectory,
         );
         if (file.endsWith(".zst")) {
-          const stage = `${directory}.staging-${randomUUID()}`;
-          try {
-            await this.#unpackInto(file, stage, signal, {
-              verifySha256: bundle.archive!.sha256,
-              ...(bundle.archive!.bytes !== undefined
-                ? { verifyBytes: bundle.archive!.bytes }
-                : {}),
-            });
-            signal.throwIfAborted();
-            await renameRetrying(stage, directory, {
-              ...(this.#options.platform
-                ? { platform: this.#options.platform }
-                : {}),
-              ...(this.#options.rename ? { rename: this.#options.rename } : {}),
-              signal,
-              onRetry: (error, attempt) =>
-                this.#ctx?.log.warn("local_server.rename_locked", {
-                  directory,
-                  attempt,
-                  code: error.code,
-                  error: error.message,
-                }),
-            });
-          } finally {
-            await removeRetrying(stage).catch(() => undefined);
-          }
+          // Unpack in place: renaming a folder of fresh files on Windows
+          // waits up to ~30 s for scanners, and a stage adds no safety since
+          // a failure removes the directory and the verified mark is written
+          // last, so a partial tree is never treated as verified.
+          await this.#unpackInto(file, directory, signal, {
+            verifySha256: bundle.archive!.sha256,
+            ...(bundle.archive!.bytes !== undefined
+              ? { verifyBytes: bundle.archive!.bytes }
+              : {}),
+          });
         } else {
           await this.#checkArchive(file, bundle.archive!.sha256, signal);
           signal.throwIfAborted();

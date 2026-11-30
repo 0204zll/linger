@@ -10,6 +10,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -1910,7 +1911,11 @@ describe("LocalServerModule", () => {
           target: "linux-x64",
           sourceCommit: "a".repeat(40),
           sourceArchiveSha256,
-          archive: { file: "runtime.tar.zst", sha256, bytes: 1 },
+          archive: {
+            file: "runtime.tar.zst",
+            sha256,
+            bytes: statSync(path.join(bundle, "runtime.tar.zst")).size,
+          },
         }),
       );
     const install = async (glibcVersion = "2.35") => {
