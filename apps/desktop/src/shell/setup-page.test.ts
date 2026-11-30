@@ -3236,3 +3236,158 @@ describe("setup page install location and free space", () => {
     expect(button("local-install").disabled).toBe(false);
   });
 });
+
+describe("setup page layout guards", () => {
+  const styleBlock = /<style>([\s\S]*?)<\/style>/u.exec(rawPage)?.[1] ?? "";
+
+  it("exposes full model name, publisher, and legend text via title tooltips when truncated", async () => {
+    const longName = "DeepSeek-R1-Distill-Qwen-32B-Instruct-Q4_K_M";
+    const longPublisher = "DeepSeek AI / Hugging Face Community";
+    const option: SetupModelOption = {
+      library: "deepseek-r1-distill-qwen-32b-instruct:q4_k_m",
+      name: longName,
+      publisher: longPublisher,
+      quant: "Q4_K_M",
+      family: "deepseek",
+      quality: 64,
+      decodeTokS: 38.4,
+      downloadBytes: 20 * GB,
+      memoryBytes: 22 * GB,
+      fits: true,
+      recommended: true,
+    };
+    const { push } = await openPage(welcome({ state: "checking" }), "welcome");
+    open("local");
+    expect($("local-model-name").title).toBe("");
+    expect($("local-model-sub").title).toBe("");
+
+    push(
+      welcome({
+        state: "checked",
+        eligible: true,
+        memoryBytes: 24 * GB,
+        totalMemoryBytes: 24 * GB,
+        availableMemoryBytes: 18 * GB,
+        diskFreeBytes: 100 * GB,
+        recommendation: "local-models",
+        model: {
+          name: longName,
+          library: option.library,
+          downloadBytes: option.downloadBytes,
+          diskBytes: 22 * GB,
+          memoryBytes: option.memoryBytes,
+        },
+        models: [option],
+      }),
+    );
+
+    expect($("local-model-name").textContent).toBe(longName);
+    expect($("local-model-name").title).toBe(longName);
+    expect($("local-model-sub").textContent).toBe(longPublisher);
+    expect($("local-model-sub").title).toBe(longPublisher);
+    expect($("local-model-key").textContent).toBe(longName);
+    expect($("local-model-key").title).toBe(longName);
+  });
+
+  it("positions the source-card glider after driver actions update card heights", async () => {
+    const driverHeld = welcome({
+      state: "checked",
+      eligible: false,
+      blockedNow: true,
+      memoryBytes: 24 * GB,
+      diskFreeBytes: 100 * GB,
+      gpu: "NVIDIA GeForce RTX 5090 Laptop GPU (24 GB VRAM)",
+      reasons: [
+        reason({
+          code: "cuda-driver-update-required",
+          detectedCudaVersion: "11.8",
+          requiredCudaVersion: "12.8",
+        }),
+      ],
+      recommendation: "codex",
+    });
+    const { push } = await openPage(
+      { ...driverHeld, platform: "win32" },
+      "welcome",
+    );
+    const subCard = card("subscription");
+    Object.defineProperty(subCard, "offsetTop", {
+      configurable: true,
+      get: () => ($("local-plan-actions").hidden ? 228 : 188),
+    });
+
+    // Simulate transitioning from a clean check (actions hidden) to a driver-held
+    // check (actions revealed in the same render pass).
+    push(welcome(capable));
+    expect($("local-plan-actions").hidden).toBe(true);
+    push({
+      ...driverHeld,
+      platform: "win32",
+      driverUpdate: {
+        nvidiaApp: "none",
+        directInstallSupported: true,
+        installState: { phase: "idle" },
+      },
+    });
+
+    expect($("local-plan-actions").hidden).toBe(false);
+    expect($("glider").style.transform).toBe("translateY(188px)");
+  });
+
+  it("uses flow layout and responsive centering across wizard stages and modals", () => {
+    stopPage();
+    // Stage uses centered flex flow rather than hardcoded 760px pixel offsets.
+    expect(styleBlock).toMatch(
+      /\.wz-stage\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;[^}]*margin:\s*0 auto;/s,
+    );
+    expect(styleBlock).not.toMatch(/\.wz-stage\s*\{[^}]*left:\s*160px;/s);
+    expect(styleBlock).not.toMatch(/\.sc-mark\s*\{[^}]*left:\s*320px;/s);
+    expect(styleBlock).not.toMatch(/\.intro-mark\s*\{[^}]*left:\s*324px;/s);
+    expect(styleBlock).not.toMatch(/\.agent\.a2\s*\{[^}]*left:\s*560px;/s);
+
+    // Step 2 collapses the header mark and stretches .source-panel inside the
+    // flex column .wz-body without duplicating the 3-branch :has() height rule.
+    expect(styleBlock).toMatch(
+      /\.wz-body\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;/s,
+    );
+    expect(styleBlock).toMatch(
+      /section\[data-stage="settings"\]:has\(\s*#location-row\[data-warn="true"\],\s*#subscription-row:not\(\[hidden\]\)\s+\.runtime-extra:not\(\[hidden\]\),\s*#local-row:not\(\[hidden\]\)\s+#local-model-why-row:not\(\[hidden\]\)\s*\)\s*\.wz-hd\s*\.slot\s*\{\s*display:\s*none;/s,
+    );
+    expect(styleBlock).toMatch(
+      /\.source-panel:not\(\[hidden\]\)\s*\{[^}]*flex:\s*1;/s,
+    );
+    expect(styleBlock).not.toMatch(
+      /\.source-panel:not\(\[hidden\]\)\s*\{[^}]*min-height:\s*(?:272|330)px;/s,
+    );
+    expect(styleBlock).toMatch(
+      /\.source-panel\s*>\s*\.mcard\s*\{[^}]*flex:\s*1 0 auto;/s,
+    );
+    expect(styleBlock).toMatch(
+      /#local-model-key\s*\{[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/s,
+    );
+
+    // Model picker sheet stays anchored to the viewport even if Step 2 scrolls.
+    expect(styleBlock).toMatch(/\.msheet\s*\{[^}]*position:\s*fixed;/s);
+
+    // Driver actions wrap and the sign-in modal scrolls on the overlay rather
+    // than clipping BYOK combobox menus or Test toasts inside .sheet.
+    expect(styleBlock).toMatch(
+      /\.wz-aux\s+\.plan-actions\s*\{[^}]*flex-wrap:\s*wrap;/s,
+    );
+    expect(styleBlock).toMatch(
+      /\.signin-modal\s*\{[^}]*display:\s*flex;[^}]*padding:\s*16px;[^}]*overflow-x:\s*hidden;[^}]*overflow-y:\s*auto;/s,
+    );
+    expect(styleBlock).toMatch(
+      /\.signin-modal\s+\.sheet\s*\{[^}]*width:\s*min\(340px,\s*100%\);[^}]*margin:\s*auto;/s,
+    );
+    expect(styleBlock).toMatch(
+      /\.signin-modal\s+\.sheet:has\(\.signin-byok:not\(\[hidden\]\)\)\s*\{[^}]*width:\s*min\(448px,\s*100%\);/s,
+    );
+    expect(styleBlock).not.toMatch(
+      /\.signin-modal\s+\.sheet\s*\{[^}]*(?:max-height:|overflow-x:|overflow-y:)/s,
+    );
+    expect(styleBlock).toMatch(
+      /\.acct\s*\{[^}]*width:\s*min\(360px,\s*calc\(100vw - 48px\)\);[^}]*margin:\s*12px auto 0;/s,
+    );
+  });
+});
