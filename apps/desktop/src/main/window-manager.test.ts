@@ -95,8 +95,25 @@ const state = vi.hoisted(() => {
 
   const mockScreen = new MockScreen();
 
+  class MockContentView extends EventEmitter {
+    readonly addChildView = vi.fn();
+    boundsOverride?: { x: number; y: number; width: number; height: number };
+    readonly #owner: () => { width: number; height: number };
+
+    constructor(owner: () => { width: number; height: number }) {
+      super();
+      this.#owner = owner;
+    }
+
+    getBounds(): { x: number; y: number; width: number; height: number } {
+      if (this.boundsOverride) return { ...this.boundsOverride };
+      const { width, height } = this.#owner();
+      return { x: 0, y: 0, width, height };
+    }
+  }
+
   class MockBaseWindow extends EventEmitter {
-    readonly contentView = { addChildView: vi.fn() };
+    readonly contentView: MockContentView;
     readonly show = vi.fn(() => {
       this.visible = true;
     });
@@ -155,6 +172,10 @@ const state = vi.hoisted(() => {
         width: typeof options.width === "number" ? options.width : 1280,
         height: typeof options.height === "number" ? options.height : 820,
       };
+      this.contentView = new MockContentView(() => ({
+        width: this.bounds.width,
+        height: this.bounds.height,
+      }));
       this.visible = options.show !== false;
       windows.push(this);
     }
@@ -1137,6 +1158,158 @@ describe("WindowManagerModule", () => {
       } finally {
         Object.defineProperty(process, "platform", platform);
       }
+    }
+  });
+
+  it("clamps Linux maximized CSD extents to display workArea and relayouts after delayed unmaximize settle", async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { value: "linux" });
+    vi.useFakeTimers();
+    try {
+      state.screen.displays = [
+        { workArea: { x: 0, y: 32, width: 1600, height: 968 } },
+      ];
+      const { host } = setup({ serverUrl: "http://localhost:3000" });
+      await host.start();
+      const win = state.windows.at(-1)!;
+      const titlebar = titlebarView()!;
+      const content = contentView();
+
+      expect(titlebar.setBounds).toHaveBeenLastCalledWith({
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 40,
+      });
+      expect(content.setBounds).toHaveBeenLastCalledWith({
+        x: 0,
+        y: 40,
+        width: 1280,
+        height: 780,
+      });
+
+      // GNOME X11 maximize: bounds transiently include _GTK_FRAME_EXTENTS
+      // (+32w/+42h => 1632x1010) before WM strips them.
+      win.maximized = true;
+      win.bounds = { x: -16, y: 22, width: 1632, height: 1010 };
+      win.emit("resize");
+      win.emit("maximize");
+      expect(titlebar.setBounds).toHaveBeenLastCalledWith({
+        x: 0,
+        y: 0,
+        width: 1600,
+        height: 40,
+      });
+      expect(content.setBounds).toHaveBeenLastCalledWith({
+        x: 0,
+        y: 40,
+        width: 1600,
+        height: 928,
+      });
+
+      // GNOME X11 unmaximize: resize & unmaximize fire while bounds still report
+      // 1600x968, and the window shrinks to 1280x820 shortly afterward without
+      // emitting another resize.
+      win.maximized = false;
+      win.bounds = { x: 0, y: 32, width: 1600, height: 968 };
+      win.emit("resize");
+      win.emit("unmaximize");
+      win.bounds = { x: 160, y: 90, width: 1280, height: 820 };
+      vi.advanceTimersByTime(60);
+
+      expect(titlebar.setBounds).toHaveBeenLastCalledWith({
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 40,
+      });
+      expect(content.setBounds).toHaveBeenLastCalledWith({
+        x: 0,
+        y: 40,
+        width: 1280,
+        height: 780,
+      });
+
+      // Fullscreen is not clamped to workArea (covers the desktop panel).
+      win.maximized = true;
+      win.fullScreen = true;
+      win.bounds = { x: 0, y: 0, width: 1600, height: 1000 };
+      win.emit("enter-full-screen");
+      expect(content.setBounds).toHaveBeenLastCalledWith({
+        x: 0,
+        y: 40,
+        width: 1600,
+        height: 960,
+      });
+
+      await host.stop("quit");
+    } finally {
+      vi.useRealTimers();
+      Object.defineProperty(process, "platform", platform);
+    }
+  });
+
+  it("relayouts immediately on contentView bounds-changed and clears timers on close", async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { value: "linux" });
+    vi.useFakeTimers();
+    try {
+      const { host } = setup({ serverUrl: "http://localhost:3000" });
+      await host.start();
+      const win = state.windows.at(-1)!;
+      const titlebar = titlebarView()!;
+      const content = contentView();
+
+      // contentView reports the true client area even if getContentBounds lags.
+      win.bounds = { x: 0, y: 0, width: 1600, height: 968 };
+      win.contentView.boundsOverride = {
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 820,
+      };
+      win.emit("resize");
+      win.contentView.boundsOverride = {
+        x: 0,
+        y: 0,
+        width: 1100,
+        height: 700,
+      };
+      win.contentView.emit("bounds-changed");
+
+      expect(titlebar.setBounds).toHaveBeenLastCalledWith({
+        x: 0,
+        y: 0,
+        width: 1100,
+        height: 40,
+      });
+      expect(content.setBounds).toHaveBeenLastCalledWith({
+        x: 0,
+        y: 40,
+        width: 1100,
+        height: 660,
+      });
+
+      // Pending settle timers are cancelled when the window closes.
+      const beforeClose = content.setBounds.mock.calls.length;
+      win.emit("unmaximize");
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+      win.contentView.boundsOverride = {
+        x: 0,
+        y: 0,
+        width: 900,
+        height: 600,
+      };
+      win.destroyed = true;
+      win.emit("closed");
+      expect(vi.getTimerCount()).toBe(0);
+      vi.advanceTimersByTime(500);
+      expect(content.setBounds).toHaveBeenCalledTimes(beforeClose);
+
+      await host.stop("quit");
+    } finally {
+      vi.useRealTimers();
+      Object.defineProperty(process, "platform", platform);
     }
   });
 });

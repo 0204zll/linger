@@ -505,14 +505,74 @@ export class WindowManagerModule implements Module {
     this.#titlebar = titlebar;
     this.#content = content;
 
+    let lastLayoutWidth = -1;
+    let lastLayoutHeight = -1;
     const layout = (): void => {
-      const { width, height } = window.getContentBounds();
-      const top = titlebar ? TITLEBAR_HEIGHT : 0;
+      if (window.isDestroyed()) return;
+      const viewBounds =
+        typeof window.contentView.getBounds === "function"
+          ? window.contentView.getBounds()
+          : undefined;
+      const contentBounds = window.getContentBounds();
+      let width =
+        viewBounds && viewBounds.width > 0
+          ? viewBounds.width
+          : contentBounds.width;
+      let height =
+        viewBounds && viewBounds.height > 0
+          ? viewBounds.height
+          : contentBounds.height;
+      // On Linux X11 with frameless CSD windows, GNOME can briefly include
+      // _GTK_FRAME_EXTENTS in window/content bounds while maximizing before
+      // clearing the extents; cap maximized layout to the display's workArea.
+      if (
+        process.platform === "linux" &&
+        window.isMaximized() &&
+        !window.isFullScreen?.()
+      ) {
+        const workArea = screen?.getDisplayMatching?.(
+          window.getBounds(),
+        )?.workArea;
+        if (workArea && workArea.width > 0 && workArea.height > 0) {
+          width = Math.min(width, workArea.width);
+          height = Math.min(height, workArea.height);
+        }
+      }
+      if (width <= 0 || height <= 0) return;
+      if (width === lastLayoutWidth && height === lastLayoutHeight) return;
+      lastLayoutWidth = width;
+      lastLayoutHeight = height;
+      const top = titlebar ? Math.min(TITLEBAR_HEIGHT, height) : 0;
       titlebar?.setBounds({ x: 0, y: 0, width, height: top });
-      content.setBounds({ x: 0, y: top, width, height: height - top });
+      content.setBounds({
+        x: 0,
+        y: top,
+        width,
+        height: Math.max(0, height - top),
+      });
+    };
+    const layoutTimers = new Set<ReturnType<typeof setTimeout>>();
+    const clearLayoutTimers = (): void => {
+      for (const timer of layoutTimers) clearTimeout(timer);
+      layoutTimers.clear();
+    };
+    // GNOME X11 can emit `resize` before CSD frame extents update and settle
+    // the final window size after `maximize`/`unmaximize` without a second
+    // `resize`; re-check on `contentView` bounds-changed and after WM settle.
+    const scheduleLayout = (): void => {
+      layout();
+      clearLayoutTimers();
+      for (const delayMs of [50, 150, 300]) {
+        const timer = setTimeout(() => {
+          layoutTimers.delete(timer);
+          layout();
+        }, delayMs);
+        timer.unref?.();
+        layoutTimers.add(timer);
+      }
     };
     layout();
-    window.on("resize", layout);
+    window.contentView.on?.("bounds-changed", layout);
     for (const event of [
       "maximize",
       "unmaximize",
@@ -524,6 +584,17 @@ export class WindowManagerModule implements Module {
       window.on(event as "focus", () => this.#pushState());
     for (const event of ["unmaximize", "leave-full-screen", "restore"] as const)
       window.on(event as "restore", () => this.#ensureWindowOnScreen());
+    for (const event of [
+      "resize",
+      "resized",
+      "maximize",
+      "unmaximize",
+      "enter-full-screen",
+      "leave-full-screen",
+      "restore",
+      "show",
+    ] as const)
+      window.on(event as "resize", scheduleLayout);
     // Keyboard focus belongs to the page, not the title bar: only hand it over
     // when the title bar holds focus so other child views (such as link
     // previews) keep their keyboard focus across window switches.
@@ -553,6 +624,7 @@ export class WindowManagerModule implements Module {
       window.hide();
     });
     window.on("closed", () => {
+      clearLayoutTimers();
       this.#closeVoiceWindow?.();
       this.#previews.closeAll();
       titlebar?.webContents.close();
