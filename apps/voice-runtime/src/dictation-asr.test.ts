@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ASREvent, ASRStream } from "./asr.js";
-import { DictationASRStream } from "./dictation-asr.js";
+import { DictationASRStream, joinPhrases } from "./dictation-asr.js";
 import { ASREventQueue } from "./event-queue.js";
 
 class FakeStream implements ASRStream {
@@ -138,8 +138,23 @@ describe("continuous dictation turns", () => {
         .filter((event) => event.kind === "final")
         .map((event) => event.text),
     ).toEqual(["hello", "world"]);
-    expect(test.events.at(-1)?.text).toBe("hello\nworld");
+    expect(test.events.at(-1)?.text).toBe("hello world");
     await stream.close();
+  });
+
+  it("joins a turn's phrases with a space only where the text uses spaces", () => {
+    expect(joinPhrases(["Hello, team.", " I tested it ", ""])).toBe(
+      "Hello, team. I tested it",
+    );
+    // Ideographs, kana and full-width punctuation take no space.
+    expect(joinPhrases(["\u4f60\u597d\uff0c", "\u4e16\u754c\u3002"])).toBe(
+      "\u4f60\u597d\uff0c\u4e16\u754c\u3002",
+    );
+    expect(joinPhrases(["Linger", "\u3067\u3059"])).toBe("Linger\u3067\u3059");
+    expect(joinPhrases(["caf\u00e9", "cr\u00e8me"])).toBe(
+      "caf\u00e9 cr\u00e8me",
+    );
+    expect(joinPhrases(["\u{20000}", "a"])).toBe("\u{20000}a");
   });
 
   it("deduplicates a manual commit without closing the connection", async () => {

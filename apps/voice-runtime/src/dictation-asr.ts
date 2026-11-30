@@ -293,13 +293,14 @@ export class DictationASRStream implements ASRStream {
         "dictation_unconfirmed",
         "Dictation final exceeds endpoint",
       );
-    const text = [...turn.finals.values()]
-      .sort(
-        (a, b) =>
-          a.startOffsetMs - b.startOffsetMs || a.endOffsetMs - b.endOffsetMs,
-      )
-      .map((event) => event.text?.trim() ?? "")
-      .join("\n");
+    const text = joinPhrases(
+      [...turn.finals.values()]
+        .sort(
+          (a, b) =>
+            a.startOffsetMs - b.startOffsetMs || a.endOffsetMs - b.endOffsetMs,
+        )
+        .map((event) => event.text ?? ""),
+    );
     if (meaningful(text)) {
       // Ordered behind this turn's finals and before the next turn's partials.
       // TeamHub callbacks keep that order; no provider drain is needed here.
@@ -341,6 +342,30 @@ export class DictationASRStream implements ASRStream {
       throw error;
     });
   }
+}
+
+// Ideographs, kana and full-width punctuation are written without spaces.
+const unspaced =
+  /[\p{Ideographic}\p{Script=Hiragana}\p{Script=Katakana}\u3000-\u303f\uff00-\uffef]/u;
+
+/**
+ * Joins a turn's finals into one message as the text is written: local speech
+ * decodes a turn as several phrases, and a line break between them would split
+ * one sentence. No space goes where either side is written without spaces.
+ */
+export function joinPhrases(phrases: readonly string[]): string {
+  let text = "";
+  let last = "";
+  for (const phrase of phrases) {
+    const next = phrase.trim();
+    if (!next) continue;
+    const characters = [...next];
+    if (text && !unspaced.test(last) && !unspaced.test(characters[0]!))
+      text += " ";
+    text += next;
+    last = characters.at(-1)!;
+  }
+  return text;
 }
 
 function meaningful(text: string) {

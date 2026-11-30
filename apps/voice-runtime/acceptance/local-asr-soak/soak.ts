@@ -273,7 +273,11 @@ async function main(): Promise<void> {
         const window = windowAt(endMs);
         window.finalLatencies.push(now - fedWallAt(endMs));
         window.finals += 1;
-        const loopIndex = Math.floor((event.startOffsetMs ?? 0) / loopMs);
+        // By the middle of the final: a segment opens with its pre-roll, so
+        // the first phrase of a loop starts just before the loop boundary.
+        const loopIndex = Math.floor(
+          ((event.startOffsetMs ?? 0) + endMs) / 2 / loopMs,
+        );
         (loopTexts[loopIndex] ??= []).push(event.text ?? "");
       }
       if (event.kind === "utterance_end") windowAt(endMs).turns += 1;
