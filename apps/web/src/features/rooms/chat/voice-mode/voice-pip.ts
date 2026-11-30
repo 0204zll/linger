@@ -42,6 +42,22 @@ let pip: ActiveVoicePip | undefined;
 const listeners = new Set<() => void>();
 const closedByHuman = new Set<(owner: VoicePipOwner) => void>();
 
+interface DesktopVoiceWindowBridge {
+  floats?: unknown;
+  onClosed?: (callback: (frameName: string) => void) => () => void;
+  showMainWindow?: unknown;
+}
+
+function desktopVoiceWindow(): DesktopVoiceWindowBridge | undefined {
+  return (
+    window as Window & {
+      lingerDesktop?: {
+        voiceWindow?: DesktopVoiceWindowBridge;
+      };
+    }
+  ).lingerDesktop?.voiceWindow;
+}
+
 /**
  * Only the desktop app can float a window without browser-owned chrome: it
  * marks that with `window.lingerDesktop.voiceWindow`, opens the blank window
@@ -50,13 +66,7 @@ const closedByHuman = new Set<(owner: VoicePipOwner) => void>();
  * windows live only in that window; a browser keeps them in the page.
  */
 export function voicePipSupported() {
-  const voiceWindow = (
-    window as Window & {
-      lingerDesktop?: {
-        voiceWindow?: { floats?: unknown; showMainWindow?: unknown };
-      };
-    }
-  ).lingerDesktop?.voiceWindow;
+  const voiceWindow = desktopVoiceWindow();
   // Apps before `floats` marked it with their way back to the main window.
   return (
     voiceWindow?.floats === true ||
@@ -84,15 +94,17 @@ export async function openVoicePip(
   if (pip) closeVoicePip(pip.owner);
   try {
     const { height, width } = pipSizes[owner];
+    const targetName = `${desktopWindowTarget}-${++desktopWindowCount}`;
     const opened = window.open(
       "",
-      `${desktopWindowTarget}-${++desktopWindowCount}`,
+      targetName,
       `popup=yes,width=${width},height=${height}`,
     );
     if (!opened) return undefined;
     opened.document.title = translate(pipTitles[owner]);
     const stopMirroring = mirrorStyles(opened.document);
     let cleanedUp = false;
+    let stopDesktopClose: (() => void) | undefined;
     const onOpenerLeave = () => {
       if (pip?.window !== opened) return;
       // The opener page is reloading or unloading: detach and close the
@@ -105,17 +117,34 @@ export async function openVoicePip(
     const cleanup = () => {
       if (cleanedUp) return;
       cleanedUp = true;
+      stopDesktopClose?.();
+      stopDesktopClose = undefined;
+      opened.removeEventListener?.("pagehide", onWindowClosed);
+      opened.removeEventListener?.("unload", onWindowClosed);
       window.removeEventListener("beforeunload", onOpenerLeave);
       window.removeEventListener("pagehide", onOpenerLeave);
       stopMirroring();
     };
-    opened.addEventListener("pagehide", () => {
+    const onClosed = (fromHost: boolean) => {
       cleanup();
       if (pip?.window !== opened) return;
       // Closed from the window itself rather than from the page: the desktop
       // window has no way back into the page, so this ends its session.
       publish(undefined);
+      if (fromHost && !opened.closed) {
+        try {
+          opened.close();
+        } catch {
+          // The host already destroyed the native window.
+        }
+      }
       for (const listener of closedByHuman) listener(owner);
+    };
+    const onWindowClosed = () => onClosed(false);
+    opened.addEventListener("pagehide", onWindowClosed);
+    opened.addEventListener("unload", onWindowClosed);
+    stopDesktopClose = desktopVoiceWindow()?.onClosed?.((frameName) => {
+      if (frameName === targetName) onClosed(true);
     });
     window.addEventListener("beforeunload", onOpenerLeave);
     window.addEventListener("pagehide", onOpenerLeave);

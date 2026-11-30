@@ -13,6 +13,7 @@ const state = vi.hoisted(() => {
 
   class MockWebContents extends EventEmitter {
     readonly id = 1;
+    readonly mainFrame = {};
     readonly navigationHistory = {
       canGoBack: () => false,
       canGoForward: () => false,
@@ -34,6 +35,7 @@ const state = vi.hoisted(() => {
       this.destroyed = true;
     });
     readonly setWindowOpenHandler = vi.fn();
+    readonly setBackgroundThrottling = vi.fn();
     getURL(): string {
       return this.url;
     }
@@ -1311,6 +1313,76 @@ describe("WindowManagerModule", () => {
       vi.useRealTimers();
       Object.defineProperty(process, "platform", platform);
     }
+  });
+
+  it("forwards IPC.voiceWindowClosed with frameName on direct voice-window close and suppresses it on replacement or teardown", async () => {
+    const { EventEmitter } = await import("node:events");
+    const { host } = setup({ serverUrl: "http://localhost:3000" });
+    await host.start();
+    const content = contentView().webContents;
+
+    const makeVoiceChild = () => {
+      const childContents = Object.assign(new EventEmitter(), {
+        opener: content.mainFrame,
+        setWindowOpenHandler: vi.fn(),
+        isDestroyed: vi.fn(() => false),
+        close: vi.fn(() => {
+          childContents.isDestroyed.mockReturnValue(true);
+        }),
+      });
+      const child = Object.assign(new EventEmitter(), {
+        webContents: childContents,
+        setAlwaysOnTop: vi.fn(),
+        setVisibleOnAllWorkspaces: vi.fn(),
+        setMenuBarVisibility: vi.fn(),
+        setTitle: vi.fn(),
+        setPosition: vi.fn(),
+        getBounds: vi.fn(() => ({ x: 0, y: 0, width: 360, height: 96 })),
+        isDestroyed: vi.fn(() => false),
+        destroy: vi.fn(() => {
+          child.isDestroyed.mockReturnValue(true);
+          child.emit("closed");
+        }),
+      });
+      return { child, childContents };
+    };
+
+    // Direct user/WM close emits IPC.voiceWindowClosed with the exact frameName.
+    const first = makeVoiceChild();
+    content.emit("did-create-window", first.child, {
+      frameName: "linger-voice-window-1",
+    });
+    first.child.emit("closed");
+    expect(content.send).toHaveBeenCalledWith(
+      IPC.voiceWindowClosed,
+      "linger-voice-window-1",
+    );
+    expect(first.childContents.close).toHaveBeenCalledOnce();
+
+    // Replacing a floating window destroys the old one without sending IPC.
+    content.send.mockClear();
+    const second = makeVoiceChild();
+    const third = makeVoiceChild();
+    content.emit("did-create-window", second.child, {
+      frameName: "linger-voice-window-2",
+    });
+    content.emit("did-create-window", third.child, {
+      frameName: "linger-voice-window-3",
+    });
+    expect(second.child.destroy).toHaveBeenCalledOnce();
+    expect(content.send).not.toHaveBeenCalledWith(
+      IPC.voiceWindowClosed,
+      expect.anything(),
+    );
+
+    // Main-window teardown destroys the active voice window without sending IPC.
+    state.windows.at(-1)!.emit("closed");
+    expect(third.child.destroy).toHaveBeenCalledOnce();
+    expect(content.send).not.toHaveBeenCalledWith(
+      IPC.voiceWindowClosed,
+      expect.anything(),
+    );
+    await host.stop("quit");
   });
 });
 

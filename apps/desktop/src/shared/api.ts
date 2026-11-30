@@ -194,6 +194,9 @@ export interface LingerDesktopApi {
   // bar and has no way back into the page or to the main window.
   readonly voiceWindow: {
     readonly floats: true;
+    // Fired when the floating voice window closes directly (user or WM close,
+    // not main-process teardown), with the frame name passed to `window.open`.
+    onClosed(callback: (frameName: string) => void): () => void;
   };
   // The page reports the language the person chose in Settings › Language,
   // and again on every change, so the app's menus, tray, notifications and
@@ -273,6 +276,7 @@ export const IPC = {
   previewCommand: "preview.command",
   previewClose: "preview.close",
   previewState: "preview.state",
+  voiceWindowClosed: "voice-window.closed",
   languageSet: "language.set",
   diagnosticsSave: "diagnostics.save",
 } as const;

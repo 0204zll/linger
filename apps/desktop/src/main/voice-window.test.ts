@@ -13,6 +13,8 @@ import {
 function fakes() {
   const childContents = Object.assign(new EventEmitter(), {
     setWindowOpenHandler: vi.fn(),
+    isDestroyed: vi.fn(() => false),
+    close: vi.fn(),
     opener: undefined as unknown,
   });
   const child = Object.assign(new EventEmitter(), {
@@ -235,18 +237,85 @@ describe("adoptVoiceWindow", () => {
     f.child.emit("page-title-updated", event, "  ");
     expect(f.child.setTitle).toHaveBeenCalledOnce();
   });
+  it("notifies onUserClose and closes lingering popup WebContents on direct close, never on teardown", () => {
+    const userClosed = fakes();
+    const onUserClose = vi.fn();
+    adoptVoiceWindow(
+      userClosed.child as never,
+      userClosed.opener as never,
+      "linux",
+      [],
+      onUserClose,
+    );
+    userClosed.child.emit("closed");
+    expect(onUserClose).toHaveBeenCalledOnce();
+    expect(userClosed.childContents.close).toHaveBeenCalledOnce();
+
+    // Direct close after opener is already destroyed does not notify opener.
+    const openerGone = fakes();
+    const onOpenerGone = vi.fn();
+    adoptVoiceWindow(
+      openerGone.child as never,
+      openerGone.opener as never,
+      "linux",
+      [],
+      onOpenerGone,
+    );
+    openerGone.opener.isDestroyed.mockReturnValue(true);
+    openerGone.childContents.isDestroyed.mockReturnValue(true);
+    openerGone.child.emit("closed");
+    expect(onOpenerGone).not.toHaveBeenCalled();
+    expect(openerGone.childContents.close).not.toHaveBeenCalled();
+
+    // Teardown (explicit close(), navigation, crash, replacement) never notifies.
+    for (const trigger of ["teardown", "navigate", "crash"] as const) {
+      const f = fakes();
+      const onClose = vi.fn();
+      const teardown = adoptVoiceWindow(
+        f.child as never,
+        f.opener as never,
+        "linux",
+        [],
+        onClose,
+      );
+      if (trigger === "teardown") teardown();
+      else if (trigger === "navigate")
+        f.opener.emit("did-start-navigation", {
+          isMainFrame: true,
+          isSameDocument: false,
+        });
+      else f.opener.emit("render-process-gone");
+      expect(onClose).not.toHaveBeenCalled();
+      expect(f.childContents.close).not.toHaveBeenCalled();
+    }
+  });
 });
 
 describe("acceptVoiceWindow", () => {
-  const accept = (f: ReturnType<typeof fakes>, previous?: () => void) =>
-    acceptVoiceWindow(f.child as never, f.opener as never, previous, "linux");
+  const accept = (
+    f: ReturnType<typeof fakes>,
+    previous?: () => void,
+    onUserClose?: () => void,
+  ) =>
+    acceptVoiceWindow(
+      f.child as never,
+      f.opener as never,
+      previous,
+      "linux",
+      [],
+      onUserClose,
+    );
 
-  it("adopts a window the page's main frame opened", () => {
+  it("adopts a window the page's main frame opened and forwards onUserClose on direct close", () => {
     const f = fakes();
     f.childContents.opener = f.opener.mainFrame;
-    expect(accept(f)).toBeTypeOf("function");
+    const onUserClose = vi.fn();
+    expect(accept(f, undefined, onUserClose)).toBeTypeOf("function");
     expect(f.child.destroy).not.toHaveBeenCalled();
     expect(f.child.setAlwaysOnTop).toHaveBeenCalled();
+
+    f.child.emit("closed");
+    expect(onUserClose).toHaveBeenCalledOnce();
   });
 
   it("destroys a window a frame of the page opened", () => {
@@ -267,12 +336,30 @@ describe("acceptVoiceWindow", () => {
     expect(f.child.destroy).toHaveBeenCalledOnce();
   });
 
-  it("closes the previous window when a second one opens", () => {
-    const f = fakes();
-    f.childContents.opener = f.opener.mainFrame;
-    const previous = vi.fn();
-    expect(accept(f, previous)).toBeTypeOf("function");
-    expect(previous).toHaveBeenCalledOnce();
+  it("closes the previous window when a second one opens without triggering its onUserClose", () => {
+    const first = fakes();
+    first.childContents.opener = first.opener.mainFrame;
+    const firstClosed = vi.fn();
+    const closeFirst = accept(first, undefined, firstClosed);
+    expect(closeFirst).toBeTypeOf("function");
+
+    const second = fakes();
+    second.childContents.opener = first.opener.mainFrame;
+    const secondClosed = vi.fn();
+    const closeSecond = acceptVoiceWindow(
+      second.child as never,
+      first.opener as never,
+      closeFirst,
+      "linux",
+      [],
+      secondClosed,
+    );
+    expect(closeSecond).toBeTypeOf("function");
+    expect(first.child.destroy).toHaveBeenCalledOnce();
+    expect(firstClosed).not.toHaveBeenCalled();
+
+    second.child.emit("closed");
+    expect(secondClosed).toHaveBeenCalledOnce();
   });
 });
 

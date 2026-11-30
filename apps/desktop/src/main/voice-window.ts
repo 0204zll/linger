@@ -104,13 +104,14 @@ export function acceptVoiceWindow(
   previous: (() => void) | undefined,
   platform: VoiceWindowPlatform,
   raiseOn: readonly VoiceWindowRaiseSource[] = [],
+  onUserClose?: () => void,
 ): (() => void) | undefined {
   if (child.webContents.opener !== opener.mainFrame) {
     child.destroy();
     return undefined;
   }
   previous?.();
-  return adoptVoiceWindow(child, opener, platform, raiseOn);
+  return adoptVoiceWindow(child, opener, platform, raiseOn, onUserClose);
 }
 
 // Floats `child` over other apps and ties it to `opener`. Returns a function
@@ -123,6 +124,7 @@ export function adoptVoiceWindow(
   opener: WebContents,
   platform: VoiceWindowPlatform,
   raiseOn: readonly VoiceWindowRaiseSource[] = [],
+  onUserClose?: () => void,
 ): () => void {
   const level = voiceWindowLevel(platform);
   const raise = (): void => {
@@ -160,7 +162,9 @@ export function adoptVoiceWindow(
   // replacement, or main-window close) so Electron does not dispatch popup
   // `pagehide` into a still-alive opener page as if the user clicked the
   // floating window's close button; Electron still emits `closed` on `child`.
+  let closingByTeardown = false;
   const close = (): void => {
+    closingByTeardown = true;
     if (!child.isDestroyed()) child.destroy();
   };
   const onNavigate = (details: {
@@ -177,6 +181,15 @@ export function adoptVoiceWindow(
     opener.off("did-start-navigation", onNavigate);
     opener.off("render-process-gone", close);
     hold(opener, -1);
+    // On Linux X11, closing an initial `about:blank` popup via the WM can leave
+    // its WebContents alive while the opener still holds the WindowProxy and
+    // portal, and skip DOM `pagehide`. On direct user/WM closes only (never
+    // main-process teardown), close any lingering WebContents and notify the
+    // opener so Voice Mode exits cleanly.
+    if (!closingByTeardown) {
+      if (!contents.isDestroyed()) contents.close();
+      if (!opener.isDestroyed()) onUserClose?.();
+    }
   });
   return close;
 }

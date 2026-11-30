@@ -37,24 +37,57 @@ function installFakeDesktopVoiceWindow() {
   const frame = window.document.createElement("iframe");
   window.document.body.append(frame);
   const document = frame.contentDocument!;
-  const listeners: (() => void)[] = [];
+  const listeners = new Map<string, Set<() => void>>();
+  const hostCloseListeners = new Set<(frameName: string) => void>();
   const voiceWindow = {
+    closed: false,
     document,
     addEventListener: (type: string, listener: () => void) => {
-      if (type === "pagehide") listeners.push(listener);
+      let bucket = listeners.get(type);
+      if (!bucket) {
+        bucket = new Set();
+        listeners.set(type, bucket);
+      }
+      bucket.add(listener);
     },
-    close: vi.fn(() => listeners.splice(0).forEach((listener) => listener())),
+    removeEventListener: (type: string, listener: () => void) => {
+      listeners.get(type)?.delete(listener);
+    },
+    emit: (type: string) => {
+      for (const listener of [...(listeners.get(type) ?? [])]) listener();
+    },
+    close: vi.fn(() => {
+      voiceWindow.closed = true;
+      const pagehide = [...(listeners.get("pagehide") ?? [])];
+      listeners.get("pagehide")?.clear();
+      for (const listener of pagehide) listener();
+    }),
   };
-  const open = vi.fn(
-    (_url?: string, _target?: string, _features?: string) =>
-      voiceWindow as unknown as Window,
-  );
-  defineGlobalProperty(window, "open", { value: open });
-  // The bridge only marks that the app floats the window.
-  defineGlobalProperty(window, "lingerDesktop", {
-    value: { voiceWindow: { floats: true } },
+  const open = vi.fn((_url?: string, _target?: string, _features?: string) => {
+    voiceWindow.closed = false;
+    return voiceWindow as unknown as Window;
   });
-  return { document, open, voiceWindow };
+  defineGlobalProperty(window, "open", { value: open });
+  // The bridge marks that the app floats the window and notifies direct closes.
+  const onClosed = vi.fn((callback: (frameName: string) => void) => {
+    hostCloseListeners.add(callback);
+    return () => {
+      hostCloseListeners.delete(callback);
+    };
+  });
+  defineGlobalProperty(window, "lingerDesktop", {
+    value: { voiceWindow: { floats: true, onClosed } },
+  });
+  return {
+    document,
+    emitHostClosed: (frameName: string) => {
+      for (const listener of [...hostCloseListeners]) listener(frameName);
+    },
+    hostCloseListeners,
+    onClosed,
+    open,
+    voiceWindow,
+  };
 }
 
 function removeFakeVoicePip() {
@@ -301,6 +334,55 @@ describe("Voice Mode picture-in-picture window", () => {
     } finally {
       stop();
       removeListener.mockRestore();
+    }
+  });
+
+  it("ends the session when the desktop host reports a direct WM close without DOM pagehide", async () => {
+    const fake = installFakeDesktopVoiceWindow();
+    const closedByHuman = vi.fn();
+    const stop = onVoicePipClosedByHuman("voice-mode", closedByHuman);
+    try {
+      await openVoicePip("voice-mode");
+      const targetName = fake.open.mock.calls[0]![1]!;
+      // Stale or empty frame names are ignored.
+      fake.emitHostClosed("");
+      fake.emitHostClosed("linger-voice-window-stale");
+      expect(closedByHuman).not.toHaveBeenCalled();
+
+      // Host close for the active target ends the session once and releases
+      // the WindowProxy even when Chromium skipped DOM pagehide.
+      fake.emitHostClosed(targetName);
+      expect(closedByHuman).toHaveBeenCalledOnce();
+      expect(fake.voiceWindow.close).toHaveBeenCalledOnce();
+      expect(fake.hostCloseListeners.size).toBe(0);
+
+      // A late pagehide or duplicate host event never notifies a second time.
+      fake.voiceWindow.emit("pagehide");
+      fake.emitHostClosed(targetName);
+      expect(closedByHuman).toHaveBeenCalledOnce();
+    } finally {
+      stop();
+    }
+  });
+
+  it("falls back to unload when pagehide is not dispatched and unsubscribes host close on closeVoicePip", async () => {
+    const fake = installFakeDesktopVoiceWindow();
+    const closedByHuman = vi.fn();
+    const stop = onVoicePipClosedByHuman("voice-mode", closedByHuman);
+    try {
+      await openVoicePip("voice-mode");
+      fake.voiceWindow.emit("unload");
+      expect(closedByHuman).toHaveBeenCalledOnce();
+      expect(fake.hostCloseListeners.size).toBe(0);
+
+      await openVoicePip("voice-mode");
+      const targetName = fake.open.mock.calls[1]![1]!;
+      closeVoicePip("voice-mode");
+      expect(fake.hostCloseListeners.size).toBe(0);
+      fake.emitHostClosed(targetName);
+      expect(closedByHuman).toHaveBeenCalledOnce();
+    } finally {
+      stop();
     }
   });
 });

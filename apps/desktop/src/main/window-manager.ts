@@ -889,8 +889,9 @@ export class WindowManagerModule implements Module {
         this.#openExternal(details.url);
       return { action: "deny" };
     });
-    contents.on("did-create-window", (child) => {
+    contents.on("did-create-window", (child, details) => {
       const main = this.#window;
+      const frameName = details?.frameName ?? "";
       const close = acceptVoiceWindow(
         child,
         contents,
@@ -905,6 +906,10 @@ export class WindowManagerModule implements Module {
             ["display-added", "display-removed", "display-metrics-changed"],
           ],
         ],
+        () => {
+          if (!contents.isDestroyed())
+            contents.send(IPC.voiceWindowClosed, frameName);
+        },
       );
       if (!close) return;
       this.#closeVoiceWindow = close;
