@@ -133,9 +133,18 @@ func (r *residency) loggerOr(fallback *slog.Logger) *slog.Logger {
 }
 
 type residentEntry[P residentProcess] struct {
-	proc     P
-	parkSeq  uint64
-	retiring bool
+	proc      P
+	parkSeq   uint64
+	idleSeq   uint64
+	idleTimer *time.Timer
+	retiring  bool
+}
+
+func (e *residentEntry[P]) stopIdleTimerLocked() {
+	if e.idleTimer != nil {
+		e.idleTimer.Stop()
+		e.idleTimer = nil
+	}
 }
 
 // residentTable keeps at most one process per key for one provider: parked
@@ -214,6 +223,36 @@ func (t *residentTable[P]) noteUnowned(p P, reason string) {
 	}
 }
 
+// armIdleTimerLocked schedules (or reschedules) idle reclamation for entry.
+// The caller must hold t.mu.
+func (t *residentTable[P]) armIdleTimerLocked(entry *residentEntry[P]) {
+	entry.stopIdleTimerLocked()
+	if t.idle <= 0 || entry.retiring {
+		return
+	}
+	entry.idleSeq++
+	p, parkSeq, idleSeq := entry.proc, entry.parkSeq, entry.idleSeq
+	entry.idleTimer = time.AfterFunc(t.idle, func() { t.reclaimIdle(p, parkSeq, idleSeq) })
+}
+
+// touch reports whether key has a live, non-retiring parked process and, when
+// that process is an unadopted prestart, renews its idle reclaim deadline.
+func (t *residentTable[P]) touch(key string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.limit <= 0 {
+		return false
+	}
+	entry := t.entries[key]
+	if entry == nil || entry.retiring || !t.live(entry.proc) {
+		return false
+	}
+	if entry.proc.residency().isPrestart() {
+		t.armIdleTimerLocked(entry)
+	}
+	return true
+}
+
 // peek reports whether a live entry is parked under key and, when it is,
 // the fields that keep it from serving the caller. It changes nothing.
 func (t *residentTable[P]) peek(key string, mismatch func(P) []string) (bool, []string) {
@@ -263,6 +302,7 @@ func (t *residentTable[P]) take(key string, mismatch func(P) []string, logger *s
 		}
 		res := p.residency()
 		if !expired && len(fields) == 0 {
+			entry.stopIdleTimerLocked()
 			delete(t.entries, key)
 			res.mu.Lock()
 			adopted, res.prestart = res.prestart, false
@@ -275,6 +315,7 @@ func (t *residentTable[P]) take(key string, mismatch func(P) []string, logger *s
 			}
 			return p, adopted, nil
 		}
+		entry.stopIdleTimerLocked()
 		entry.retiring = true
 		t.mu.Unlock()
 		reason := "incompatible"
@@ -308,6 +349,7 @@ func (t *residentTable[P]) takeContext(contextKey string, logger *slog.Logger) (
 			continue
 		}
 		fence = captureReleaseFence(Profile{ContextKey: res.contextKey, AgentID: res.agentID})
+		entry.stopIdleTimerLocked()
 		delete(t.entries, key)
 		res.setOwner(logger)
 		t.note(logger, entry.proc, "taken", "compaction", nil, false)
@@ -333,6 +375,7 @@ func (t *residentTable[P]) park(p P, fence releaseFence, prestart bool, logger *
 	if other := t.entries[res.key]; other != nil && other.proc != p {
 		// The other owner's exit path takes the table lock, so retire it
 		// without holding the lock.
+		other.stopIdleTimerLocked()
 		other.retiring = true
 		t.mu.Unlock()
 		t.note(other.proc.residency().loggerOr(logger), other.proc, "recycled", "spawn", nil, false)
@@ -366,9 +409,15 @@ func (t *residentTable[P]) park(p P, fence releaseFence, prestart bool, logger *
 	res.mu.Unlock()
 	t.seq++
 	parkSeq := t.seq
-	t.entries[res.key] = &residentEntry[P]{proc: p, parkSeq: parkSeq}
+	if prev := t.entries[res.key]; prev != nil {
+		prev.stopIdleTimerLocked()
+	}
+	entry := &residentEntry[P]{proc: p, parkSeq: parkSeq}
+	t.entries[res.key] = entry
 	victims := t.capVictimsLocked(p)
-	idle := t.idle
+	if prestart && t.idle > 0 {
+		t.armIdleTimerLocked(entry)
+	}
 	t.mu.Unlock()
 
 	t.note(res.loggerOr(logger), p, "parked", "turn_completed", nil, false)
@@ -378,23 +427,22 @@ func (t *residentTable[P]) park(p P, fence releaseFence, prestart bool, logger *
 		t.noteUnowned(victim, "cap")
 		go t.retire(victim)
 	}
-	if prestart && idle > 0 {
-		time.AfterFunc(idle, func() { t.reclaimIdle(p, parkSeq) })
-	}
 	return true
 }
 
-// reclaimIdle retires the prestart p when it is still the parking parkSeq
-// made. A Run that takes the prestart and parks it again gives it a new
-// parkSeq and no idle delay, so the earlier delay passes it by.
-func (t *residentTable[P]) reclaimIdle(p P, parkSeq uint64) {
+// reclaimIdle retires the prestart p when it still belongs to the parking
+// parkSeq and idle timer generation idleSeq. A Run that takes the prestart and
+// parks it again gives it a new parkSeq and no idle delay, and a presence
+// touch advances idleSeq, so any earlier timer passes it by.
+func (t *residentTable[P]) reclaimIdle(p P, parkSeq, idleSeq uint64) {
 	key := p.residency().key
 	t.mu.Lock()
 	entry := t.entries[key]
-	if entry == nil || entry.proc != p || entry.retiring || entry.parkSeq != parkSeq {
+	if entry == nil || entry.proc != p || entry.retiring || entry.parkSeq != parkSeq || entry.idleSeq != idleSeq {
 		t.mu.Unlock()
 		return
 	}
+	entry.stopIdleTimerLocked()
 	entry.retiring = true
 	t.mu.Unlock()
 	t.noteUnowned(p, "idle")
@@ -436,6 +484,7 @@ func (t *residentTable[P]) capVictimsLocked(parked P) []P {
 		if count <= t.limit || oldest == nil {
 			return victims
 		}
+		oldest.stopIdleTimerLocked()
 		oldest.retiring = true
 		victims = append(victims, oldest.proc)
 	}
@@ -458,6 +507,7 @@ func (t *residentTable[P]) forget(p P) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if entry := t.entries[key]; entry != nil && entry.proc == p {
+		entry.stopIdleTimerLocked()
 		delete(t.entries, key)
 	}
 }
@@ -476,6 +526,7 @@ func (t *residentTable[P]) hold(p P) {
 		t.seq++
 		t.entries[key] = &residentEntry[P]{proc: p, parkSeq: t.seq, retiring: true}
 	case entry.proc == p:
+		entry.stopIdleTimerLocked()
 		entry.retiring = true
 	}
 }
@@ -487,6 +538,7 @@ func (t *residentTable[P]) markWhere(reason string, match func(P) bool, fallback
 	var marked []P
 	for _, entry := range t.entries {
 		if match(entry.proc) {
+			entry.stopIdleTimerLocked()
 			entry.retiring = true
 			marked = append(marked, entry.proc)
 		}
@@ -532,6 +584,7 @@ func (t *residentTable[P]) invalidateAll(reason string, fallback *slog.Logger) (
 	t.epoch++
 	var marked []P
 	for _, entry := range t.entries {
+		entry.stopIdleTimerLocked()
 		entry.retiring = true
 		marked = append(marked, entry.proc)
 	}
@@ -570,4 +623,33 @@ func (t *residentTable[P]) parkedFor(contextKey string) bool {
 		}
 	}
 	return false
+}
+
+// prestartIdleSeqFor implements residentStore.
+func (t *residentTable[P]) prestartIdleSeqFor(contextKey string) uint64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, entry := range t.entries {
+		if !entry.retiring && entry.proc.residency().contextKey == contextKey && entry.proc.residency().isPrestart() && t.live(entry.proc) {
+			return entry.idleSeq
+		}
+	}
+	return 0
+}
+
+// touchParkedFor implements residentStore.
+func (t *residentTable[P]) touchParkedFor(contextKey string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	found := false
+	for _, entry := range t.entries {
+		if entry.retiring || entry.proc.residency().contextKey != contextKey || !t.live(entry.proc) {
+			continue
+		}
+		found = true
+		if entry.proc.residency().isPrestart() {
+			t.armIdleTimerLocked(entry)
+		}
+	}
+	return found
 }

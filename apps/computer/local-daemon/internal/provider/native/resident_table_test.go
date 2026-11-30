@@ -484,6 +484,104 @@ func TestResidentInvalidateAllAdvancesEpochAndRejectsStalePark(t *testing.T) {
 	}
 }
 
+func TestResidentTouchRenewsPrestartIdleAndReclaimsAfterQuiet(t *testing.T) {
+	snapshotEntry := func(table *residentTable[*fakeResident], key string) (parkSeq, idleSeq uint64, timer *time.Timer, ok bool) {
+		table.mu.Lock()
+		defer table.mu.Unlock()
+		entry := table.entries[key]
+		if entry == nil {
+			return 0, 0, nil, false
+		}
+		return entry.parkSeq, entry.idleSeq, entry.idleTimer, true
+	}
+
+	t.Run("park_touch_renews_generation_and_reclaimIdle_enforces_current_generation", func(t *testing.T) {
+		var logs bytes.Buffer
+		previous := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+		defer slog.SetDefault(previous)
+
+		table := newFakeTable(8)
+		table.setIdle(time.Hour)
+		prepared := newFakeResident("prepared", nil)
+		if !table.park(prepared, fakeFence(), true, quietLogger(), nil) {
+			t.Fatal("park refused")
+		}
+		t.Cleanup(func() { table.forget(prepared) })
+
+		parkSeq, seq1, timer1, ok := snapshotEntry(table, "prepared")
+		if !ok || seq1 != 1 || timer1 == nil || table.prestartIdleSeqFor("ctx") != 1 {
+			t.Fatalf("after park: ok=%v seq=%d timer=%v prestartSeq=%d", ok, seq1, timer1, table.prestartIdleSeqFor("ctx"))
+		}
+
+		// Read-only parkedFor must leave idleSeq and idleTimer untouched.
+		if !table.parkedFor("ctx") {
+			t.Fatal("parkedFor returned false for live prestart")
+		}
+		_, seqAfterRO, timerAfterRO, ok := snapshotEntry(table, "prepared")
+		if !ok || seqAfterRO != seq1 || timerAfterRO != timer1 {
+			t.Fatalf("parkedFor mutated idle timer: seq=%d->%d timer same=%v", seq1, seqAfterRO, timerAfterRO == timer1)
+		}
+
+		// touchParkedFor increments idleSeq and replaces the timer.
+		if !table.touchParkedFor("ctx") {
+			t.Fatal("touchParkedFor returned false for live prestart")
+		}
+		_, seq2, timer2, ok := snapshotEntry(table, "prepared")
+		if !ok || seq2 != 2 || timer2 == nil || timer2 == timer1 || table.prestartIdleSeqFor("ctx") != 2 {
+			t.Fatalf("after touchParkedFor: ok=%v seq=%d timer2=%p timer1=%p prestartSeq=%d", ok, seq2, timer2, timer1, table.prestartIdleSeqFor("ctx"))
+		}
+
+		// touch by key increments idleSeq again and replaces the timer.
+		if !table.touch("prepared") {
+			t.Fatal("touch returned false for live prestart")
+		}
+		_, seq3, timer3, ok := snapshotEntry(table, "prepared")
+		if !ok || seq3 != 3 || timer3 == nil || timer3 == timer2 || table.prestartIdleSeqFor("ctx") != 3 {
+			t.Fatalf("after touch: ok=%v seq=%d timer3=%p timer2=%p prestartSeq=%d", ok, seq3, timer3, timer2, table.prestartIdleSeqFor("ctx"))
+		}
+
+		// Stale reclaimIdle generations cannot retire the renewed prestart.
+		for _, staleSeq := range []uint64{seq1, seq2} {
+			table.reclaimIdle(prepared, parkSeq, staleSeq)
+			if prepared.dead.Load() || !table.parkedFor("ctx") {
+				t.Fatalf("stale reclaimIdle generation %d retired a touched prestart", staleSeq)
+			}
+		}
+
+		// The current generation reclaims it and logs reason=idle.
+		table.reclaimIdle(prepared, parkSeq, seq3)
+		if !prepared.dead.Load() || table.parkedFor("ctx") || table.prestartIdleSeqFor("ctx") != 0 {
+			t.Fatalf("current reclaimIdle generation %d failed to retire prestart: dead=%v parked=%v", seq3, prepared.dead.Load(), table.parkedFor("ctx"))
+		}
+		if !strings.Contains(logs.String(), "resident recycled") || !strings.Contains(logs.String(), "reason=idle") {
+			t.Fatalf("idle reclaim missing from log: %q", logs.String())
+		}
+	})
+
+	t.Run("touch_on_run_parked_resident_does_not_arm_idle_timer", func(t *testing.T) {
+		table := newFakeTable(8)
+		table.setIdle(time.Hour)
+		ran := newFakeResident("ran", nil)
+		if !table.park(ran, fakeFence(), false, quietLogger(), nil) {
+			t.Fatal("park refused")
+		}
+		t.Cleanup(func() { table.forget(ran) })
+
+		_, seqBefore, timerBefore, ok := snapshotEntry(table, "ran")
+		if !ok || seqBefore != 0 || timerBefore != nil || table.prestartIdleSeqFor("ctx") != 0 {
+			t.Fatalf("before touch: ok=%v seq=%d timer=%v prestartSeq=%d", ok, seqBefore, timerBefore, table.prestartIdleSeqFor("ctx"))
+		}
+		if !table.touch("ran") || !table.touchParkedFor("ctx") {
+			t.Fatal("touch returned false for live run-parked resident")
+		}
+		_, seqAfter, timerAfter, ok := snapshotEntry(table, "ran")
+		if !ok || seqAfter != 0 || timerAfter != nil || table.prestartIdleSeqFor("ctx") != 0 || ran.dead.Load() {
+			t.Fatalf("after touch on run-parked resident: ok=%v seq=%d timer=%v prestartSeq=%d dead=%v", ok, seqAfter, timerAfter, table.prestartIdleSeqFor("ctx"), ran.dead.Load())
+		}
+	})
+}
+
 type stubbornResident struct {
 	res     residency
 	confirm *atomic.Bool

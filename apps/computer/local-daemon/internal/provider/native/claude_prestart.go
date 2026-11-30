@@ -34,6 +34,7 @@ func (r *claudeRuntime) prestart(ctx context.Context, spec RunSpec, resolved, ro
 
 	live, fields := claudeResidents.peek(root, claudeMismatch(launch.shape, spec))
 	if live && len(fields) == 0 {
+		claudeResidents.touch(root)
 		return claudeSettledRun(Outcome{Status: statusCompleted, SessionID: identity}), nil
 	}
 	reason := "spawn"

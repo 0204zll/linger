@@ -40,6 +40,7 @@ func (r *antigravityRuntime) prestart(ctx context.Context, spec RunSpec, program
 
 	live, fields := antigravityResidents.peek(key, antigravityMismatch(wantShape, spec))
 	if live && len(fields) == 0 {
+		antigravityResidents.touch(key)
 		return antigravitySettledRun(Outcome{Status: statusCompleted, SessionID: spec.ResumeID}), nil
 	}
 	reason := "spawn"

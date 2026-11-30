@@ -10,6 +10,12 @@ type residentStore interface {
 	retireScope(match func(*residency) bool) (int, func() error)
 	// parkedFor reports a live, non-retiring entry of a Context.
 	parkedFor(contextKey string) bool
+	// touchParkedFor reports a live, non-retiring entry of a Context and
+	// renews the idle deadline of matching unadopted prestarts.
+	touchParkedFor(contextKey string) bool
+	// prestartIdleSeqFor returns the idle timer generation of a live,
+	// non-retiring parked prestart for a Context without mutating any timer.
+	prestartIdleSeqFor(contextKey string) uint64
 }
 
 // residentStores lists the provider tables in stop order: Codex, Claude,
@@ -93,6 +99,37 @@ func ContextHasParkedResident(contextKey string) bool {
 		}
 	}
 	return false
+}
+
+// TouchParkedResidentForContext reports whether a live process of any provider
+// is parked for a Context, and renews the idle reclaim deadline of every
+// matching unadopted prestart without short-circuiting across providers.
+func TouchParkedResidentForContext(contextKey string) bool {
+	if contextKey == "" {
+		return false
+	}
+	found := false
+	for _, store := range residentStores() {
+		if store.touchParkedFor(contextKey) {
+			found = true
+		}
+	}
+	return found
+}
+
+// PrestartIdleSeqForContext returns the idle timer generation of a live,
+// non-retiring parked prestart for a Context, or 0 when none is parked (or
+// when the parked process is run-parked), without mutating any timer.
+func PrestartIdleSeqForContext(contextKey string) uint64 {
+	if contextKey == "" {
+		return 0
+	}
+	for _, store := range residentStores() {
+		if seq := store.prestartIdleSeqFor(contextKey); seq != 0 {
+			return seq
+		}
+	}
+	return 0
 }
 
 // StopAllParkedResidents stops every parked process of every provider. The

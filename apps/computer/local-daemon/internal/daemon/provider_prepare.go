@@ -103,9 +103,10 @@ func (d *Daemon) handleProviderPrepare(ctx context.Context, stream transport.Str
 		return d.sendProviderPrepared(ctx, stream, command, request.PrepareID, "already_ready", "Provider process is already being prepared for this Context", 0)
 	}
 	// Every presence hint is a prepare; a Context that already has a parked
-	// process is ready without resolving or projecting anything again. A Run
-	// whose inputs changed replaces that process when it takes it.
-	if native.ContextHasParkedResident(key) {
+	// process is ready without resolving or projecting anything again, while
+	// renewing an unadopted prestart's idle deadline. A Run whose inputs
+	// changed replaces that process when it takes it.
+	if native.TouchParkedResidentForContext(key) {
 		d.providerPrepareMu.Unlock()
 		d.admissionMu.Unlock()
 		return d.sendProviderPrepared(ctx, stream, command, request.PrepareID, "already_ready", "Provider process is already parked for this Context", 0)

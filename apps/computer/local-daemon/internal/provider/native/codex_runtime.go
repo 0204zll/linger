@@ -197,6 +197,7 @@ func (r *codexRuntime) compatiblePrepared(spec RunSpec) (*Run, bool) {
 	if !live || len(fields) > 0 {
 		return nil, false
 	}
+	codexResidents.touch(key)
 	events := make(chan Event)
 	close(events)
 	outcomes := make(chan Outcome, 1)

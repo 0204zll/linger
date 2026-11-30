@@ -44,6 +44,7 @@ func (p *piRuntime) prestart(ctx context.Context, root string, plan piLaunchPlan
 
 	live, fields := piResidents.peek(plan.sessionDir, piMismatch(plan.shape, spec))
 	if live && len(fields) == 0 {
+		piResidents.touch(plan.sessionDir)
 		return piSettledRun(Outcome{Status: statusCompleted, SessionID: plan.sessionID}), nil
 	}
 	reason := "spawn"

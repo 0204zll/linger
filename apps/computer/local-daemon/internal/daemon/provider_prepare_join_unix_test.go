@@ -473,6 +473,85 @@ func TestProviderPrepareRepeatedHintsReuseTheParkedProcess(t *testing.T) {
 	}
 }
 
+func TestProviderPrepareRepeatedPresenceHeartbeatsRenewPrestartIdle(t *testing.T) {
+	for _, runtime := range []string{"codex", "antigravity"} {
+		t.Run(runtime, func(t *testing.T) {
+			fixture := newJoinProviderFixture(t, runtime)
+			d := fixture.daemon
+			if err := os.WriteFile(fixture.release, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			prepare := func(prepareID string) string {
+				command := providerPrepareCommand(prepareID)
+				command.RuntimeType = runtime
+				if runtime == "antigravity" {
+					command.Payload = mustJSON(map[string]any{
+						"prepare_id": prepareID,
+						"runtime":    map[string]any{"type": "antigravity"},
+						"session":    map[string]any{"threadId": ""},
+					})
+				}
+				if err := d.handleProviderPrepare(context.Background(), fixture.stream, command); err != nil {
+					t.Fatal(err)
+				}
+				outcome, _ := waitForProviderPrepared(t, fixture.stream, prepareID)["outcome"].(string)
+				return outcome
+			}
+
+			if outcome := prepare("prepare-initial"); outcome != "ready" {
+				t.Fatalf("initial prepare = %s, want ready", outcome)
+			}
+			if !native.ContextHasParkedResident("context-1") {
+				t.Fatal("initial prepare did not park a resident")
+			}
+			seq1 := native.PrestartIdleSeqForContext("context-1")
+			if seq1 != 1 {
+				t.Fatalf("initial prestart idle seq = %d, want 1", seq1)
+			}
+			pid1, err := os.ReadFile(fixture.pidFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Read-only ContextHasParkedResident must not mutate the idle generation.
+			if !native.ContextHasParkedResident("context-1") {
+				t.Fatal("parked prestart disappeared")
+			}
+			if got := native.PrestartIdleSeqForContext("context-1"); got != seq1 {
+				t.Fatalf("read-only ContextHasParkedResident changed idle seq from %d to %d", seq1, got)
+			}
+
+			if outcome := prepare("prepare-heartbeat-1"); outcome != "already_ready" {
+				t.Fatalf("heartbeat 1 = %s, want already_ready", outcome)
+			}
+			seq2 := native.PrestartIdleSeqForContext("context-1")
+			if seq2 <= seq1 {
+				t.Fatalf("heartbeat 1 idle seq = %d, want > %d", seq2, seq1)
+			}
+
+			if outcome := prepare("prepare-heartbeat-2"); outcome != "already_ready" {
+				t.Fatalf("heartbeat 2 = %s, want already_ready", outcome)
+			}
+			seq3 := native.PrestartIdleSeqForContext("context-1")
+			if seq3 <= seq2 {
+				t.Fatalf("heartbeat 2 idle seq = %d, want > %d", seq3, seq2)
+			}
+
+			if got := fixture.launches(t); got != 1 {
+				t.Fatalf("spawns during presence heartbeats = %d, want 1", got)
+			}
+			pid2, err := os.ReadFile(fixture.pidFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.TrimSpace(string(pid2)) != strings.TrimSpace(string(pid1)) {
+				t.Fatalf("resident PID changed from %q to %q across presence heartbeats", strings.TrimSpace(string(pid1)), strings.TrimSpace(string(pid2)))
+			}
+			d.WaitForOperations()
+		})
+	}
+}
+
 // recordingExecBackend keeps the ExecOptions each Codex Execute receives, so a
 // test compares what a reviewed prepare and its reviewed run hand the Runtime.
 type recordingExecBackend struct {
