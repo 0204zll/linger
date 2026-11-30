@@ -103,27 +103,34 @@ const lateTurnEndMs = 2_000;
 const quietGateSamples = 16_000 * 0.352;
 /**
  * Microphone audio held while gated, sent first when speech resumes. Sized
- * above `pauseSpeechSamples` (320 ms) plus one 32 ms Silero window alignment
- * so the opening frames of a borderline interruption are never evicted before
- * admission.
+ * above `pauseSpeechSamples` (320 ms) plus up to `interruptionMaxGapWindows`
+ * (64 ms) and one 32 ms Silero window alignment so the opening frames of a
+ * multi-syllable interruption are never evicted before admission.
  */
-const preRollSamples = liveInputRate * 0.36;
+const preRollSamples = liveInputRate * 0.44;
 /**
  * Local speech this long pauses the reply at once. Keeping this above brief
  * coughs and backchannels avoids false cutouts while still stopping quickly.
  */
 const pauseSpeechSamples = 16_000 * 0.32;
 /**
+ * Natural stop-consonant closures between syllables (e.g. two-syllable
+ * interruptions) create 32-64 ms unvoiced dips; preserve accumulated barge-in
+ * speech across up to two silent windows (64 ms) without counting the gap
+ * itself as speech, while still resetting on rejected low-level noise/echo.
+ */
+const interruptionMaxGapWindows = 2;
+/**
  * After pausing playout, audio already in flight through LiveKit, browser
- * jitter buffers, speakers and the microphone returns for ~250-350 ms; ignore
+ * jitter buffers, speakers and the microphone returns for ~250-300 ms; ignore
  * that RTT window before counting sustained speech toward permanent cancel.
  */
-const pauseEchoGuardSamples = 16_000 * 0.352;
-/** Count continuous voice after the echo RTT guard to confirm local barge-in. */
-const confirmPausedSpeechSamples = 16_000 * 0.256;
-/** Stricter Silero hysteresis during playback to reject echo tails and breaths. */
-const playbackVadStart = 0.68;
-const playbackVadStay = 0.48;
+const pauseEchoGuardSamples = 16_000 * 0.288;
+/** Count qualifying voice after the echo RTT guard to confirm local barge-in. */
+const confirmPausedSpeechSamples = 16_000 * 0.192;
+/** Stricter Silero hysteresis during playback to reject echo tails and breaths without suppressing AEC double-talk. */
+const playbackVadStart = 0.6;
+const playbackVadStay = 0.45;
 /**
  * Speech this far below the user's own level during playback is someone else
  * in the room or residual echo: Silero hears any voice, near or far.
@@ -140,8 +147,11 @@ const levelHysteresisDb = 6;
  */
 const userLevelRise = 0.5;
 const userLevelFall = 0.01;
-/** A pause server VAD has not confirmed resumes after this much local quiet. */
-const resumeQuietSamples = 16_000 * 0.4;
+/**
+ * A pause server VAD has not confirmed resumes after this much local quiet,
+ * leaving enough RTT headroom for server VAD to confirm a short interruption.
+ */
+const resumeQuietSamples = 16_000 * 0.64;
 /** After playback resumes, wait past its own echo RTT before pausing again. */
 const rearmQuietWindows = 10;
 /** Short utterances close to the learned voice level can reach the provider before a local pause. */
@@ -276,6 +286,8 @@ interface Reply {
   inputAdmitted?: boolean;
   /** Speech measured during this reply, never carried over from its input turn. */
   interruptionSamples?: number;
+  /** Consecutive silent windows tolerated inside a multi-syllable interruption. */
+  interruptionGapWindows?: number;
   /** Retained for bounded delayed provider confirmation of an admitted short utterance. */
   interruptionAdmitted?: boolean;
   /** Quiet windows remaining before a stale interruption admission expires. */
@@ -297,6 +309,8 @@ interface Pause {
   /** Remaining post-clearTrack RTT samples ignored before counting confirmation speech. */
   echoGuardSamples: number;
   speechSamples: number;
+  /** Consecutive silent windows tolerated between syllables during pause confirmation. */
+  speechGapWindows: number;
   since: number;
   /** Frames put back at the front of the queue. */
   requeued: number;
@@ -1537,6 +1551,7 @@ export class LiveVoiceWorker {
       reply,
       echoGuardSamples: pauseEchoGuardSamples,
       speechSamples: 0,
+      speechGapWindows: 0,
       since: Date.now(),
       requeued: back.length,
       resumed,
@@ -1573,6 +1588,7 @@ export class LiveVoiceWorker {
     paused.reply.inputAdmitted = false;
     paused.reply.nearVoiceOnset = false;
     paused.reply.interruptionSamples = 0;
+    paused.reply.interruptionGapWindows = 0;
     paused.reply.vadSpeech = false;
     this.endPause();
     if (!this.playing && this.playQueue.length) this.track(this.playback());
@@ -2646,21 +2662,38 @@ export class LiveVoiceWorker {
       this.speechRunSamples = speech
         ? this.speechRunSamples + detectorWindowSamples
         : 0;
-      if (playback)
-        playback.interruptionSamples =
-          speech && playback.quietWindowsToRearm === undefined
-            ? (playback.interruptionSamples ?? 0) + detectorWindowSamples
-            : 0;
+      if (playback) {
+        if (playback.quietWindowsToRearm !== undefined) {
+          playback.interruptionSamples = 0;
+          playback.interruptionGapWindows = 0;
+        } else if (speech) {
+          playback.interruptionGapWindows = 0;
+          playback.interruptionSamples =
+            (playback.interruptionSamples ?? 0) + detectorWindowSamples;
+        } else if (
+          this.rejectedSpeech ||
+          (playback.interruptionSamples ?? 0) === 0 ||
+          (playback.interruptionGapWindows ?? 0) + 1 > interruptionMaxGapWindows
+        ) {
+          playback.interruptionSamples = 0;
+          playback.interruptionGapWindows = 0;
+          if (!playback.inputAdmitted) playback.nearVoiceOnset = false;
+        } else {
+          playback.interruptionGapWindows =
+            (playback.interruptionGapWindows ?? 0) + 1;
+        }
+      }
       if (
         playback &&
         !playback.inputAdmitted &&
         playback.quietWindowsToRearm === undefined
       ) {
-        playback.nearVoiceOnset =
-          speech &&
-          (playback.nearVoiceOnset === true ||
+        if (speech) {
+          playback.nearVoiceOnset =
+            playback.nearVoiceOnset === true ||
             (this.userLevelDb !== undefined &&
-              window.levelDb >= this.userLevelDb - nearVoiceMarginDb));
+              window.levelDb >= this.userLevelDb - nearVoiceMarginDb);
+        }
         playback.inputAdmitted =
           (playback.interruptionSamples ?? 0) >=
           (playback.nearVoiceOnset ? shortSpeechSamples : pauseSpeechSamples);
@@ -2706,11 +2739,19 @@ export class LiveVoiceWorker {
           if (speech) this.paused.timer.refresh();
         } else if (speech) {
           this.paused.timer.refresh();
+          this.paused.speechGapWindows = 0;
           this.paused.speechSamples += detectorWindowSamples;
           if (this.paused.speechSamples >= confirmPausedSpeechSamples)
             this.interrupt(false, "local");
-        } else {
+        } else if (
+          this.rejectedSpeech ||
+          this.paused.speechSamples === 0 ||
+          this.paused.speechGapWindows + 1 > interruptionMaxGapWindows
+        ) {
           this.paused.speechSamples = 0;
+          this.paused.speechGapWindows = 0;
+        } else {
+          this.paused.speechGapWindows += 1;
         }
       } else if (
         speech &&

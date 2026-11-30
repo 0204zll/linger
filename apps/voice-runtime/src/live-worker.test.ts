@@ -1380,13 +1380,13 @@ describe("LiveVoiceWorker", () => {
       // 10 windows (320 ms) pause playback.
       for (let i = 0; i < 10; i++) test.track.frame(1);
       await vi.waitFor(() => expect(test.source().clears).toBe(1));
-      // 11 windows (352 ms) echo-RTT guard is ignored; 8 continuous windows (256 ms) after it confirm.
-      for (let i = 0; i < 11; i++) test.track.frame(1);
+      // 9 windows (288 ms) echo-RTT guard is ignored; 6 qualifying windows (192 ms) after it confirm.
+      for (let i = 0; i < 9; i++) test.track.frame(1);
       await vi.waitFor(() =>
-        expect(test.session().audio.length).toBeGreaterThanOrEqual(21),
+        expect(test.session().audio.length).toBeGreaterThanOrEqual(19),
       );
       expect(test.ofType("reply_interrupted")).toHaveLength(0);
-      for (let i = 0; i < 8; i++) test.track.frame(1);
+      for (let i = 0; i < 6; i++) test.track.frame(1);
       await vi.waitFor(() =>
         expect(test.ofType("reply_interrupted")).toHaveLength(1),
       );
@@ -1477,10 +1477,10 @@ describe("LiveVoiceWorker", () => {
     for (let index = 0; index < 10; index++) test.track.frame(1);
     await vi.waitFor(() => expect(test.source().clears).toBe(1));
     const sentBeforeQuiet = test.session().audio.length;
-    // 400 ms of local quiet, such as the end of the reply's own echo.
-    for (let index = 0; index < 12; index++) test.track.frame(0);
+    // 640 ms (20 windows) of local quiet resumes an unconfirmed pause.
+    for (let index = 0; index < 19; index++) test.track.frame(0);
     await vi.waitFor(() =>
-      expect(test.session().audio).toHaveLength(sentBeforeQuiet + 12),
+      expect(test.session().audio).toHaveLength(sentBeforeQuiet + 19),
     );
     expect(test.source().frames).toHaveLength(2);
     test.track.frame(0);
@@ -1623,14 +1623,63 @@ describe("LiveVoiceWorker", () => {
     await answeredTurn(test);
     await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
     test.source().queued = 400;
-    // 10 windows pause playback; 11 windows of in-flight echo during the RTT guard do not confirm cancel.
+    // 10 windows pause playback; 9 windows of in-flight echo during the RTT guard do not confirm cancel.
     for (let index = 0; index < 10; index++) test.track.frame(1);
     await vi.waitFor(() => expect(test.source().clears).toBe(1));
-    for (let index = 0; index < 11; index++) test.track.frame(1);
-    for (let index = 0; index < 13; index++) test.track.frame(0);
+    for (let index = 0; index < 9; index++) test.track.frame(1);
+    for (let index = 0; index < 20; index++) test.track.frame(0);
     await vi.waitFor(() => expect(test.source().frames).toHaveLength(4));
     expect(test.ofType("reply_interrupted")).toHaveLength(0);
     expect(test.session().cancel).not.toHaveBeenCalled();
+    await test.shutdown();
+  });
+
+  it("bridges brief 64 ms consonant gaps across two-syllable interruptions and pause confirmation", async () => {
+    const test = await harness();
+    await answeredTurn(test);
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
+    test.source().queued = 400;
+    // Two syllables (5 + 5 windows) separated by a 64 ms silent consonant gap
+    // still accumulate to 320 ms and pause playback.
+    for (let index = 0; index < 5; index++) test.track.frame(1);
+    test.track.frame(0);
+    test.track.frame(0);
+    for (let index = 0; index < 5; index++) test.track.frame(1);
+    await vi.waitFor(() => expect(test.source().clears).toBe(1));
+    expect(test.ofType("reply_interrupted")).toHaveLength(0);
+    // After the 9-window RTT guard, two 3-window syllables separated by a 64 ms
+    // silent gap still reach 192 ms and confirm local barge-in.
+    for (let index = 0; index < 9; index++) test.track.frame(1);
+    for (let index = 0; index < 3; index++) test.track.frame(1);
+    test.track.frame(0);
+    test.track.frame(0);
+    for (let index = 0; index < 3; index++) test.track.frame(1);
+    await vi.waitFor(() =>
+      expect(test.ofType("reply_interrupted")).toHaveLength(1),
+    );
+    expect(test.session().cancel).toHaveBeenCalledOnce();
+    await test.shutdown();
+  });
+
+  it("keeps a short paused interruption alive past 400 ms so delayed provider confirmation cancels playback", async () => {
+    const test = await harness();
+    await answeredTurn(test);
+    await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
+    test.source().queued = 400;
+    for (let index = 0; index < 10; index++) test.track.frame(1);
+    await vi.waitFor(() => expect(test.source().clears).toBe(1));
+    const afterPause = test.session().audio.length;
+    // 16 quiet windows (512 ms) wait for server VAD instead of resuming at 400 ms.
+    for (let index = 0; index < 16; index++) test.track.frame(0);
+    await vi.waitFor(() =>
+      expect(test.session().audio).toHaveLength(afterPause + 16),
+    );
+    expect(test.source().frames).toHaveLength(2);
+    test.session().emit({ type: "speech_started", itemId: "delayed-barge-in" });
+    await vi.waitFor(() =>
+      expect(test.ofType("reply_interrupted")).toHaveLength(1),
+    );
+    expect(test.session().cancel).toHaveBeenCalledOnce();
     await test.shutdown();
   });
 
@@ -1662,7 +1711,7 @@ describe("LiveVoiceWorker", () => {
     await vi.waitFor(() => expect(test.source().frames).toHaveLength(2));
     test.source().queued = 400;
     const beforeEcho = test.session().audio.length;
-    // During playback, 0.55 is below playbackVadStart (0.68) and cannot pause or interrupt.
+    // During playback, 0.55 is below playbackVadStart (0.60) and cannot pause or interrupt.
     for (let index = 0; index < 14; index++) test.track.frame(2);
     await vi.waitFor(() =>
       expect(test.session().audio).toHaveLength(beforeEcho + 14),
