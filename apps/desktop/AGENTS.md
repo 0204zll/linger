@@ -91,6 +91,14 @@ Gateway and runs Agents. The daemon exits with the app.
   ComputerDaemon, Status, PowerGuard, WindowManager, Tray, DesktopIpc). `status.ts`, `tray-menu.ts` and `tray-icon.ts` hold the pure
   status summary, tray menu and tray icons, drawn from the logo PNGs in
   `resources/tray/` with a status badge.
+- `src/main/config.ts`: the desktop settings, `<userData>/config.json`. A
+  leading UTF-8 byte order mark (Windows PowerShell writes one) is skipped.
+  Only a missing file means a new computer: one that exists but cannot be
+  read, is not JSON or has the wrong shape stops the start before any module
+  runs (setup shows only while `computerId` is unset). The app logs
+  `desktop.config_unreadable` with the file and reason and shows a dialog
+  naming them, with Try Again (reads it again), Show File and Quit; the file
+  is never written over.
 - `src/main/local-server.ts`: LocalServer, the setup page's install
   path. On Windows, install preflight checks both the install home and the
   Computer daemon directory (`<userData>/computer`) non-destructively via

@@ -8,6 +8,11 @@ export const dialogMessages = defineMessages("dialogs", {
   quitAndStop: "Quit and Stop Tasks",
   cancel: "Cancel",
   startFailed: "Linger failed to start: {error}",
+  configUnreadable: "Linger couldn't start on this computer",
+  configUnreadableDetail:
+    "Linger couldn't read its settings file {file}:\n{reason}\n\nFix or remove the file, then choose Try Again. Nothing was changed; your account and data are kept.",
+  showFile: "Show File",
+  quit: "Quit",
   setupTitle: "Set Up Linger",
   chooseInstallFolder: "Choose Where to Install Linger",
   choose: "Choose",

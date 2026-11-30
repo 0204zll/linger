@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import { LANGUAGES } from "../i18n/language.js";
 import { isUploadUrl } from "./diagnostics-upload.js";
+import type { Logger } from "./log.js";
 
 const workspaceGrant = z.object({
   grantId: z.string().min(1),
@@ -98,17 +99,45 @@ const desktopConfig = z.object({
 });
 export type DesktopConfig = z.infer<typeof desktopConfig>;
 
+// Why config.json, which exists, could not be used: unreadable, not JSON,
+// or not the shape above.
+export interface UnreadableConfig {
+  readonly file: string;
+  readonly reason: string;
+}
+
 export class ConfigStore {
   readonly #file: string;
+  readonly #unreadable: UnreadableConfig | undefined;
   #value: DesktopConfig;
 
   constructor(file: string, defaults: Partial<DesktopConfig> = {}) {
     this.#file = file;
-    // A damaged file falls back to defaults; the user enrolls again.
-    const stored = desktopConfig.safeParse({ ...defaults, ...readJson(file) });
-    this.#value = stored.success
-      ? stored.data
-      : desktopConfig.parse({ ...defaults });
+    // Only a missing file is a fresh install. One that exists but cannot be
+    // used is kept as it is: the store starts from defaults, never writes
+    // over it, and reports it (unreadable) so the app stops before setup.
+    let stored: Record<string, unknown> = {};
+    let reason: string | undefined;
+    try {
+      stored = readJson(file);
+    } catch (error) {
+      reason = error instanceof Error ? error.message : String(error);
+    }
+    const parsed = desktopConfig.safeParse({ ...defaults, ...stored });
+    if (!reason && !parsed.success)
+      reason = parsed.error.issues
+        .map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`)
+        .join("; ");
+    this.#unreadable = reason ? { file, reason } : undefined;
+    this.#value =
+      parsed.success && !reason
+        ? parsed.data
+        : desktopConfig.parse({ ...defaults });
+  }
+
+  // Set when config.json exists but could not be used.
+  unreadable(): UnreadableConfig | undefined {
+    return this.#unreadable;
   }
 
   get(): DesktopConfig {
@@ -117,6 +146,8 @@ export class ConfigStore {
 
   update(patch: Partial<DesktopConfig>): DesktopConfig {
     this.#value = desktopConfig.parse({ ...this.#value, ...patch });
+    // Defaults must never replace settings that could not be read.
+    if (this.#unreadable) return this.#value;
     mkdirSync(path.dirname(this.#file), { recursive: true, mode: 0o700 });
     const staged = `${this.#file}.${randomBytes(4).toString("hex")}.tmp`;
     writeFileSync(staged, `${JSON.stringify(this.#value, null, 2)}\n`, {
@@ -127,15 +158,40 @@ export class ConfigStore {
   }
 }
 
+// The app's settings. While config.json exists but cannot be used, logs why
+// and asks the person (`ask`) to fix or remove it, reading it again each time
+// they try again; undefined when they quit instead. Going on with defaults
+// would show setup as if this computer were new and write over the file.
+export const openConfig = async (
+  file: string,
+  defaults: Partial<DesktopConfig>,
+  log: Logger,
+  ask: (problem: UnreadableConfig) => Promise<boolean>,
+): Promise<ConfigStore | undefined> => {
+  for (;;) {
+    const config = new ConfigStore(file, defaults);
+    const problem = config.unreadable();
+    if (!problem) return config;
+    log.error("desktop.config_unreadable", {
+      file: problem.file,
+      error: problem.reason,
+    });
+    if (!(await ask(problem))) return undefined;
+  }
+};
+
+// An absent file reads as empty. Editors such as Windows PowerShell save
+// UTF-8 with a byte order mark, which JSON.parse refuses, so it is skipped.
 const readJson = (file: string): Record<string, unknown> => {
+  let text: string;
   try {
-    const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
-    return parsed && typeof parsed === "object"
-      ? (parsed as Record<string, unknown>)
-      : {};
+    text = readFileSync(file, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
-    if (error instanceof SyntaxError) return {};
     throw error;
   }
+  const parsed: unknown = JSON.parse(text.replace(/^\uFEFF/u, ""));
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+    throw new Error("The file does not hold a JSON object");
+  return parsed as Record<string, unknown>;
 };
