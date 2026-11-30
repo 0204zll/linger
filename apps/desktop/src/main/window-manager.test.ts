@@ -57,6 +57,44 @@ const state = vi.hoisted(() => {
     }
   }
 
+  interface MockWorkArea {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+  }
+
+  interface MockDisplay {
+    readonly workArea: MockWorkArea;
+  }
+
+  const defaultDisplay = (): MockDisplay => ({
+    workArea: { x: 0, y: 0, width: 1920, height: 1080 },
+  });
+
+  class MockScreen extends EventEmitter {
+    displays: MockDisplay[] = [defaultDisplay()];
+
+    getAllDisplays(): MockDisplay[] {
+      return this.displays;
+    }
+
+    getPrimaryDisplay(): MockDisplay {
+      return this.displays[0] ?? defaultDisplay();
+    }
+
+    getDisplayMatching(_rect: MockWorkArea): MockDisplay {
+      return this.getPrimaryDisplay();
+    }
+
+    reset(): void {
+      this.removeAllListeners();
+      this.displays = [defaultDisplay()];
+    }
+  }
+
+  const mockScreen = new MockScreen();
+
   class MockBaseWindow extends EventEmitter {
     readonly contentView = { addChildView: vi.fn() };
     readonly show = vi.fn(() => {
@@ -66,20 +104,44 @@ const state = vi.hoisted(() => {
       this.visible = false;
     });
     readonly focus = vi.fn();
-    readonly restore = vi.fn();
-    readonly minimize = vi.fn();
-    readonly maximize = vi.fn();
-    readonly unmaximize = vi.fn();
+    readonly restore = vi.fn(() => {
+      this.minimized = false;
+    });
+    readonly minimize = vi.fn(() => {
+      this.minimized = true;
+    });
+    readonly maximize = vi.fn(() => {
+      this.maximized = true;
+    });
+    readonly unmaximize = vi.fn(() => {
+      this.maximized = false;
+    });
     readonly close = vi.fn();
     readonly destroy = vi.fn(() => {
       this.destroyed = true;
     });
-    readonly getContentBounds = () => ({ width: 1280, height: 820 });
-    readonly getNormalBounds = () => ({ x: 0, y: 0, width: 1280, height: 820 });
-    readonly isMinimized = () => false;
-    readonly isMaximized = () => false;
+    readonly setBounds = vi.fn(
+      (
+        next: Partial<{ x: number; y: number; width: number; height: number }>,
+      ) => {
+        this.bounds = { ...this.bounds, ...next };
+      },
+    );
+    readonly getBounds = () => ({ ...this.bounds });
+    readonly getContentBounds = () => ({
+      width: this.bounds.width,
+      height: this.bounds.height,
+    });
+    readonly getNormalBounds = () => ({ ...this.bounds });
+    readonly isMinimized = () => this.minimized;
+    readonly isMaximized = () => this.maximized;
+    readonly isFullScreen = () => this.fullScreen;
     readonly isFocused = () => true;
     readonly isDestroyed = () => this.destroyed;
+    bounds: { x: number; y: number; width: number; height: number };
+    minimized = false;
+    maximized = false;
+    fullScreen = false;
     visible: boolean;
     destroyed = false;
     readonly options: Record<string, unknown>;
@@ -87,12 +149,25 @@ const state = vi.hoisted(() => {
     constructor(options: Record<string, unknown>) {
       super();
       this.options = options;
+      this.bounds = {
+        x: typeof options.x === "number" ? options.x : 0,
+        y: typeof options.y === "number" ? options.y : 0,
+        width: typeof options.width === "number" ? options.width : 1280,
+        height: typeof options.height === "number" ? options.height : 820,
+      };
       this.visible = options.show !== false;
       windows.push(this);
     }
   }
 
-  return { windows, views, netFetch, MockBaseWindow, MockWebContentsView };
+  return {
+    windows,
+    views,
+    netFetch,
+    screen: mockScreen,
+    MockBaseWindow,
+    MockWebContentsView,
+  };
 });
 
 vi.mock("electron", () => ({
@@ -115,6 +190,7 @@ vi.mock("electron", () => ({
     handle: vi.fn(),
     unhandle: vi.fn(),
   },
+  screen: state.screen,
   session: {
     defaultSession: {
       setPermissionRequestHandler: vi.fn(),
@@ -150,7 +226,7 @@ import { LanguageModule } from "./language.js";
 import { EventBus, ModuleHost, type Module } from "./modules.js";
 import { PreviewViews } from "./preview-views.js";
 import { tempDirectory } from "./test-support.js";
-import { WindowManagerModule } from "./window-manager.js";
+import { WindowManagerModule, clampWindowBounds } from "./window-manager.js";
 
 const flush = (): Promise<void> =>
   new Promise((resolve) => setImmediate(resolve));
@@ -226,6 +302,7 @@ describe("WindowManagerModule", () => {
     state.windows.length = 0;
     state.views.length = 0;
     state.netFetch.mockReset();
+    state.screen.reset();
   });
 
   it("skips duplicate loadURL on hot start when local_ready matches boot origin", async () => {
@@ -732,6 +809,251 @@ describe("WindowManagerModule", () => {
     await host.stop("quit");
   });
 
+  it("clamps off-screen persisted config.window bounds on startup", async () => {
+    state.screen.displays = [
+      { workArea: { x: 0, y: 25, width: 1440, height: 875 } },
+    ];
+    const { host } = setup({
+      serverUrl: "http://localhost:3000",
+      window: { x: 2400, y: 120, width: 1280, height: 820 },
+    });
+    await host.start();
+
+    const win = state.windows[0]!;
+    expect(win.options).toMatchObject({
+      x: 160,
+      y: 80,
+      width: 1280,
+      height: 820,
+    });
+    expect(win.getNormalBounds()).toEqual({
+      x: 160,
+      y: 80,
+      width: 1280,
+      height: 820,
+    });
+    await host.stop("quit");
+  });
+
+  it("repositions an open off-screen window on display-removed and skips maximized, minimized, or full-screen windows", async () => {
+    state.screen.displays = [
+      { workArea: { x: 0, y: 0, width: 1440, height: 900 } },
+      { workArea: { x: 1440, y: 0, width: 1920, height: 1080 } },
+    ];
+    const { host, config } = setup({
+      serverUrl: "http://localhost:3000",
+      window: { x: 1600, y: 100, width: 1200, height: 800 },
+    });
+    await host.start();
+
+    const win = state.windows[0]!;
+    expect(win.getNormalBounds()).toEqual({
+      x: 1600,
+      y: 100,
+      width: 1200,
+      height: 800,
+    });
+
+    // Unplug the secondary monitor while the window is maximized: skip clamping.
+    state.screen.displays = [
+      { workArea: { x: 0, y: 0, width: 1440, height: 900 } },
+    ];
+    win.maximized = true;
+    state.screen.emit("display-removed");
+    expect(win.setBounds).not.toHaveBeenCalled();
+
+    // Also skip while minimized or full-screen.
+    win.maximized = false;
+    win.minimized = true;
+    state.screen.emit("display-removed");
+    expect(win.setBounds).not.toHaveBeenCalled();
+
+    win.minimized = false;
+    win.fullScreen = true;
+    state.screen.emit("display-removed");
+    expect(win.setBounds).not.toHaveBeenCalled();
+
+    // In normal state, display-removed pulls the window back onto the remaining display.
+    win.fullScreen = false;
+    state.screen.emit("display-removed");
+    expect(win.setBounds).toHaveBeenCalledExactlyOnceWith({
+      x: 240,
+      y: 100,
+      width: 1200,
+      height: 800,
+    });
+    expect(config.get().window).toEqual({
+      x: 240,
+      y: 100,
+      width: 1200,
+      height: 800,
+    });
+    await host.stop("quit");
+  });
+
+  it("clamps a hidden window on show() after its display was unplugged", async () => {
+    state.screen.displays = [
+      { workArea: { x: 0, y: 0, width: 1280, height: 800 } },
+      { workArea: { x: 1280, y: 0, width: 1920, height: 1080 } },
+    ];
+    const { manager, host, config } = setup({
+      serverUrl: "http://localhost:3000",
+      window: { x: 1500, y: 80, width: 1200, height: 760 },
+    });
+    await host.start();
+    const win = state.windows[0]!;
+    manager.hide();
+
+    // Simulate the display being gone without relying on an earlier event
+    // (e.g., while minimized or if display metrics changed before re-show).
+    win.minimized = true;
+    state.screen.displays = [
+      { workArea: { x: 0, y: 0, width: 1280, height: 800 } },
+    ];
+    state.screen.emit("display-removed");
+    expect(win.setBounds).not.toHaveBeenCalled();
+
+    manager.show();
+    expect(win.restore).toHaveBeenCalledOnce();
+    expect(win.setBounds).toHaveBeenCalledExactlyOnceWith({
+      x: 80,
+      y: 40,
+      width: 1200,
+      height: 760,
+    });
+    expect(win.setBounds.mock.invocationCallOrder[0]!).toBeLessThan(
+      win.show.mock.invocationCallOrder[0]!,
+    );
+    expect(config.get().window).toEqual({
+      x: 80,
+      y: 40,
+      width: 1200,
+      height: 760,
+    });
+    await host.stop("quit");
+  });
+
+  it("re-clamps on unmaximize, leave-full-screen, and restore after a display was removed", async () => {
+    const startOffScreen = async (
+      flag: "maximized" | "fullScreen" | "minimized",
+      event: "unmaximize" | "leave-full-screen" | "restore",
+    ) => {
+      state.windows.length = 0;
+      state.views.length = 0;
+      state.screen.reset();
+      state.screen.displays = [
+        { workArea: { x: 0, y: 0, width: 1440, height: 900 } },
+        { workArea: { x: 1440, y: 0, width: 1920, height: 1080 } },
+      ];
+      const { host, config } = setup({
+        serverUrl: "http://localhost:3000",
+        window: { x: 1600, y: 100, width: 1200, height: 800 },
+      });
+      await host.start();
+      const win = state.windows[0]!;
+      win[flag] = true;
+      state.screen.displays = [
+        { workArea: { x: 0, y: 0, width: 1440, height: 900 } },
+      ];
+      state.screen.emit("display-removed");
+      expect(win.setBounds).not.toHaveBeenCalled();
+
+      win[flag] = false;
+      win.emit(event);
+      expect(win.setBounds).toHaveBeenCalledExactlyOnceWith({
+        x: 240,
+        y: 100,
+        width: 1200,
+        height: 800,
+      });
+      expect(config.get().window).toEqual({
+        x: 240,
+        y: 100,
+        width: 1200,
+        height: 800,
+      });
+      await host.stop("quit");
+    };
+
+    await startOffScreen("maximized", "unmaximize");
+    await startOffScreen("fullScreen", "leave-full-screen");
+    await startOffScreen("minimized", "restore");
+  });
+
+  it("show() clamps a minimized off-screen window even when isMinimized() stays true synchronously after restore()", async () => {
+    state.screen.displays = [
+      { workArea: { x: 0, y: 0, width: 1280, height: 800 } },
+      { workArea: { x: 1280, y: 0, width: 1920, height: 1080 } },
+    ];
+    const { manager, host, config } = setup({
+      serverUrl: "http://localhost:3000",
+      window: { x: 1500, y: 80, width: 1200, height: 760 },
+    });
+    await host.start();
+    const win = state.windows[0]!;
+    win.minimized = true;
+    // Simulate async window managers (X11/Wayland/macOS) where isMinimized()
+    // still returns true immediately after restore().
+    win.restore.mockImplementationOnce(() => {});
+    state.screen.displays = [
+      { workArea: { x: 0, y: 0, width: 1280, height: 800 } },
+    ];
+
+    manager.show();
+    expect(win.restore).toHaveBeenCalledOnce();
+    expect(win.isMinimized()).toBe(true);
+    expect(win.setBounds).toHaveBeenCalledExactlyOnceWith({
+      x: 80,
+      y: 40,
+      width: 1200,
+      height: 760,
+    });
+    expect(win.setBounds.mock.invocationCallOrder[0]!).toBeLessThan(
+      win.show.mock.invocationCallOrder[0]!,
+    );
+    expect(config.get().window).toEqual({
+      x: 80,
+      y: 40,
+      width: 1200,
+      height: 760,
+    });
+    await host.stop("quit");
+  });
+
+  it("preserves a deliberately off-edge window on a single screen across show()", async () => {
+    state.screen.displays = [
+      { workArea: { x: 0, y: 0, width: 1920, height: 1080 } },
+    ];
+    const bounds = { x: 840, y: 100, width: 1280, height: 820 };
+    const { manager, host } = setup({
+      serverUrl: "http://localhost:3000",
+      window: bounds,
+    });
+    await host.start();
+    const win = state.windows[0]!;
+    expect(win.options).toMatchObject(bounds);
+
+    manager.hide();
+    manager.show();
+    expect(win.setBounds).not.toHaveBeenCalled();
+    expect(win.getNormalBounds()).toEqual(bounds);
+    await host.stop("quit");
+  });
+
+  it("unsubscribes display-removed and display-metrics-changed listeners on stop()", async () => {
+    const { host } = setup(
+      { serverUrl: "http://localhost:3000" },
+      { background: true },
+    );
+    await host.start();
+    expect(state.screen.listenerCount("display-removed")).toBe(1);
+    expect(state.screen.listenerCount("display-metrics-changed")).toBe(1);
+
+    await host.stop("quit");
+    expect(state.screen.listenerCount("display-removed")).toBe(0);
+    expect(state.screen.listenerCount("display-metrics-changed")).toBe(0);
+  });
+
   it("gives the title bar only the window state and window commands", async () => {
     const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
     Object.defineProperty(process, "platform", { value: "linux" });
@@ -816,5 +1138,203 @@ describe("WindowManagerModule", () => {
         Object.defineProperty(process, "platform", platform);
       }
     }
+  });
+});
+
+describe("clampWindowBounds", () => {
+  const primary = { x: 0, y: 0, width: 1920, height: 1080 };
+  const leftSecondary = { x: -1920, y: 0, width: 1920, height: 1080 };
+
+  it("preserves bounds that are already visible on the primary display", () => {
+    const bounds = { x: 120, y: 80, width: 1280, height: 820 };
+    expect(clampWindowBounds(bounds, [primary], primary)).toEqual(bounds);
+  });
+
+  it("preserves deliberate positions on a negative-coordinate secondary display", () => {
+    const bounds = { x: -1400, y: 100, width: 1280, height: 820 };
+    expect(
+      clampWindowBounds(bounds, [primary, leftSecondary], primary),
+    ).toEqual(bounds);
+  });
+
+  it("moves a window completely off a disconnected monitor onto the primary display", () => {
+    const bounds = { x: 2400, y: 120, width: 1280, height: 820 };
+    expect(clampWindowBounds(bounds, [primary], primary)).toEqual({
+      x: 640,
+      y: 120,
+      width: 1280,
+      height: 820,
+    });
+  });
+
+  it("pulls a window back when its titlebar is trapped above or below the screen", () => {
+    // Above the top edge (y < area.y).
+    expect(
+      clampWindowBounds(
+        { x: 200, y: -60, width: 1000, height: 700 },
+        [primary],
+        primary,
+      ),
+    ).toEqual({
+      x: 200,
+      y: 0,
+      width: 1000,
+      height: 700,
+    });
+
+    // Below the bottom edge (less than TITLEBAR_HEIGHT visible).
+    expect(
+      clampWindowBounds(
+        { x: 200, y: 1060, width: 1000, height: 700 },
+        [primary],
+        primary,
+      ),
+    ).toEqual({
+      x: 200,
+      y: 380,
+      width: 1000,
+      height: 700,
+    });
+  });
+
+  it("shrinks an oversized off-screen window to fit a smaller remaining display", () => {
+    const laptop = { x: 0, y: 25, width: 1280, height: 775 };
+    const bounds = { x: 2000, y: 100, width: 1920, height: 1080 };
+    expect(clampWindowBounds(bounds, [laptop], laptop)).toEqual({
+      x: 0,
+      y: 25,
+      width: 1280,
+      height: 775,
+    });
+  });
+
+  it("rounds fractional HiDPI workArea bounds to integer coordinates", () => {
+    const hidpi = { x: 0.4, y: 24.6, width: 1279.6, height: 775.4 };
+    const clamped = clampWindowBounds(
+      { x: 2500, y: 900, width: 1400, height: 900 },
+      [hidpi],
+      hidpi,
+    );
+    expect(clamped).toEqual({
+      x: 0,
+      y: 25,
+      width: 1280,
+      height: 775,
+    });
+    expect(Number.isInteger(clamped.x)).toBe(true);
+    expect(Number.isInteger(clamped.y)).toBe(true);
+    expect(Number.isInteger(clamped.width)).toBe(true);
+    expect(Number.isInteger(clamped.height)).toBe(true);
+    expect(Object.is(clamped.x, -0)).toBe(false);
+  });
+
+  it("shrinks an oversized window at (0, 0) to fit a smaller display", () => {
+    const smaller = { x: 0, y: 0, width: 1280, height: 680 };
+    const bounds = { x: 0, y: 0, width: 1440, height: 900 };
+    expect(clampWindowBounds(bounds, [smaller], smaller)).toEqual({
+      x: 0,
+      y: 0,
+      width: 1280,
+      height: 680,
+    });
+  });
+
+  it("pulls left- and right-straddling windows cleanly inside the remaining display", () => {
+    const remaining = { x: 0, y: 0, width: 1440, height: 900 };
+    // Only 100px visible on left edge: traffic lights / nav would be off-screen.
+    expect(
+      clampWindowBounds(
+        { x: -1180, y: 100, width: 1280, height: 700 },
+        [remaining],
+        remaining,
+      ),
+    ).toEqual({
+      x: 0,
+      y: 100,
+      width: 1280,
+      height: 700,
+    });
+
+    // Only 100px visible on right edge: Windows/Linux window controls would be off-screen.
+    expect(
+      clampWindowBounds(
+        { x: 1340, y: 100, width: 1280, height: 700 },
+        [remaining],
+        remaining,
+      ),
+    ).toEqual({
+      x: 160,
+      y: 100,
+      width: 1280,
+      height: 700,
+    });
+  });
+
+  it("ignores degenerate 0x0 and non-finite workAreas and falls back safely for non-finite bounds", () => {
+    const bounds = { x: 120, y: 80, width: 1280, height: 820 };
+    const degenerateAreas = [
+      { x: 0, y: 0, width: 0, height: 0 },
+      { x: Number.NaN, y: 0, width: 1920, height: 1080 },
+      { x: 0, y: 0, width: Number.POSITIVE_INFINITY, height: 1080 },
+    ];
+    // All workAreas degenerate -> return bounds unchanged (never squash to 1x1).
+    expect(
+      clampWindowBounds(bounds, degenerateAreas, degenerateAreas[0]),
+    ).toEqual(bounds);
+
+    // Valid primary mixed with degenerate entries -> ignores degenerate ones.
+    expect(
+      clampWindowBounds(
+        { x: 3000, y: 100, width: 1280, height: 820 },
+        [...degenerateAreas, primary],
+        degenerateAreas[0],
+      ),
+    ).toEqual({
+      x: 640,
+      y: 100,
+      width: 1280,
+      height: 820,
+    });
+
+    // Non-finite bounds -> synthesized safe integer defaults clamped into target.
+    const small = { x: 10, y: 20, width: 1000, height: 700 };
+    const recovered = clampWindowBounds(
+      { x: Number.NaN, y: Number.POSITIVE_INFINITY, width: 0, height: -5 },
+      [small],
+      small,
+    );
+    expect(recovered).toEqual({
+      x: 10,
+      y: 20,
+      width: 1000,
+      height: 700,
+    });
+    expect(Number.isInteger(recovered.x)).toBe(true);
+    expect(Number.isInteger(recovered.y)).toBe(true);
+    expect(Number.isInteger(recovered.width)).toBe(true);
+    expect(Number.isInteger(recovered.height)).toBe(true);
+  });
+
+  it("preserves a normal window deliberately pushed 200px past the right edge on a single screen", () => {
+    const bounds = { x: 840, y: 100, width: 1280, height: 820 };
+    expect(clampWindowBounds(bounds, [primary], primary)).toEqual(bounds);
+  });
+
+  it("preserves normal and wide windows deliberately spanning two side-by-side displays", () => {
+    const rightSecondary = { x: 1920, y: 0, width: 1920, height: 1080 };
+    const spanning = { x: 1000, y: 100, width: 1280, height: 800 };
+    expect(
+      clampWindowBounds(spanning, [primary, rightSecondary], primary),
+    ).toEqual(spanning);
+
+    const wide = { x: 800, y: 80, width: 2200, height: 900 };
+    expect(clampWindowBounds(wide, [primary, rightSecondary], primary)).toEqual(
+      wide,
+    );
+  });
+
+  it("returns bounds unchanged when the display list is empty", () => {
+    const bounds = { x: 2400, y: 120, width: 1280, height: 820 };
+    expect(clampWindowBounds(bounds, [])).toEqual(bounds);
   });
 });

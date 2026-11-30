@@ -69,10 +69,121 @@ export interface WindowManagerOptions {
   readonly localServerResumable?: (serverUrl: string) => Promise<boolean>;
 }
 
+export interface WindowBounds {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface DisplayWorkArea {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
 const TITLEBAR_HEIGHT = 40;
+const MIN_VISIBLE_TITLEBAR_WIDTH = 300;
+const DEFAULT_WINDOW_WIDTH = 1280;
+const DEFAULT_WINDOW_HEIGHT = 820;
 const REVEAL_FALLBACK_MS = 1_500;
 const CANVAS = "#f6f6f6";
 const COMMANDS = new Set<ShellCommand>(["minimize", "maximize", "close"]);
+
+function toInt(value: number): number {
+  const rounded = Math.round(value);
+  return rounded === 0 ? 0 : rounded;
+}
+
+function isValidRect(rect: WindowBounds | DisplayWorkArea): boolean {
+  return (
+    Number.isFinite(rect.x) &&
+    Number.isFinite(rect.y) &&
+    Number.isFinite(rect.width) &&
+    Number.isFinite(rect.height) &&
+    rect.width > 0 &&
+    rect.height > 0
+  );
+}
+
+function isTitlebarReachableOnArea(
+  bounds: WindowBounds,
+  area: DisplayWorkArea,
+): boolean {
+  const overlapX =
+    Math.min(bounds.x + bounds.width, area.x + area.width) -
+    Math.max(bounds.x, area.x);
+  return (
+    overlapX >= Math.min(bounds.width, MIN_VISIBLE_TITLEBAR_WIDTH) &&
+    bounds.y >= area.y &&
+    bounds.y + Math.min(bounds.height, TITLEBAR_HEIGHT) <= area.y + area.height
+  );
+}
+
+function intersectionArea(bounds: WindowBounds, area: DisplayWorkArea): number {
+  const overlapX =
+    Math.min(bounds.x + bounds.width, area.x + area.width) -
+    Math.max(bounds.x, area.x);
+  const overlapY =
+    Math.min(bounds.y + bounds.height, area.y + area.height) -
+    Math.max(bounds.y, area.y);
+  return overlapX > 0 && overlapY > 0 ? overlapX * overlapY : 0;
+}
+
+// Keeps the window reachable when saved bounds point at an unplugged or
+// resized display while preserving deliberate off-edge and multi-monitor positions.
+export function clampWindowBounds(
+  bounds: WindowBounds,
+  workAreas: readonly DisplayWorkArea[],
+  primaryWorkArea?: DisplayWorkArea,
+): WindowBounds {
+  const validAreas = workAreas.filter(isValidRect);
+  if (validAreas.length === 0) return bounds;
+  const validPrimary =
+    primaryWorkArea && isValidRect(primaryWorkArea)
+      ? primaryWorkArea
+      : undefined;
+  const boundsValid = isValidRect(bounds);
+  if (boundsValid) {
+    const preserved =
+      validAreas.length === 1
+        ? bounds.width <= validAreas[0]!.width &&
+          bounds.height <= validAreas[0]!.height &&
+          isTitlebarReachableOnArea(bounds, validAreas[0]!)
+        : validAreas.some((area) => isTitlebarReachableOnArea(bounds, area));
+    if (preserved) return bounds;
+  }
+  let target: DisplayWorkArea | undefined;
+  if (boundsValid) {
+    let bestArea = 0;
+    for (const area of validAreas) {
+      const areaOverlap = intersectionArea(bounds, area);
+      if (areaOverlap > bestArea) {
+        bestArea = areaOverlap;
+        target = area;
+      }
+    }
+  }
+  target ??= validPrimary ?? validAreas[0]!;
+  const source = boundsValid
+    ? bounds
+    : {
+        x: target.x,
+        y: target.y,
+        width: DEFAULT_WINDOW_WIDTH,
+        height: DEFAULT_WINDOW_HEIGHT,
+      };
+  const width = Math.max(1, toInt(Math.min(source.width, target.width)));
+  const height = Math.max(1, toInt(Math.min(source.height, target.height)));
+  const x = toInt(
+    Math.min(Math.max(source.x, target.x), target.x + target.width - width),
+  );
+  const y = toInt(
+    Math.min(Math.max(source.y, target.y), target.y + target.height - height),
+  );
+  return { x, y, width, height };
+}
 
 const chrome = (platform: NodeJS.Platform): BaseWindowConstructorOptions => {
   if (platform === "darwin")
@@ -184,7 +295,12 @@ export class WindowManagerModule implements Module {
       if (!onState(event) || !COMMANDS.has(name as ShellCommand)) return;
       this.#command(name as ShellCommand);
     });
+    const onDisplayChange = (): void => this.#ensureWindowOnScreen();
+    screen?.on?.("display-removed", onDisplayChange);
+    screen?.on?.("display-metrics-changed", onDisplayChange);
     this.#unsubscribe.push(
+      () => screen?.off?.("display-removed", onDisplayChange),
+      () => screen?.off?.("display-metrics-changed", onDisplayChange),
       this.#previews.register(),
       () => ipcMain.removeHandler(SHELL_IPC.state),
       () => ipcMain.removeAllListeners(SHELL_IPC.command),
@@ -242,7 +358,9 @@ export class WindowManagerModule implements Module {
     if (this.#window) {
       this.#pendingShow = false;
       this.#clearRevealTimer();
-      if (this.#window.isMinimized()) this.#window.restore();
+      const wasMinimized = this.#window.isMinimized();
+      if (wasMinimized) this.#window.restore();
+      this.#ensureWindowOnScreen({ allowWhileMinimized: wasMinimized });
       this.#window.show();
       this.#window.focus();
       return;
@@ -304,11 +422,52 @@ export class WindowManagerModule implements Module {
     this.#navigateToServer(origin, { reason: "prewarm" });
   }
 
+  #clampBounds(bounds: WindowBounds): WindowBounds {
+    const displays = screen?.getAllDisplays?.() ?? [];
+    const workAreas = displays
+      .map((display) => display?.workArea)
+      .filter((area): area is DisplayWorkArea => Boolean(area));
+    const primaryWorkArea = screen?.getPrimaryDisplay?.()?.workArea;
+    return clampWindowBounds(bounds, workAreas, primaryWorkArea);
+  }
+
+  #ensureWindowOnScreen(options?: {
+    readonly allowWhileMinimized?: boolean;
+  }): void {
+    const window = this.#window;
+    if (
+      !window ||
+      window.isDestroyed() ||
+      (!options?.allowWhileMinimized && window.isMinimized()) ||
+      window.isMaximized() ||
+      window.isFullScreen?.()
+    ) {
+      return;
+    }
+    const current = window.getNormalBounds();
+    const clamped = this.#clampBounds(current);
+    if (!isValidRect(clamped)) return;
+    if (
+      clamped.x === current.x &&
+      clamped.y === current.y &&
+      clamped.width === current.width &&
+      clamped.height === current.height
+    ) {
+      return;
+    }
+    window.setBounds(clamped);
+    this.#ctx!.config.update({ window: clamped });
+  }
+
   #ensureWindow(): void {
     if (this.#window) return;
-    const bounds = this.#ctx!.config.get().window;
+    const saved = this.#ctx!.config.get().window;
+    const bounds = saved ? this.#clampBounds(saved) : undefined;
     const window = new BaseWindow({
-      ...(bounds ?? { width: 1280, height: 820 }),
+      ...(bounds ?? {
+        width: DEFAULT_WINDOW_WIDTH,
+        height: DEFAULT_WINDOW_HEIGHT,
+      }),
       minWidth: 800,
       minHeight: 560,
       show: false,
@@ -363,6 +522,8 @@ export class WindowManagerModule implements Module {
       "blur",
     ] as const)
       window.on(event as "focus", () => this.#pushState());
+    for (const event of ["unmaximize", "leave-full-screen", "restore"] as const)
+      window.on(event as "restore", () => this.#ensureWindowOnScreen());
     // Keyboard focus belongs to the page, not the title bar: only hand it over
     // when the title bar holds focus so other child views (such as link
     // previews) keep their keyboard focus across window switches.
