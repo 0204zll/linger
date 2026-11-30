@@ -236,3 +236,104 @@ func TestTheInstallerLockSitsBesideTheStateDirectory(t *testing.T) {
 		t.Fatalf("lock = %q", got)
 	}
 }
+
+func TestEnsureLoadedTakesFastPathWhenFirstInstallerLockProbeIsIdle(t *testing.T) {
+	for _, lockExists := range []bool{false, true} {
+		name := "missing_lock"
+		if lockExists {
+			name = "idle_lock"
+		}
+		t.Run(name, func(t *testing.T) {
+			fake := newFakeTool(t)
+			fake.write("status.json", status(model(testModel, "loaded")))
+			if lockExists {
+				release := holdInstallerLock(t, installerLockPath(&fake.tool))
+				release()
+			}
+			library := newEnsureLibrary(t, fake, 0)
+			library.Refresh(context.Background())
+			if library.settled() {
+				t.Fatal("settled before StartSettling or EnsureLoaded")
+			}
+			before := len(fake.calls())
+			if err := library.EnsureLoaded(context.Background(), testPiModel); err != nil {
+				t.Fatal(err)
+			}
+			if !library.settled() {
+				t.Fatal("not settled after EnsureLoaded")
+			}
+			if len(fake.calls()) != before {
+				t.Fatalf("ran the tool on idle lock fast path: %v", fake.calls()[before:])
+			}
+		})
+	}
+}
+
+func TestStartSettlingFastPathAndPostBusyRefresh(t *testing.T) {
+	t.Run("idle", func(t *testing.T) {
+		fake := newFakeTool(t)
+		fake.write("status.json", status(model(testModel, "loaded")))
+		library := newEnsureLibrary(t, fake, 0)
+		library.Refresh(context.Background())
+		library.StartSettling()
+		waitFor(t, "settled on idle lock", library.settled)
+		before := len(fake.calls())
+		if err := library.EnsureLoaded(context.Background(), testPiModel); err != nil {
+			t.Fatal(err)
+		}
+		if len(fake.calls()) != before {
+			t.Fatalf("ran the tool after StartSettling: %v", fake.calls()[before:])
+		}
+	})
+
+	t.Run("busy_invalidates_prelock_snapshot", func(t *testing.T) {
+		fake := newFakeTool(t)
+		fake.write("status.json", status(model(testModel, "loaded")))
+		release := holdInstallerLock(t, installerLockPath(&fake.tool))
+		fake.script("load", fakeScript{
+			Lines:       []fakeLine{{Line: progressLine(testModel, "load", 0, 2)}, {Line: resultLine(testModel)}},
+			StatusAfter: statusJSON(model(testModel, "loaded")),
+		})
+		library := newEnsureLibrary(t, fake, 0)
+		quickLockRetry(library)
+		probes := busyProbes(library)
+		library.Refresh(context.Background())
+		library.StartSettling()
+		drainAndAwait(t, probes)
+		fake.write("status.json", status(model(testModel, "idle")))
+		statusReads := len(callsWithPrefix(fake, "status "))
+		release()
+		waitFor(t, "settled after busy lock release", library.settled)
+		if err := library.EnsureLoaded(context.Background(), testPiModel); err != nil {
+			t.Fatal(err)
+		}
+		if len(callsWithPrefix(fake, "status ")) <= statusReads {
+			t.Fatal("expected status refresh after busy lock settled")
+		}
+		if load := callsWithPrefix(fake, "load "); len(load) != 1 {
+			t.Fatalf("loads = %v, want 1", load)
+		}
+	})
+
+	t.Run("busy_then_postlock_refresh_uses_fast_path", func(t *testing.T) {
+		fake := newFakeTool(t)
+		fake.write("status.json", status(model(testModel, "loaded")))
+		release := holdInstallerLock(t, installerLockPath(&fake.tool))
+		library := newEnsureLibrary(t, fake, 0)
+		quickLockRetry(library)
+		probes := busyProbes(library)
+		library.Refresh(context.Background())
+		library.StartSettling()
+		drainAndAwait(t, probes)
+		release()
+		waitFor(t, "settled after busy lock release", library.settled)
+		library.Refresh(context.Background())
+		before := len(fake.calls())
+		if err := library.EnsureLoaded(context.Background(), testPiModel); err != nil {
+			t.Fatal(err)
+		}
+		if len(fake.calls()) != before {
+			t.Fatalf("ran the tool after post-lock refresh: %v", fake.calls()[before:])
+		}
+	})
+}

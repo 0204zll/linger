@@ -209,8 +209,13 @@ type Library struct {
 	unloading map[string]struct{}
 	// settleOnce starts the one installer lock probe; settledCh closes when
 	// it ends.
-	settleOnce         sync.Once
-	settledCh          chan struct{}
+	settleOnce sync.Once
+	settledCh  chan struct{}
+	// settleWaited reports whether the installer lock probe found the lock
+	// busy before settling; settledAtCommit holds commits when a busy probe
+	// finished so pre-lock snapshots are not trusted on the fast path.
+	settleWaited       bool
+	settledAtCommit    uint64
 	installerLockWait  time.Duration
 	installerLockRetry time.Duration
 }
@@ -1360,29 +1365,35 @@ func (l *Library) EnsureLoaded(ctx context.Context, piModel string) error {
 	read := l.current != nil
 	known := read && l.current.Available
 	cached := l.rowLocked(func(model wire.LocalModel) bool { return model.PiModel == piModel })
-	unloading := cached != nil && l.isUnloadingLocked(cached.ID)
 	l.mu.Unlock()
 	if known && cached == nil {
 		// pi_model is present while the model is on the Computer, and the
 		// installer's stop changes nothing on disk.
 		return nil
 	}
-	if l.settled() {
-		if known && !unloading && cached.State == "loaded" && l.cachedLoadedHealthy(ctx, *cached) && l.touchActivityIfNotUnloading(cached.ID) {
-			return nil
-		}
-		if err := ctx.Err(); err != nil {
+	if !l.settled() {
+		if err := l.awaitSettled(ctx); err != nil {
+			// Until the installer's stop has finished, a cached loaded row may be
+			// about to be unloaded; wait for the lock before trusting it.
 			return err
 		}
-	} else if err := l.awaitSettled(ctx); err != nil {
-		// Until the installer's stop has finished, a cached loaded row may be
-		// about to be unloaded; read the status after it.
-		return err
 	}
 	l.mu.Lock()
 	read = l.current != nil
 	known = read && l.current.Available
+	cached = l.rowLocked(func(model wire.LocalModel) bool { return model.PiModel == piModel })
+	unloading := cached != nil && l.isUnloadingLocked(cached.ID)
+	snapshotTrusted := !l.settleWaited || l.commits > l.settledAtCommit
 	l.mu.Unlock()
+	if known && cached == nil {
+		return nil
+	}
+	if known && snapshotTrusted && !unloading && cached.State == "loaded" && l.cachedLoadedHealthy(ctx, *cached) && l.touchActivityIfNotUnloading(cached.ID) {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if read && !known {
 		// The library cannot be read now; reconcile rereads it in the
 		// background, and the Run starts as it would without this check.

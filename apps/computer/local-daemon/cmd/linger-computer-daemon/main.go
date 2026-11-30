@@ -479,6 +479,7 @@ func run(args []string) (resultErr error) {
 		}).Warmup,
 	})
 	defer localModels.Close()
+	localModels.StartSettling()
 	localSpeech := localmodels.NewSpeech(localmodels.SpeechOptions{
 		Tool:         localModelsTool,
 		Environment:  baseProviderEnvironment,

@@ -40,10 +40,16 @@ func installerLockPath(tool *Tool) string {
 	return filepath.Join(filepath.Dir(tool.StateDirectory), "operation.sqlite")
 }
 
-// awaitSettled waits until the first installer lock probe of this Library
-// has ended. Every caller shares one probe, which runs on the Library's
-// lifetime: a caller that stops waiting does not stop it.
-func (l *Library) awaitSettled(ctx context.Context) error {
+// StartSettling starts the one-time installer lock probe in the background
+// so it can complete before the first EnsureLoaded call.
+func (l *Library) StartSettling() {
+	if l == nil || l.tool == nil || !l.tool.installed() {
+		return
+	}
+	l.startSettle()
+}
+
+func (l *Library) startSettle() {
 	l.settleOnce.Do(func() {
 		if !l.track(1) {
 			close(l.settledCh)
@@ -52,9 +58,22 @@ func (l *Library) awaitSettled(ctx context.Context) error {
 		go func() {
 			defer l.wg.Done()
 			defer close(l.settledCh)
-			l.awaitInstallerIdle(l.ctx)
+			waited := l.awaitInstallerIdle(l.ctx)
+			l.mu.Lock()
+			l.settleWaited = waited
+			if waited {
+				l.settledAtCommit = l.commits
+			}
+			l.mu.Unlock()
 		}()
 	})
+}
+
+// awaitSettled waits until the first installer lock probe of this Library
+// has ended. Every caller shares one probe, which runs on the Library's
+// lifetime: a caller that stops waiting does not stop it.
+func (l *Library) awaitSettled(ctx context.Context) error {
+	l.startSettle()
 	select {
 	case <-l.settledCh:
 		return nil
@@ -79,18 +98,19 @@ func (l *Library) settled() bool {
 // the stop a quit starts after the app is gone unloads every model under
 // it, and a status read meanwhile still shows them loaded. The wait is
 // bounded; any doubt about the lock file counts as idle, so the Daemon
-// never blocks on a file it cannot trust.
-func (l *Library) awaitInstallerIdle(ctx context.Context) {
+// never blocks on a file it cannot trust. It reports whether the lock was
+// busy at least once.
+func (l *Library) awaitInstallerIdle(ctx context.Context) bool {
 	path := installerLockPath(l.tool)
 	if path == "" {
-		return
+		return false
 	}
 	started := time.Now()
 	waiting := false
 	for {
 		if !l.installerLockBusy(ctx, path) {
 			slog.Info("local_models.installer_lock", "phase", "idle", "ms", time.Since(started).Milliseconds())
-			return
+			return waiting
 		}
 		if l.testInstallerBusy != nil {
 			l.testInstallerBusy()
@@ -101,11 +121,11 @@ func (l *Library) awaitInstallerIdle(ctx context.Context) {
 		}
 		if time.Since(started) >= l.installerLockWait {
 			slog.Warn("local_models.installer_lock", "phase", "timeout", "ms", time.Since(started).Milliseconds())
-			return
+			return waiting
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return waiting
 		case <-time.After(l.installerLockRetry):
 		}
 	}

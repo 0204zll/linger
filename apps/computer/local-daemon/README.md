@@ -286,16 +286,20 @@ downloaded model that Run's Agent names.
   (the installer's `localModelsLockFile` names the same file),
   and the installer's resume reloads the saved `runtime_model` under the
   same lock. A relaunch inside either window would read the models as still
-  loaded, or start a second load. So once per Daemon, before the first Run
-  decision for a library model, the Daemon takes and at once releases that
-  lock (`BEGIN EXCLUSIVE` with no busy wait, then `ROLLBACK`), retrying
-  every second while it is busy, for at most 3 minutes, and then reads the
-  status afresh. A Run that arrives during a restore therefore waits for it,
-  and the restore's load then shows as `loading`, which the Run waits on
-  instead of starting another. A missing lock file, or one that is not a
-  regular file of the current user, is not waited for. A restore that takes
-  the lock only after the probe is not ordered; its load still shows as
-  `loading` once it starts.
+  loaded, or start a second load. So once per Daemon, started asynchronously
+  at Daemon startup (`StartSettling`, or before the first Run decision for a
+  library model if not yet finished), the Daemon takes and at once releases
+  that lock (`BEGIN EXCLUSIVE` with no busy wait, then `ROLLBACK`), retrying
+  every second while it is busy, for at most 3 minutes. `EnsureLoaded`
+  forces a fresh status read after settling only when the probe found the
+  lock busy and no post-lock refresh has committed yet; when the lock was
+  already idle and the cached loaded model passes health checks, it takes
+  the fast path without invoking `library status`. A Run that arrives during
+  a restore therefore waits for it, and the restore's load then shows as
+  `loading`, which the Run waits on instead of starting another. A missing
+  lock file, or one that is not a regular file of the current user, is not
+  waited for. A restore that takes the lock only after the probe is not
+  ordered; its load still shows as `loading` once it starts.
 - Pi catalog. localmodels registers a model with Pi only while it is
   loaded, so after a quit Pi lists none of them, and with no model at all
   Pi asks for a sign-in. When Pi runs on the managed local models source
