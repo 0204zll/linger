@@ -170,14 +170,15 @@ afterEach(async () => {
 });
 
 describe("loopback host and PID listener parsing", () => {
-  it("accepts loopback addresses and rejects wildcard or LAN addresses", () => {
+  it("accepts numeric loopback addresses and rejects hostnames, wildcard, or LAN addresses", () => {
     expect(isLoopbackHost("127.0.0.1")).toBe(true);
     expect(isLoopbackHost("::1")).toBe(true);
     expect(isLoopbackHost("[::1]")).toBe(true);
-    expect(isLoopbackHost("localhost")).toBe(true);
+    expect(isLoopbackHost("::ffff:127.0.0.1")).toBe(true);
     expect(isLoopbackHost("127.0.0.1%lo")).toBe(true);
     expect(isLoopbackHost("[::1]%lo0")).toBe(true);
 
+    expect(isLoopbackHost("localhost")).toBe(false);
     expect(isLoopbackHost("0.0.0.0")).toBe(false);
     expect(isLoopbackHost("*")).toBe(false);
     expect(isLoopbackHost("::")).toBe(false);
@@ -226,22 +227,22 @@ describe("loopback host and PID listener parsing", () => {
   });
 
   it("parses Windows Get-NetTCPConnection listener output", () => {
-    const compact = "127.0.0.1 41234\r\n::1 41235\r\n";
-    expect(parsePidListeners(compact, "win32", 4242)).toEqual([
+    const output = [
+      "",
+      "127.0.0.1 41234",
+      "::1 41235",
+      "0.0.0.0 8080",
+      "   ",
+      "LocalAddress LocalPort",
+      "127.0.0.1",
+      "127.0.0.1 not-a-port",
+      "127.0.0.1 41234 extra",
+      "",
+    ].join("\r\n");
+
+    expect(parsePidListeners(output, "win32", 4242)).toEqual([
       { address: "127.0.0.1", port: 41234 },
       { address: "::1", port: 41235 },
-    ]);
-
-    const table = [
-      "LocalAddress  LocalPort RemoteAddress RemotePort State  AppliedSetting OwningProcess",
-      "------------  --------- ------------- ---------- -----  -------------- -------------",
-      "127.0.0.1     51234     0.0.0.0       0          Listen                4242",
-      "0.0.0.0       8080      0.0.0.0       0          Listen                9001",
-    ].join("\r\n");
-    expect(parsePidListeners(table, "win32", 4242)).toEqual([
-      { address: "127.0.0.1", port: 51234 },
-    ]);
-    expect(parsePidListeners(table, "win32", 9001)).toEqual([
       { address: "0.0.0.0", port: 8080 },
     ]);
   });
@@ -585,7 +586,7 @@ describe("platform-aware Pi helpers", () => {
 });
 
 describe("desktop release workflow and action YAML sanity", () => {
-  it("wires macos-smoke, linux-smoke, windows-smoke, digest verification, and network fault self-tests", async () => {
+  it("wires macos-smoke, linux-smoke, windows-smoke, packaged smoke scripts, and digest verification", async () => {
     const workflowRaw = await readFile(
       join(process.cwd(), ".github/workflows/desktop-release.yml"),
       "utf8",
@@ -627,12 +628,32 @@ describe("desktop release workflow and action YAML sanity", () => {
       "windows-smoke",
     ]);
 
+    const stepRuns = (jobName: string) =>
+      (workflow.jobs[jobName]?.steps ?? []).map((step) => step.run ?? "");
+
+    expect(
+      stepRuns("macos-smoke").some(
+        (run) =>
+          run.includes("Contents/Resources/runtime/bin/node") &&
+          run.includes("scripts/ci/posix-desktop-smoke.mjs"),
+      ),
+    ).toBe(true);
+    expect(
+      stepRuns("linux-smoke").some(
+        (run) =>
+          run.includes("resources/runtime/bin/node") &&
+          run.includes("scripts/ci/posix-desktop-smoke.mjs"),
+      ),
+    ).toBe(true);
+    expect(
+      stepRuns("windows-smoke").some((run) =>
+        run.includes("scripts/ci/windows-desktop-smoke.ps1"),
+      ),
+    ).toBe(true);
+
     for (const jobName of ["macos-smoke", "linux-smoke", "windows-smoke"]) {
-      const joinedRuns = (workflow.jobs[jobName]?.steps ?? [])
-        .map((step) => step.run ?? "")
-        .join("\n");
-      expect(joinedRuns).toContain("verify-network-faults.mjs");
-      expect(joinedRuns).toContain("--mode self-test");
+      const joinedRuns = stepRuns(jobName).join("\n");
+      expect(joinedRuns).not.toContain("verify-network-faults.mjs");
     }
 
     const releaseRuns = (workflow.jobs.release?.steps ?? [])

@@ -2,11 +2,8 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import {
-  assertNoFreshHarnessPi,
-  probeBundledPowerShell,
-  probePi,
-} from "./windows-pi-smoke.mjs";
+import { assertNoFreshHarnessPi, probePi } from "./desktop-smoke-helpers.mjs";
+import { probeBundledPowerShell } from "./windows-pi-smoke.mjs";
 
 const tempDirs: string[] = [];
 
@@ -79,14 +76,14 @@ it("kills a silent probe at its deadline", async () => {
 
 it("verifies that bundled Pi was reused without a fresh harness download", async () => {
   const home = await privateCwd();
-  await expect(assertNoFreshHarnessPi(home)).resolves.toBeUndefined();
+  await expect(assertNoFreshHarnessPi(home, "win32")).resolves.toBeUndefined();
 
   const piRoot = join(home, "runtime", "harness", "tools", "pi");
   await mkdir(join(piRoot, "1.5.2"), { recursive: true });
-  await expect(assertNoFreshHarnessPi(home)).resolves.toBeUndefined();
+  await expect(assertNoFreshHarnessPi(home, "win32")).resolves.toBeUndefined();
 
   await writeFile(join(piRoot, "1.5.2", "pi.exe"), "MZ");
-  await expect(assertNoFreshHarnessPi(home)).rejects.toThrow(
+  await expect(assertNoFreshHarnessPi(home, "win32")).rejects.toThrow(
     "Expected bundled Pi reuse",
   );
 });

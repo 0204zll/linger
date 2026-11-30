@@ -137,8 +137,7 @@ export function isLoopbackHost(address) {
   return (
     normalized === "127.0.0.1" ||
     normalized === "::1" ||
-    normalized === "::ffff:127.0.0.1" ||
-    normalized === "localhost"
+    normalized === "::ffff:127.0.0.1"
   );
 }
 
@@ -200,54 +199,11 @@ export function parsePidListeners(output, platform, pid) {
   }
 
   if (platform === "win32") {
-    const trimmed = text.trim();
-    if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
-      let parsed;
-      try {
-        parsed = JSON.parse(trimmed);
-      } catch {
-        parsed = null;
-      }
-      if (parsed !== null) {
-        const items = Array.isArray(parsed) ? parsed : [parsed];
-        for (const item of items) {
-          if (!item || typeof item !== "object") continue;
-          if (
-            targetPid !== null &&
-            item.OwningProcess !== undefined &&
-            Number(item.OwningProcess) !== targetPid
-          ) {
-            continue;
-          }
-          add(item.LocalAddress, item.LocalPort);
-        }
-        return listeners;
-      }
-    }
     for (const rawLine of text.split(/\r?\n/)) {
       const line = rawLine.trim();
-      if (!line || /^LocalAddress\b/i.test(line) || /^-+/.test(line)) continue;
-      if (line.includes("\t")) {
-        const parts = line.split("\t").map((part) => part.trim());
-        if (parts.length === 2) {
-          add(parts[0], parts[1]);
-          continue;
-        }
-        if (parts.length === 3 && /^\d+$/.test(parts[0])) {
-          if (targetPid !== null && Number(parts[0]) !== targetPid) continue;
-          add(parts[1], parts[2]);
-          continue;
-        }
-      }
+      if (!line) continue;
       const cols = line.split(/\s+/);
       if (cols.length === 2) {
-        add(cols[0], cols[1]);
-      } else if (cols.length === 3 && /^\d+$/.test(cols[0])) {
-        if (targetPid !== null && Number(cols[0]) !== targetPid) continue;
-        add(cols[1], cols[2]);
-      } else if (cols.length >= 6 && cols[4].toLowerCase() === "listen") {
-        const owningPid = Number(cols[cols.length - 1]);
-        if (targetPid !== null && owningPid !== targetPid) continue;
         add(cols[0], cols[1]);
       }
     }

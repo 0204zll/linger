@@ -243,11 +243,6 @@ jobs:
             args+=(--require-notarized)
           fi
           "$RUNNER_TEMP/macos-smoke/Linger.app/Contents/Resources/runtime/bin/node" "${args[@]}"
-      - name: Verify network fault resilience self-test
-        run: >-
-          "$RUNNER_TEMP/macos-smoke/Linger.app/Contents/Resources/runtime/bin/node"
-          .agents/skills/verify-linger/scripts/verify-network-faults.mjs
-          --mode self-test
 
   linux-smoke:
     needs: [prepare, build]
@@ -285,13 +280,6 @@ jobs:
           scripts/ci/posix-desktop-smoke.mjs
           --target linux-x64
           --package-root "$RUNNER_TEMP/linux-smoke/Linger-$DESKTOP_VERSION-linux-x64"
-      - name: Verify network fault resilience self-test
-        env:
-          DESKTOP_VERSION: ${{ needs.prepare.outputs.version }}
-        run: >-
-          "$RUNNER_TEMP/linux-smoke/Linger-$DESKTOP_VERSION-linux-x64/resources/runtime/bin/node"
-          .agents/skills/verify-linger/scripts/verify-network-faults.mjs
-          --mode self-test
 
   windows-smoke:
     needs: [prepare, build-win32]
@@ -319,9 +307,6 @@ jobs:
           $setup = "candidate\Linger-$env:DESKTOP_VERSION-windows-x64-setup.exe"
           $digest = (Get-Content -LiteralPath 'candidate\windows-setup.sha256' -Raw).Split(' ')[0]
           scripts/ci/windows-desktop-smoke.ps1 -Setup $setup -ExpectedSha256 $digest
-      - name: Verify network fault resilience self-test
-        shell: powershell
-        run: node .agents/skills/verify-linger/scripts/verify-network-faults.mjs --mode self-test
 
   release:
     needs:

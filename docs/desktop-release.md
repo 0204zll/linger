@@ -84,7 +84,7 @@ runs):
 - **`macos-smoke` (`macos-15`, needs `prepare` and `build`)**: downloads
   `Linger-<version>-macos-arm64.app.tar.gz`,
   `Linger-<version>-macos-arm64.dmg`, and `macos-arm64.sha256`; checks both
-  digests with `shasum -a 256 -c`; unpacks `Linger.app` and runs
+  digests with `shasum -a 256 -c`; and unpacks `Linger.app` and runs
   [`scripts/ci/posix-desktop-smoke.mjs`](../scripts/ci/posix-desktop-smoke.mjs)
   with the packaged Node.js runtime to verify the packaged layout and binary
   execute bits, macOS code signatures (`codesign --verify --strict` on
@@ -97,18 +97,15 @@ runs):
   `POST /api/session` refusal, one-use bootstrap token replay returning `401`),
   bundled Pi reuse without a fresh harness download, and the real Pi RPC
   handshake (`get_state`, `get_commands`, and registered `mcp` extension
-  command); and runs
-  [`.agents/skills/verify-linger/scripts/verify-network-faults.mjs`](../.agents/skills/verify-linger/scripts/verify-network-faults.mjs)
-  `--mode self-test` under the packaged Node.js runtime.
+  command).
 - **`linux-smoke` (`ubuntu-24.04`, needs `prepare` and `build`)**: downloads
   `Linger-<version>-linux-x64.tar.gz` and `linux-x64.sha256`; verifies the
-  digest with `sha256sum -c`; unpacks the archive and runs
+  digest with `sha256sum -c`; and unpacks the archive and runs
   [`scripts/ci/posix-desktop-smoke.mjs`](../scripts/ci/posix-desktop-smoke.mjs)
   under the packaged Node.js runtime to verify the packaged layout and binary
   execute bits, live packaged installer security and `ss` loopback-only TCP
   listener audit, bundled Pi reuse, and the real Pi RPC and managed MCP
-  extension handshake; and runs `verify-network-faults.mjs --mode self-test`
-  under the packaged Node.js runtime.
+  extension handshake.
 - **`windows-smoke` (`windows-2022`, needs `prepare` and `build-win32`)**:
   starts as soon as `win32-x64` finishes without waiting for `darwin-arm64`;
   downloads `Linger-<version>-windows-x64-setup.exe` and
@@ -119,7 +116,7 @@ runs):
   cross-origin refusal, and bootstrap token replay `401`), bundled Pi reuse,
   and the real Pi RPC handshake (`get_state`, `get_commands`, and the
   registered `mcp` command from the bundled managed MCP extension) with no
-  `NODE_PATH` override, followed by `verify-network-faults.mjs --mode self-test`.
+  `NODE_PATH` override.
 
 None of the smoke jobs starts full Linger services, uses model credentials,
 downloads model weights, or verifies the graphical installer, model inference,

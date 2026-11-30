@@ -2,17 +2,7 @@ import { spawn } from "node:child_process";
 import { access } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import {
-  assertNoFreshHarnessPi as assertNoFreshHarnessPiForPlatform,
-  probePi,
-  runPackagedInstallerPiSmoke,
-} from "./desktop-smoke-helpers.mjs";
-
-export { probePi };
-
-export function assertNoFreshHarnessPi(home, platform = "win32") {
-  return assertNoFreshHarnessPiForPlatform(home, platform);
-}
+import { runPackagedInstallerPiSmoke } from "./desktop-smoke-helpers.mjs";
 
 function runPowerShellCommand(executable, args, timeoutMs) {
   return new Promise((resolve, reject) => {
