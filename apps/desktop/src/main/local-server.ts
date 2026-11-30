@@ -6674,11 +6674,13 @@ export async function unpackArchive(
   const shouldVerify =
     options.verifySha256 !== undefined || options.verifyBytes !== undefined;
   // `reason` says why tar was not used; `cause` is tar's own failure.
+  // `verified` skips hashing the archive again when that already happened.
   const extractWithFallback = async (
     reason: string,
     cause?: unknown,
+    verified = false,
   ): Promise<void> => {
-    if (shouldVerify) {
+    if (shouldVerify && !verified) {
       assertArchiveIntegrity(
         file,
         await digestArchiveFile(file, signal),
@@ -6811,8 +6813,12 @@ export async function unpackArchive(
       // extractor takes it; an ASCII path, even absolute across drives, is
       // fine for tar.exe.
       if (/\P{ASCII}/u.test(archiveArg)) {
+        options.onFallback?.(command);
+        // The archive was verified just above.
         await extractWithFallback(
           `${command} cannot read a non-ASCII archive path`,
+          undefined,
+          true,
         );
         return;
       }

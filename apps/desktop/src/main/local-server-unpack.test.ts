@@ -171,15 +171,18 @@ describe("unpackArchive", () => {
       .update(await readFile(zipFile))
       .digest("hex");
     const runCommand = vi.fn();
+    const onFallback = vi.fn();
     const out = path.join(root, "out");
 
     await unpackArchive(zipFile, out, new AbortController().signal, {
       platform: "win32",
       command: "C:\\Windows\\System32\\tar.exe",
       runCommand,
+      onFallback,
       verifySha256: sha256,
     });
     expect(runCommand).not.toHaveBeenCalled();
+    expect(onFallback).toHaveBeenCalledWith("C:\\Windows\\System32\\tar.exe");
     expect(await readFile(path.join(out, "Linger.exe"), "utf8")).toBe("MZ");
 
     await expect(
