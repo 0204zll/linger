@@ -507,8 +507,12 @@ Gateway and runs Agents. The daemon exits with the app.
   (`/update /relaunch`).
   Windows refuses to rename a directory that is any process's cwd, so on
   Windows `main()` also moves the main process's cwd from `installDir` to
-  `<userData>` (`working-directory.ts`) before any module spawns a child; a
-  failure logs `app.chdir_failed` and startup continues.
+  `<userData>` (`working-directory.ts`) before any module starts, so the
+  children modules spawn (some outlive the app) inherit it. Chromium's helper
+  processes (GPU, network service) start before `app.whenReady()` and keep
+  `installDir`, but exit with the main process within the swap helper's
+  rename retry window. A failure logs `app.chdir_failed` and startup
+  continues.
 - `src/main/diagnostics.ts`: Diagnostics, "Show Logs" (opens
   `<userData>/logs`) and "Save Diagnostics" (a redacted
   `linger-diagnostics-<time>.zip` in Downloads) for the setup page's failed

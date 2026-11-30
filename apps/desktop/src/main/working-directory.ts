@@ -10,8 +10,11 @@ export interface LeaveInstallDirOptions {
 
 // Windows refuses to rename a directory that any process uses as its cwd,
 // and Linger.exe starts in installDir (Start Menu shortcut, setup relaunch).
-// Moving out before anything spawns lets every child inherit a cwd that
-// does not block the update helper's swap of installDir. Returns the error
+// Moving out before the modules start lets the children they spawn, some of
+// which outlive the app, inherit a cwd that does not block the update
+// helper's swap of installDir. Chromium's own helpers (GPU, network service)
+// start before app.whenReady() and keep installDir, but they exit with the
+// main process, within the helper's rename retry window. Returns the error
 // instead of throwing so startup never stops on it.
 export function leaveInstallDir(options: LeaveInstallDirOptions): unknown {
   if (options.platform !== "win32") return undefined;

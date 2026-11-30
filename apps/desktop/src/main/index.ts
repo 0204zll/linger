@@ -118,7 +118,8 @@ async function main(): Promise<void> {
   const log = fileLogger(path.join(userData, "logs"), {
     stderr: !app.isPackaged,
   });
-  // Before any module spawns a child that would inherit installDir as cwd.
+  // Before any module spawns a child that would inherit installDir as cwd;
+  // Chromium's helpers already started there but exit with this process.
   const chdirError = leaveInstallDir({
     platform: process.platform,
     directory: userData,
