@@ -23,6 +23,14 @@ describe("markdownPlainText", () => {
     expect(markdownPlainText(markdown)).toBe(plain);
   });
 
+  it("drops web-search citation markers", () => {
+    expect(
+      markdownPlainText(
+        "First source\u3002\uE200cite\uE202turn3search9\uE201 Second\uE200cite\uE202turn0search0\uE202turn0search3\uE201",
+      ),
+    ).toBe("First source\u3002 Second");
+  });
+
   it("flattens tables into cells without pipes or delimiter rows", () => {
     expect(
       markdownPlainText(

@@ -1,6 +1,9 @@
 const fenceMarker = /^\s{0,3}(`{3,}|~{3,})/;
 const tableDelimiter = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
 const thematicBreak = /^\s{0,3}([-*_=])(?:\s*\1){2,}\s*$/;
+// Web-search citation markers an Agent leaves in its text; the timeline shows
+// them as an unavailable source, and a preview has no room for them.
+const citationMarker = /\uE200cite\uE202[^\uE200\uE201]*\uE201/gu;
 
 /**
  * Plain text for message previews such as the sidebar, reply quotes and
@@ -9,7 +12,7 @@ const thematicBreak = /^\s{0,3}([-*_=])(?:\s*\1){2,}\s*$/;
  * so this is a line-based approximation rather than a CommonMark renderer.
  */
 export function markdownPlainText(markdown: string): string {
-  const source = markdown.split(/\r?\n/);
+  const source = markdown.replace(citationMarker, "").split(/\r?\n/);
   const lines: string[] = [];
   let fence = "";
   let table = false;
