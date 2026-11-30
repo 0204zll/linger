@@ -1,9 +1,10 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { type KeyboardEvent, useState } from "react";
+import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
 import { ModalDialog } from "@/components/ui/modal-dialog";
+import { SegmentedTabs } from "@/components/ui/segmented-tabs";
 import { Hint } from "@/features/local-computer/computer-hint";
 import { localComputersQueryKey } from "@/features/local-computer/local-computer-queries";
 import {
@@ -15,7 +16,6 @@ import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { commonMessages } from "@/i18n/common.messages";
 import type { Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
-import { cn } from "@/lib/cn";
 
 import {
   modelSourceFailureCopy,
@@ -246,74 +246,45 @@ export function ModelSourceTabs({
     ? [...modes, "voice"]
     : modes;
 
-  function handleKeyDown(
-    event: KeyboardEvent<HTMLButtonElement>,
-    index: number,
-  ) {
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-    event.preventDefault();
-    const step = event.key === "ArrowRight" ? 1 : -1;
-    const nextIndex = (index + step + visibleTabs.length) % visibleTabs.length;
-    const nextMode = visibleTabs[nextIndex];
-    if (!nextMode) return;
-    onChange(nextMode);
-    const tabs = event.currentTarget
-      .closest('[role="tablist"]')
-      ?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
-    tabs?.[nextIndex]?.focus();
-  }
-
   return (
     <div className="mt-5 flex">
-      <div
-        aria-label={t(m.modelSource)}
-        className="inline-flex w-fit max-w-full items-center gap-0.5 self-start rounded-lg bg-muted p-0.5"
-        role="tablist"
-      >
-        {visibleTabs.map((mode, index) => {
-          const selected = mode === value;
+      <SegmentedTabs
+        items={visibleTabs.map((mode) => {
           const hasActiveDot = mode === "voice" ? voiceActive : mode === active;
-          const label =
-            mode === "voice"
-              ? (voiceLabel ?? "Voice")
-              : t(modelSourceModeLabels[mode]);
-          const tab = (
-            <button
-              aria-selected={selected}
-              className={cn(
-                "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
-                selected
-                  ? "bg-card text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-              onClick={() => onChange(mode)}
-              onKeyDown={(event) => handleKeyDown(event, index)}
-              role="tab"
-              type="button"
-            >
-              {hasActiveDot ? (
-                <span
-                  aria-label={t(m.inUse)}
-                  className="size-1.5 rounded-full bg-app-success"
-                  role="img"
-                />
-              ) : null}
-              {label}
-            </button>
-          );
-          return (
-            <span className="inline-flex shrink-0" key={mode}>
-              {mode === "byok" ? (
-                <Hint align="start" placement="top" text={t(m.byokExplanation)}>
-                  {tab}
-                </Hint>
-              ) : (
-                tab
-              )}
-            </span>
-          );
+          return {
+            id: mode,
+            label: (
+              <>
+                {hasActiveDot ? (
+                  <span
+                    aria-label={t(m.inUse)}
+                    className="size-1.5 rounded-full bg-app-success"
+                    role="img"
+                  />
+                ) : null}
+                {mode === "voice"
+                  ? (voiceLabel ?? "Voice")
+                  : t(modelSourceModeLabels[mode])}
+              </>
+            ),
+            wrap:
+              mode === "byok"
+                ? (tab) => (
+                    <Hint
+                      align="start"
+                      placement="top"
+                      text={t(m.byokExplanation)}
+                    >
+                      {tab}
+                    </Hint>
+                  )
+                : undefined,
+          };
         })}
-      </div>
+        label={t(m.modelSource)}
+        onChange={onChange}
+        value={value}
+      />
     </div>
   );
 }

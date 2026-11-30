@@ -38,6 +38,21 @@ describe("ModalDialog initial focus", () => {
     expect(screen.getByRole("textbox", { name: "File name" })).toHaveFocus();
   });
 
+  it("moves initial focus past a header action into the body", () => {
+    render(
+      <ModalDialog
+        headerActions={<button type="button">Contents</button>}
+        onClose={vi.fn()}
+        title="Report"
+      >
+        <input aria-label="Filter" />
+      </ModalDialog>,
+    );
+
+    expect(screen.getByRole("textbox", { name: "Filter" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Contents" })).not.toHaveFocus();
+  });
+
   it("falls back to the footer when the body has nothing focusable", () => {
     render(
       <ModalDialog

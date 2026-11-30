@@ -191,17 +191,9 @@ export function WikiGraphPage() {
             )}
             dailyPanel={
               selectedReport ? (
-                <Suspense
-                  fallback={
-                    <div role="status" className="wiki-graph-daily-panel p-4">
-                      {t(
-                        selectedReport.kind === "daily"
-                          ? m.loadingDaily
-                          : m.loadingWeekly,
-                      )}
-                    </div>
-                  }
-                >
+                // Nothing shows while the report's code loads, so the
+                // timeline keeps its layout until the dialog opens over it.
+                <Suspense fallback={null}>
                   <DailyPanel
                     key={tenantId}
                     day={selectedReport.day}

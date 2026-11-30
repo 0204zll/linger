@@ -14,6 +14,7 @@ import { Link } from "react-router";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { ModalDialog } from "@/components/ui/modal-dialog";
+import { SegmentedTabs } from "@/components/ui/segmented-tabs";
 import { AppLogo } from "@/features/apps/app-logo";
 import { writeClipboardText } from "@/lib/clipboard";
 import { connectionAuthorizationError } from "@/features/apps/authorization-error";
@@ -412,28 +413,15 @@ function AccountMorePaneNav({
 }) {
   const t = useT();
   return (
-    <div
-      aria-label={t(accountSettingsMessages.profileSources)}
-      className="inline-flex w-fit gap-0.5 rounded-lg bg-muted p-0.5"
-      role="tablist"
-    >
-      {SOURCE_PANES.map((item) => (
-        <button
-          aria-selected={pane === item.id}
-          className={`h-7 rounded-md px-3 text-xs font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none ${
-            pane === item.id
-              ? "bg-card text-foreground shadow-sm"
-              : "text-muted-foreground hover:text-foreground"
-          }`}
-          key={item.id}
-          onClick={() => onPaneChange(item.id)}
-          role="tab"
-          type="button"
-        >
-          {t(item.label)}
-        </button>
-      ))}
-    </div>
+    <SegmentedTabs
+      items={SOURCE_PANES.map((item) => ({
+        id: item.id,
+        label: t(item.label),
+      }))}
+      label={t(accountSettingsMessages.profileSources)}
+      onChange={onPaneChange}
+      value={pane}
+    />
   );
 }
 

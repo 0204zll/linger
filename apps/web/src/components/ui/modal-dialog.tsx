@@ -103,12 +103,19 @@ export function ModalDialog({
     if (typeof dialog.showModal === "function") {
       if (!dialog.open) {
         dialog.showModal();
-        // showModal focuses the header close button first; keep initial focus
-        // on the content. Moving focus on from a focused control would mark it
-        // keyboard focus, so the first row or field lit up on every open; it
-        // shows only once the person uses the keyboard.
+        // showModal focuses the header's first button (a header action or
+        // Close); keep initial focus on the content. Moving focus on from a
+        // focused control would mark it keyboard focus, so the first row or
+        // field lit up on every open; it shows only once the person uses the
+        // keyboard.
         const close = closeButtonRef.current;
-        if (close && document.activeElement === close) {
+        const focused = document.activeElement;
+        const header = dialog.querySelector(".app-dialog-header");
+        if (
+          close &&
+          focused instanceof HTMLElement &&
+          header?.contains(focused)
+        ) {
           // A control marked data-autofocus starts the dialog; React's
           // autoFocus never reaches the DOM, so showModal() cannot see it.
           const target =
@@ -116,9 +123,9 @@ export function ModalDialog({
             firstFocusable(dialog.querySelector(".app-dialog-body")) ??
             firstFocusable(dialog.querySelector(".app-dialog-footer")) ??
             close;
-          // Refocusing the close button itself would keep its ring, so it
-          // lets go first.
-          close.blur();
+          // Refocusing a header button would keep its ring, so it lets go
+          // first.
+          focused.blur();
           target.focus({ focusVisible: false });
         }
       }
