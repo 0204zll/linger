@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { deflateRawSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { snapshotHostProcesses } from "../.agents/skills/verify-linger/scripts/host-helpers.mjs";
 import {
   compareSemver,
   detectOldPathProcesses,
@@ -623,16 +624,148 @@ describe("verify-network-faults self-test and control API", () => {
     }
   });
 
-  it("verifies SHA-256 digests on both Buffers and file paths", () => {
+  it("verifies SHA-256 digests on both Buffers and file paths", async () => {
+    expect(verifyArtifactDigest).toBe(verifySha256);
     const buf = Buffer.from("verify-sha256-sample");
     const expected = createHash("sha256").update(buf).digest("hex");
-    expect(verifySha256(buf, expected).ok).toBe(true);
-    expect(verifySha256(buf, "0".repeat(64)).ok).toBe(false);
+    expect((await verifySha256(buf, expected)).ok).toBe(true);
+    expect((await verifySha256(buf, "0".repeat(64))).ok).toBe(false);
 
     const dir = makeTempDir("linger-sha-");
     const file = path.join(dir, "sample.bin");
     writeFileSync(file, buf);
-    expect(verifySha256(file, expected).ok).toBe(true);
+    expect((await verifySha256(file, expected)).ok).toBe(true);
+  });
+});
+
+describe("verify-linger host-helpers", () => {
+  it("groups app, daemon, services, controller, local models, and ports and omits all by default", () => {
+    const processes = [
+      { pid: 100, ppid: 1, cmd: "/opt/linger/linger" },
+      { pid: 101, ppid: 100, cmd: "/opt/linger/linger --type=renderer" },
+      {
+        pid: 200,
+        ppid: 100,
+        cmd: "/home/alice/.simplexai/bin/linger-computer-daemon --config /home/alice/.simplexai/daemon.json",
+      },
+      { pid: 201, ppid: 200, cmd: "/usr/bin/node /tmp/agent-run.js" },
+      {
+        pid: 299,
+        ppid: 1,
+        cmd: "/opt/other/linger-computer-daemon --config /other/daemon.json",
+      },
+      {
+        pid: 300,
+        ppid: 1,
+        cmd: "node /home/alice/.simplexai/installer/native-process-worker.mjs --service teamhub",
+      },
+      {
+        pid: 301,
+        ppid: 300,
+        cmd: "/home/alice/.simplexai/sources/0.16.33/apps/teamhub/teamhub --port 8080",
+      },
+      {
+        pid: 400,
+        ppid: 1,
+        cmd: "/home/alice/.simplexai/tools/localmodels/bin/localmodels foundations serve --home /home/alice/.simplexai",
+      },
+      {
+        pid: 500,
+        ppid: 1,
+        cmd: "/home/alice/.local/share/bifrost-http --port 4100",
+      },
+      {
+        pid: 501,
+        ppid: 1,
+        cmd: "/home/alice/.simplexai/runtime/localmodels/llama-server --port 4101",
+      },
+      { pid: 502, ppid: 501, cmd: "/usr/bin/helper-worker" },
+      { pid: 999, ppid: 1, cmd: "/usr/bin/unrelated-app" },
+    ];
+    const ports = new Map<number, Set<number>>([
+      [100, new Set([9222])],
+      [301, new Set([8080])],
+      [400, new Set([4099])],
+      [500, new Set([4100])],
+      [501, new Set([4101])],
+      [999, new Set([1234])],
+    ]);
+
+    const snap = snapshotHostProcesses({
+      appExe: "/opt/linger/linger",
+      home: "/home/alice/.simplexai",
+      processes,
+      ports,
+      platform: "linux",
+    });
+
+    expect(snap.main.map((p) => p.pid)).toEqual([100]);
+    expect(snap.app.map((p) => p.pid)).toEqual([100, 101]);
+    expect(snap.daemon.map((p) => p.pid)).toEqual([200]);
+    expect(snap.daemonTree.map((p) => p.pid)).toEqual([201]);
+    expect(snap.services.map((p) => p.pid)).toEqual([300, 301]);
+    expect(snap.controller.map((p) => p.pid)).toEqual([400]);
+    expect(snap.localModels.map((p) => p.pid)).toEqual([500, 501, 502]);
+    expect(snap.serving).toEqual([301, 400, 500, 501]);
+    expect(snap.ports).toEqual({
+      app: [9222],
+      services: [8080],
+      localModels: [4100, 4101],
+    });
+    expect("all" in snap).toBe(false);
+
+    const snapWithAll = snapshotHostProcesses({
+      appExe: "/opt/linger/linger",
+      home: "/home/alice/.simplexai",
+      includeAll: true,
+      processes,
+      ports,
+      platform: "linux",
+    });
+    expect(snapWithAll.all).toEqual(processes);
+  });
+
+  it("matches Windows paths case-insensitively using win32 path semantics", () => {
+    const processes = [
+      {
+        pid: 10,
+        ppid: 4,
+        cmd: '"C:\\USERS\\ALICE\\APPDATA\\LOCAL\\PROGRAMS\\LINGER\\LINGER.EXE"',
+      },
+      {
+        pid: 11,
+        ppid: 10,
+        cmd: '"C:\\Users\\Alice\\.simplexai\\bin\\linger-computer-daemon.exe" --config C:\\Users\\Alice\\.simplexai\\daemon.json',
+      },
+      {
+        pid: 12,
+        ppid: 4,
+        cmd: "C:\\Users\\Alice\\AppData\\Local\\localmodels\\bifrost-http.exe --port 4100",
+      },
+      {
+        pid: 13,
+        ppid: 4,
+        cmd: "C:\\Users\\Alice\\.simplexai\\runtime\\localmodels\\llama.exe --port 4101",
+      },
+    ];
+    const ports = new Map<number, Set<number>>([
+      [12, new Set([4100])],
+      [13, new Set([4101])],
+    ]);
+
+    const snap = snapshotHostProcesses({
+      appExe: "C:\\Users\\alice\\AppData\\Local\\Programs\\Linger\\Linger.exe",
+      home: "C:\\Users\\alice\\.simplexai",
+      processes,
+      ports,
+      platform: "win32",
+    });
+
+    expect(snap.main.map((p) => p.pid)).toEqual([10]);
+    expect(snap.daemon.map((p) => p.pid)).toEqual([11]);
+    expect(snap.localModels.map((p) => p.pid)).toEqual([12, 13]);
+    expect(snap.ports.localModels).toEqual([4100, 4101]);
+    expect("all" in snap).toBe(false);
   });
 });
 

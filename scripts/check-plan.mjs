@@ -123,6 +123,7 @@ export const TARGETS = [
     lane: "fast",
     paths: [
       "scripts/",
+      ".agents/skills/verify-linger/scripts/",
       "contracts/",
       ".dockerignore",
       ".env.example",

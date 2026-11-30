@@ -7,18 +7,14 @@
 // Evidence goes to test-results/verify-linger/network-faults.<random>/.
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import {
-  chmodSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+
+import { verifySha256 } from "./host-helpers.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptDir, "../../../..");
@@ -36,21 +32,7 @@ const FAULT_MODES = new Set([
 
 // --- Exported helpers -----------------------------------------------------
 
-export function verifySha256(bufferOrPath, expectedHex) {
-  const expected = String(expectedHex ?? "")
-    .trim()
-    .toLowerCase();
-  const data =
-    Buffer.isBuffer(bufferOrPath) || bufferOrPath instanceof Uint8Array
-      ? bufferOrPath
-      : readFileSync(bufferOrPath);
-  const actual = createHash("sha256").update(data).digest("hex");
-  return {
-    ok: /^[0-9a-f]{64}$/.test(expected) && actual === expected,
-    actual,
-    expected,
-  };
-}
+export { verifySha256 };
 
 function normalizeFault(input) {
   if (!input || typeof input !== "object") {
@@ -1005,7 +987,7 @@ export async function runSelfTest({
       }
 
       const full = Buffer.concat([firstPart.body, secondPart.body]);
-      const digest = verifySha256(full, expectedSha);
+      const digest = await verifySha256(full, expectedSha);
       if (!digest.ok || full.length !== upstream.artifactBytes) {
         throw new Error(
           `Resumed artifact mismatch: len=${full.length} expectedLen=${upstream.artifactBytes} shaOk=${digest.ok}`,
@@ -1037,7 +1019,10 @@ export async function runSelfTest({
           `corrupt_body changed payload length: ${corrupted.body.length} != ${upstream.artifactBytes}`,
         );
       }
-      const digest = verifySha256(corrupted.body, upstream.artifactSha256);
+      const digest = await verifySha256(
+        corrupted.body,
+        upstream.artifactSha256,
+      );
       if (digest.ok) {
         throw new Error("verifySha256 unexpectedly accepted corrupted payload");
       }

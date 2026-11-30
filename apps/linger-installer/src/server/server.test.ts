@@ -231,7 +231,12 @@ test("starts, exchanges a one-time session, lists instances, and closes cleanly 
   await server.closed;
 });
 
-test("returns INVALID_REQUEST on a corrupt sibling instance.json without crashing or mutating disk state", async () => {
+// Records the current fail-closed listing behavior: a truncated sibling
+// instance.json causes GET /api/instances to return 400 INVALID_REQUEST for
+// the whole list (hiding the healthy instance rather than skipping bad
+// records), while proving the server process stays up, other endpoints
+// (/, /api/jobs) remain responsive, and neither instance.json is mutated.
+test("fails closed with INVALID_REQUEST on a corrupt sibling instance.json while keeping the server responsive and disk untouched", async () => {
   const home = await mkdtemp(path.join(tmpdir(), "installer-corrupt-"));
   cleanup.push(() => rm(home, { recursive: true, force: true }));
   const webDir = path.join(home, "web");

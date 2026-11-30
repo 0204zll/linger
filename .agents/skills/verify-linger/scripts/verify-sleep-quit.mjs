@@ -32,6 +32,13 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
+import {
+  alive,
+  listeningPorts,
+  snapshotHostProcesses,
+  waitFor,
+} from "./host-helpers.mjs";
+
 const repoRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../../../..",
@@ -170,190 +177,10 @@ async function main() {
     process.stdout.write(
       `${JSON.stringify({ at: new Date().toISOString(), event, ...fields })}\n`,
     );
-  const lower = (text) => (isWindows ? text.toLowerCase() : text);
-
   // --- Processes and ports -------------------------------------------------
 
-  function listProcesses() {
-    if (isWindows) {
-      const script =
-        "Get-CimInstance Win32_Process | ForEach-Object { '{0}`t{1}`t{2}' -f $_.ProcessId,$_.ParentProcessId,$_.CommandLine }";
-      const out = spawnSync(
-        "powershell.exe",
-        ["-NoProfile", "-NonInteractive", "-Command", script],
-        { encoding: "utf8", windowsHide: true, maxBuffer: 64 << 20 },
-      ).stdout;
-      return out
-        .split(/\r?\n/)
-        .map((line) => line.split("\t"))
-        .filter((parts) => parts.length >= 3 && parts[2])
-        .map(([pid, ppid, ...cmd]) => ({
-          pid: Number(pid),
-          ppid: Number(ppid),
-          cmd: cmd.join("\t"),
-        }));
-    }
-    const out = spawnSync("ps", ["-axo", "pid=,ppid=,stat=,args="], {
-      encoding: "utf8",
-      env: { ...process.env, LC_ALL: "C" },
-      maxBuffer: 64 << 20,
-    }).stdout;
-    return out
-      .split("\n")
-      .map((line) => line.trim().match(/^(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/))
-      .filter(Boolean)
-      .filter((m) => !m[3].startsWith("Z"))
-      .map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), cmd: m[4] }));
-  }
-
-  function listeningPorts() {
-    const ports = new Map();
-    const add = (pid, port) => {
-      if (!ports.has(pid)) ports.set(pid, new Set());
-      ports.get(pid).add(port);
-    };
-    if (isWindows) {
-      const out = spawnSync(
-        "powershell.exe",
-        [
-          "-NoProfile",
-          "-NonInteractive",
-          "-Command",
-          "Get-NetTCPConnection -State Listen | ForEach-Object { '{0} {1}' -f $_.OwningProcess,$_.LocalPort }",
-        ],
-        { encoding: "utf8", windowsHide: true },
-      ).stdout;
-      for (const line of out.split(/\r?\n/)) {
-        const [pid, port] = line.trim().split(" ").map(Number);
-        if (pid && port) add(pid, port);
-      }
-    } else if (process.platform === "linux") {
-      const out = spawnSync("ss", ["-ltnpH"], { encoding: "utf8" }).stdout;
-      for (const line of out.split("\n")) {
-        const port = Number(line.match(/:(\d+)\s+\S+:\*?\S*\s/)?.[1]);
-        for (const m of line.matchAll(/pid=(\d+)/g)) add(Number(m[1]), port);
-      }
-    } else {
-      const out = spawnSync("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpn"], {
-        encoding: "utf8",
-      }).stdout;
-      let pid = 0;
-      for (const line of out.split("\n")) {
-        if (line.startsWith("p")) pid = Number(line.slice(1));
-        else if (line.startsWith("n"))
-          add(pid, Number(line.slice(line.lastIndexOf(":") + 1)));
-      }
-    }
-    return ports;
-  }
-
-  // Groups the processes that belong to this app and installation.
-  function snapshot() {
-    const all = listProcesses();
-    const byParent = new Map();
-    for (const p of all) {
-      if (!byParent.has(p.ppid)) byParent.set(p.ppid, []);
-      byParent.get(p.ppid).push(p);
-    }
-    const descendants = (roots) => {
-      const seen = new Set();
-      const queue = [...roots];
-      while (queue.length) {
-        const p = queue.pop();
-        if (seen.has(p.pid)) continue;
-        seen.add(p.pid);
-        queue.push(...(byParent.get(p.pid) ?? []));
-      }
-      return all.filter((p) => seen.has(p.pid));
-    };
-    const homeText = lower(home);
-    const appText = lower(appExe);
-    const exeOf = (cmd) => lower(cmd.replace(/^"([^"]+)".*$/, "$1"));
-    const isApp = (p) =>
-      exeOf(p.cmd).startsWith(appText) || lower(p.cmd).startsWith(appText);
-    const main = all.filter((p) => isApp(p) && !p.cmd.includes("--type="));
-    const mainPids = new Set(main.map((p) => p.pid));
-    // The app's own daemon: other Computers on the host run the same binary.
-    const daemon = all.filter(
-      (p) =>
-        mainPids.has(p.ppid) &&
-        /linger-computer-daemon(\.exe)?"?\s+--config/.test(p.cmd),
-    );
-    const mine = (p) => lower(p.cmd).includes(homeText);
-    // localmodels may keep its gateway binary in the user's data folder.
-    const userText = lower(path.dirname(home));
-    const services = descendants(
-      all.filter((p) => mine(p) && p.cmd.includes("native-process-worker")),
-    );
-    const servicePids = new Set(services.map((p) => p.pid));
-    const controller = all.filter(
-      (p) => mine(p) && /localmodels\s+foundations\b/.test(p.cmd),
-    );
-    const isGateway = (p) =>
-      /^bifrost-http/i.test(path.basename(exeOf(p.cmd).split(" ")[0])) &&
-      lower(p.cmd).includes(userText);
-    const isModelTool = (p) =>
-      mine(p) &&
-      /[/\\](tools|runtime)[/\\](localmodels|model-services)[/\\]/i.test(p.cmd);
-    const localModelRoots = all.filter(
-      (p) =>
-        !servicePids.has(p.pid) &&
-        !controller.includes(p) &&
-        (isGateway(p) || isModelTool(p)),
-    );
-    const daemonTree = descendants(daemon).filter(
-      (p) => !daemon.includes(p) && !localModelRoots.includes(p),
-    );
-    const localModels = descendants(localModelRoots).filter(
-      (p) => !controller.includes(p),
-    );
-    const ports = listeningPorts();
-    const portsOf = (group) => [
-      ...new Set(group.flatMap((p) => [...(ports.get(p.pid) ?? [])])),
-    ];
-    const appTree = descendants(main);
-    // Processes that must outlive a freeze or a quit: per-request children
-    // (database backends, tool calls) come and go.
-    const serving = [...services, ...controller, ...localModels]
-      .filter((p) => ports.has(p.pid))
-      .map((p) => p.pid);
-    return {
-      at: new Date().toISOString(),
-      main,
-      app: appTree.filter(isApp),
-      daemon,
-      daemonTree,
-      services,
-      controller,
-      localModels,
-      serving,
-      ports: {
-        app: portsOf(appTree.filter(isApp)),
-        services: portsOf(services),
-        localModels: portsOf(localModels),
-      },
-    };
-  }
-
+  const snapshot = () => snapshotHostProcesses({ appExe, home });
   const pids = (group) => group.map((p) => p.pid);
-  const alive = (pid) => {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch (error) {
-      return error.code === "EPERM";
-    }
-  };
-
-  async function waitFor(check, timeoutMs, intervalMs = 1000) {
-    const deadline = Date.now() + timeoutMs;
-    for (;;) {
-      const value = await check();
-      if (value) return value;
-      if (Date.now() > deadline) return undefined;
-      await delay(intervalMs);
-    }
-  }
 
   // --- Freeze and thaw ------------------------------------------------------
 
