@@ -10655,6 +10655,7 @@ describe("LocalServerModule setup sources", () => {
   });
 
   it("lists the kit's models, prices a pick and installs exactly that model", async () => {
+    // A 1 MiB model keeps the install's free-space check off the host disk.
     const commands = setupCommands({
       "--check-local-model": [
         {
@@ -10662,7 +10663,7 @@ describe("LocalServerModule setup sources", () => {
           fits: true,
           memoryBytes: 24e9,
           downloadBytes: 12.3e9,
-          diskBytes: 12.5e9,
+          diskBytes: 1024 ** 2,
           diskFreeBytes: 400e9,
         },
       ],
@@ -10701,7 +10702,7 @@ describe("LocalServerModule setup sources", () => {
       fits: true,
       memoryBytes: 24e9,
       downloadBytes: 12.3e9,
-      diskBytes: 12.5e9,
+      diskBytes: 1024 ** 2,
       diskFreeBytes: 400e9,
     });
     // Only a model the check listed is priced.
