@@ -1031,12 +1031,18 @@ test("forwards real Harness byte progress without forwarding native logs or secr
   await runLocalmodels(
     f.home,
     ["harness", "apply", "plan", "--jsonl"],
-    { onEvent },
+    { onEvent, progressName: "codex" },
     { run },
   );
   expect(onEvent).toHaveBeenCalledWith(
     expect.objectContaining({
-      progress: { completed: 4, total: 10, unit: "bytes" },
+      progress: {
+        completed: 4,
+        total: 10,
+        unit: "bytes",
+        subject: "harness",
+        name: "codex",
+      },
     }),
   );
   expect(JSON.stringify(onEvent.mock.calls)).not.toContain("hidden");
@@ -1071,7 +1077,7 @@ test("emits download:retrying stage and byte progress without a total when total
     stage: "runtime",
     state: "running",
     message: "Downloading the selected Harness (2.0 MB)…",
-    progress: { completed: 2097152, unit: "bytes" },
+    progress: { completed: 2097152, unit: "bytes", subject: "harness" },
   });
 });
 
@@ -1316,7 +1322,7 @@ test("maps source apply download stages to model gateway messages", async () => 
   ]);
   expect(onEvent).toHaveBeenCalledWith(
     expect.objectContaining({
-      progress: { completed: 4, total: 10, unit: "bytes" },
+      progress: { completed: 4, total: 10, unit: "bytes", subject: "gateway" },
     }),
   );
   expect(JSON.stringify(onEvent.mock.calls)).not.toContain("private-secret");

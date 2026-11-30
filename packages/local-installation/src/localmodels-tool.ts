@@ -28,7 +28,7 @@ import {
   validatePublishedServiceSource,
   type PublishedServiceSource,
 } from "./published-source.js";
-import type { InstallerEvent } from "./events.js";
+import type { InstallerEvent, ProgressSubject } from "./events.js";
 import { renameRetrying } from "./fs-retry.js";
 import {
   ensureStableBundledPi,
@@ -54,6 +54,9 @@ interface ToolManifest {
 type Options = ProcessOptions & {
   onEvent?: (event: InstallerEvent) => void;
   bundledPi?: BundledPi | null;
+  // Names what a `harness apply` download installs (codex, claude or pi),
+  // carried on its byte progress.
+  progressName?: string;
 };
 export function validateToolSource(value: unknown): LocalmodelsToolSource {
   const source = validatePublishedServiceSource(value);
@@ -570,7 +573,12 @@ async function prepareLocalmodelsTool(
                     state: "running",
                     message:
                       "Downloading the model and Harness installation tool…",
-                    progress: { completed, total, unit: "bytes" },
+                    progress: {
+                      completed,
+                      total,
+                      unit: "bytes",
+                      subject: "kit",
+                    },
                   }),
               },
               dependencies.fetcher,
@@ -1472,6 +1480,12 @@ async function runLocalmodelsCommand(
       : sourceApply
         ? "Downloading the model gateway"
         : "Downloading the selected Harness";
+  const subject: ProgressSubject =
+    args[0] === "gateway" || sourceApply ? "gateway" : "harness";
+  const named =
+    subject === "harness" && options.progressName
+      ? { name: options.progressName }
+      : {};
   type LocalmodelsPhase = "download" | "extract" | "verify" | "install";
   const phaseMs: Partial<Record<LocalmodelsPhase, number>> = {};
   let activePhase: LocalmodelsPhase | undefined;
@@ -1584,8 +1598,10 @@ async function runLocalmodelsCommand(
               completed: value.completed,
               total: value.total as number,
               unit: "bytes",
+              subject,
+              ...named,
             }
-          : { completed: value.completed, unit: "bytes" },
+          : { completed: value.completed, unit: "bytes", subject, ...named },
       });
     }
   };

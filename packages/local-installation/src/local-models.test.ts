@@ -129,6 +129,84 @@ test("delegates planning and review without pinning a model, decision or GPU", a
   expect(f.call.mock.calls.some((c) => c[1][1] === "apply")).toBe(false);
   await expectPrivate(path.join(f.home, "runtime/localmodels/plan.json"));
 });
+test("plans exactly the model picked in setup and keeps it through approval", async () => {
+  const f = await fixture();
+  const planner: { quant?: string } = {};
+  const call = vi.fn<typeof runLocalmodels>(async (home, args, options) => {
+    if (args[0] === "stack" && args[1] === "plan") {
+      const llm = args.indexOf("--llm");
+      await writeFile(
+        args[args.indexOf("--out") + 1]!,
+        JSON.stringify({
+          schema: "localmodels.stack-plan/v1",
+          plan_id: f.id,
+          llm: {
+            model: {
+              id: args[llm + 1],
+              quant: planner.quant ?? args[args.indexOf("--quant") + 1],
+            },
+          },
+        }),
+        { mode: 0o600 },
+      );
+      return { code: 0, stdout: "{}", stderr: "" };
+    }
+    return f.call(home, args, options);
+  });
+  const picked = { ...f.options, localModel: "qwen3.6-35b-a3b:UD-IQ4_XS" };
+  await prepareLocalModels(f.instance, picked, { localmodels: call });
+  const plans = () => call.mock.calls.filter((c) => c[1][1] === "plan");
+  const plan = plans()[0]![1];
+  expect(plan.slice(2, 6)).toEqual([
+    "--llm",
+    "qwen3.6-35b-a3b",
+    "--quant",
+    "UD-IQ4_XS",
+  ]);
+  const inputs = JSON.parse(
+    await readFile(
+      path.join(f.home, "runtime/localmodels/plan-inputs.json"),
+      "utf8",
+    ),
+  );
+  expect(inputs.llm).toBe("qwen3.6-35b-a3b:UD-IQ4_XS");
+  // The approval retry carries the same pick and applies the saved plan.
+  await prepareLocalModels(
+    f.instance,
+    { ...picked, localModelsApproval: f.id },
+    { localmodels: call },
+  );
+  expect(plans()).toHaveLength(1);
+  expect(call.mock.calls.some((c) => c[1][1] === "apply")).toBe(true);
+  // The same pick again keeps the plan; another pick plans again.
+  await prepareLocalModels(f.instance, picked, { localmodels: call });
+  expect(plans()).toHaveLength(1);
+  await prepareLocalModels(
+    f.instance,
+    { ...f.options, localModel: "inkling-2-mini:UD-Q4_K_M" },
+    { localmodels: call },
+  );
+  expect(plans()).toHaveLength(2);
+  expect(plans()[1]![1]).toContain("inkling-2-mini");
+  // A planner that swaps in another quant is refused before saving its plan.
+  planner.quant = "UD-IQ3_XXS";
+  const before = await readFile(
+    path.join(f.home, "runtime/localmodels/plan.json"),
+    "utf8",
+  );
+  const swapped = await prepareLocalModels(
+    f.instance,
+    { ...f.options, localModel: "ornith-1.5-9b:Q4_K_M" },
+    { localmodels: call },
+  );
+  expect(swapped).toMatchObject({
+    code: 4,
+    details: { code: "LOCAL_MODELS_UNAVAILABLE" },
+  });
+  expect(
+    await readFile(path.join(f.home, "runtime/localmodels/plan.json"), "utf8"),
+  ).toBe(before);
+});
 test("asks review and binding for English messages", async () => {
   const f = await fixture();
   await prepareLocalModels(f.instance, f.options, { localmodels: f.call });
@@ -321,7 +399,13 @@ test("forwards actual split JSONL byte counters but never raw output", async () 
   );
   expect(f.options.onEvent.mock.calls.flat()).toContainEqual(
     expect.objectContaining({
-      progress: { completed: 4, total: 10, unit: "bytes", partial: true },
+      progress: {
+        completed: 4,
+        total: 10,
+        unit: "bytes",
+        partial: true,
+        subject: "model",
+      },
     }),
   );
   expect(JSON.stringify(f.options.onEvent.mock.calls)).not.toContain("hidden");
@@ -2054,7 +2138,13 @@ test("streams more than the process capture limit during an approved stack apply
   ).toBeUndefined();
   expect(f.options.onEvent.mock.calls.flat()).toContainEqual(
     expect.objectContaining({
-      progress: { completed: 2, total: 2, unit: "bytes", partial: true },
+      progress: {
+        completed: 2,
+        total: 2,
+        unit: "bytes",
+        partial: true,
+        subject: "model",
+      },
     }),
   );
   expect(
@@ -2387,16 +2477,21 @@ test("names what downloads and keeps the tool's counters", () => {
       unit: "bytes",
       bytesPerSecond: 3,
       partial: true,
+      subject: "model",
     },
   });
   // Whole-component counters, once the tool sends them, replace the file's.
   expect(
     stackProgress({ ...progress, component_done: 40, component_total: 100 })
       ?.progress,
-  ).toEqual({ completed: 40, total: 100, unit: "bytes" });
+  ).toEqual({ completed: 40, total: 100, unit: "bytes", subject: "model" });
   expect(stackProgress({ ...progress, step: "engine" })?.message).toBe(
     "Downloading the inference engine…",
   );
+  // The engine's bytes say they are the engine's, for the page's line.
+  expect(
+    stackProgress({ ...progress, step: "engine" })?.progress?.subject,
+  ).toBe("engine");
   expect(
     stackProgress({ ...progress, component: "embedding", phase: "verify" })
       ?.message,

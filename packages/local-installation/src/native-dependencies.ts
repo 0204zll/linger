@@ -1009,7 +1009,12 @@ export async function prepareNativeDependencies(options: {
               : artifact.file !== undefined
                 ? `Copying bundled ${name}`
                 : `Downloading private ${name}`,
-          progress: { completed, total, unit: "bytes" },
+          progress: {
+            completed,
+            total,
+            unit: "bytes",
+            subject: artifact.file !== undefined ? "bundled" : "dependency",
+          },
         }),
       options.fetcher,
       options.home,
@@ -1328,7 +1333,12 @@ export async function prepareNativeVoiceTools(options: {
             : tools.file !== undefined
               ? `Copying bundled ${name}`
               : `Downloading private ${name}`,
-        progress: { completed, total, unit: "bytes" },
+        progress: {
+          completed,
+          total,
+          unit: "bytes",
+          subject: tools.file !== undefined ? "bundled" : "dependency",
+        },
       }),
     options.fetcher,
     options.home,

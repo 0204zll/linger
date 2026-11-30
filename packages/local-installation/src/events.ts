@@ -6,6 +6,14 @@ export type InstallStage =
   | "account"
   | "computer"
   | "runtime";
+export type ProgressSubject =
+  | "bundled"
+  | "dependency"
+  | "kit"
+  | "harness"
+  | "gateway"
+  | "model"
+  | "engine";
 export interface InstallerEvent {
   kind: "stage" | "log";
   stage?: InstallStage;
@@ -19,6 +27,11 @@ export interface InstallerEvent {
     bytesPerSecond?: number;
     // Counts only the file downloading now, not the whole download.
     partial?: boolean;
+    // What the bytes are: `bundled` copies a file the package ships, with
+    // no network; every other subject downloads.
+    subject?: ProgressSubject;
+    // Which one, such as the runtime a `harness` download installs.
+    name?: string;
   };
 }
 export interface InstallObserver {

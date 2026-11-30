@@ -860,6 +860,19 @@ components:
           description: Explicit consent to share currently free GPU memory with existing tasks; defaults to false and never stops other processes.
         setupChoice:
           $ref: "#/components/schemas/SetupChoice"
+        linkedRuntimes:
+          type: array
+          maxItems: 2
+          uniqueItems: true
+          items:
+            type: string
+            enum: [codex, claude]
+          description: Subscription runtimes signed in during setup that the Computer also configures beside setupChoice, which stays the default runtime. Requires setupChoice codex or claude.
+        localModel:
+          type: string
+          maxLength: 200
+          pattern: ^[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+$
+          description: The local model picked in setup as a model library id (`<catalog id>:<quant>`); the plan installs exactly this model. Requires setupChoice local-models.
         localModelsApproval:
           type: string
           pattern: ^[a-f0-9]{64}$
@@ -1047,6 +1060,14 @@ components:
         partial:
           type: boolean
           description: The counter covers only the file downloading now, not the whole download, so it gives no remaining amount.
+        subject:
+          type: string
+          enum: [bundled, dependency, kit, harness, gateway, model, engine]
+          description: What the bytes are. `bundled` copies a file the package ships (no network); every other value downloads.
+        name:
+          type: string
+          maxLength: 40
+          description: Which one of the subject, such as the runtime a `harness` download installs (codex, claude or pi).
     RuntimeLogin:
       type: object
       additionalProperties: false
@@ -1082,6 +1103,11 @@ components:
         shareGpu:
           type: boolean
           description: Explicit consent to share currently free GPU memory with existing tasks; defaults to false and never stops other processes.
+        localModel:
+          type: string
+          maxLength: 200
+          pattern: ^[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+$
+          description: The local model picked in setup that this job installs, when one was picked.
         runtime:
           $ref: "#/components/schemas/InstanceRuntime"
           description: Runtime paths from this completed desktop installation, available when polling the live job.

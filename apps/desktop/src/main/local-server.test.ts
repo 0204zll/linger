@@ -47,6 +47,7 @@ import {
   LocalServerModule,
   MIN_MACOS,
   anotherMeMissing,
+  changeOwnerPassword,
   checkLocation,
   computerNotOnline,
   followHttps,
@@ -59,6 +60,8 @@ import {
   parseSetCookie,
   pollDelayMs,
   LocalServerUnverifiedError,
+  setupModelOptions,
+  PasswordChangeError,
   proveLocalServer,
   runChild,
   RUNTIME_LOOKUP_HINT_MS,
@@ -70,6 +73,7 @@ import {
   type LocalServerIdentity,
   type LocalServerOptions,
 } from "./local-server.js";
+import type { SetupCommandRunner } from "./setup-sources.js";
 import {
   localIdentityProof,
   localSessionProof,
@@ -169,6 +173,11 @@ if (args.includes("--migrate")) {
   process.exit(0);
 }
 if (args.includes("--check-byok")) {
+  const byok = JSON.parse(fs.readFileSync(0, "utf8") || "{}");
+  if (byok.modelId === "unreachable") {
+    process.stdout.write(JSON.stringify({ ok: false, code: "BYOK_UNREACHABLE", message: "Could not reach https://byok.example/v1/responses (URLError)." }) + "\n");
+    process.exit(1);
+  }
   fs.mkdirSync(path.join(home, "installer"), { recursive: true });
   fs.writeFileSync(
     path.join(home, "installer", "byok-env.json"),
@@ -294,7 +303,13 @@ if (args.includes("--prefetch-bifrost")) {
     ...(lowMemory ? { basis: "capacity", memory: { ramAvailableBytes: 2899102924, ramRequiredBytes: 13689304433 } } : {}),
   };
   const finalEstimate = oldDriver || portBlocked ? { model: "", downloadBytes: null, diskBytes: null, memoryBytes: null } : estimate;
-  process.stdout.write(JSON.stringify({ hardware, localModels: { ...local, reasons, estimate: finalEstimate }, recommendation }) + "\n");
+  // The model library's name for the plan, when a test asks for one.
+  const libraryFile = path.join(target, "library-model");
+  const libraryModel = fs.existsSync(libraryFile) ? fs.readFileSync(libraryFile, "utf8").trim() : undefined;
+  // The picker's models, when a test lists some.
+  const modelsFile = path.join(target, "library-models");
+  const models = fs.existsSync(modelsFile) ? JSON.parse(fs.readFileSync(modelsFile, "utf8")) : undefined;
+  process.stdout.write(JSON.stringify({ hardware, localModels: { ...local, reasons, estimate: finalEstimate, ...(libraryModel ? { libraryModel } : {}), ...(models ? { models, totalMemoryBytes: 68719476736, availableMemoryBytes: 41231686041 } : {}) }, recommendation }) + "\n");
   process.exit(0);
 } else {
 fs.mkdirSync(path.join(home, "installer"), { recursive: true });
@@ -1217,6 +1232,71 @@ describe("LocalServerModule", () => {
       runtime: "codex",
       state: "signed_in",
     });
+    await f.host.stop("quit");
+  });
+
+  it("retries sign-in polling on transient 504 and TimeoutError responses without aborting installation", async () => {
+    const api = installerApi();
+    api.runtime.setupChoice = "codex";
+    api.runtime.login = { state: "idle" };
+    let pollCount = 0;
+    const baseHandle = api.handle;
+    const flakyApi: typeof api = {
+      ...api,
+      handle: async (url, init) => {
+        if (url.pathname === "/api/runtime-login" && init?.method === "GET") {
+          pollCount += 1;
+          if (pollCount === 1) {
+            return Response.json(
+              {
+                code: "RUNTIME_LOGIN_TIMEOUT",
+                message:
+                  "Checking the AI runtime sign-in status timed out. Retry shortly.",
+              },
+              { status: 504 },
+            );
+          }
+          if (pollCount === 2) {
+            throw new DOMException(
+              "The operation was aborted due to timeout",
+              "TimeoutError",
+            );
+          }
+          if (pollCount === 3) {
+            throw Object.assign(new Error("headers timeout"), {
+              code: "UND_ERR_HEADERS_TIMEOUT",
+            });
+          }
+          api.runtime.login = { state: "ready" };
+        }
+        return baseHandle(url, init);
+      },
+    };
+    const f = fixture(
+      (home) => ({ ...withCheckout(home), signInPollMs: 5 }),
+      {},
+      checkout,
+      flakyApi,
+    );
+    const warn = vi.spyOn(f.host.ctx.log, "warn");
+    await f.host.start();
+    await f.module.begin();
+    expect(pollCount).toBeGreaterThanOrEqual(4);
+    expect(f.module.status().phase).toBe("ready");
+    expect(warn).toHaveBeenCalledWith(
+      "local_server.runtime_login_poll_failed",
+      expect.objectContaining({
+        runtime: "codex",
+        status: 504,
+        code: "RUNTIME_LOGIN_TIMEOUT",
+      }),
+    );
+    expect(warn).toHaveBeenCalledWith(
+      "local_server.runtime_login_poll_failed",
+      expect.objectContaining({
+        runtime: "codex",
+      }),
+    );
     await f.host.stop("quit");
   });
 
@@ -2641,6 +2721,20 @@ describe("LocalServerModule", () => {
     expect(seenByok.ANTHROPIC_BASE_URL).not.toBe(
       "https://shell-profile.example",
     );
+    // A failed check keeps its code for the page's short line.
+    await installFixture.module.checkByok({
+      runtime: "codex",
+      baseUrl: "https://byok.example",
+      path: "/v1",
+      endpoint: "/responses",
+      modelId: "unreachable",
+      protocol: "openai-responses",
+    });
+    expect(installFixture.module.status().byokCheck).toEqual({
+      state: "failed",
+      code: "BYOK_UNREACHABLE",
+      message: "Could not reach https://byok.example/v1/responses (URLError).",
+    });
 
     await installFixture.module.begin();
     const seenServer = JSON.parse(
@@ -2694,28 +2788,6 @@ describe("LocalServerModule", () => {
       "https://shell-profile.example",
     );
     await resumeFixture.host.stop("quit");
-  });
-
-  it("marks checked Inkling 2 Mini models with featuredInkling using the shared matcher", async () => {
-    const f = fixture({ checkout: "/src" }, {}, (home) => {
-      mkdirSync(home, { recursive: true });
-      writeFileSync(
-        path.join(home, "inspect-model"),
-        "thinkingmachines/Inkling-2-Mini",
-      );
-    });
-    await f.host.start();
-    f.module.inspect();
-    await waitForInstaller(() =>
-      expect(f.module.status().localModels).toMatchObject({
-        state: "checked",
-        eligible: true,
-        model: {
-          name: "thinkingmachines/Inkling-2-Mini",
-          featuredInkling: true,
-        },
-      }),
-    );
   });
 
   it("forwards validated CUDA driver versions without leaking tool prose", async () => {
@@ -8531,6 +8603,129 @@ describe("signInWithLocalIdentity", () => {
   });
 });
 
+// A TeamHub with KEY whose owner signs in with `current`; the password
+// change answers with `change`.
+const passwordTeamhub = (
+  current: string,
+  change: () => Response = () => new Response(null, { status: 204 }),
+) =>
+  vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const body = init?.body ? (JSON.parse(String(init.body)) as never) : {};
+    switch (url.pathname) {
+      case "/v0/local/identity":
+        return Response.json({
+          proof: localIdentityProof(
+            KEY,
+            (body as { nonce: string }).nonce,
+            WEB_ORIGIN,
+          ).toString("base64url"),
+        });
+      case "/v0/auth/login":
+        return (body as { password: string }).password === current
+          ? new Response("{}", {
+              headers: {
+                "set-cookie":
+                  "linger_session=change; Path=/; HttpOnly; SameSite=Lax",
+              },
+            })
+          : new Response("{}", { status: 401 });
+      case "/v0/account/password":
+        return change();
+      default:
+        return new Response(null, { status: 204 });
+    }
+  });
+
+describe("changeOwnerPassword", () => {
+  it("changes it in a session of its own, then logs that session out", async () => {
+    const fetcher = passwordTeamhub("old password 1");
+    await changeOwnerPassword(
+      server(WEB_ORIGIN),
+      "owner@linger.local",
+      "old password 1",
+      "new password 2",
+      fetcher as typeof fetch,
+    );
+    const calls = fetcher.mock.calls.map(([url, init]) => ({
+      url: String(url),
+      headers: init?.headers as Record<string, string>,
+      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+    }));
+    expect(calls.map((call) => call.url)).toEqual([
+      `${TEAMHUB}/v0/local/identity`,
+      `${TEAMHUB}/v0/auth/login`,
+      `${TEAMHUB}/v0/account/password`,
+      `${TEAMHUB}/v0/auth/logout`,
+    ]);
+    expect(calls[2]).toMatchObject({
+      headers: { cookie: "linger_session=change", origin: WEB_ORIGIN },
+      body: {
+        current_password: "old password 1",
+        new_password: "new password 2",
+      },
+    });
+    expect(calls[3]!.headers).toMatchObject({
+      cookie: "linger_session=change",
+    });
+  });
+
+  it.each([
+    [
+      400,
+      { error: { code: "INVALID_CURRENT_PASSWORD" } },
+      "The saved password no longer works. Log in with your email and password.",
+    ],
+    [
+      400,
+      { error: { code: "INVALID_REQUEST" } },
+      "Use 8–256 characters without control characters.",
+    ],
+    [
+      429,
+      { error: { code: "RATE_LIMITED" } },
+      "Too many password changes. Try again in a few minutes.",
+    ],
+    [500, {}, "Couldn't change the password (500)."],
+  ])(
+    "says what to do when TeamHub answers %i",
+    async (status, body, message) => {
+      const fetcher = passwordTeamhub("old password 1", () =>
+        Response.json(body, { status }),
+      );
+      const failure = changeOwnerPassword(
+        server(WEB_ORIGIN),
+        "owner@linger.local",
+        "old password 1",
+        "new password 2",
+        fetcher as typeof fetch,
+      );
+      await expect(failure).rejects.toEqual(
+        new PasswordChangeError(status, message),
+      );
+      // The session opened for it is still logged out.
+      expect(String(fetcher.mock.calls.at(-1)![0])).toBe(
+        `${TEAMHUB}/v0/auth/logout`,
+      );
+    },
+  );
+
+  it("never sends either password to a server that does not prove itself", async () => {
+    const fetcher = teamhub(() => Response.json({ proof: "A".repeat(43) }));
+    await expect(
+      changeOwnerPassword(
+        server(WEB_ORIGIN),
+        "owner@linger.local",
+        "old password 1",
+        "new password 2",
+        fetcher as typeof fetch,
+      ),
+    ).rejects.toBeInstanceOf(LocalServerUnverifiedError);
+    expect(sentPassword(fetcher, "old password 1")).toBe(false);
+    expect(sentPassword(fetcher, "new password 2")).toBe(false);
+  });
+});
+
 describe("signInFailure", () => {
   it("says what to do by status and error kind, not by message", () => {
     expect(signInFailure(new SignInRejectedError(401))).toBe(
@@ -9072,6 +9267,109 @@ describe("LocalServerModule owner account", () => {
       await f.host.stop("quit");
     }
   });
+
+  it("changes the password on the server, then in the account file, and signs in again", async () => {
+    const fetcher = passwordTeamhub(OWNER.password);
+    const f = fixture(
+      { fetch: fetcher as typeof fetch },
+      enrolled,
+      installed(OWNER),
+    );
+    const info = vi.spyOn(silentLog, "info");
+    const warn = vi.spyOn(silentLog, "warn");
+    await f.host.start();
+    try {
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
+      await f.module.changePassword("my new password 3");
+      const file = path.join(
+        f.home,
+        "instances",
+        LOCAL_INSTANCE,
+        "local-account.json",
+      );
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+        ...OWNER,
+        password: "my new password 3",
+      });
+      if (process.platform !== "win32")
+        expect(statSync(file).mode & 0o777).toBe(0o600);
+      expect(f.signIn).toHaveBeenLastCalledWith(
+        server(ORIGIN),
+        OWNER.email,
+        "my new password 3",
+      );
+      expect(info).toHaveBeenCalledWith("local_server.password_changed");
+      const logged = JSON.stringify([info.mock.calls, warn.mock.calls]);
+      expect(logged).not.toContain(OWNER.password);
+      expect(logged).not.toContain("my new password 3");
+    } finally {
+      info.mockRestore();
+      warn.mockRestore();
+      await f.host.stop("quit");
+    }
+  });
+
+  it("leaves the account file alone when the server refuses the change", async () => {
+    const fetcher = passwordTeamhub(OWNER.password, () =>
+      Response.json(
+        { error: { code: "INVALID_CURRENT_PASSWORD" } },
+        { status: 400 },
+      ),
+    );
+    const f = fixture(
+      { fetch: fetcher as typeof fetch },
+      enrolled,
+      installed(OWNER),
+    );
+    const warn = vi.spyOn(silentLog, "warn");
+    await f.host.start();
+    try {
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
+      await expect(
+        f.module.changePassword("my new password 3"),
+      ).rejects.toThrow(
+        "The saved password no longer works. Log in with your email and password.",
+      );
+      expect((await f.module.account()).password).toBe(OWNER.password);
+      expect(f.signIn).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith("local_server.password_change_failed", {
+        status: 400,
+      });
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).not.toContain(OWNER.password);
+      expect(logged).not.toContain("my new password 3");
+    } finally {
+      warn.mockRestore();
+      await f.host.stop("quit");
+    }
+  });
+
+  it("changes nothing while the services are not running", async () => {
+    const fetcher = passwordTeamhub(OWNER.password);
+    const f = fixture({ fetch: fetcher as typeof fetch }, enrolled, (home) => {
+      installed(OWNER)(home);
+      writeFileSync(path.join(home, "resume-fails"), "");
+    });
+    await f.host.start();
+    try {
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("failed"),
+      );
+      await expect(
+        f.module.changePassword("my new password 3"),
+      ).rejects.toThrow(
+        "This window is not showing the Linger on this computer.",
+      );
+      expect(sentPassword(fetcher, OWNER.password)).toBe(false);
+      expect(sentPassword(fetcher, "my new password 3")).toBe(false);
+    } finally {
+      await f.host.stop("quit");
+    }
+  });
 });
 
 describe("legacyMigrationResult", () => {
@@ -9355,9 +9653,10 @@ describe("InstallerApi polling", () => {
         new AbortController().signal,
         () => {},
       ),
-    ).rejects.toThrow(
-      "Couldn't read the installation progress. Try again to reconnect to the running installation.",
-    );
+    ).rejects.toMatchObject({
+      message: "Couldn't reconnect to the installation.",
+      code: "installer_unreachable",
+    });
     expect(fake.created).toHaveLength(1);
   });
 
@@ -9401,7 +9700,7 @@ describe("pollDelayMs", () => {
   });
 });
 
-describe("LocalServerModule background pre-staging, Bifrost pre-fetch, and early prewarm", () => {
+describe("LocalServerModule background pre-staging and early prewarm", () => {
   const readPrefetchEvents = (root: string) => {
     const file = path.join(root, "prefetch-events.jsonl");
     if (!existsSync(file)) return [];
@@ -9503,51 +9802,6 @@ describe("LocalServerModule background pre-staging, Bifrost pre-fetch, and early
       root,
     );
     return { ...f, archive };
-  };
-
-  // Match the host's child-process abort semantics (stdin EOF on Windows,
-  // SIGTERM on POSIX) when testing Bifrost pre-fetch cancellation.
-  const hostCheckoutFixture = (
-    extra: (home: string) => Partial<LocalServerOptions> = () => ({}),
-    api = installerApi(),
-  ) => {
-    const platform: NodeJS.Platform =
-      process.platform === "win32" ? "win32" : "linux";
-    return fixture(
-      (home) => ({
-        ...withCheckout(home),
-        platform,
-        arch: "x64",
-        ...(platform === "win32"
-          ? { checkPrivateLocation: async () => {} }
-          : {}),
-        ...extra(home),
-      }),
-      {},
-      (home) => {
-        checkout(home);
-        writeFileSync(
-          path.join(path.dirname(home), "installer", "distribution.json"),
-          JSON.stringify({
-            platform,
-            arch: "x64",
-            nativeSources: [{ target: `${platform}-x64` }],
-          }),
-        );
-        if (platform === "win32") {
-          fixtureNode(
-            path.join(
-              home,
-              "desktop",
-              "node",
-              `v${NODE_RUNTIME_VERSION}`,
-              "node.exe",
-            ),
-          );
-        }
-      },
-      api,
-    );
   };
 
   it("silently pre-stages bundled source and native runtime during inspect() and joins on begin() with granular timings", async () => {
@@ -9677,7 +9931,7 @@ describe("LocalServerModule background pre-staging, Bifrost pre-fetch, and early
     }
   });
 
-  it("aborts in-flight pre-staging and Bifrost pre-fetch on cancelPrestage() and chooseLocation() without leaving .partial directories", async () => {
+  it("aborts in-flight pre-staging on cancelPrestage() without leaving .partial directories", async () => {
     const info = vi.spyOn(silentLog, "info");
     // 1. Abort in-flight pre-stage via cancelPrestage() while rename is paused,
     //    verifying .partial is cleaned up and final directory is not published.
@@ -9728,29 +9982,15 @@ describe("LocalServerModule background pre-staging, Bifrost pre-fetch, and early
       {},
       bus,
     );
-    writeFileSync(path.join(f.root, "prefetch-track"), "");
-    writeFileSync(path.join(f.root, "prefetch-hang"), "");
     await host.start();
     try {
       blocked.inspect();
       await renameReady;
-      // Wait for inspect to finish and spawn the hanging Bifrost pre-fetch.
-      await waitForInstaller(() =>
-        expect(
-          readPrefetchEvents(f.root).some((e) => e.event === "started"),
-        ).toBe(true),
-      );
       blocked.cancelPrestage();
       releaseRename();
       await waitForInstaller(() =>
         expect(info).toHaveBeenCalledWith(
           "local_server.prestage",
-          expect.objectContaining({ status: "aborted" }),
-        ),
-      );
-      await waitForInstaller(() =>
-        expect(info).toHaveBeenCalledWith(
-          "local_server.bifrost_prefetch",
           expect.objectContaining({ status: "aborted" }),
         ),
       );
@@ -9770,60 +10010,21 @@ describe("LocalServerModule background pre-staging, Bifrost pre-fetch, and early
       await host.stop("quit");
     }
 
-    // 2. Switching location via chooseLocation() also cancels Bifrost pre-fetch
-    //    for the old home and leaves the new candidate untouched.
-    const f2 = hostCheckoutFixture();
-    writeFileSync(path.join(f2.root, "prefetch-track"), "");
-    writeFileSync(path.join(f2.root, "prefetch-hang"), "");
-    const picked = path.join(f2.root, "other-home");
-    await f2.host.start();
-    try {
-      f2.module.inspect();
-      await waitForInstaller(() =>
-        expect(
-          readPrefetchEvents(f2.root).some((e) => e.event === "started"),
-        ).toBe(true),
-      );
-      await f2.module.chooseLocation(picked);
-      await waitForInstaller(() =>
-        expect(
-          readPrefetchEvents(f2.root).some(
-            (e) => e.event === "sigterm" || e.event === "stdin_end",
-          ),
-        ).toBe(true),
-      );
-      expect(existsSync(picked)).toBe(false);
-    } finally {
-      info.mockRestore();
-      await f2.host.stop("quit");
-    }
+    info.mockRestore();
   });
 
-  it("fires Bifrost pre-fetch on inspect(), checkByok(), and listByokModels() without blocking, and hands off cleanly before installer_job across platforms", async () => {
-    const info = vi.spyOn(silentLog, "info");
-    // 1. checkByok() and listByokModels() fire pre-fetch without blocking even
-    //    when --prefetch-bifrost hangs, and begin() stops and awaits its exit
-    //    BEFORE starting installer_job so localmodels' archive lock is released.
-    let sawExitedBeforeJobCreate = false;
-    const byokApi = installerApi();
-    const origHandle = byokApi.handle;
-    let fByokRoot = "";
-    byokApi.handle = async (url, init) => {
-      if (url.pathname === "/api/jobs" && init?.method === "POST") {
-        sawExitedBeforeJobCreate = readPrefetchEvents(fByokRoot).some(
-          (e) => e.event === "sigterm" || e.event === "stdin_end",
-        );
-      }
-      return origHandle(url, init);
-    };
-    const fByok = hostCheckoutFixture(undefined, byokApi);
-    fByokRoot = fByok.root;
-    writeFileSync(path.join(fByok.root, "prefetch-track"), "");
-    writeFileSync(path.join(fByok.root, "prefetch-hang"), "");
-    writeFileSync(path.join(fByok.root, "prefetch-exit-delay"), "");
-    await fByok.host.start();
+  it("never pre-fetches the model gateway on inspect(), checkByok() or listByokModels(); installs fetch it only when used", async () => {
+    const f = fixture(withCheckout, {}, checkout);
+    writeFileSync(path.join(f.root, "prefetch-track"), "");
+    await f.host.start();
     try {
-      await fByok.module.checkByok({
+      f.module.inspect();
+      await waitForInstaller(() =>
+        expect(f.module.status().localModels?.state).not.toMatch(
+          /^(checking|unchecked)$/,
+        ),
+      );
+      await f.module.checkByok({
         runtime: "codex",
         baseUrl: "https://byok.example",
         path: "/v1",
@@ -9832,125 +10033,18 @@ describe("LocalServerModule background pre-staging, Bifrost pre-fetch, and early
         modelId: "m",
         protocol: "openai-responses",
       });
-      expect(fByok.module.status().byokCheck?.state).toBe("ready");
-      await fByok.module.listByokModels({
+      expect(f.module.status().byokCheck?.state).toBe("ready");
+      await f.module.listByokModels({
         baseUrl: "https://byok.example",
         path: "/v1",
         endpoint: "/responses",
         protocol: "openai-responses",
       });
-      expect(fByok.module.status().byokModels?.state).toBe("ready");
-      await waitForInstaller(() =>
-        expect(
-          readPrefetchEvents(fByok.root).filter((e) => e.event === "started"),
-        ).toHaveLength(1),
-      );
-      expect(readPrefetchEvents(fByok.root)[0]?.args).toContain(
-        "--abort-on-stdin-close",
-      );
-
-      await fByok.module.begin({
-        runtime: "codex",
-        byok: {
-          runtime: "codex",
-          baseUrl: "https://byok.example",
-          path: "/v1",
-          endpoint: "/responses",
-          apiKey: "k",
-          modelId: "m",
-          protocol: "openai-responses",
-        },
-      });
-      expect(sawExitedBeforeJobCreate).toBe(true);
+      expect(f.module.status().byokModels?.state).toBe("ready");
+      await f.module.begin({ runtime: "claude" });
+      expect(readPrefetchEvents(f.root)).toEqual([]);
     } finally {
-      await fByok.host.stop("quit");
-    }
-
-    // 2. Pure subscription install (claude/codex) aborts in-flight Bifrost pre-fetch.
-    const fSub = hostCheckoutFixture();
-    writeFileSync(path.join(fSub.root, "prefetch-track"), "");
-    writeFileSync(path.join(fSub.root, "prefetch-hang"), "");
-    await fSub.host.start();
-    try {
-      fSub.module.inspect();
-      await waitForInstaller(() =>
-        expect(
-          readPrefetchEvents(fSub.root).some((e) => e.event === "started"),
-        ).toBe(true),
-      );
-      await fSub.module.begin({ runtime: "claude" });
-      await waitForInstaller(() =>
-        expect(
-          readPrefetchEvents(fSub.root).some(
-            (e) => e.event === "sigterm" || e.event === "stdin_end",
-          ),
-        ).toBe(true),
-      );
-    } finally {
-      await fSub.host.stop("quit");
-    }
-
-    // 3. On Windows (no SIGTERM sent), closing stdin cleanly terminates the
-    //    pre-fetch child via --abort-on-stdin-close before installer_job starts.
-    let winExitedBeforeJobCreate = false;
-    const winApi = installerApi();
-    const origWinHandle = winApi.handle;
-    let fWinRoot = "";
-    winApi.handle = async (url, init) => {
-      if (url.pathname === "/api/jobs" && init?.method === "POST") {
-        winExitedBeforeJobCreate = readPrefetchEvents(fWinRoot).some(
-          (e) => e.event === "stdin_end",
-        );
-      }
-      return origWinHandle(url, init);
-    };
-    const fWin = fixture(
-      (home) => ({
-        ...withCheckout(home),
-        platform: "win32",
-        arch: "x64",
-        checkPrivateLocation: async () => {},
-      }),
-      {},
-      (home) => {
-        checkout(home);
-        writeFileSync(
-          path.join(path.dirname(home), "installer", "distribution.json"),
-          JSON.stringify({
-            platform: "win32",
-            arch: "x64",
-            nativeSources: [{ target: "win32-x64" }],
-          }),
-        );
-        const nodeDir = path.join(
-          home,
-          "desktop",
-          "node",
-          `v${NODE_RUNTIME_VERSION}`,
-        );
-        fixtureNode(path.join(nodeDir, "node.exe"));
-      },
-      winApi,
-    );
-    fWinRoot = fWin.root;
-    writeFileSync(path.join(fWin.root, "prefetch-track"), "");
-    writeFileSync(path.join(fWin.root, "prefetch-hang"), "");
-    await fWin.host.start();
-    try {
-      fWin.module.inspect();
-      await waitForInstaller(() =>
-        expect(
-          readPrefetchEvents(fWin.root).some((e) => e.event === "started"),
-        ).toBe(true),
-      );
-      await fWin.module.begin({ runtime: "local" });
-      expect(winExitedBeforeJobCreate).toBe(true);
-      expect(
-        readPrefetchEvents(fWin.root).some((e) => e.event === "sigterm"),
-      ).toBe(false);
-    } finally {
-      info.mockRestore();
-      await fWin.host.stop("quit");
+      await f.host.stop("quit");
     }
   });
 
@@ -10272,83 +10366,513 @@ describe("LocalServerModule background pre-staging, Bifrost pre-fetch, and early
       await f.host.stop("quit");
     }
   });
+});
 
-  it("suppresses late Bifrost pre-fetch when setup closes during inspect() and cleans up BYOK pre-fetch started during sign-in", async () => {
-    // (a) Closing setup via cancelPrestage() while inspect() is in flight
-    //     prevents inspect()'s completion from spawning --prefetch-bifrost.
-    const fLate = fixture(withCheckout, {}, (home) => {
-      checkout(home);
-      writeFileSync(path.join(home, "tool-download"), "");
+// The installer's headless setup commands, answered from `answers` by their
+// first argument; each call is kept.
+const setupCommands = (
+  answers: Record<string, Record<string, unknown>[]> = {},
+  onCall: (args: readonly string[]) => void = () => undefined,
+) => {
+  const calls: { args: string[] }[] = [];
+  const run: SetupCommandRunner = async (args, options) => {
+    calls.push({ args: [...args] });
+    onCall(args);
+    for (const line of answers[args[0]!] ?? []) options.onLine(line);
+    return {
+      write: () => undefined,
+      stop: () => undefined,
+      done: Promise.resolve(0),
+    };
+  };
+  return { run, calls };
+};
+
+const SIGNED_IN_BOTH = {
+  "--runtime-status": [
+    {
+      runtimes: [
+        { runtime: "codex", installed: true, signedIn: true },
+        { runtime: "claude", installed: true, signedIn: true },
+        { runtime: "pi", installed: false, signedIn: false },
+      ],
+    },
+  ],
+};
+
+describe("LocalServerModule setup sources", () => {
+  it("installs a subscription with Codex by default and links Claude Code", async () => {
+    const commands = setupCommands(SIGNED_IN_BOTH);
+    const api = installerApi([], {
+      state: "succeeded",
+      setupChoice: "codex",
+      origin: "http://localhost:3000",
     });
-    writeFileSync(path.join(fLate.root, "prefetch-track"), "");
-    await fLate.host.start();
+    api.runtime.setupChoice = "codex";
+    api.runtime.environment = { LINGER_CODEX_PATH: "/opt/codex/codex" };
+    const f = fixture(
+      (home) => ({ ...withCheckout(home), setupCommand: commands.run }),
+      {},
+      checkout,
+      api,
+    );
+    await f.host.start();
+    expect(f.module.status().runtimes).toBeUndefined();
+    await f.module.setupRuntimes().check();
+    expect(f.module.status().runtimes?.map((row) => row.signedIn)).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    await f.module.beginSetup({ runtime: "subscription" });
+    expect(f.api.created).toEqual([
+      {
+        instance: LOCAL_INSTANCE,
+        setupChoice: "codex",
+        linkedRuntimes: ["claude"],
+      },
+    ]);
+    // The installer creates the owner with its generated sign-in, as
+    // Quick Install does.
+    expect(
+      commands.calls.map((call) => call.args[0]).filter(Boolean),
+    ).not.toContain("--owner-account");
+    expect(f.module.status().phase).toBe("ready");
+    expect(f.host.ctx.config.get().preferredRuntime).toBe("codex");
+    await f.host.stop("quit");
+  });
+
+  it("refuses a subscription with nothing signed in", async () => {
+    const commands = setupCommands({
+      "--runtime-status": [
+        {
+          runtimes: [
+            { runtime: "codex", installed: false, signedIn: false },
+            { runtime: "claude", installed: true, signedIn: false },
+            { runtime: "pi", installed: true, signedIn: false },
+          ],
+        },
+      ],
+    });
+    const f = fixture(
+      (home) => ({ ...withCheckout(home), setupCommand: commands.run }),
+      {},
+      checkout,
+    );
+    await f.host.start();
+    await f.module.setupRuntimes().check();
+    await expect(
+      f.module.beginSetup({ runtime: "subscription" }),
+    ).rejects.toThrow("Sign in to Claude Code or Codex first.");
+    expect(f.api.created).toEqual([]);
+    await f.host.stop("quit");
+  });
+
+  it("installs BYOK on Pi without downloading a local model", async () => {
+    const commands = setupCommands({
+      "--download-local-model": [{ outcome: { state: "done" } }],
+    });
+    const f = fixture(
+      (home) => ({ ...withCheckout(home), setupCommand: commands.run }),
+      {},
+      (home) => {
+        checkout(home);
+        writeFileSync(path.join(home, "library-model"), "qwen3-8b:Q4_K_M");
+      },
+    );
+    await f.host.start();
+    f.module.inspect();
+    await waitForInstaller(() =>
+      expect(f.module.status().localModels).toMatchObject({
+        state: "checked",
+        model: { name: "qwen3-8b", library: "qwen3-8b:Q4_K_M" },
+      }),
+    );
+    const byok = {
+      baseUrl: "https://byok.example",
+      path: "/v1",
+      endpoint: "/chat/completions",
+      protocol: "openai-chat" as const,
+      modelId: "m",
+      runtime: "pi" as const,
+    };
+    await f.module.beginSetup({ runtime: "pi", byok });
+    expect(
+      commands.calls.filter(
+        (call) => call.args[0] === "--download-local-model",
+      ),
+    ).toEqual([]);
+    expect(f.module.status().backgroundModel).toBeUndefined();
+    expect(f.api.created).toEqual([
+      expect.objectContaining({ setupChoice: "pi", byok }),
+    ]);
+    expect(f.api.created[0]).not.toHaveProperty("localModel");
+    await f.host.stop("quit");
+  });
+
+  const PICKER_MODELS = [
+    {
+      library: "inkling-2-mini:UD-Q4_K_M",
+      name: "Inkling 2 Mini",
+      publisher: "Thinking Machines",
+      quant: "UD-Q4_K_M",
+      family: "other",
+      featured: true,
+      sourceOrg: "thinkingmachines",
+      quality: 54,
+      decodeTokS: 63.2,
+      downloadBytes: 17252349088,
+      memoryBytes: 26164568756,
+      fits: true,
+      recommended: true,
+      role: "smartest",
+    },
+    {
+      library: "inkling-2-mini-iq3xxs:UD-IQ3_XXS",
+      name: "Inkling 2 Mini",
+      quant: "UD-IQ3_XXS",
+      downloadBytes: 12305115264,
+      memoryBytes: 24005334676,
+      fits: true,
+      role: "fastest",
+    },
+    {
+      library: "qwen3.8-flash-next-iq2xs:GSQ-RCO-IQ2_XS",
+      name: "Qwen3.8 Flash Next",
+      quant: "GSQ-RCO-IQ2_XS",
+      family: "qwen",
+      downloadBytes: 68933635968,
+      memoryBytes: 73749164887,
+      fits: false,
+      tooLarge: true,
+      needsMemoryBytes: 69513662903,
+    },
+    // Malformed rows never reach the page.
+    {
+      library: "../escape:x",
+      name: "Bad",
+      quant: "x",
+      downloadBytes: 1,
+      memoryBytes: 1,
+      fits: true,
+    },
+    { library: "ok:Q4", name: "No sizes", quant: "Q4", fits: true },
+  ];
+  const withPicker = (home: string) => {
+    checkout(home);
+    writeFileSync(path.join(home, "library-model"), "inkling-2-mini:UD-Q4_K_M");
+    writeFileSync(
+      path.join(home, "library-models"),
+      JSON.stringify(PICKER_MODELS),
+    );
+  };
+
+  it("keeps a model's publisher organization only when it is a plain slug", () => {
+    const row = {
+      library: "ling-lite:Q4_K_M",
+      name: "Ling Lite",
+      quant: "Q4_K_M",
+      downloadBytes: 1,
+      memoryBytes: 1,
+      fits: true,
+    };
+    expect(
+      setupModelOptions([
+        { ...row, sourceOrg: "inclusionai" },
+        { ...row, sourceOrg: "../model-logo" },
+        { ...row, sourceOrg: "Inclusion AI" },
+        { ...row, sourceOrg: 7 },
+      ]).map((option) => option.sourceOrg),
+    ).toEqual(["inclusionai", undefined, undefined, undefined]);
+  });
+
+  it("lists the kit's models, prices a pick and installs exactly that model", async () => {
+    const commands = setupCommands({
+      "--check-local-model": [
+        {
+          library: "inkling-2-mini-iq3xxs:UD-IQ3_XXS",
+          fits: true,
+          memoryBytes: 24e9,
+          downloadBytes: 12.3e9,
+          diskBytes: 12.5e9,
+          diskFreeBytes: 400e9,
+        },
+      ],
+    });
+    const api = installerApi([], {
+      state: "succeeded",
+      setupChoice: "local-models",
+      origin: "http://localhost:3000",
+    });
+    api.runtime.setupChoice = "local-models";
+    const f = fixture(
+      (home) => ({ ...withCheckout(home), setupCommand: commands.run }),
+      {},
+      withPicker,
+      api,
+    );
+    await f.host.start();
+    f.module.inspect();
+    await waitForInstaller(() =>
+      expect(f.module.status().localModels).toMatchObject({
+        state: "checked",
+        totalMemoryBytes: 68719476736,
+        availableMemoryBytes: 41231686041,
+      }),
+    );
+    const check = f.module.status().localModels;
+    const listed = check.state === "checked" ? check.models : undefined;
+    expect(listed).toEqual(PICKER_MODELS.slice(0, 3));
+    await f.module.checkModel("inkling-2-mini-iq3xxs:UD-IQ3_XXS");
+    expect(commands.calls).toContainEqual({
+      args: ["--check-local-model", "inkling-2-mini-iq3xxs:UD-IQ3_XXS"],
+    });
+    expect(f.module.status().modelCheck).toEqual({
+      library: "inkling-2-mini-iq3xxs:UD-IQ3_XXS",
+      state: "checked",
+      fits: true,
+      memoryBytes: 24e9,
+      downloadBytes: 12.3e9,
+      diskBytes: 12.5e9,
+      diskFreeBytes: 400e9,
+    });
+    // Only a model the check listed is priced.
+    await expect(f.module.checkModel("other:Q4")).rejects.toThrow(
+      "Pick a model this computer offers.",
+    );
+    await f.module.beginSetup({
+      runtime: "local",
+      localModel: "inkling-2-mini-iq3xxs:UD-IQ3_XXS",
+    });
+    expect(f.api.created).toEqual([
+      expect.objectContaining({
+        setupChoice: "local-models",
+        localModel: "inkling-2-mini-iq3xxs:UD-IQ3_XXS",
+      }),
+    ]);
+    await f.host.stop("quit");
+  });
+
+  it("holds the install when the disk has no room for the picked model", async () => {
+    const commands = setupCommands({
+      "--check-local-model": [
+        {
+          library: "inkling-2-mini-iq3xxs:UD-IQ3_XXS",
+          fits: true,
+          diskBytes: 9e15,
+        },
+      ],
+    });
+    const api = installerApi([], {
+      state: "succeeded",
+      setupChoice: "local-models",
+      origin: "http://localhost:3000",
+    });
+    const f = fixture(
+      (home) => ({ ...withCheckout(home), setupCommand: commands.run }),
+      {},
+      withPicker,
+      api,
+    );
+    await f.host.start();
+    f.module.inspect();
+    await waitForInstaller(() =>
+      expect(f.module.status().localModels).toMatchObject({
+        state: "checked",
+      }),
+    );
+    await f.module.checkModel("inkling-2-mini-iq3xxs:UD-IQ3_XXS");
+    await expect(
+      f.module.beginSetup({
+        runtime: "local",
+        localModel: "inkling-2-mini-iq3xxs:UD-IQ3_XXS",
+      }),
+    ).rejects.toThrow(/Needs \d+ GB free/);
+    expect(f.api.created).toEqual([]);
+    await f.host.stop("quit");
+  });
+
+  it("reports a pick the kit refuses, and keeps an unlisted model out of the install", async () => {
+    const commands = setupCommands({
+      "--check-local-model": [
+        {
+          library: "inkling-2-mini:UD-Q4_K_M",
+          fits: false,
+          code: "MEMORY_INSUFFICIENT",
+        },
+      ],
+    });
+    const api = installerApi([], {
+      state: "succeeded",
+      setupChoice: "local-models",
+      origin: "http://localhost:3000",
+    });
+    api.runtime.setupChoice = "local-models";
+    const f = fixture(
+      (home) => ({ ...withCheckout(home), setupCommand: commands.run }),
+      {},
+      withPicker,
+      api,
+    );
+    await f.host.start();
+    f.module.inspect();
+    await waitForInstaller(() =>
+      expect(f.module.status().localModels).toMatchObject({
+        state: "checked",
+      }),
+    );
+    await f.module.checkModel("inkling-2-mini:UD-Q4_K_M");
+    expect(f.module.status().modelCheck).toEqual({
+      library: "inkling-2-mini:UD-Q4_K_M",
+      state: "checked",
+      fits: false,
+      code: "MEMORY_INSUFFICIENT",
+    });
+    await f.module.beginSetup({ runtime: "local", localModel: "other:Q4" });
+    expect(f.api.created[0]).not.toHaveProperty("localModel");
+    await f.host.stop("quit");
+  });
+
+  it("leaves the local model's install for another source and keeps downloading it", async () => {
+    const commands = setupCommands({
+      "--download-local-model": [
+        { event: "progress", phase: "download", completed: 4, total: 10 },
+      ],
+    });
+    // The local model's job, still downloading.
+    const api = installerApi(
+      [
+        {
+          id: "job",
+          instance: LOCAL_INSTANCE,
+          setupChoice: "local-models",
+          state: "running",
+          stage: "runtime",
+          createdAt: "2026-11-03T00:00:00Z",
+          stages: [],
+        },
+      ],
+      DONE,
+      undefined,
+      Array.from({ length: 10_000 }, () => ({
+        state: "running",
+        stage: "runtime",
+      })),
+    );
+    const f = fixture(
+      (home) => ({ ...withCheckout(home), setupCommand: commands.run }),
+      {},
+      (home) => {
+        checkout(home);
+        writeFileSync(path.join(home, "library-model"), "qwen3-8b:Q4_K_M");
+      },
+      api,
+    );
+    await f.host.start();
+    f.module.inspect();
+    await waitForInstaller(() =>
+      expect(f.module.status().localModels).toMatchObject({ state: "checked" }),
+    );
+    const install = f.module.beginSetup({ runtime: "local" });
+    await waitForInstaller(() =>
+      expect(f.module.status()).toMatchObject({
+        phase: "installing",
+        step: "services",
+        source: "local",
+      }),
+    );
+    await f.module.leaveLocalModel();
+    await install;
+    expect(f.api.canceled).toEqual(["job"]);
+    expect(f.module.status()).toMatchObject({ phase: "idle" });
+    expect(f.module.status().source).toBeUndefined();
+    expect(f.module.status().backgroundModel).toMatchObject({
+      model: "qwen3-8b:Q4_K_M",
+      completed: 4,
+      total: 10,
+    });
+    await f.host.stop("quit");
+  });
+
+  it("stops in-flight runtime commands and rechecks runtimes when chooseLocation changes the home", async () => {
+    let statusCalls = 0;
+    let stoppedLogin = false;
+    let releaseLogin!: (code: number) => void;
+    const run: SetupCommandRunner = async (args, options) => {
+      if (args[0] === "--runtime-status") {
+        statusCalls += 1;
+        const signedInAtDefault = statusCalls === 1;
+        options.onLine({
+          runtimes: [
+            {
+              runtime: "codex",
+              installed: signedInAtDefault,
+              signedIn: signedInAtDefault,
+            },
+            { runtime: "claude", installed: false, signedIn: false },
+            { runtime: "pi", installed: false, signedIn: false },
+          ],
+        });
+        return {
+          write: () => {},
+          stop: () => {},
+          done: Promise.resolve(0),
+        };
+      }
+      if (args[0] === "--runtime-login") {
+        const done = new Promise<number>((resolve) => {
+          releaseLogin = resolve;
+        });
+        return {
+          write: () => {},
+          stop: () => {
+            stoppedLogin = true;
+            releaseLogin(0);
+          },
+          done,
+        };
+      }
+      return { write: () => {}, stop: () => {}, done: Promise.resolve(0) };
+    };
+
+    const f = fixture(
+      (home) => ({ ...withCheckout(home), setupCommand: run }),
+      {},
+      checkout,
+    );
+    const otherHome = path.join(f.root, "other-home");
+    await f.host.start();
     try {
-      fLate.module.inspect();
-      await waitForInstaller(() =>
-        expect(fLate.module.status().localModels).toEqual({
-          state: "checking",
-          download: { completed: 5, total: 10 },
+      await f.module.setupRuntimes().check();
+      expect(f.module.status().runtimes).toContainEqual(
+        expect.objectContaining({
+          runtime: "codex",
+          installed: true,
+          signedIn: true,
         }),
       );
-      // Setup closes while inspect() is still running.
-      fLate.module.cancelPrestage();
-      writeFileSync(path.join(fLate.home, "tool-ready"), "");
+      const signing = f.module.setupRuntimes().signIn("claude");
       await waitForInstaller(() =>
-        expect(fLate.module.status().localModels.state).toBe("checked"),
-      );
-      await delay(80);
-      expect(readPrefetchEvents(fLate.root)).toEqual([]);
-    } finally {
-      writeFileSync(path.join(fLate.home, "tool-ready"), "");
-      await fLate.host.stop("quit");
-    }
-
-    // (b) Testing BYOK during #awaitSignIn starts --prefetch-bifrost; finishing
-    //     subscription sign-in stops and cleans it up before ready.
-    const signInApi = installerApi([], {
-      state: "waiting_user",
-      errorCode: "RUNTIME_AUTH_REQUIRED",
-      origin: "http://localhost:3000",
-      setupChoice: "codex",
-    });
-    signInApi.runtime.login = { state: "idle" };
-    const fSignIn = hostCheckoutFixture(
-      () => ({ signInPollMs: 20 }),
-      signInApi,
-    );
-    writeFileSync(path.join(fSignIn.root, "prefetch-track"), "");
-    writeFileSync(path.join(fSignIn.root, "prefetch-hang"), "");
-    await fSignIn.host.start();
-    try {
-      const installing = fSignIn.module.begin({ runtime: "codex" });
-      await waitForInstaller(() =>
-        expect(fSignIn.module.status().signIn?.state).toBe("required"),
-      );
-      await fSignIn.module.checkByok({
-        runtime: "codex",
-        baseUrl: "https://byok.example",
-        path: "/v1",
-        endpoint: "/responses",
-        apiKey: "k",
-        modelId: "m",
-        protocol: "openai-responses",
-      });
-      await waitForInstaller(() =>
-        expect(
-          readPrefetchEvents(fSignIn.root).some((e) => e.event === "started"),
-        ).toBe(true),
-      );
-      // Complete subscription sign-in without switching to BYOK.
-      signInApi.runtime.login = { state: "ready" };
-      await installing;
-      expect(fSignIn.module.status().phase).toBe("ready");
-      expect(
-        readPrefetchEvents(fSignIn.root).some(
-          (e) => e.event === "sigterm" || e.event === "stdin_end",
+        expect(f.module.status().runtimes).toContainEqual(
+          expect.objectContaining({ runtime: "claude", state: "signing_in" }),
         ),
-      ).toBe(true);
+      );
+
+      await f.module.chooseLocation(otherHome);
+      await signing;
+
+      expect(stoppedLogin).toBe(true);
+      await waitForInstaller(() => expect(statusCalls).toBe(2));
+      expect(f.module.status().runtimes).toContainEqual(
+        expect.objectContaining({
+          runtime: "codex",
+          installed: false,
+          signedIn: false,
+          state: "idle",
+        }),
+      );
     } finally {
-      await fSignIn.host.stop("quit");
+      await f.host.stop("quit");
     }
   });
 });
