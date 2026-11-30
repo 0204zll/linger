@@ -89,7 +89,7 @@ jobs:
   build-macos-window-share:
     name: build-helper (darwin-arm64)
     needs: prepare
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
