@@ -184,6 +184,11 @@ func (s *Service) OfferRuntimePresentationEvents(ctx context.Context, input Offe
 	}
 	defer tx.Rollback(ctx)
 	queries := store.New(tx)
+	if containsStatusChangedEvent(events) {
+		if err := queries.LockAgentLocalRunForVisibility(ctx, input.LocalRunID); err != nil {
+			return OfferPresentationEventResult{}, err
+		}
+	}
 	log, err := openRunStatusLog(ctx, queries, input.LocalRunID)
 	if err != nil {
 		return OfferPresentationEventResult{}, err
@@ -529,6 +534,15 @@ func classifySingleInputVisibility(input runInputDescriptor) (string, string) {
 		return "background_check", ""
 	}
 	return "starting", ""
+}
+
+func containsStatusChangedEvent(events []normalizedPresentationEvent) bool {
+	for _, event := range events {
+		if event.EventType == "status.changed" {
+			return true
+		}
+	}
+	return false
 }
 
 func applyOfferedStatusVisibility(ctx context.Context, queries *store.Queries, runID string, raw json.RawMessage) error {

@@ -143,6 +143,9 @@ func (s *Service) AssignSteerRun(ctx context.Context, input AssignSteerRunInput)
 				ordinal++
 			}
 		}
+		if err := queries.LockAgentLocalRunForVisibility(ctx, input.RunID); err != nil {
+			return false, err
+		}
 		if err := applySteerRunVisibility(ctx, queries, contextRow, input.RunID, rows, authority.memberRooms); err != nil {
 			return false, err
 		}

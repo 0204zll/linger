@@ -4,7 +4,9 @@ import type {
   RuntimeStateSchemas,
   TeamHubRuntimeStateClient,
 } from "../../../src/agent/executor/teamhub-runtime-state-client.js";
+import type { AgentLogger } from "../../../src/agent/observability/agent-log.js";
 import { createRuntimeStatusPublisher } from "../../../src/agent/executor/runtime-status.js";
+import { TeamHubRuntimeStateError } from "../../../src/agent/executor/teamhub-runtime-state-client.js";
 
 const contextKey = '["meta","agent_1","room","room-1"]';
 
@@ -306,18 +308,212 @@ describe("TeamHub Runtime status publisher", () => {
     expect(fixture.openStatus).not.toHaveBeenCalled();
     expect(fixture.offers).toEqual([]);
   });
+
+  it("falls back to legacy openStatus payloads on HTTP 400 and skips empty-source 400s cleanly", async () => {
+    const fixture = createClientFixture();
+    const { log, logger } = createTestLogger();
+    const rejectLegacyEmpty = true;
+    fixture.openStatus.mockImplementation(async (body) => {
+      if ("visibility_kind" in body || "queue_ahead" in body) {
+        throw new TeamHubRuntimeStateError(
+          400,
+          "unknown field visibility_kind",
+        );
+      }
+      if (rejectLegacyEmpty && body.initial_source_ids.length === 0) {
+        throw new TeamHubRuntimeStateError(400, "initial_source_ids required");
+      }
+      return { opened: true, room_id: "room_1" };
+    });
+    const publisher = createRuntimeStatusPublisher({
+      client: fixture.client,
+      logger,
+    });
+
+    const session = await publisher.open({
+      ...validOpenInput(),
+      visibilityKind: "starting",
+      initialStatus: { type: "status.changed", status: "queued" },
+      queueAhead: 2,
+    });
+    await session.publish([
+      { type: "status.changed", status: "queued", queueAhead: 1 },
+      {
+        type: "status.changed",
+        status: "queued",
+        stage: "loading_local_model",
+        queueAhead: 1,
+      },
+      { type: "status.changed", status: "working" },
+    ]);
+
+    const emptyRetrySession = await publisher.open({
+      executionId: "run_bg",
+      ref: { kind: "meta", agentId: "agent_1", roomId: "room-1" },
+      epoch: "agent-epoch-test",
+      sourceInboxIds: [],
+      visibilityKind: "background_check",
+      initialStatus: { type: "status.changed", status: "queued" },
+    });
+    await emptyRetrySession.publish([
+      { type: "status.changed", status: "working" },
+    ]);
+
+    const secondPublisher = createRuntimeStatusPublisher({
+      client: fixture.client,
+      logger,
+    });
+    const immediateEmptyNoop = await secondPublisher.open({
+      executionId: "run_bg_2",
+      ref: { kind: "meta", agentId: "agent_1", roomId: "room-1" },
+      epoch: "agent-epoch-test",
+      sourceInboxIds: [],
+      visibilityKind: "background_check",
+      initialStatus: { type: "status.changed", status: "queued" },
+    });
+    await immediateEmptyNoop.publish([
+      { type: "status.changed", status: "working" },
+    ]);
+
+    expect(fixture.openStatus).toHaveBeenNthCalledWith(1, {
+      context_key: contextKey,
+      epoch: "agent-epoch-test",
+      local_run_id: "run_1",
+      initial_source_ids: ["room:room_1"],
+      visibility_kind: "starting",
+      queue_ahead: 2,
+    });
+    expect(fixture.openStatus).toHaveBeenNthCalledWith(2, {
+      context_key: contextKey,
+      epoch: "agent-epoch-test",
+      local_run_id: "run_1",
+      initial_source_ids: ["room:room_1"],
+    });
+    expect(fixture.openStatus).toHaveBeenNthCalledWith(3, {
+      context_key: contextKey,
+      epoch: "agent-epoch-test",
+      local_run_id: "run_bg",
+      initial_source_ids: [],
+    });
+    expect(fixture.offers.map(({ event }) => event)).toEqual([
+      {
+        type: "status.changed",
+        status: "queued",
+        stage: "loading_local_model",
+      },
+      { type: "status.changed", status: "working" },
+    ]);
+    expect(log).toHaveBeenCalledWith(
+      "warn",
+      "runtime_status.legacy_teamhub_fallback",
+      { executionId: "run_1", operation: "openStatus" },
+    );
+  });
+
+  it("falls back cleanly when offerPresentationEvents rejects queue_ahead with HTTP 400", async () => {
+    const fixture = createClientFixture();
+    const { log, logger } = createTestLogger();
+    const defaultOffer =
+      fixture.offerPresentationEvents.getMockImplementation()!;
+    fixture.offerPresentationEvents.mockImplementation(async (body) => {
+      if (
+        body.events.some(
+          (entry) =>
+            entry.event.type === "status.changed" &&
+            "queue_ahead" in entry.event &&
+            entry.event.queue_ahead !== undefined,
+        )
+      ) {
+        throw new TeamHubRuntimeStateError(400, "unknown field queue_ahead");
+      }
+      return defaultOffer(body);
+    });
+    const publisher = createRuntimeStatusPublisher({
+      client: fixture.client,
+      logger,
+    });
+
+    const session = await publisher.open({
+      ...validOpenInput(),
+      initialStatus: { type: "status.changed", status: "queued" },
+    });
+    await session.publish([
+      { type: "status.changed", status: "queued", queueAhead: 3 },
+    ]);
+    await session.publish([
+      {
+        type: "status.changed",
+        status: "queued",
+        title: "Waiting for model",
+        queueAhead: 2,
+      },
+      { type: "status.changed", status: "working" },
+    ]);
+    await session.publish([
+      { type: "status.changed", status: "queued", queueAhead: 1 },
+    ]);
+
+    expect(fixture.offerPresentationEvents).toHaveBeenCalledTimes(2);
+    expect(fixture.offers.map(({ event }) => event)).toEqual([
+      { type: "status.changed", status: "queued", title: "Waiting for model" },
+      { type: "status.changed", status: "working" },
+    ]);
+    expect(log).toHaveBeenCalledWith(
+      "warn",
+      "runtime_status.legacy_teamhub_fallback",
+      { executionId: "run_1", operation: "offerPresentationEvents" },
+    );
+  });
+
+  it("does not swallow non-400 errors during openStatus or offerPresentationEvents", async () => {
+    const fixture = createClientFixture();
+    fixture.openStatus.mockRejectedValueOnce(
+      new TeamHubRuntimeStateError(500, "internal server error"),
+    );
+    const publisher = createRuntimeStatusPublisher({ client: fixture.client });
+
+    await expect(
+      publisher.open({
+        ...validOpenInput(),
+        visibilityKind: "starting",
+      }),
+    ).rejects.toThrow("internal server error");
+
+    const session = await publisher.open(validOpenInput());
+    fixture.offerPresentationEvents.mockRejectedValueOnce(
+      new TeamHubRuntimeStateError(500, "temporary failure"),
+    );
+    await expect(
+      session.publish([
+        { type: "status.changed", status: "queued", queueAhead: 1 },
+      ]),
+    ).rejects.toThrow("temporary failure");
+  });
 });
 
+type OpenStatusRequest = RuntimeStateSchemas["OpenAgentRuntimeStatusRequest"];
 type OfferedBatch =
   RuntimeStateSchemas["OfferAgentRuntimePresentationEventsRequest"];
 type OfferedEvent = OfferedBatch["events"][number] & { local_run_id: string };
+
+const createTestLogger = () => {
+  const log = vi.fn();
+  const logger: AgentLogger = {
+    log,
+    child: () => logger,
+  };
+  return { log, logger };
+};
 
 const createClientFixture = (
   beforeOffer: (body: OfferedEvent) => void | Promise<void> = () => undefined,
 ) => {
   const offers: OfferedEvent[] = [];
   const batches: OfferedBatch[] = [];
-  const openStatus = vi.fn(async () => ({ opened: true, room_id: "room_1" }));
+  const openStatus = vi.fn(async (_body: OpenStatusRequest) => ({
+    opened: true,
+    room_id: "room_1",
+  }));
   const offerPresentationEvents = vi.fn(async (body: OfferedBatch) => {
     batches.push(body);
     for (const event of body.events) {
@@ -331,7 +527,7 @@ const createClientFixture = (
     openStatus,
     offerPresentationEvents,
   } as unknown as TeamHubRuntimeStateClient;
-  return { client, offers, batches, openStatus };
+  return { client, offers, batches, openStatus, offerPresentationEvents };
 };
 
 const validOpenInput = () => ({

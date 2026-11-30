@@ -861,7 +861,7 @@ SELECT run.run_id,run.context_key,run.status,run.status_room_id::text AS status_
                  WHERE event.local_run_id=run.run_id),0)::bigint AS event_ordinal,
        COALESCE(CASE WHEN run.status='canceled' THEN left(run.terminal->>'reason',1000) END,'')::text AS stop_reason,
        agent_local_run_replied(run.run_id)::boolean AS replied,
-       coalesce(run.visibility_kind,'')::text AS visibility_kind,
+       coalesce(agent_local_run_effective_visibility_kind(run.run_id,run.visibility_kind),'')::text AS visibility_kind,
        coalesce(agent_local_run_queue_ahead(run.run_id),-1)::integer AS queue_ahead,
        coalesce(run.visibility_title,'')::text AS visibility_title
 FROM agent_local_runs run
@@ -1475,7 +1475,7 @@ SELECT run.run_id,run.context_key,run.status,run.created_at,run.updated_at,
                  WHERE event.local_run_id=run.run_id),0)::bigint AS event_ordinal,
        COALESCE(CASE WHEN run.status='canceled' THEN left(run.terminal->>'reason',1000) END,'')::text AS stop_reason,
        agent_local_run_replied(run.run_id)::boolean AS replied,
-       coalesce(run.visibility_kind,'')::text AS visibility_kind,
+       coalesce(agent_local_run_effective_visibility_kind(run.run_id,run.visibility_kind),'')::text AS visibility_kind,
        coalesce(agent_local_run_queue_ahead(run.run_id),-1)::integer AS queue_ahead,
        coalesce(run.visibility_title,'')::text AS visibility_title
 FROM rooms room
@@ -3173,7 +3173,7 @@ WITH latest AS (
   SELECT run.run_id,run.status,run.created_at,run.updated_at,
          context.tenant_id,context.agent_actor_id,
          COALESCE(CASE WHEN run.status='canceled' THEN left(run.terminal->>'reason',1000) END,'')::text AS stop_reason,
-         coalesce(run.visibility_kind,'')::text AS visibility_kind,
+         coalesce(agent_local_run_effective_visibility_kind(run.run_id,run.visibility_kind),'')::text AS visibility_kind,
          coalesce(agent_local_run_queue_ahead(run.run_id),-1)::integer AS queue_ahead,
          coalesce(run.visibility_title,'')::text AS visibility_title
   FROM rooms room
@@ -3388,7 +3388,7 @@ SELECT run.run_id,run.status,run.created_at,run.updated_at,
                  WHERE event.local_run_id=run.run_id),0)::bigint AS event_ordinal,
        COALESCE(CASE WHEN run.status='canceled' THEN left(run.terminal->>'reason',1000) END,'')::text AS stop_reason,
        agent_local_run_replied(run.run_id)::boolean AS replied,
-       coalesce(run.visibility_kind,'')::text AS visibility_kind,
+       coalesce(agent_local_run_effective_visibility_kind(run.run_id,run.visibility_kind),'')::text AS visibility_kind,
        coalesce(agent_local_run_queue_ahead(run.run_id),-1)::integer AS queue_ahead,
        coalesce(run.visibility_title,'')::text AS visibility_title
 FROM rooms room
@@ -3584,6 +3584,20 @@ func (q *Queries) LockAgentLocalRunConfiguration(ctx context.Context, contextKey
 	var status string
 	err := row.Scan(&status)
 	return status, err
+}
+
+const lockAgentLocalRunForVisibility = `-- name: LockAgentLocalRunForVisibility :exec
+SELECT 1
+FROM agent_local_runs
+WHERE run_id=$1::text
+FOR NO KEY UPDATE
+`
+
+// Writers that may update a Run's visibility take its Row lock before locking
+// its status Room so Run-before-Room order never inverts.
+func (q *Queries) LockAgentLocalRunForVisibility(ctx context.Context, runID string) error {
+	_, err := q.db.Exec(ctx, lockAgentLocalRunForVisibility, runID)
+	return err
 }
 
 const lockAgentRunStatusRoom = `-- name: LockAgentRunStatusRoom :one

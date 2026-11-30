@@ -40,7 +40,7 @@ SELECT run.run_id,run.status,run.status_room_id::text AS room_id,run.created_at,
                  WHERE event.local_run_id=run.run_id),0)::bigint AS event_ordinal,
        COALESCE(CASE WHEN run.status='canceled' THEN left(run.terminal->>'reason',1000) END,'')::text AS stop_reason,
        agent_local_run_replied(run.run_id)::boolean AS replied,
-       coalesce(run.visibility_kind,'')::text AS visibility_kind,
+       coalesce(agent_local_run_effective_visibility_kind(run.run_id,run.visibility_kind),'')::text AS visibility_kind,
        coalesce(agent_local_run_queue_ahead(run.run_id),-1)::integer AS queue_ahead,
        coalesce(run.visibility_title,'')::text AS visibility_title
 FROM agent_local_runs run

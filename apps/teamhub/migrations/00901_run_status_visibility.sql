@@ -167,6 +167,24 @@ $$;
 -- +goose StatementEnd
 
 -- +goose StatementBegin
+CREATE FUNCTION public.agent_local_run_effective_visibility_kind(p_run_id text, p_visibility_kind text) RETURNS text
+    LANGUAGE sql STABLE
+    AS $$
+SELECT CASE
+    WHEN p_visibility_kind = 'starting'
+     AND EXISTS (
+         SELECT 1
+         FROM agent_runtime_status_events event
+         WHERE event.local_run_id = p_run_id
+           AND event.event_type = 'presentation.output_created'
+     )
+    THEN 'foreground'
+    ELSE p_visibility_kind
+END;
+$$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
 CREATE FUNCTION public.agent_local_run_queue_ahead(p_run_id text) RETURNS integer
     LANGUAGE sql STABLE
     AS $$
@@ -177,7 +195,9 @@ WITH target AS (
     WHERE run.run_id = p_run_id
 )
 SELECT CASE
-    WHEN target.visibility_kind IS DISTINCT FROM 'starting' OR target.status NOT IN ('queued', 'running') THEN NULL::integer
+    WHEN agent_local_run_effective_visibility_kind(target.run_id, target.visibility_kind) IS DISTINCT FROM 'starting'
+      OR target.status NOT IN ('queued', 'running')
+    THEN NULL::integer
     WHEN target.status = 'running' THEN target.queue_ahead
     ELSE coalesce(target.queue_ahead, 0) + (
         SELECT count(*)::integer
@@ -219,8 +239,6 @@ DECLARE
  v_status_room_id text;
  v_visibility text;
  v_title text;
- v_prev_room text;
- v_prev_visibility text;
 BEGIN
  SELECT context.tenant_id, context.context_kind INTO v_tenant_id, v_context_kind
  FROM agent_execution_contexts context
@@ -236,8 +254,7 @@ BEGIN
  END IF;
 
  IF p_targeted OR v_chat THEN
-  SELECT run.run_id, run.status_room_id, run.visibility_kind
-    INTO v_run, v_prev_room, v_prev_visibility
+  SELECT run.run_id INTO v_run
   FROM agent_local_runs run
   WHERE run.context_key=p_context AND run.status='running' AND NOT run.cancellation_requested
    AND (v_chat OR EXISTS (
@@ -249,40 +266,6 @@ BEGIN
     status,selection_result,steer_group_id)
    VALUES(p_context,p_input,p_payload,sha256(convert_to(p_payload::text,'UTF8')),'inbox',p_message,p_inbox,
     'steering','{"selected":"trusted_inbox_notification"}'::jsonb,'steer-'||replace(gen_random_uuid()::text,'-',''));
-   IF v_status_room_id IS NOT NULL THEN
-    IF v_chat THEN
-     UPDATE agent_local_runs
-     SET status_room_id = coalesce(status_room_id, v_status_room_id),
-         visibility_kind = CASE
-          WHEN agent_local_run_visibility_rank(visibility_kind) < agent_local_run_visibility_rank('starting') THEN 'foreground'
-          ELSE visibility_kind
-         END,
-         queue_ahead = CASE
-          WHEN agent_local_run_visibility_rank(visibility_kind) < agent_local_run_visibility_rank('starting') THEN NULL
-          ELSE queue_ahead
-         END,
-         updated_at = clock_timestamp()
-     WHERE run_id = v_run
-       AND (status_room_id IS NULL OR agent_local_run_visibility_rank(visibility_kind) < agent_local_run_visibility_rank('starting'));
-    ELSE
-     UPDATE agent_local_runs
-     SET status_room_id = coalesce(status_room_id, v_status_room_id),
-         visibility_kind = CASE
-          WHEN agent_local_run_visibility_rank(v_visibility) > agent_local_run_visibility_rank(visibility_kind) THEN v_visibility
-          ELSE visibility_kind
-         END,
-         visibility_title = CASE
-          WHEN agent_local_run_visibility_rank(v_visibility) > agent_local_run_visibility_rank(visibility_kind) THEN coalesce(v_title, visibility_title)
-          ELSE coalesce(visibility_title, v_title)
-         END,
-         updated_at = clock_timestamp()
-     WHERE run_id = v_run
-       AND (status_room_id IS NULL OR agent_local_run_visibility_rank(v_visibility) > agent_local_run_visibility_rank(visibility_kind));
-    END IF;
-    IF FOUND AND v_tenant_id IS NOT NULL THEN
-     PERFORM publish_teamhub_realtime_wake('tenant:'||v_tenant_id,'invalidate.agents',v_tenant_id,0,0);
-    END IF;
-   END IF;
    PERFORM publish_teamhub_realtime_wake('agent-inbox:all','run.steered',p_context,0,0);
    RETURN;
   END IF;
@@ -401,6 +384,7 @@ $$;
 -- +goose StatementEnd
 
 DROP FUNCTION public.agent_local_run_queue_ahead(text);
+DROP FUNCTION public.agent_local_run_effective_visibility_kind(text, text);
 DROP FUNCTION public.agent_runtime_input_visibility_title(text, text);
 DROP FUNCTION public.agent_runtime_input_visibility_kind(jsonb, text);
 DROP FUNCTION public.agent_runtime_meta_status_room_id(text, text);
