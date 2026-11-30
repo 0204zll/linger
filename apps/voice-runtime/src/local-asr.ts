@@ -22,7 +22,7 @@ const DEFAULT_PROGRESS_INTERVAL_MS = 500;
 // in the middle of a sentence, without sending half a sentence as a turn.
 const DEFAULT_SEGMENT_CLOSE_MS = 400;
 /** The pause that ends a local dictation turn when none is configured. */
-export const DEFAULT_LOCAL_TURN_END_MS = 1_200;
+const DEFAULT_LOCAL_TURN_END_MS = 1_200;
 // A segment needs this much detected speech to be decoded: a lone window of a
 // cough or a click is not worth a decode, and Whisper turns such audio into
 // invented text.
