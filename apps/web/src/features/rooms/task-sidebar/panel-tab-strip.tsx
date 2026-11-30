@@ -135,7 +135,7 @@ export function PanelTabStrip({
         {/* eslint-disable-next-line jsx-a11y/interactive-supports-focus -- composite widget: focus is managed on its child items */}
         <div
           aria-label={t(m.panelTabs)}
-          className="panel-tab-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden"
+          className="panel-tab-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           ref={scrollRef}
           role="tablist"
           onDragOver={onDragOver}
