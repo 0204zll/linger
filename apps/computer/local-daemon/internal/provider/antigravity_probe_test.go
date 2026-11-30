@@ -4,11 +4,14 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 )
 
 type agyProbeTraceEntry struct {
@@ -174,6 +177,132 @@ func TestRefreshRuntimeAuthenticationAntigravityUsesTempBase(t *testing.T) {
 	}
 }
 
+func TestProbeAntigravityEmptyCatalogRejectedUnlessCatalogSkipped(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	tempBase := filepath.Join(root, "state", "operation-tmp")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{
+		"HOME":                   home,
+		"PATH":                   filepath.Dir(executable),
+		testAgyProtocolHelperEnv: filepath.Join(root, "meta.json"),
+		testAgyProtocolModeEnv:   "empty-catalog",
+	}
+
+	logged := captureProbeLog(t)
+	result, err := Discover(context.Background(), DiscoveryOptions{
+		ConfiguredPaths: map[string]string{"antigravity": executable},
+		Runtimes:        []string{"antigravity"},
+		TempBase:        tempBase,
+		Environment:     env,
+		Timeout:         5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	diagnostic := result.Diagnostics[0]
+	if diagnostic.Status != "error" || !diagnostic.authProbeFailed || diagnostic.ModelCatalogError != "" ||
+		diagnostic.Error == nil || diagnostic.Error.Code != "RUNTIME_DIAGNOSTIC_FAILED" ||
+		diagnostic.Error.Message != "Antigravity returned no selectable models" {
+		t.Fatalf("empty-catalog Discover diagnostic = %+v, want error RUNTIME_DIAGNOSTIC_FAILED with authProbeFailed=true", diagnostic)
+	}
+	if !strings.Contains(logged.String(), "runner.runtime_auth.empty_catalog") {
+		t.Fatalf("expected runner.runtime_auth.empty_catalog log, got: %s", logged.String())
+	}
+
+	// Stateless setup probes that skip model catalogs still report ready when auth succeeds.
+	skipped, err := Discover(context.Background(), DiscoveryOptions{
+		ConfiguredPaths:  map[string]string{"antigravity": executable},
+		Runtimes:         []string{"antigravity"},
+		TempBase:         tempBase,
+		Environment:      env,
+		SkipModelCatalog: true,
+		Timeout:          5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if skipped.Diagnostics[0].Status != "ready" || skipped.Diagnostics[0].Error != nil {
+		t.Fatalf("SkipModelCatalog Discover diagnostic = %+v, want ready", skipped.Diagnostics[0])
+	}
+
+	// Defense-in-depth: probedRuntimeModels never accepts an empty Antigravity catalog.
+	empty := native.ModelList{}
+	models, catalogErr := probedRuntimeModels(context.Background(), "antigravity", executable, env, runtimeProbeOutcome{
+		Status:  "ready",
+		catalog: &empty,
+	}, tempBase)
+	if len(models) != 0 || catalogErr != "Antigravity returned no selectable models" {
+		t.Fatalf("probedRuntimeModels(empty antigravity) = %+v, err=%q; want no-selectable-models error", models, catalogErr)
+	}
+}
+
+func TestRefreshRuntimeAuthenticationAntigravitySkipsContextWindowSweep(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	tempBase := filepath.Join(root, "state", "operation-tmp")
+	setConfigLog := filepath.Join(root, "set-config.log")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{
+		"HOME":                       home,
+		"PATH":                       filepath.Dir(executable),
+		testAgyProtocolHelperEnv:     filepath.Join(root, "meta.json"),
+		testAgyProtocolModeEnv:       "with-usage",
+		testAgyProtocolSetConfigFile: setConfigLog,
+	}
+	options := DiscoveryOptions{
+		ConfiguredPaths: map[string]string{"antigravity": executable},
+		Runtimes:        []string{"antigravity"},
+		TempBase:        tempBase,
+		Environment:     env,
+		Timeout:         5 * time.Second,
+	}
+
+	initial, err := Discover(context.Background(), options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(initial.Diagnostics) != 1 || initial.Diagnostics[0].Status != "ready" || len(initial.Diagnostics[0].Models) != 2 {
+		t.Fatalf("initial = %+v, want ready with 2 models", initial.Diagnostics)
+	}
+	if initial.Diagnostics[0].Models[0].ContextWindow != 1048576 || initial.Diagnostics[0].Models[1].ContextWindow != 200000 {
+		t.Fatalf("initial windows = %+v, want 1048576 and 200000", initial.Diagnostics[0].Models)
+	}
+	if _, statErr := os.Stat(setConfigLog); statErr != nil {
+		t.Fatalf("expected full discovery to sweep context windows via session/set_config_option: %v", statErr)
+	}
+	if err := os.Remove(setConfigLog); err != nil {
+		t.Fatal(err)
+	}
+
+	refreshed, err := RefreshRuntimeAuthentication(context.Background(), initial, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refreshed.Diagnostics[0].Status != "ready" || len(refreshed.Diagnostics[0].Models) != 2 {
+		t.Fatalf("refreshed = %+v, want ready with 2 models", refreshed.Diagnostics)
+	}
+	if refreshed.Diagnostics[0].Models[0].ContextWindow != 1048576 || refreshed.Diagnostics[0].Models[1].ContextWindow != 200000 ||
+		refreshed.Diagnostics[0].Models[0].Link != linkSubscription || refreshed.Diagnostics[0].Models[1].Link != linkSubscription {
+		t.Fatalf("refreshed models lost carried link/window: %+v", refreshed.Diagnostics[0].Models)
+	}
+	if _, statErr := os.Stat(setConfigLog); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("steady-state auth refresh unexpectedly invoked session/set_config_option: err=%v", statErr)
+	}
+}
+
 func TestProbeAntigravityAuthenticationLogsAndCategorizesFailures(t *testing.T) {
 	executable, err := os.Executable()
 	if err != nil {
@@ -192,7 +321,7 @@ func TestProbeAntigravityAuthenticationLogsAndCategorizesFailures(t *testing.T) 
 			executable,
 			map[string]string{"HOME": root, testAgyProtocolHelperEnv: filepath.Join(root, "meta.json")},
 			5*time.Second,
-			fileBase,
+			probeOptions{tempBase: fileBase},
 		)
 		if outcome.Status != "error" || outcome.Code != "RUNTIME_DIAGNOSTIC_FAILED" || outcome.Message != "Antigravity diagnostic environment could not be prepared" {
 			t.Fatalf("outcome = %+v, want prepare failure RUNTIME_DIAGNOSTIC_FAILED", outcome)
@@ -221,7 +350,7 @@ func TestProbeAntigravityAuthenticationLogsAndCategorizesFailures(t *testing.T) 
 				testAgyProtocolModeEnv:   "auth-error",
 			},
 			5*time.Second,
-			tempBase,
+			probeOptions{tempBase: tempBase},
 		)
 		if outcome.Status != "error" || outcome.Code != "RUNTIME_DIAGNOSTIC_FAILED" || outcome.Message != "Antigravity authentication could not be verified" {
 			t.Fatalf("outcome = %+v, want probe failure RUNTIME_DIAGNOSTIC_FAILED", outcome)
@@ -252,7 +381,7 @@ func TestProbeAntigravityAuthenticationLogsAndCategorizesFailures(t *testing.T) 
 			executable,
 			map[string]string{"HOME": root, testAgyProtocolHelperEnv: filepath.Join(root, "meta.json")},
 			5*time.Second,
-			"",
+			probeOptions{},
 		)
 		if outcome.Status != "error" || outcome.Code != "RUNTIME_DIAGNOSTIC_FAILED" || outcome.Message != "Antigravity diagnostic environment could not be prepared" {
 			t.Fatalf("outcome = %+v, want prepare failure RUNTIME_DIAGNOSTIC_FAILED", outcome)

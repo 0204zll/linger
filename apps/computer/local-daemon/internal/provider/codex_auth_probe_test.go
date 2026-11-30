@@ -182,7 +182,7 @@ func TestCodexAuthenticationFailureDiagnostics(t *testing.T) {
 				defer cancel()
 			}
 			started := time.Now()
-			outcome := probeCodexAuthentication(ctx, executable, environment, scenario.timeout, "")
+			outcome := probeCodexAuthentication(ctx, executable, environment, scenario.timeout, probeOptions{})
 			elapsed := time.Since(started)
 			if elapsed < scenario.minimum || elapsed > scenario.minimum+5*time.Second {
 				t.Fatalf("probe duration = %v, want %v plus cleanup budget", elapsed, scenario.minimum)
@@ -201,7 +201,7 @@ func TestCodexAuthenticationStartFailureAndCancellation(t *testing.T) {
 		if canceled {
 			cancel()
 		}
-		outcome := probeCodexAuthentication(ctx, filepath.Join(t.TempDir(), "missing-secret-executable"), nil, time.Second, "")
+		outcome := probeCodexAuthentication(ctx, filepath.Join(t.TempDir(), "missing-secret-executable"), nil, time.Second, probeOptions{})
 		cancel()
 		message := "Codex authentication probe process or RPC failed"
 		if canceled {
@@ -313,7 +313,7 @@ printf '{"id":2,"result":%s}\n' "$ACCOUNT_RESULT"
 			root := t.TempDir()
 			result := probeCodexAuthentication(context.Background(), executable, map[string]string{
 				"HOME": root, "CODEX_HOME": root, "ACCOUNT_RESULT": scenario.response,
-			}, 5*time.Second, "")
+			}, 5*time.Second, probeOptions{})
 			if result.Status != scenario.want {
 				t.Fatalf("got %+v, want %s", result, scenario.want)
 			}
@@ -339,7 +339,7 @@ func TestNativeCodexAuthenticationWithoutAuthFile(t *testing.T) {
 		}
 		result := probeCodexAuthentication(context.Background(), executable, map[string]string{
 			"HOME": root, "CODEX_HOME": root, "PATH": os.Getenv("PATH"),
-		}, 5*time.Second, "")
+		}, 5*time.Second, probeOptions{})
 		want := "authentication_required"
 		if custom {
 			want = "ready"

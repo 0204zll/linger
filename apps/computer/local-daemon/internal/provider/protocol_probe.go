@@ -37,8 +37,10 @@ type runtimeProbeOutcome struct {
 }
 
 type probeOptions struct {
-	runtimeHomeRoot string
-	tempBase        string
+	runtimeHomeRoot               string
+	tempBase                      string
+	skipModelCatalog              bool
+	skipAntigravityContextWindows bool
 }
 
 type probePreparationError struct {
@@ -190,7 +192,7 @@ func protocolProbeResponseMatches(runtimeType string, response map[string]any) b
 	}
 }
 
-func probeCodexAuthentication(ctx context.Context, executable string, environment map[string]string, timeout time.Duration, _ string) runtimeProbeOutcome {
+func probeCodexAuthentication(ctx context.Context, executable string, environment map[string]string, timeout time.Duration, _ probeOptions) runtimeProbeOutcome {
 	initialize := `{"id":1,"method":"initialize","params":{"clientInfo":{"name":"linger-computer-doctor","version":"1.0.0"},"capabilities":null}}` + "\n"
 	var accountResponse map[string]any
 	initialized := false
@@ -247,12 +249,12 @@ func probeCodexAuthentication(ctx context.Context, executable string, environmen
 	return failure
 }
 
-func probeClaudeAuthentication(ctx context.Context, executable string, environment map[string]string, timeout time.Duration, tempBase string) runtimeProbeOutcome {
+func probeClaudeAuthentication(ctx context.Context, executable string, environment map[string]string, timeout time.Duration, options probeOptions) runtimeProbeOutcome {
 	// Probe the credentials an Operation will see, not the ones the daemon
 	// happens to sit next to: execution moves CLAUDE_CONFIG_DIR to an isolated
 	// Context Runtime home, so a probe against the Host configuration can
 	// report ready for a Runtime that cannot authenticate once it runs.
-	prepared, release, err := localworkspace.ClaudeProbeEnvironment(environment, tempBase)
+	prepared, release, err := localworkspace.ClaudeProbeEnvironment(environment, options.tempBase)
 	if err != nil {
 		return runtimeProbeOutcome{Status: "error", Code: "RUNTIME_DIAGNOSTIC_FAILED", Message: "Claude authentication status could not be verified"}
 	}
@@ -390,7 +392,7 @@ func (b *boundedProbeBuffer) String() string {
 }
 
 func probeRuntimeAuthentication(ctx context.Context, runtimeType, executable string, environment map[string]string, timeout time.Duration, options probeOptions) runtimeProbeOutcome {
-	outcome := runtimeDetectionPolicies[runtimeType].authenticationProbe(ctx, executable, environment, timeout, options.tempBase)
+	outcome := runtimeDetectionPolicies[runtimeType].authenticationProbe(ctx, executable, environment, timeout, options)
 	if runtimeType != "claude" || outcome.Status != "ready" || options.runtimeHomeRoot == "" {
 		return outcome
 	}

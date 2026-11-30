@@ -32,7 +32,7 @@ func TestPiAuthenticationBoundsUnresponsiveModelCatalog(t *testing.T) {
 	defer cancel()
 	result := make(chan runtimeProbeOutcome, 1)
 	go func() {
-		result <- probePiAuthentication(ctx, executable, map[string]string{"HOME": root, "PATH": root}, time.Second, "")
+		result <- probePiAuthentication(ctx, executable, map[string]string{"HOME": root, "PATH": root}, time.Second, probeOptions{})
 	}()
 	select {
 	case outcome := <-result:

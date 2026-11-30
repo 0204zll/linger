@@ -22,6 +22,7 @@ const maxAntigravityContextWindow = 100_000_000
 var (
 	antigravityProbeUsageWait   = 250 * time.Millisecond
 	antigravityProbeUsageSettle = 40 * time.Millisecond
+	antigravityProbeCatalogWait = 500 * time.Millisecond
 )
 
 // ErrAntigravityProbePrepare marks failures preparing the isolated local
@@ -86,6 +87,18 @@ func prepareAntigravityProbe(tempBase string, env map[string]string, seedCredent
 	return args, workDir, release, nil
 }
 
+// AntigravityProbeOptions controls how ProbeAntigravityWithOptions probes
+// `agy acp`.
+type AntigravityProbeOptions struct {
+	// TempBase holds per-probe temporary directories inside the Daemon's
+	// private state directory; empty falls back to the hardened OS temp dir.
+	TempBase string
+	// SkipContextWindows skips per-model context-window sweeping after
+	// session/new (used on steady-state authentication refreshes that carry
+	// previously resolved windows forward and on stateless auth-only probes).
+	SkipContextWindows bool
+}
+
 // ProbeAntigravity opens an empty ACP session inside a temporary isolated
 // Gemini directory and removes that directory after `agy acp` exits, so
 // probing never persists 0-step conversations or ACP logs under the user's
@@ -96,11 +109,16 @@ func prepareAntigravityProbe(tempBase string, env map[string]string, seedCredent
 // unchanged so OS keyring auth and GEMINI_API_KEY continue working alongside
 // the copied file-based OAuth token and settings.
 func ProbeAntigravity(ctx context.Context, inv Invocation, tempBase string) (AntigravityProbe, error) {
+	return ProbeAntigravityWithOptions(ctx, inv, AntigravityProbeOptions{TempBase: tempBase})
+}
+
+// ProbeAntigravityWithOptions is ProbeAntigravity with explicit probe options.
+func ProbeAntigravityWithOptions(ctx context.Context, inv Invocation, opts AntigravityProbeOptions) (AntigravityProbe, error) {
 	env := invocationEnvironment(inv)
 	if localworkspace.AntigravityUserAppDataDir(env) == "" {
 		return AntigravityProbe{}, errors.New("Antigravity probe requires HOME")
 	}
-	probeArgs, workDir, release, err := prepareAntigravityProbe(tempBase, env, true)
+	probeArgs, workDir, release, err := prepareAntigravityProbe(opts.TempBase, env, true)
 	if err != nil {
 		return AntigravityProbe{}, err
 	}
@@ -111,21 +129,60 @@ func ProbeAntigravity(ctx context.Context, inv Invocation, tempBase string) (Ant
 		if _, err := acpInitialize(ctx, conn); err != nil {
 			return err
 		}
-		raw, err := acpOpenSession(ctx, conn, env, func() (json.RawMessage, error) {
-			return conn.call(ctx, "session/new", map[string]any{"cwd": workDir, "mcpServers": []any{}})
-		})
-		if acpNeedsAuth(err) {
+		openSession := func() (acpSession, bool, error) {
+			raw, err := acpOpenSession(ctx, conn, env, func() (json.RawMessage, error) {
+				return conn.call(ctx, "session/new", map[string]any{"cwd": workDir, "mcpServers": []any{}})
+			})
+			if acpNeedsAuth(err) {
+				return acpSession{}, true, nil
+			}
+			if err != nil {
+				return acpSession{}, false, err
+			}
+			var session acpSession
+			if json.Unmarshal(raw, &session) != nil || session.SessionID == "" {
+				return acpSession{}, false, errors.New("Antigravity session/new returned no session")
+			}
+			return session, false, nil
+		}
+		session, needsAuth, err := openSession()
+		if needsAuth {
 			result.AuthenticationRequired = true
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		var session acpSession
-		if json.Unmarshal(raw, &session) != nil || session.SessionID == "" {
-			return errors.New("Antigravity session/new returned no session")
+		if !antigravitySessionHasModels(session) {
+			if updated, ok := observer.waitConfigOptions(ctx, session.SessionID, antigravityProbeCatalogWait); ok {
+				session.ConfigOptions = updated
+			}
 		}
-		windows := probeAntigravityContextWindows(ctx, conn, env, workDir, observer, session)
+		if (!antigravitySessionHasModels(session) || !antigravitySessionHasAvailableModels(session)) && ctx.Err() == nil {
+			// In a cold isolated --gemini-dir, agy may still be populating
+			// its model catalog when the first session/new answers. Even when
+			// config_option_update delivers model families, reasoning efforts
+			// come from session.Models.AvailableModels, so retry once on the
+			// same process while preserving any config_option_update fallback.
+			retrySession, retryNeedsAuth, retryErr := openSession()
+			if retryNeedsAuth {
+				result.AuthenticationRequired = true
+				return nil
+			}
+			if retryErr == nil {
+				if antigravitySessionHasModels(retrySession) && (antigravitySessionHasAvailableModels(retrySession) || !antigravitySessionHasModels(session)) {
+					session = retrySession
+				} else if antigravitySessionHasModels(session) && antigravitySessionHasAvailableModels(retrySession) {
+					session.Models = retrySession.Models
+				}
+			}
+		}
+		var windows map[string]int
+		if !opts.SkipContextWindows && antigravitySessionHasModels(session) {
+			windowCtx, windowCancel := antigravityContextWindowContext(ctx)
+			windows = probeAntigravityContextWindows(windowCtx, conn, env, workDir, observer, session)
+			windowCancel()
+		}
 		result.Models = antigravityCatalog(session, windows)
 		return nil
 	})
@@ -145,13 +202,43 @@ func DiscoverAntigravityModels(ctx context.Context, inv Invocation, tempBase str
 	if probe.AuthenticationRequired {
 		return ModelList{}, errors.New("Antigravity sign-in is required to list models")
 	}
+	if len(probe.Models.Models) == 0 {
+		return ModelList{}, errors.New("Antigravity returned no selectable models")
+	}
 	return probe.Models, nil
 }
 
+func antigravitySessionHasModels(session acpSession) bool {
+	return len(antigravityCatalog(session, nil).Models) > 0
+}
+
+func antigravitySessionHasAvailableModels(session acpSession) bool {
+	return session.Models != nil && len(session.Models.AvailableModels) > 0
+}
+
+func hasAntigravityModelOptions(options []acpConfigOption) bool {
+	return len(antigravityCatalog(acpSession{ConfigOptions: options}, nil).Models) > 0
+}
+
+// antigravityContextWindowContext bounds best-effort context-window sweeping so
+// it leaves headroom before an enclosing probe deadline for process teardown.
+func antigravityContextWindowContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return ctx, func() {}
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 2*time.Second {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, remaining-time.Second)
+}
+
 type antigravitySessionUsage struct {
-	latestSize int
-	usageSeq   uint64
-	cmdSeq     uint64
+	latestSize    int
+	usageSeq      uint64
+	cmdSeq        uint64
+	configOptions []acpConfigOption
 }
 
 type antigravityUsageObserver struct {
@@ -183,8 +270,9 @@ func (o *antigravityUsageObserver) handle(frame acpFrame) {
 	var envelope struct {
 		SessionID string `json:"sessionId"`
 		Update    struct {
-			SessionUpdate string          `json:"sessionUpdate"`
-			Size          json.RawMessage `json:"size"`
+			SessionUpdate string            `json:"sessionUpdate"`
+			Size          json.RawMessage   `json:"size"`
+			ConfigOptions []acpConfigOption `json:"configOptions"`
 		} `json:"update"`
 	}
 	if json.Unmarshal(frame.Params, &envelope) != nil || envelope.SessionID == "" {
@@ -208,6 +296,46 @@ func (o *antigravityUsageObserver) handle(frame acpFrame) {
 		state.cmdSeq++
 		o.mu.Unlock()
 		o.signal()
+	case "config_option_update":
+		if hasAntigravityModelOptions(envelope.Update.ConfigOptions) {
+			o.mu.Lock()
+			state := o.sessionLocked(envelope.SessionID)
+			state.configOptions = envelope.Update.ConfigOptions
+			o.mu.Unlock()
+			o.signal()
+		}
+	}
+}
+
+func (o *antigravityUsageObserver) waitConfigOptions(ctx context.Context, sessionID string, totalWait time.Duration) ([]acpConfigOption, bool) {
+	check := func() ([]acpConfigOption, bool) {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		state, ok := o.sessions[sessionID]
+		if !ok || len(state.configOptions) == 0 {
+			return nil, false
+		}
+		return state.configOptions, true
+	}
+	if options, ok := check(); ok {
+		return options, true
+	}
+	if totalWait <= 0 {
+		return nil, false
+	}
+	timer := time.NewTimer(totalWait)
+	defer timer.Stop()
+	for {
+		select {
+		case <-o.notifyCh:
+			if options, ok := check(); ok {
+				return options, true
+			}
+		case <-timer.C:
+			return check()
+		case <-ctx.Done():
+			return check()
+		}
 	}
 }
 

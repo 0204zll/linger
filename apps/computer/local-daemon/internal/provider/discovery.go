@@ -342,8 +342,10 @@ func diagnoseCandidate(ctx context.Context, kind, protocol string, candidate exe
 		environment = prepared
 	}
 	outcome := probeRuntime(probe, kind, candidate.canonical, environment, budget, probeOptions{
-		runtimeHomeRoot: options.RuntimeHomeRoot,
-		tempBase:        options.TempBase,
+		runtimeHomeRoot:               options.RuntimeHomeRoot,
+		tempBase:                      options.TempBase,
+		skipModelCatalog:              options.SkipModelCatalog,
+		skipAntigravityContextWindows: options.SkipModelCatalog,
 	})
 	observation.Status = outcome.Status
 	observation.authProbeFailed = outcome.protocolVerified && outcome.Status == "error" && outcome.Code == "RUNTIME_DIAGNOSTIC_FAILED"
@@ -433,6 +435,9 @@ func versionProbeTimedOut(err error) bool {
 // it.
 func probedRuntimeModels(ctx context.Context, kind, executable string, environment map[string]string, outcome runtimeProbeOutcome, tempBase string) ([]RuntimeModel, string) {
 	if outcome.catalog != nil {
+		if kind == "antigravity" && len(outcome.catalog.Models) == 0 {
+			return []RuntimeModel{}, "Antigravity returned no selectable models"
+		}
 		return catalogModels(*outcome.catalog, nil)
 	}
 	return discoverRuntimeModels(ctx, kind, executable, environment, tempBase)

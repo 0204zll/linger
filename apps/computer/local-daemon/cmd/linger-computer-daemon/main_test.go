@@ -124,17 +124,18 @@ fi
 				Initial: published, Discovery: options, RefreshInterval: time.Millisecond, FullRefreshEveryTicks: 1,
 				Discover: func(ctx context.Context, options provider.DiscoveryOptions) (provider.DiscoveryResult, error) {
 					calls++
-					if calls > 6 {
+					if calls > 7 {
 						t.Fatalf("replacement failure was not published: %+v", published)
 					}
-					// Failure, success, failure, failure proves success resets the
-					// counter. Recovery then executable replacement must fail at once.
-					assertPublished([]string{"ready", "ready", "ready", "ready", failure.status, "ready"}[calls-1])
+					// Failure, success, failure, failure, failure proves success resets
+					// the counter and threshold requires three consecutive failures.
+					// Recovery then executable replacement must fail at once.
+					assertPublished([]string{"ready", "ready", "ready", "ready", "ready", failure.status, "ready"}[calls-1])
 					state := failure.probe
-					if calls == 2 || calls == 5 {
+					if calls == 2 || calls == 6 {
 						state = "ready"
 					}
-					if calls == 6 {
+					if calls == 7 {
 						if err := os.Remove(entry); err != nil {
 							t.Fatal(err)
 						}
@@ -148,24 +149,30 @@ fi
 					return provider.Discover(ctx, options)
 				},
 				OnChanged: func(next provider.DiscoveryResult) error {
-					if calls < 4 {
-						t.Fatalf("single failure revoked online registration at refresh %d: %+v", calls, next)
+					if calls < 5 {
+						t.Fatalf("transient failure revoked online registration at refresh %d: %+v", calls, next)
 					}
 					published = next
 					revision++
 					observations = runtimeObservations(computer, next.Diagnostics, revision)
-					if calls == 6 {
+					if calls == 5 && failure.status == "error" && len(published.Diagnostics[0].Models) == 0 {
+						t.Fatalf("cached models were wiped on transient auth failure: %+v", published.Diagnostics[0])
+					}
+					if calls == 7 {
 						assertPublished(failure.status)
 						expected, err := filepath.EvalSymlinks(replacement)
 						if err != nil || published.Diagnostics[0].ExecutablePath != expected {
 							t.Fatalf("replacement borrowed old ready: %+v, %v", published, err)
+						}
+						if len(published.Diagnostics[0].Models) != 0 {
+							t.Fatalf("replacement executable borrowed old cached models: %+v", published.Diagnostics[0])
 						}
 						return completed
 					}
 					return nil
 				},
 			})
-			if !errors.Is(err, completed) || calls != 6 || revision != 4 {
+			if !errors.Is(err, completed) || calls != 7 || revision != 4 {
 				t.Fatalf("monitor sequence incomplete: calls=%d revision=%d err=%v", calls, revision, err)
 			}
 		})

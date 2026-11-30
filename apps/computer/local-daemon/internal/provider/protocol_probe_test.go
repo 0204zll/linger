@@ -21,10 +21,12 @@ import (
 )
 
 const (
-	testAgyProtocolHelperEnv = "LINGER_TEST_AGY_PROTOCOL_HELPER"
-	testAgyProtocolModeEnv   = "LINGER_TEST_AGY_PROTOCOL_MODE"
-	testAgyProtocolTraceEnv  = "LINGER_TEST_AGY_PROTOCOL_TRACE"
-	testAgyPruneBaseEnv      = "LINGER_TEST_AGY_PRUNE_BASE"
+	testAgyProtocolHelperEnv     = "LINGER_TEST_AGY_PROTOCOL_HELPER"
+	testAgyProtocolModeEnv       = "LINGER_TEST_AGY_PROTOCOL_MODE"
+	testAgyProtocolTraceEnv      = "LINGER_TEST_AGY_PROTOCOL_TRACE"
+	testAgyPruneBaseEnv          = "LINGER_TEST_AGY_PRUNE_BASE"
+	testAgyProtocolModeFileEnv   = "LINGER_TEST_AGY_PROTOCOL_MODE_FILE"
+	testAgyProtocolSetConfigFile = "LINGER_TEST_AGY_SET_CONFIG_FILE"
 )
 
 func init() {
@@ -104,16 +106,23 @@ func runAgyProtocolHelper(metaPath string, args []string) int {
 		}
 	}
 	mode := os.Getenv(testAgyProtocolModeEnv)
+	if modeFile := os.Getenv(testAgyProtocolModeFileEnv); modeFile != "" {
+		if rawMode, err := os.ReadFile(modeFile); err == nil {
+			mode = strings.TrimSpace(string(rawMode))
+		}
+	}
 	if mode == "exit-error" {
 		fmt.Fprintln(os.Stderr, "simulated protocol handshake exit failure")
 		return 2
 	}
 	decoder := json.NewDecoder(os.Stdin)
 	handled := 0
+	sessionSeq := 0
 	for {
 		var request struct {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
+			Params map[string]any  `json:"params"`
 		}
 		err := decoder.Decode(&request)
 		if errors.Is(err, io.EOF) {
@@ -152,11 +161,31 @@ func runAgyProtocolHelper(metaPath string, args []string) int {
 				fmt.Println(string(response))
 				continue
 			}
+			sessionSeq++
+			sessionID := fmt.Sprintf("probe-session-%d", sessionSeq)
+			if mode == "empty-catalog" {
+				response, _ := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      request.ID,
+					"result": map[string]any{
+						"sessionId":     sessionID,
+						"configOptions": []any{},
+					},
+				})
+				fmt.Println(string(response))
+				continue
+			}
+			modelOptions := []any{
+				map[string]any{"value": "gemini-pro", "name": "Gemini Pro"},
+			}
+			if mode == "with-usage" {
+				modelOptions = append(modelOptions, map[string]any{"value": "gemini-flash", "name": "Gemini Flash"})
+			}
 			response, _ := json.Marshal(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      request.ID,
 				"result": map[string]any{
-					"sessionId": "probe-session",
+					"sessionId": sessionID,
 					"models": map[string]any{
 						"availableModels": []any{
 							map[string]any{"modelId": "gemini-pro-low", "name": "Gemini Pro (Low)"},
@@ -168,14 +197,52 @@ func runAgyProtocolHelper(metaPath string, args []string) int {
 							"id":           "model",
 							"category":     "model",
 							"currentValue": "gemini-pro",
-							"options": []any{
-								map[string]any{"value": "gemini-pro", "name": "Gemini Pro"},
-							},
+							"options":      modelOptions,
 						},
 					},
 				},
 			})
 			fmt.Println(string(response))
+			if mode == "with-usage" {
+				update, _ := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"update":    map[string]any{"sessionUpdate": "usage_update", "used": 0, "size": 1048576},
+					},
+				})
+				fmt.Println(string(update))
+			}
+		case "session/set_config_option":
+			if logPath := os.Getenv(testAgyProtocolSetConfigFile); logPath != "" {
+				if file, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+					_, _ = fmt.Fprintf(file, "%v\n", request.Params["value"])
+					_ = file.Close()
+				}
+			}
+			response, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      request.ID,
+				"result":  map[string]any{"configOptions": []any{}},
+			})
+			fmt.Println(string(response))
+			if mode == "with-usage" {
+				sid, _ := request.Params["sessionId"].(string)
+				size := 200000
+				if request.Params["value"] == "gemini-pro" {
+					size = 1048576
+				}
+				update, _ := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "session/update",
+					"params": map[string]any{
+						"sessionId": sid,
+						"update":    map[string]any{"sessionUpdate": "usage_update", "used": 0, "size": size},
+					},
+				})
+				fmt.Println(string(update))
+			}
 		default:
 			response, _ := json.Marshal(map[string]any{
 				"jsonrpc": "2.0",

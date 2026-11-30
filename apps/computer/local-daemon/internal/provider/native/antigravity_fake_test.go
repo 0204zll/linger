@@ -39,6 +39,8 @@ const (
 	agyFakeSilentModelEnv         = "AGY_FAKE_SILENT_MODEL"
 	agyFakeInitialUsageDelayEnv   = "AGY_FAKE_INITIAL_USAGE_DELAY_MS"
 	agyFakeDelayedUsageEnv        = "AGY_FAKE_DELAYED_USAGE_MS"
+	agyFakeEmptySessionsEnv       = "AGY_FAKE_EMPTY_SESSIONS"
+	agyFakeConfigUpdateDelayEnv   = "AGY_FAKE_CONFIG_UPDATE_DELAY_MS"
 	agyFakeTranscriptAppendEnv    = "AGY_FAKE_TRANSCRIPT_APPEND"
 	// agyFakeCommandEnv names the command a permission request asks for.
 	agyFakeCommandEnv = "AGY_FAKE_COMMAND"
@@ -361,6 +363,10 @@ func (f *agyFakeProcess) checkAuth(id json.RawMessage) bool {
 		f.fail(id, acpAuthRequired, "Authentication required")
 		return false
 	}
+	if f.mode == "signed-out-on-retry" && !f.authed && f.sessionSeq >= 1 {
+		f.fail(id, acpAuthRequired, "Authentication required")
+		return false
+	}
 	if f.mode == "token-file" && !f.authed {
 		token, err := os.ReadFile(filepath.Join(f.appDataDir(), "antigravity-oauth-token"))
 		if err != nil || len(token) == 0 {
@@ -466,7 +472,38 @@ func (f *agyFakeProcess) handle(id json.RawMessage, method string, params map[st
 			}
 		}
 		f.rememberMCPServers(params["mcpServers"])
-		f.result(id, agyFakeSession(sessionID))
+		sessionPayload := agyFakeSession(sessionID)
+		emptySessions := 0
+		if rawEmpty := strings.TrimSpace(os.Getenv(agyFakeEmptySessionsEnv)); rawEmpty != "" {
+			if count, err := strconv.Atoi(rawEmpty); err == nil && count > 0 {
+				emptySessions = count
+			}
+		}
+		delayedConfigOptions := method == "session/new" && emptySessions > 0 && f.sessionSeq <= emptySessions
+		var fullConfigOptions any
+		if delayedConfigOptions {
+			fullConfigOptions = sessionPayload["configOptions"]
+			sessionPayload["configOptions"] = []any{}
+			delete(sessionPayload, "models")
+		}
+		f.result(id, sessionPayload)
+		if delayedConfigOptions {
+			if rawDelay := strings.TrimSpace(os.Getenv(agyFakeConfigUpdateDelayEnv)); rawDelay != "" {
+				if ms, err := strconv.Atoi(rawDelay); err == nil && ms >= 0 {
+					optsCopy := fullConfigOptions
+					go func(sid string) {
+						if ms > 0 {
+							select {
+							case <-time.After(time.Duration(ms) * time.Millisecond):
+							case <-f.closed:
+								return
+							}
+						}
+						f.update(sid, map[string]any{"sessionUpdate": "config_option_update", "configOptions": optsCopy})
+					}(sessionID)
+				}
+			}
+		}
 		if method == "session/new" && len(f.usageWindows) > 0 {
 			f.update(sessionID, map[string]any{"sessionUpdate": "available_commands_update", "availableCommands": []any{}})
 			if rawDelay := strings.TrimSpace(os.Getenv(agyFakeInitialUsageDelayEnv)); rawDelay != "" {
