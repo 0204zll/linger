@@ -1,0 +1,95 @@
+{
+  "sampleRate": 16000,
+  "utterances": [
+    {
+      "voice": "Samantha",
+      "text": "Okay, let's get started. The main topic today is the local speech release.",
+      "gapAfterMs": 300
+    },
+    {
+      "voice": "Daniel",
+      "text": "Before we start, did everyone get the test build from yesterday?",
+      "gapAfterMs": 1200
+    },
+    {
+      "voice": "Reed",
+      "text": "I did. It installed fine on my Mac, but the first download took a while.",
+      "gapAfterMs": 600
+    },
+    {
+      "voice": "Tingting",
+      "text": "\u6211\u8fd9\u8fb9\u4e5f\u88c5\u597d\u4e86\uff0c\u5728\u6211\u7684\u7535\u8111\u4e0a\u8dd1\u5f97\u633a\u6d41\u7545\u7684\u3002",
+      "gapAfterMs": 2000
+    },
+    {
+      "voice": "Flo",
+      "text": "How long did it take for you? On my side it was about four minutes.",
+      "gapAfterMs": 400
+    },
+    {
+      "voice": "Reed",
+      "text": "Closer to ten, I think. The progress bar sat at starting download for a long time.",
+      "gapAfterMs": 900
+    },
+    {
+      "voice": "Samantha",
+      "text": "That matches what we saw in the lab. The kit checks several mirrors before it picks one.",
+      "gapAfterMs": 1500
+    },
+    {
+      "voice": "Meijia",
+      "text": "\u90a3\u957f\u65f6\u95f4\u5f55\u97f3\u7684\u60c5\u51b5\u6d4b\u8fc7\u4e86\u5417\uff1f\u6211\u6bd4\u8f83\u62c5\u5fc3\u8bf4\u4e45\u4e86\u4f1a\u8d8a\u6765\u8d8a\u5361\u3002",
+      "gapAfterMs": 350
+    },
+    {
+      "voice": "Daniel",
+      "text": "We ran a three hour recording last week. Latency stayed flat the whole time.",
+      "gapAfterMs": 700
+    },
+    {
+      "voice": "Flo",
+      "text": "Good. What about accuracy when two people talk back to back?",
+      "gapAfterMs": 1800
+    },
+    {
+      "voice": "Daniel",
+      "text": "That was the weak spot. When one segment covered two speakers, part of the text went missing.",
+      "gapAfterMs": 500
+    },
+    {
+      "voice": "Samantha",
+      "text": "Right, and that is why the new version closes a segment at every short pause.",
+      "gapAfterMs": 1100
+    },
+    {
+      "voice": "Tingting",
+      "text": "\u8fd9\u6837\u7684\u8bdd\uff0c\u6bcf\u4e00\u53e5\u8bdd\u90fd\u4f1a\u5355\u72ec\u8bc6\u522b\uff0c\u6548\u679c\u5e94\u8be5\u4f1a\u597d\u5f88\u591a\u3002",
+      "gapAfterMs": 300
+    },
+    {
+      "voice": "Reed",
+      "text": "Does it still wait long enough before sending a message in voice mode?",
+      "gapAfterMs": 1600
+    },
+    {
+      "voice": "Samantha",
+      "text": "Yes. A short pause only closes the phrase. The turn ends after about one point two seconds of silence.",
+      "gapAfterMs": 800
+    },
+    {
+      "voice": "Flo",
+      "text": "And that number can be changed if people find it too short or too long.",
+      "gapAfterMs": 450
+    },
+    {
+      "voice": "Meijia",
+      "text": "\u597d\u7684\uff0c\u90a3\u6211\u4eec\u4e0b\u5468\u518d\u5b89\u6392\u4e00\u6b21\u6d4b\u8bd5\uff0c\u628a\u7ed3\u679c\u53d1\u5230\u7fa4\u91cc\u3002",
+      "gapAfterMs": 1300
+    },
+    {
+      "voice": "Daniel",
+      "text": "Sounds good. I will send the notes after the meeting. Thanks, everyone.",
+      "gapAfterMs": 2000
+    }
+  ]
+}

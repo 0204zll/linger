@@ -65,6 +65,7 @@ export default defineAgent({
         language: speech.language,
         useGpu: speech.useGpu,
         keepLoadedSeconds: speech.keepLoadedSeconds,
+        turnEndMs: config.localAsrTurnEndMs,
         relay,
         directUrl: config.localAsrUrl,
         warmUp: true,

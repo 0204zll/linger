@@ -21,6 +21,18 @@ describe("loadConfig", () => {
     ).toMatchObject({ sonioxApiKey: "soniox", xaiApiKey: "xai" });
   });
 
+  it("reads the local speech turn end and rejects values out of range", () => {
+    expect(loadConfig(base).localAsrTurnEndMs).toBeUndefined();
+    expect(
+      loadConfig({ ...base, VOICE_LOCAL_ASR_TURN_END_MS: " 1500 " })
+        .localAsrTurnEndMs,
+    ).toBe(1_500);
+    for (const value of ["300", "1.5", "fast", "20000"])
+      expect(() =>
+        loadConfig({ ...base, VOICE_LOCAL_ASR_TURN_END_MS: value }),
+      ).toThrow("VOICE_LOCAL_ASR_TURN_END_MS must be an integer");
+  });
+
   it("reads the provider proxy from HTTPS_PROXY or https_proxy", () => {
     expect(loadConfig(base).providerProxy).toBeUndefined();
     expect(

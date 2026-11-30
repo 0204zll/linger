@@ -1,0 +1,105 @@
+{
+  "sampleRate": 16000,
+  "utterances": [
+    {
+      "voice": "Samantha",
+      "text": "I want to write down a few notes about the release before the meeting this afternoon.",
+      "gapAfterMs": 450
+    },
+    {
+      "voice": "Samantha",
+      "text": "The new build installs in about two minutes on a clean laptop, and the first start takes a little longer because it downloads the speech model.",
+      "gapAfterMs": 450
+    },
+    {
+      "voice": "Samantha",
+      "text": "On the office network the download finished quickly, but on the guest network it took almost ten minutes.",
+      "gapAfterMs": 1800
+    },
+    {
+      "voice": "Samantha",
+      "text": "We should tell people what is happening while it waits, instead of showing the same message for half a minute.",
+      "gapAfterMs": 450
+    },
+    {
+      "voice": "Samantha",
+      "text": "Next, the voice button.",
+      "gapAfterMs": 450
+    },
+    {
+      "voice": "Samantha",
+      "text": "When the computer is still starting, the button looks disabled, and nobody knows why.",
+      "gapAfterMs": 1800
+    },
+    {
+      "voice": "Samantha",
+      "text": "I think a short line under the button would be enough, something like waiting for your computer.",
+      "gapAfterMs": 450
+    },
+    {
+      "voice": "Samantha",
+      "text": "Third, punctuation.",
+      "gapAfterMs": 450
+    },
+    {
+      "voice": "Samantha",
+      "text": "The transcript should read like a normal sentence, with capital letters, commas and a full stop at the end.",
+      "gapAfterMs": 1800
+    },
+    {
+      "voice": "Samantha",
+      "text": "If it comes out in capital letters with no punctuation, people will stop using dictation after one try.",
+      "gapAfterMs": 450
+    },
+    {
+      "voice": "Samantha",
+      "text": "Finally, long meetings.",
+      "gapAfterMs": 450
+    },
+    {
+      "voice": "Samantha",
+      "text": "Last week we recorded a meeting that lasted almost three hours, and the transcript kept up until the very end.",
+      "gapAfterMs": 1800
+    },
+    {
+      "voice": "Samantha",
+      "text": "Memory stayed flat, and the delay between speaking and seeing the words did not grow.",
+      "gapAfterMs": 450
+    },
+    {
+      "voice": "Samantha",
+      "text": "That is everything for today, please add anything I missed to the shared document.",
+      "gapAfterMs": 450
+    },
+    {
+      "voice": "Tingting",
+      "text": "\u4eca\u5929\u4e0b\u5348\u6211\u4eec\u5148\u8fc7\u4e00\u4e0b\u672c\u5468\u7684\u53d1\u5e03\u8ba1\u5212\u3002",
+      "gapAfterMs": 450
+    },
+    {
+      "voice": "Tingting",
+      "text": "\u65b0\u7248\u672c\u5728\u516c\u53f8\u7684\u7535\u8111\u4e0a\u5b89\u88c5\u5f88\u5feb\uff0c\u5927\u6982\u4e24\u5206\u949f\u5c31\u80fd\u7528\u3002",
+      "gapAfterMs": 1800
+    },
+    {
+      "voice": "Tingting",
+      "text": "\u4f46\u662f\u7b2c\u4e00\u6b21\u4e0b\u8f7d\u8bed\u97f3\u6a21\u578b\u7684\u65f6\u5019\uff0c\u5982\u679c\u7f51\u7edc\u6bd4\u8f83\u6162\uff0c\u53ef\u80fd\u8981\u7b49\u5341\u51e0\u5206\u949f\u3002",
+      "gapAfterMs": 450
+    },
+    {
+      "voice": "Tingting",
+      "text": "\u6211\u4eec\u5e94\u8be5\u544a\u8bc9\u7528\u6237\u73b0\u5728\u5728\u505a\u4ec0\u4e48\uff0c\u800c\u4e0d\u662f\u4e00\u76f4\u663e\u793a\u6b63\u5728\u5f00\u59cb\u4e0b\u8f7d\u3002",
+      "gapAfterMs": 1800
+    },
+    {
+      "voice": "Tingting",
+      "text": "\u53e6\u5916\uff0c\u957f\u65f6\u95f4\u7684\u4f1a\u8bae\u5f55\u97f3\u4e5f\u8981\u518d\u6d4b\u4e00\u904d\uff0c\u770b\u770b\u5185\u5b58\u548c\u5ef6\u8fdf\u4f1a\u4e0d\u4f1a\u8d8a\u6765\u8d8a\u9ad8\u3002",
+      "gapAfterMs": 450
+    },
+    {
+      "voice": "Tingting",
+      "text": "\u5982\u679c\u6ca1\u6709\u95ee\u9898\uff0c\u6211\u4eec\u5468\u4e94\u5c31\u53ef\u4ee5\u53d1\u7ed9\u5927\u5bb6\u8bd5\u7528\u4e86\u3002",
+      "gapAfterMs": 1800
+    }
+  ]
+}

@@ -114,7 +114,8 @@ describe("LocalASRProvider", () => {
     const calls: LocalASRTranscribeInput[] = [];
     const provider = new LocalASRProvider({
       mode: "chat_dictation",
-      silenceEndMs: 600,
+      segmentCloseMs: 300,
+      turnEndMs: 600,
       partialIntervalMs: 400,
       preRollMs: 200,
       createVad: async () => new ScriptedVad(),
@@ -167,7 +168,7 @@ describe("LocalASRProvider", () => {
     const provider = new LocalASRProvider({
       mode: "chat_dictation",
       partialIntervalMs: 300,
-      silenceEndMs: 1_000,
+      turnEndMs: 1_000,
       createVad: async () => new ScriptedVad(),
       transcribe: async (input) => ({
         text: input.partial ? "transient noise" : "",
@@ -197,7 +198,7 @@ describe("LocalASRProvider", () => {
     let finalCount = 0;
     const provider = new LocalASRProvider({
       mode: "hardware_control",
-      silenceEndMs: 800,
+      segmentCloseMs: 800,
       partialIntervalMs: 400,
       maxSegmentMs: 2_000,
       progressIntervalMs: 500,
@@ -266,13 +267,197 @@ describe("LocalASRProvider", () => {
     expect(lastCommitted).toBeGreaterThanOrEqual(6_800);
   });
 
+  it("closes a segment at a short pause and ends the turn only at the longer one", async () => {
+    let finalCount = 0;
+    const provider = new LocalASRProvider({
+      mode: "chat_dictation",
+      segmentCloseMs: 400,
+      turnEndMs: 1_200,
+      partialIntervalMs: 10_000,
+      createVad: async () => new ScriptedVad(),
+      transcribe: async (input) => {
+        if (input.partial) return { text: "" };
+        finalCount += 1;
+        return { text: `phrase ${finalCount}` };
+      },
+    });
+    const stream = await provider.open(new AbortController().signal);
+    const events: ASREvent[] = [];
+    const reading = (async () => {
+      for await (const event of stream.events()) events.push(event);
+    })();
+
+    await sendChunked(stream, makePcm(800, 8_000));
+    await sendChunked(stream, makePcm(600, 0)); // a breath: closes, turn stays
+    await sendChunked(stream, makePcm(800, 8_000));
+    await sendChunked(stream, makePcm(1_000, 0)); // under the turn end
+    await sendChunked(stream, makePcm(800, 8_000));
+    await sendChunked(stream, makePcm(1_400, 0)); // ends the turn
+    await sendChunked(stream, makePcm(2_000, 0)); // silence ends nothing more
+    await stream.finish();
+    await reading;
+    await stream.close();
+
+    const endpoints = events
+      .filter(
+        (event) => event.kind === "final" || event.kind === "utterance_end",
+      )
+      .map((event) => (event.kind === "final" ? event.text : event.kind));
+    expect(endpoints).toEqual([
+      "phrase 1",
+      "phrase 2",
+      "phrase 3",
+      "utterance_end",
+    ]);
+    const end = events.find((event) => event.kind === "utterance_end")!;
+    // 800 + 600 + 800 + 1000 + 800 ms of audio, then the 1.2 s pause.
+    expect(end.endOffsetMs).toBeGreaterThanOrEqual(4_000 + 1_200);
+    expect(end.endOffsetMs).toBeLessThan(4_000 + 1_400);
+  });
+
+  it("never moves coverage back while a final is still decoding", async () => {
+    let releaseFinal!: () => void;
+    const finalDecoded = new Promise<void>((resolve) => {
+      releaseFinal = resolve;
+    });
+    const provider = new LocalASRProvider({
+      mode: "hardware_control",
+      partialIntervalMs: 10_000,
+      progressIntervalMs: 100,
+      createVad: async () => new ScriptedVad(),
+      transcribe: async (input) => {
+        if (input.partial) return { text: "" };
+        await finalDecoded;
+        return { text: "words" };
+      },
+    });
+    const stream = await provider.open(new AbortController().signal);
+    const events: ASREvent[] = [];
+    const reading = (async () => {
+      for await (const event of stream.events()) events.push(event);
+    })();
+
+    await sendChunked(stream, makePcm(1_000, 8_000));
+    await sendChunked(stream, makePcm(3_000, 0)); // decodes slowly meanwhile
+    releaseFinal();
+    await stream.finish();
+    await reading;
+    await stream.close();
+
+    const committed = events
+      .map((event) => event.committedThroughMs)
+      .filter((value): value is number => value !== undefined);
+    expect(committed.length).toBeGreaterThan(2);
+    for (let index = 1; index < committed.length; index += 1)
+      expect(committed[index]).toBeGreaterThanOrEqual(committed[index - 1]!);
+    expect(events.some((event) => event.kind === "final")).toBe(true);
+  });
+
+  it("never decodes audio without enough detected speech", async () => {
+    const calls: LocalASRTranscribeInput[] = [];
+    const provider = new LocalASRProvider({
+      mode: "chat_dictation",
+      segmentCloseMs: 400,
+      turnEndMs: 800,
+      createVad: async () => new ScriptedVad(),
+      transcribe: async (input) => {
+        calls.push(input);
+        return { text: "invented words" };
+      },
+    });
+    const stream = await provider.open(new AbortController().signal);
+    const events: ASREvent[] = [];
+    const reading = (async () => {
+      for await (const event of stream.events()) events.push(event);
+    })();
+
+    await sendChunked(stream, makePcm(1_000, 0));
+    await sendChunked(stream, makePcm(32, 8_000)); // one window: a click
+    await sendChunked(stream, makePcm(2_000, 0));
+    await stream.finish();
+    await reading;
+    await stream.close();
+
+    expect(calls).toHaveLength(0);
+    expect(events.some((event) => event.kind === "final")).toBe(false);
+    expect(events.some((event) => event.kind === "utterance_end")).toBe(false);
+    // Coverage still reaches the end of the audio, to the detector window.
+    expect(events.at(-1)?.kind).toBe("progress");
+    expect(events.at(-1)?.committedThroughMs).toBeGreaterThanOrEqual(3_000);
+  });
+
+  it("keeps the audio before a late speech onset in the segment", async () => {
+    const finals: LocalASRTranscribeInput[] = [];
+    const provider = new LocalASRProvider({
+      mode: "chat_dictation",
+      preRollMs: 300,
+      partialIntervalMs: 10_000,
+      createVad: async () => new ScriptedVad(),
+      transcribe: async (input) => {
+        if (!input.partial) finals.push(input);
+        return { text: "words" };
+      },
+    });
+    const stream = await provider.open(new AbortController().signal);
+    const reading = (async () => {
+      for await (const _event of stream.events());
+    })();
+
+    await sendChunked(stream, makePcm(2_000, 0));
+    await sendChunked(stream, makePcm(1_000, 8_000));
+    await sendChunked(stream, makePcm(1_500, 0));
+    await stream.finish();
+    await reading;
+    await stream.close();
+
+    expect(finals).toHaveLength(1);
+    const samples = (finals[0]!.wav.length - 44) / 2;
+    // The speech, the closing pause, and at least 250 ms before the onset.
+    expect(samples).toBeGreaterThanOrEqual((1_000 + 400 + 250) * 16);
+  });
+
+  it("cuts a segment that reached its length limit at a detected pause", async () => {
+    const provider = new LocalASRProvider({
+      mode: "hardware_control",
+      segmentCloseMs: 1_000,
+      maxSegmentMs: 4_000,
+      partialIntervalMs: 10_000,
+      preRollMs: 0,
+      createVad: async () => new ScriptedVad(),
+      transcribe: async (input) => ({ text: input.partial ? "" : "words" }),
+    });
+    const stream = await provider.open(new AbortController().signal);
+    const events: ASREvent[] = [];
+    const reading = (async () => {
+      for await (const event of stream.events()) events.push(event);
+    })();
+
+    // Speech with a 200 ms pause (too short to close) in the last half, and a
+    // quieter stretch of speech near the end that is not a pause.
+    await sendChunked(stream, makePcm(2_400, 8_000));
+    await sendChunked(stream, makePcm(200, 0));
+    await sendChunked(stream, makePcm(800, 8_000));
+    await sendChunked(stream, makePcm(400, 200));
+    await sendChunked(stream, makePcm(1_000, 8_000));
+    await sendChunked(stream, makePcm(1_200, 0));
+    await stream.finish();
+    await reading;
+    await stream.close();
+
+    const finals = events.filter((event) => event.kind === "final");
+    expect(finals.length).toBeGreaterThanOrEqual(2);
+    expect(finals[0]!.endOffsetMs).toBeGreaterThanOrEqual(2_400);
+    expect(finals[0]!.endOffsetMs).toBeLessThanOrEqual(2_600);
+    expect(finals[1]!.startOffsetMs).toBe(finals[0]!.endOffsetMs);
+  });
+
   it("drops stale partial ticks while one partial decode is in flight", async () => {
     let releasePartial!: () => void;
     let partialCalls = 0;
     const provider = new LocalASRProvider({
       mode: "hardware_control",
       partialIntervalMs: 300,
-      silenceEndMs: 2_000,
+      segmentCloseMs: 2_000,
       maxSegmentMs: 10_000,
       createVad: async () => new ScriptedVad(),
       transcribe: async (input) => {

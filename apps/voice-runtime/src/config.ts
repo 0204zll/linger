@@ -11,6 +11,8 @@ export interface VoiceRuntimeConfig {
   nodeServicesInternalUrl: string;
   nodeServicesInternalToken: string;
   localAsrUrl?: string;
+  /** The pause, in ms, that ends a dictation turn on local speech. */
+  localAsrTurnEndMs?: number;
   sonioxApiKey: string;
   xaiApiKey: string;
   xaiLiveWebSocketUrl: string;
@@ -59,6 +61,12 @@ export const loadConfig = (
       "VOICE_RUNTIME_XAI_LIVE_AUDIO_TRANSPORT must be binary or json",
     );
   const localAsrUrl = env.VOICE_LOCAL_ASR_URL?.trim() || undefined;
+  const localAsrTurnEndMs = optionalInteger(
+    env.VOICE_LOCAL_ASR_TURN_END_MS,
+    "VOICE_LOCAL_ASR_TURN_END_MS",
+    400,
+    10_000,
+  );
   const config: VoiceRuntimeConfig = {
     livekitUrl: withDefault("LIVEKIT_URL"),
     livekitApiKey: withDefault("LIVEKIT_API_KEY"),
@@ -73,6 +81,7 @@ export const loadConfig = (
       serviceCredential("node-services-internal", env) ||
       "",
     ...(localAsrUrl ? { localAsrUrl } : {}),
+    ...(localAsrTurnEndMs === undefined ? {} : { localAsrTurnEndMs }),
     // Each provider key turns on only its own workers: Soniox or local speech
     // transcribes, xAI runs Live.
     sonioxApiKey: env.SONIOX_API_KEY?.trim() ?? "",
@@ -126,3 +135,17 @@ const validateUrl = (raw: string, protocols: string[], name: string) => {
     throw new Error(`${name} is invalid`);
   }
 };
+
+function optionalInteger(
+  raw: string | undefined,
+  name: string,
+  minimum: number,
+  maximum: number,
+): number | undefined {
+  const value = raw?.trim();
+  if (!value) return undefined;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < minimum || parsed > maximum)
+    throw new Error(`${name} must be an integer from ${minimum} to ${maximum}`);
+  return parsed;
+}
