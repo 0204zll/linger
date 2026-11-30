@@ -263,9 +263,7 @@
     "copyMessage": "复制消息",
     "moreMessageActions": "更多消息操作",
     "sending": "发送中…",
-    "deliveryUnknown": "发送状态未知",
     "notSent": "未发送",
-    "connectFailed": "无法连接服务器…",
     "openFile": "打开 {name}",
     "previewFile": "预览 {name}",
     "fileUnavailable": "{name} 不可用",
@@ -315,18 +313,14 @@
     "replyCount": {
       "other": "{count} 条回复"
     },
-    "backgroundFailedIncompatible": {
-      "other": "Wiki、记忆和日报暂停更新：你的 AI 应用需要更新，或它的模型不可用。"
-    },
-    "backgroundFailedSignIn": {
-      "other": "Wiki、记忆和日报暂停更新：请重新登录你的 AI 应用。"
-    },
-    "backgroundFailedRuntimeUnavailable": {
-      "other": "Wiki、记忆和日报暂停更新：你的 AI 应用不可用。"
-    },
-    "backgroundFailedUnknown": {
-      "other": "Wiki、记忆和日报暂时没有更新。"
-    },
+    "backgroundFailedIncompatible": "Wiki、记忆和日报暂停更新：请在「设置 › 电脑」检查 Runtime 或模型。",
+    "backgroundFailedIncompatibleNamed": "Wiki、记忆和日报暂停更新：{app} 需要更新，或所选模型不可用。",
+    "backgroundFailedSignIn": "Wiki、记忆和日报暂停更新：请在「设置 › 电脑」检查登录状态。",
+    "backgroundFailedSignInNamed": "Wiki、记忆和日报暂停更新：请重新登录 {app}。",
+    "backgroundFailedRuntimeUnavailable": "Wiki、记忆和日报暂停更新：请在「设置 › 电脑」检查电脑状态。",
+    "backgroundFailedRuntimeUnavailableNamed": "Wiki、记忆和日报暂停更新：{app} 当前不可用。",
+    "backgroundFailedUnknown": "Wiki、记忆和日报暂时没有更新。",
+    "openComputerSettings": "打开设置 › 电脑",
     "dismissBackgroundFailureNotice": "关闭后台失败提示",
     "openThread": "打开话题，{replies}",
     "messageThread": "消息话题",
@@ -913,8 +907,7 @@
     "saveLocallyFailedDetail": "这条消息无法保存到本地：{detail}",
     "microphoneInUse": "另一个语音输入正在使用麦克风",
     "microphoneHardwareRecording": "硬件录音正在使用麦克风",
-    "microphoneOtherTab": "麦克风正在另一个标签页中使用",
-    "signInHint": "在那台电脑上运行 <code>{command}</code>。"
+    "microphoneOtherTab": "麦克风正在另一个标签页中使用"
   },
   "computers": {
     "pageTitle": "电脑",
@@ -1711,7 +1704,6 @@
     "labeled": "{label}：{value}",
     "openAgentStatusActivity": "打开 Agent 状态的活动",
     "openAgentsWorkingActivity": "打开工作中 Agent 的活动",
-    "dismissAgentStatus": "关闭 {name} 的状态提示",
     "stopAgentTask": "停止 {name} 的任务",
     "stop": "停止",
     "stopping": "正在停止",

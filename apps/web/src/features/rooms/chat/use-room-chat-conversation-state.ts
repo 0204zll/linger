@@ -122,13 +122,6 @@ export function useRoomChatConversationState({
     tenantId,
   });
   const t = useT();
-  const [dismissedRunStatusIds, setDismissedRunStatusIds] = useState<
-    readonly string[]
-  >([]);
-  const dismissRunStatus = (runStatusId: string) =>
-    setDismissedRunStatusIds((prev) =>
-      prev.includes(runStatusId) ? prev : [...prev, runStatusId],
-    );
   const { agentStreaming, delivery } = conversation;
   // Paced setup is local to this Direct Room's one Agent; the Dock shows it
   // only while that Agent has no Run status.
@@ -137,7 +130,6 @@ export function useRoomChatConversationState({
     : conversation.dock;
   const dockVisible = hasAgentStreamingStatusDockEntries({
     ...dock,
-    dismissedRunStatusIds,
     t,
   });
   const backgroundTasks = useRoomBackgroundTasks({
@@ -193,8 +185,6 @@ export function useRoomChatConversationState({
     currentActor,
     currentActorId,
     delivery,
-    dismissRunStatus,
-    dismissedRunStatusIds,
     dock,
     dockVisible,
     documentMetadata,

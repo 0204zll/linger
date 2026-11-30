@@ -1,28 +1,35 @@
-import { Button } from "@/components/ui/button";
-import { commonMessages } from "@/i18n/common.messages";
+import { useState } from "react";
+
 import { useT } from "@/i18n/use-translation";
 
+import { ChatComposerNotice, ChatNoticeRetryButton } from "./chat-notice-bar";
 import { composerMessages } from "./composer.messages";
 
 interface RoomChatComposerNoticesProps {
   agentDirectoryError: boolean;
+  errorKey?: number;
   onRetryAgents: () => void;
 }
 
 export function RoomChatComposerNotices({
   agentDirectoryError,
+  errorKey = 0,
   onRetryAgents,
 }: RoomChatComposerNoticesProps) {
   const t = useT();
-  return agentDirectoryError ? (
-    <div
-      className="room-readable mt-1.5 flex items-center justify-between gap-3 px-1 text-xs text-app-muted"
+  const [dismissedKey, setDismissedKey] = useState<number | undefined>();
+  if (!agentDirectoryError && dismissedKey !== undefined) {
+    setDismissedKey(undefined);
+  }
+  if (!agentDirectoryError || dismissedKey === errorKey) return null;
+  return (
+    <ChatComposerNotice
+      action={<ChatNoticeRetryButton onClick={onRetryAgents} />}
+      onDismiss={() => setDismissedKey(errorKey)}
       role="alert"
+      tone="danger"
     >
-      <span>{t(composerMessages.agentsUnavailable)}</span>
-      <Button onClick={onRetryAgents} size="compact" tone="secondary">
-        {t(commonMessages.retry)}
-      </Button>
-    </div>
-  ) : null;
+      {t(composerMessages.agentsUnavailable)}
+    </ChatComposerNotice>
+  );
 }

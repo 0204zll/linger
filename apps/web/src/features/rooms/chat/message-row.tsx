@@ -2,15 +2,14 @@
 import {
   AlarmClockIcon,
   AtIcon,
-  Cancel01Icon,
   Copy01Icon,
   MailReply01Icon,
   Message01Icon,
   MoreHorizontalIcon,
-  RotateLeft01Icon,
   SentIcon,
   SmilePlusIcon,
   Tick02Icon,
+  Undo03Icon,
 } from "@hugeicons/core-free-icons";
 import { AnimatePresence, motion } from "motion/react";
 import { Fragment, memo, useEffect, useMemo, useRef, useState } from "react";
@@ -65,6 +64,7 @@ import {
   messageBodyRuns,
   type MessageTextBlock,
 } from "./message-body-blocks";
+import { ChatNoticeRetryButton } from "./chat-notice-bar";
 import { chatMessages } from "./chat.messages";
 import { MessageCard } from "./message-card";
 import { MessageHtmlFragment } from "./message-html-fragment";
@@ -1050,48 +1050,36 @@ export function PendingMessageRow({
             )}
           </div>
         ))}
-        {message.status !== "sending" || slow ? (
-          <div className="mt-1 flex items-center justify-end gap-2 leading-[18px]">
-            <span className="text-xs text-muted-foreground">
-              {message.status === "sending"
-                ? t(chatMessages.sending)
-                : message.status === "unknown"
-                  ? t(chatMessages.deliveryUnknown)
-                  : t(chatMessages.notSent)}
+        {message.status === "sending" && slow ? (
+          <div className="mt-1 flex items-center justify-end gap-1.5 leading-[18px]">
+            <span className="text-xs text-app-muted">
+              {t(chatMessages.sending)}
             </span>
           </div>
         ) : null}
         {message.status === "failed" || message.status === "unknown" ? (
-          <div className="mt-2 flex flex-col items-end gap-2">
-            <span className="text-right text-sm text-destructive" role="alert">
-              {message.error ?? t(chatMessages.connectFailed)}
-            </span>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                className="inline-flex h-6 items-center gap-1 rounded-full px-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
-                onClick={() => onRetry(message.clientId)}
-                type="button"
-              >
-                <Icon
-                  icon={RotateLeft01Icon}
-                  className="size-4 text-muted-foreground"
-                  size={16}
-                />
-                <span className="px-1">{t(commonMessages.retry)}</span>
-              </button>
-              <button
-                className="inline-flex h-6 items-center gap-1 rounded-full px-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
-                onClick={() => void onCancel(message.clientId)}
-                type="button"
-              >
-                <Icon
-                  icon={Cancel01Icon}
-                  className="size-4 text-muted-foreground"
-                  size={16}
-                />
-                <span className="px-1">{t(commonMessages.cancel)}</span>
-              </button>
-            </div>
+          <div
+            className="mt-1 flex items-center justify-end gap-1 text-xs"
+            role="alert"
+            title={message.error}
+          >
+            <span
+              aria-hidden="true"
+              className="size-1.5 shrink-0 rounded-full bg-app-danger"
+            />
+            <span className="text-app-muted">{t(chatMessages.notSent)}</span>
+            <ChatNoticeRetryButton onClick={() => onRetry(message.clientId)} />
+            <Button
+              aria-label={t(commonMessages.cancel)}
+              className="size-7 shrink-0 text-app-subtle hover:text-app-ink"
+              onClick={() => void onCancel(message.clientId)}
+              size="compactIcon"
+              title={t(commonMessages.cancel)}
+              tone="ghost"
+              type="button"
+            >
+              <Icon icon={Undo03Icon} size={14} />
+            </Button>
           </div>
         ) : null}
       </div>

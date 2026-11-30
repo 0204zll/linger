@@ -461,28 +461,20 @@ describe("ThreadPanel", () => {
       ),
     );
 
-    const dock = await screen.findByTestId("agent-streaming-status-dock");
-    // The status line picks the shown entry in an effect after the dock mounts.
-    await waitFor(() =>
-      expect(
-        within(dock).getByRole("button", {
-          name: "Open Agent status activity",
-        }),
-      ).toHaveAttribute("title", "Codex: Run stopped"),
-    );
+    const timeline = screen.getByLabelText("Thread timeline");
+    const notice = await within(timeline).findByRole("button", {
+      name: "Codex: Run stopped",
+    });
+    expect(notice).toBeVisible();
     expect(
-      dock.compareDocumentPosition(screen.getByLabelText("Reply in Thread")) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(screen.getByLabelText("Thread timeline")).not.toContainElement(dock);
+      screen.queryByTestId("agent-streaming-status-dock"),
+    ).not.toBeInTheDocument();
     expect(
       screen.queryByRole("article", { name: "Agent status from Codex" }),
     ).not.toBeInTheDocument();
-    expect(within(dock).queryByRole("button", { name: /Stop/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Stop/ })).toBeNull();
     expect(screen.queryByText(/private token|private local error/)).toBeNull();
-    fireEvent.click(
-      within(dock).getByRole("button", { name: "Open Agent status activity" }),
-    );
+    fireEvent.click(notice);
     const threadRoomId = (
       await teamHubData(
         runtime.client.api.POST(
@@ -843,7 +835,7 @@ describe("ThreadPanel", () => {
     await sendReply("Retry me later");
 
     expect(await screen.findByText("Not sent")).toBeVisible();
-    expect(screen.getByRole("alert")).toHaveTextContent("TeamHub is offline.");
+    expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
     first.unmount();
 
     render(wrap(runtime, panel, queryClient));
@@ -902,7 +894,7 @@ describe("ThreadPanel", () => {
     expect(composer).toHaveValue("@Codex ");
   });
 
-  it("discards a failed reply without sending it again", async () => {
+  it("shows a single-line Not sent row with Retry and Cancel icons and discards on Cancel", async () => {
     const runtime = createTestTeamHubRuntime();
     acceptRoomMessages(runtime);
     const root = await fixtureRoot(runtime);
@@ -923,8 +915,8 @@ describe("ThreadPanel", () => {
     await sendReply("Never mind");
 
     expect(await screen.findByText("Not sent")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-
     await waitFor(() => expect(screen.queryByText("Never mind")).toBeNull());
     expect(createMessage).toHaveBeenCalledOnce();
   });
@@ -1006,16 +998,13 @@ describe("ThreadPanel", () => {
       ),
     );
 
-    const dock = await screen.findByTestId("agent-streaming-status-dock");
-    // The status line picks the shown entry in an effect after the dock mounts.
-    await waitFor(() =>
-      expect(
-        within(dock).getByRole("button", {
-          name: "Open Agent status activity",
-        }),
-      ).toHaveAttribute("title", "Codex: Run stopped"),
-    );
-    expect(dock).not.toHaveTextContent("Lev8 GTM");
+    const timeline = screen.getByLabelText("Thread timeline");
+    expect(
+      await within(timeline).findByRole("button", {
+        name: "Codex: Run stopped",
+      }),
+    ).toBeVisible();
+    expect(timeline).not.toHaveTextContent("Lev8 GTM");
   });
 
   it("renders a reply's card and decides it in the Thread Room", async () => {

@@ -111,6 +111,13 @@ const LazyRoomTaskSidebar = lazy(async () => ({
   default: (await loadRoomTaskSidebar()).RoomTaskSidebar,
 }));
 
+// Keep chat message catalogs and computer-readiness helpers out of the initial
+// Room shell chunk; only Another Me direct Rooms can show this indicator.
+const LazyAnotherMeBackgroundFailureBanner = lazy(async () => ({
+  default: (await import("./chat/another-me-background-failure-banner"))
+    .AnotherMeBackgroundFailureBanner,
+}));
+
 function RoomPanelSidebar(
   props: Parameters<
     typeof import("./task-sidebar/room-task-sidebar").RoomTaskSidebar
@@ -783,6 +790,7 @@ function RoomHeader({
   roomId: string;
   tenantId: string;
 }) {
+  const { client } = useTeamHubRuntime();
   const t = useT();
   const isDirectRoom = room.kind === "direct";
   const headerPeer =
@@ -867,6 +875,16 @@ function RoomHeader({
             }
           </Await>
         </Suspense>
+        {isDirectRoom ? (
+          <Suspense fallback={null}>
+            <LazyAnotherMeBackgroundFailureBanner
+              client={client}
+              roomId={roomId}
+              runtimeType={directAgent?.runtime.placement?.runtime_type}
+              tenantId={tenantId}
+            />
+          </Suspense>
+        ) : null}
         {canDeleteDeletedAgentRoom ? (
           <Button
             data-voice-risk="never"

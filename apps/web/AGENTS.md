@@ -185,13 +185,18 @@ build:assets` to check the initial JS budget.
   uses the red panda portrait on its warm brown tile.
 - The login header uses the transparent horizontal Linger wordmark in
   `public/linger-wordmark.svg`, with the proportions of `assets/logo-horizontal.svg`.
-- The Another Me Chat opens with a danger banner while TeamHub's Another Me
-  carries `background_failure` (three or more failed background model calls
-  in a row), worded from its reason code (an unknown code reads as unknown).
-  It can be dismissed for the current session for its active reason code
-  (kept in memory per Room and cleared on sign-out) and reappears if the
-  reason changes, if TeamHub clears the streak (observed by `RoomShell` even
-  while viewing another Room), or on reload.
+- The Another Me Chat shows a collapsed header alert icon while TeamHub's
+  Another Me carries `background_failure` (three or more failed background
+  model calls in a row), revealing the explanation (naming the configured
+  runtime when known), a link to Settings › Computers, and a dismiss action on
+  hover, focus, or click. Its dismissal persists in `sessionStorage` per Room for
+  the active reason code (cleared on sign-out or when a new session starts) and
+  reappears if the reason changes or if TeamHub clears the streak (observed by
+  `RoomShell` even while viewing another Room). Ended Agent Runs (failed,
+  stopped, or with unconfirmed follow-ups) plus deleted-Agent and left-Room
+  notices render as centered timeline pills, while local Runtime notices above
+  the composer use the same `sessionStorage`-backed dismissal store and reappear
+  on a different issue or after a confirmed healthy state.
 - Switching between Meeting and Voice Mode ends the previous session and
   releases its microphone before the new mode starts. Meeting saving can
   continue in the background. The sidebar Meeting entry spins only while a

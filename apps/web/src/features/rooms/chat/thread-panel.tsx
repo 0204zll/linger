@@ -48,7 +48,11 @@ import {
   PendingMessageRow,
   type PendingRoomMessage,
 } from "./message-row";
-import { AgentStreamingStatusDock } from "./message-timeline";
+import { ChatComposerNotice, ChatTimelineNotice } from "./chat-notice-bar";
+import {
+  AgentStreamingStatusDock,
+  AgentTerminalRunNotices,
+} from "./message-timeline";
 import { useRoomMessagePresentations } from "./room-message-presentations";
 import {
   createRoomProjection,
@@ -62,7 +66,6 @@ import {
 import { useRoomTimelineScroll } from "./use-room-timeline-scroll";
 import { useDocumentCardMetadata } from "../files/use-document-card-metadata";
 import { readRoomComposerDraft, writeRoomComposerDraft } from "../room-drafts";
-import { RoomRejoinBanner } from "../room-participation";
 import {
   roomMembersQueryOptions,
   roomMessagesInfiniteQueryOptions,
@@ -353,6 +356,37 @@ function ThreadPanelContent({
           onOpenProfile={onOpenProfile}
           onRetry={conversation.delivery.retryMessage}
         />
+        {threadRoomId ? (
+          <AgentTerminalRunNotices
+            agentRuntimeUpdatedAtByActorId={
+              conversation.dock.agentRuntimeUpdatedAtByActorId
+            }
+            onOpenAgentActivity={(_actorId, runStatusId, runId) => {
+              const target = conversation.streamingRunStatuses.find(
+                (item) => item.id === runStatusId,
+              );
+              if (target && runStatusId) {
+                conversation.dock.onViewActivity?.(
+                  runStatusId,
+                  target.agent,
+                  runId,
+                );
+              }
+            }}
+            redeliverRoomRun={conversation.dock.redeliverRoomRun}
+            runStatuses={conversation.streamingRunStatuses}
+            runtimePresentationEventsByRunStatusId={
+              conversation.agentStreaming.runtimePresentationEventsByRunStatusId
+            }
+            scopeKey={conversation.dock.scopeKey}
+            waitingDecisionSince={conversation.dock.waitingDecisionSince}
+          />
+        ) : null}
+        {parentRoom.data?.participation === "left" ? (
+          <ChatTimelineNotice role="status">
+            {t(chatMessages.leftRoom)}
+          </ChatTimelineNotice>
+        ) : null}
       </ThreadTimeline>
       <ThreadReplyDock
         dock={threadRoomId ? conversation.dock : undefined}
@@ -393,15 +427,25 @@ function ThreadReplyDock({
   outboxError?: string;
   parentRoom?: TeamHubRoom;
 }>) {
+  const [dismissedOutboxError, setDismissedOutboxError] = useState<
+    string | undefined
+  >();
+  if (!outboxError && dismissedOutboxError !== undefined) {
+    setDismissedOutboxError(undefined);
+  }
   if (parentRoom?.participation === "left") {
-    return <RoomRejoinBanner room={parentRoom} />;
+    return null;
   }
   return (
     <div className="room-composer-dock shrink-0 px-3">
-      {outboxError ? (
-        <p className="mb-2 text-sm text-app-danger" role="alert">
+      {outboxError && dismissedOutboxError !== outboxError ? (
+        <ChatComposerNotice
+          onDismiss={() => setDismissedOutboxError(outboxError)}
+          role="alert"
+          tone="danger"
+        >
           {outboxError}
-        </p>
+        </ChatComposerNotice>
       ) : null}
       {dock ? <AgentStreamingStatusDock {...dock} /> : null}
       {children}

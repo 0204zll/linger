@@ -118,7 +118,6 @@ export const composerMessages = defineMessages("composer", {
   reconnectingLocalComputer: "Reconnecting to {computer}…",
   checkingLocalComputer: "Checking {computer}…",
   checkLocalRuntime: "This Agent can't reply right now.",
-  signInHint: "Run <code>{command}</code> there.",
   dismissAgentAvatar: "Dismiss {name} avatar",
 
   // Delivery: what a Message that did not go through says.

@@ -32,6 +32,10 @@ beforeEach(() => {
     configurable: true,
     value: createTestStorage(),
   });
+  defineGlobalProperty(window, "sessionStorage", {
+    configurable: true,
+    value: createTestStorage(),
+  });
 });
 
 describe("Room Chat", () => {
@@ -193,12 +197,12 @@ describe("Room Chat", () => {
   });
 
   it.each([
-    ["codex", "Codex", "codex login", undefined],
-    ["claude", "Claude Code", "claude auth login", undefined],
-    ["pi", "Pi", "pi", "Or enter /login in Pi."],
+    ["codex", "Codex"],
+    ["claude", "Claude Code"],
+    ["pi", "Pi"],
   ] as const)(
-    "allows messages to an unauthenticated %s Local Agent with recovery guidance",
-    async (runtimeType, runtimeName, command, alternative) => {
+    "allows messages to an unauthenticated %s Local Agent with a single-line notice",
+    async (runtimeType, runtimeName) => {
       const fixture = createTestTeamHubRuntime();
 
       const agents = await readTenantAgents(fixture);
@@ -243,10 +247,6 @@ describe("Room Chat", () => {
           `${runtimeName} on Jenny's Mac needs you to sign in.`,
         ),
       ).toBeVisible();
-      const code = screen.getByText(command, { selector: "code" });
-      expect(code).toBeVisible();
-      if (alternative)
-        expect(code.parentElement).toHaveTextContent(alternative);
       expect(screen.getByLabelText("Room timeline").textContent).toContain(
         "I can continue the Room V0 implementation",
       );
@@ -317,7 +317,7 @@ describe("Room Chat", () => {
       queryClient,
       "/t/tenant-northstar/rooms/room-dm-codex/chat",
     );
-    await screen.findByText("codex login");
+    await screen.findByText("This Agent can't reply right now.");
     const editor = await screen.findByLabelText("Message Room");
     fireEvent.change(editor, { target: { value: "Keep my unsent draft" } });
     for (const status of [
@@ -349,14 +349,18 @@ describe("Room Chat", () => {
         expect(
           await screen.findByText("Runtime diagnostic timed out"),
         ).toBeVisible();
-        expect(screen.queryByText("codex login")).not.toBeInTheDocument();
+        expect(
+          screen.queryByText("This Agent can't reply right now."),
+        ).not.toBeInTheDocument();
       }
       if (status === "ready")
         await waitFor(() =>
-          expect(screen.queryByText("codex login")).not.toBeInTheDocument(),
+          expect(
+            screen.queryByText("This Agent can't reply right now."),
+          ).not.toBeInTheDocument(),
         );
       if (status === "authentication_required")
-        await screen.findByText("codex login");
+        await screen.findByText("This Agent can't reply right now.");
       expect(screen.getByLabelText("Message Room")).toBe(editor);
       expect(editor).toHaveValue("Keep my unsent draft");
     }
@@ -630,5 +634,117 @@ describe("Room Chat", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(listTenantAgents).toHaveBeenCalledTimes(2));
     expect(await screen.findByLabelText("Message Room")).toBeVisible();
+  });
+
+  it("persists local runtime notice dismissal across remounts and reappears on a new issue or after recovery", async () => {
+    const fixture = createTestTeamHubRuntime();
+    const agents = await readTenantAgents(fixture);
+    const snapshots = await readAgentAvailability(fixture);
+    let currentRuntimeStatus: Record<string, unknown> = {
+      computer_id: "computer-offline",
+      computer_status: "offline",
+      connection_status: "offline",
+      display_name: "Offline computer",
+      message: "Local Computer is offline",
+      runtime_type: "codex",
+      status: "error",
+      error_code: "LOCAL_COMPUTER_OFFLINE",
+    };
+    fixture.server.on("GET", "/v0/tenants/{tenantId}/agents", () => ({
+      ...agents,
+      items: agents.items.map((agent) =>
+        agent.actor.id === "actor-codex"
+          ? {
+              ...agent,
+              runtime: {
+                ...agent.runtime,
+                placement: { type: "local", computer_id: "computer-offline" },
+              },
+            }
+          : agent,
+      ),
+    }));
+    fixture.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/agent-availability",
+      () => ({
+        ...snapshots,
+        items: snapshots.items.map((item) =>
+          item.actor_id === "actor-codex"
+            ? { ...item, local_runtime_status: currentRuntimeStatus }
+            : item,
+        ),
+      }),
+    );
+
+    const firstQueryClient = testQueryClient();
+    await renderRoomChat(
+      fixture,
+      firstQueryClient,
+      "/t/tenant-northstar/rooms/room-dm-codex/chat",
+    );
+    expect(
+      await screen.findByText("Offline computer is offline."),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(
+      screen.queryByText("Offline computer is offline."),
+    ).not.toBeInTheDocument();
+    cleanup();
+
+    // Reloading while still offline keeps the notice dismissed.
+    await renderRoomChat(
+      fixture,
+      testQueryClient(),
+      "/t/tenant-northstar/rooms/room-dm-codex/chat",
+    );
+    await screen.findByLabelText("Message Room");
+    expect(
+      screen.queryByText("Offline computer is offline."),
+    ).not.toBeInTheDocument();
+
+    // Recovering clears the stored dismissal, so a later outage surfaces again.
+    currentRuntimeStatus = {
+      computer_id: "computer-offline",
+      computer_status: "online",
+      connection_status: "connected",
+      display_name: "Offline computer",
+      runtime_type: "codex",
+      status: "ready",
+    };
+    const healthyQueryClient = testQueryClient();
+    cleanup();
+    await renderRoomChat(
+      fixture,
+      healthyQueryClient,
+      "/t/tenant-northstar/rooms/room-dm-codex/chat",
+    );
+    await screen.findByLabelText("Message Room");
+    await waitFor(() =>
+      expect(
+        window.sessionStorage.getItem(
+          "linger.chat.dismissed:runtimeNotice:tenant-northstar:room-dm-codex",
+        ),
+      ).toBeNull(),
+    );
+
+    currentRuntimeStatus = {
+      computer_id: "computer-offline",
+      computer_status: "offline",
+      connection_status: "offline",
+      display_name: "Offline computer",
+      message: "Local Computer is offline",
+      runtime_type: "codex",
+      status: "error",
+      error_code: "LOCAL_COMPUTER_OFFLINE",
+    };
+    await act(async () => {
+      await healthyQueryClient.invalidateQueries({
+        queryKey: tenantAgentAvailabilityQueryKey("tenant-northstar"),
+      });
+    });
+    expect(
+      await screen.findByText("Offline computer is offline."),
+    ).toBeVisible();
   });
 });

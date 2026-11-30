@@ -507,9 +507,13 @@ describe("Room Chat", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
-    expect(
-      (await screen.findAllByText("Fixture staging failed."))[0],
-    ).toBeVisible();
+    const notSent = await screen.findByText("Not sent");
+    expect(notSent).toBeVisible();
+    expect(notSent.closest('[role="alert"]')).toHaveAttribute(
+      "title",
+      "Fixture staging failed.",
+    );
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeVisible();
     expect(screen.queryByLabelText("Selected reply context")).toBeNull();
     expect(screen.getByLabelText("Message Room")).toHaveValue("");
     fireEvent.change(screen.getByLabelText("Message Room"), {
@@ -639,8 +643,13 @@ describe("Room Chat", () => {
     fireEvent.change(editor, { target: { value: "Ambiguous delivery" } });
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
-    expect(await screen.findByText("Delivery status unknown")).toBeVisible();
-    expect(screen.getByText(/It may have sent/)).toBeVisible();
+    const notSent = await screen.findByText("Not sent");
+    expect(notSent).toBeVisible();
+    expect(notSent.closest('[role="alert"]')).toHaveAttribute(
+      "title",
+      "It may have sent. Retry won't send it twice.",
+    );
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
 
     await waitFor(() => expect(createMessage).toHaveBeenCalledTimes(2));

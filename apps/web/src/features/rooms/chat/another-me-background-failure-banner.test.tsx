@@ -1,15 +1,17 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { anotherMeQueryKey } from "../room-queries";
+import type { TeamHubLocalRuntimeType } from "@/features/teamhub/teamhub-types";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
+import { anotherMeQueryKey } from "../room-queries";
 
 import { AnotherMeBackgroundFailureBanner } from "./another-me-background-failure-banner";
 import {
-  clearAllDismissedBackgroundFailures,
+  clearAllChatNoticeDismissals,
   clearDismissedBackgroundFailure,
-} from "./another-me-background-failure-dismissal";
+} from "./chat-notice-dismissal";
 
 interface AnotherMe {
   agent_actor_id?: string;
@@ -17,7 +19,11 @@ interface AnotherMe {
   background_failure?: { consecutive_failures: number; reason: string };
 }
 
-function renderBanner(initial: AnotherMe, roomId = "room-another-me") {
+function renderBanner(
+  initial: AnotherMe,
+  roomId = "room-another-me",
+  runtimeType?: TeamHubLocalRuntimeType,
+) {
   const { client, server } = createTestTeamHubRuntime();
   let current = initial;
   const read = vi.fn(() => current);
@@ -26,13 +32,16 @@ function renderBanner(initial: AnotherMe, roomId = "room-another-me") {
     defaultOptions: { queries: { retry: false } },
   });
   const rendered = render(
-    <QueryClientProvider client={queryClient}>
-      <AnotherMeBackgroundFailureBanner
-        client={client}
-        roomId={roomId}
-        tenantId="tenant-1"
-      />
-    </QueryClientProvider>,
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <AnotherMeBackgroundFailureBanner
+          client={client}
+          roomId={roomId}
+          runtimeType={runtimeType}
+          tenantId="tenant-1"
+        />
+      </QueryClientProvider>
+    </MemoryRouter>,
   );
   return {
     read,
@@ -47,30 +56,44 @@ function renderBanner(initial: AnotherMe, roomId = "room-another-me") {
   };
 }
 
+async function openIndicator(labelMatch: RegExp) {
+  const trigger = await screen.findByRole("button", { name: labelMatch });
+  fireEvent.pointerEnter(trigger);
+  return trigger;
+}
+
 const chat = { agent_actor_id: "actor-another-me", room_id: "room-another-me" };
 
 describe("Another Me background failure banner", () => {
   afterEach(() => {
-    clearAllDismissedBackgroundFailures();
+    clearAllChatNoticeDismissals();
   });
 
   it("shows nothing while TeamHub reports fewer than three failures", async () => {
     const { read } = renderBanner(chat);
     await waitFor(() => expect(read).toHaveBeenCalled());
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
-  it("shows the failures and their reason, then goes after a completed call", async () => {
-    const { answer } = renderBanner({
-      ...chat,
-      background_failure: {
-        consecutive_failures: 3,
-        reason: "runtime_incompatible",
+  it("shows a collapsed indicator that reveals the named runtime reason and settings link on hover", async () => {
+    const { answer } = renderBanner(
+      {
+        ...chat,
+        background_failure: {
+          consecutive_failures: 3,
+          reason: "runtime_incompatible",
+        },
       },
-    });
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Wiki, Memory and daily reports aren't updating: your AI app needs an update, or its model isn't available.",
+      "room-another-me",
+      "codex",
     );
+    await openIndicator(/Codex needs an update/);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Wiki, Memory and daily reports aren't updating: Codex needs an update, or its model isn't available.",
+    );
+    expect(
+      screen.getByRole("link", { name: "Open Settings › Computers" }),
+    ).toHaveAttribute("href", "/t/tenant-1/settings/computers");
     expect(
       screen.getByRole("button", { name: "Dismiss background failure notice" }),
     ).toHaveAttribute("data-voice-close");
@@ -84,12 +107,13 @@ describe("Another Me background failure banner", () => {
     });
     await waitFor(() =>
       expect(screen.getByRole("alert")).toHaveTextContent(
-        "Wiki, Memory and daily reports aren't updating: sign in to your AI app again.",
+        "Wiki, Memory and daily reports aren't updating: sign in to Codex again.",
       ),
     );
 
     await answer(chat);
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
   it("can be dismissed for the current reason and reappears on a different reason or a new streak", async () => {
@@ -100,11 +124,12 @@ describe("Another Me background failure banner", () => {
         reason: "runtime_incompatible",
       },
     });
-    await screen.findByRole("alert");
+    await openIndicator(/Settings › Computers/);
     fireEvent.click(
       screen.getByRole("button", { name: "Dismiss background failure notice" }),
     );
     expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
 
     // Increasing counts under the same reason stay dismissed, including across remounts.
     await first.answer({
@@ -115,7 +140,7 @@ describe("Another Me background failure banner", () => {
       },
     });
     await waitFor(() => expect(first.read).toHaveBeenCalledTimes(2));
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
     first.unmount();
 
     const remounted = renderBanner({
@@ -126,7 +151,7 @@ describe("Another Me background failure banner", () => {
       },
     });
     await waitFor(() => expect(remounted.read).toHaveBeenCalled());
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
 
     // A different failure reason surfaces immediately.
     await remounted.answer({
@@ -136,15 +161,16 @@ describe("Another Me background failure banner", () => {
         reason: "runtime_auth_required",
       },
     });
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Wiki, Memory and daily reports aren't updating: sign in to your AI app again.",
+    await openIndicator(/check sign-in status/i);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Wiki, Memory and daily reports aren't updating: check sign-in status in Settings › Computers.",
     );
 
-    // Dismissing, clearing the streak (as RoomShell does), and hitting a new streak shows the banner again.
+    // Dismissing, clearing the streak (as RoomShell does), and hitting a new streak shows the indicator again.
     fireEvent.click(
       screen.getByRole("button", { name: "Dismiss background failure notice" }),
     );
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
     clearDismissedBackgroundFailure("tenant-1", "room-another-me");
     await remounted.answer(chat);
     await waitFor(() => expect(remounted.read).toHaveBeenCalledTimes(3));
@@ -155,8 +181,9 @@ describe("Another Me background failure banner", () => {
         reason: "runtime_auth_required",
       },
     });
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Wiki, Memory and daily reports aren't updating: sign in to your AI app again.",
+    await openIndicator(/check sign-in status/i);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Wiki, Memory and daily reports aren't updating: check sign-in status in Settings › Computers.",
     );
   });
 
@@ -168,13 +195,13 @@ describe("Another Me background failure banner", () => {
         reason: "runtime_unavailable",
       },
     });
-    await screen.findByRole("alert");
+    await openIndicator(/check your computer/i);
     fireEvent.click(
       screen.getByRole("button", {
         name: "Dismiss background failure notice",
       }),
     );
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
     first.unmount();
 
     // RoomShell observes the cleared streak while the Human is in another Room.
@@ -187,7 +214,8 @@ describe("Another Me background failure banner", () => {
         reason: "runtime_unavailable",
       },
     });
-    expect(await screen.findByRole("alert")).toHaveTextContent(
+    await openIndicator(/check your computer/i);
+    expect(screen.getByRole("alert")).toHaveTextContent(
       "Wiki, Memory and daily reports aren't updating",
     );
   });
@@ -198,7 +226,8 @@ describe("Another Me background failure banner", () => {
       background_failure: { consecutive_failures: 5, reason: "unknown" },
     });
     const unknown = "Wiki, Memory and daily reports aren't updating right now.";
-    expect(await screen.findByRole("alert")).toHaveTextContent(unknown);
+    await openIndicator(/aren't updating right now/);
+    expect(screen.getByRole("alert")).toHaveTextContent(unknown);
 
     await answer({
       ...chat,
@@ -218,6 +247,49 @@ describe("Another Me background failure banner", () => {
       "room-1",
     );
     await waitFor(() => expect(read).toHaveBeenCalled());
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("persists dismissal in sessionStorage across reloads until cleared on sign-out", async () => {
+    const first = renderBanner({
+      ...chat,
+      background_failure: {
+        consecutive_failures: 3,
+        reason: "runtime_auth_required",
+      },
+    });
+    await openIndicator(/check sign-in status/i);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Dismiss background failure notice" }),
+    );
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(
+      window.sessionStorage.getItem(
+        "linger.chat.dismissed:backgroundFailure:tenant-1:room-another-me",
+      ),
+    ).toBe("runtime_auth_required");
+    first.unmount();
+
+    const reloaded = renderBanner({
+      ...chat,
+      background_failure: {
+        consecutive_failures: 3,
+        reason: "runtime_auth_required",
+      },
+    });
+    await waitFor(() => expect(reloaded.read).toHaveBeenCalled());
+    expect(screen.queryByRole("button")).toBeNull();
+    reloaded.unmount();
+
+    clearAllChatNoticeDismissals();
+    renderBanner({
+      ...chat,
+      background_failure: {
+        consecutive_failures: 3,
+        reason: "runtime_auth_required",
+      },
+    });
+    await openIndicator(/check sign-in status/i);
+    expect(screen.getByRole("alert")).toBeVisible();
   });
 });

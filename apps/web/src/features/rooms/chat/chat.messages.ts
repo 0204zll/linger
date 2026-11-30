@@ -16,9 +16,7 @@ export const chatMessages = defineMessages("chat", {
   copyMessage: "Copy message",
   moreMessageActions: "More message actions",
   sending: "Sending...",
-  deliveryUnknown: "Delivery status unknown",
   notSent: "Not sent",
-  connectFailed: "Failed to connect to the server...",
   // File and Document attachments.
   openFile: "Open {name}",
   previewFile: "Preview {name}",
@@ -73,29 +71,21 @@ export const chatMessages = defineMessages("chat", {
   viewInAgentInfo: "View in Agent Info",
   // Threads.
   replyCount: { one: "{count} reply", other: "{count} replies" },
-  // The same sentence for any count: the count does not change what to do.
-  backgroundFailedIncompatible: {
-    one: "Wiki, Memory and daily reports aren't updating: your AI app needs an update, or its model isn't available.",
-    other:
-      "Wiki, Memory and daily reports aren't updating: your AI app needs an update, or its model isn't available.",
-  },
-  // The same sentence for any count: the count does not change what to do.
-  backgroundFailedSignIn: {
-    one: "Wiki, Memory and daily reports aren't updating: sign in to your AI app again.",
-    other:
-      "Wiki, Memory and daily reports aren't updating: sign in to your AI app again.",
-  },
-  // The same sentence for any count: the count does not change what to do.
-  backgroundFailedRuntimeUnavailable: {
-    one: "Wiki, Memory and daily reports aren't updating: your AI app isn't available.",
-    other:
-      "Wiki, Memory and daily reports aren't updating: your AI app isn't available.",
-  },
-  // The same sentence for any count: the count does not change what to do.
-  backgroundFailedUnknown: {
-    one: "Wiki, Memory and daily reports aren't updating right now.",
-    other: "Wiki, Memory and daily reports aren't updating right now.",
-  },
+  backgroundFailedIncompatible:
+    "Wiki, Memory and daily reports aren't updating: check your computer's runtime or model in Settings › Computers.",
+  backgroundFailedIncompatibleNamed:
+    "Wiki, Memory and daily reports aren't updating: {app} needs an update, or its model isn't available.",
+  backgroundFailedSignIn:
+    "Wiki, Memory and daily reports aren't updating: check sign-in status in Settings › Computers.",
+  backgroundFailedSignInNamed:
+    "Wiki, Memory and daily reports aren't updating: sign in to {app} again.",
+  backgroundFailedRuntimeUnavailable:
+    "Wiki, Memory and daily reports aren't updating: check your computer in Settings › Computers.",
+  backgroundFailedRuntimeUnavailableNamed:
+    "Wiki, Memory and daily reports aren't updating: {app} isn't available.",
+  backgroundFailedUnknown:
+    "Wiki, Memory and daily reports aren't updating right now.",
+  openComputerSettings: "Open Settings › Computers",
   dismissBackgroundFailureNotice: "Dismiss background failure notice",
   openThread: "Open thread, {replies}",
   messageThread: "Message Thread",

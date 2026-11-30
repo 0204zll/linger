@@ -1,20 +1,30 @@
-import { commonMessages } from "@/i18n/common.messages";
 import { formatLocale } from "@/i18n/language";
-import { RichMessage, useT, useTranslation } from "@/i18n/use-translation";
+import { useT, useTranslation } from "@/i18n/use-translation";
 import { formatDateTime } from "@/lib/date-format";
-import type { PropsWithChildren } from "react";
+import {
+  type PropsWithChildren,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
-import { Button } from "@/components/ui/button";
-import { StatusDot } from "@/features/local-computer/computer-row";
-import { computerSetupMessages } from "@/features/local-computer/computer-setup.messages";
-import { useDesktopComputer } from "@/features/local-computer/desktop-computer";
-import { signInCommand } from "@/features/local-computer/local-runtime-commands";
 import { localRuntimeMessage } from "@/features/local-computer/local-runtime-message";
 import type {
   TeamHubRoom,
   TeamHubTenantAgent,
   TeamHubTenantAgentAvailabilitySnapshot,
 } from "@/features/teamhub/teamhub-types";
+import {
+  ChatComposerNotice,
+  ChatNoticeRetryButton,
+  ChatSoftBanner,
+} from "./chat-notice-bar";
+import {
+  clearDismissedRuntimeNotice,
+  dismissRuntimeNotice,
+  readDismissedRuntimeNotice,
+  subscribeChatNoticeDismissals,
+} from "./chat-notice-dismissal";
 import { composerMessages } from "./composer.messages";
 
 export function projectDirectPeerState(
@@ -29,28 +39,45 @@ export function projectDirectPeerState(
   const runtimeStatus = availabilitySnapshots?.find(
     (snapshot) => snapshot.actor_id === directAgent?.actor.id,
   )?.local_runtime_status;
+  const runtimeHealthy =
+    directAgent?.runtime.placement?.type === "local" &&
+    runtimeStatus?.status === "ready" &&
+    (!runtimeStatus.connection_status ||
+      runtimeStatus.connection_status === "connected");
 
   return {
+    scopeId: `${room.tenant_id}:${room.id}`,
     deleted: room.kind === "direct" && room.direct_peer_active === false,
     directoryUnavailable:
       room.kind === "direct" &&
       room.direct_peer?.kind === "agent" &&
       !directAgent &&
       (agents !== undefined || room.direct_peer_active !== true),
+    runtimeHealthy,
     runtimeStatusUnavailable:
       directAgent?.runtime.placement?.type === "local" && !runtimeStatus,
-    runtimeIssue:
-      runtimeStatus?.status === "ready" &&
-      (!runtimeStatus.connection_status ||
-        runtimeStatus.connection_status === "connected")
-        ? undefined
-        : runtimeStatus,
+    runtimeIssue: runtimeHealthy ? undefined : runtimeStatus,
   };
 }
 
 export const directPeerCanCompose = (
   state: ReturnType<typeof projectDirectPeerState>,
 ): boolean => !state.deleted && !state.directoryUnavailable;
+
+function runtimeNoticeSignature(
+  state: ReturnType<typeof projectDirectPeerState>,
+): string | undefined {
+  if (state.runtimeStatusUnavailable) return "status_unavailable";
+  const status = state.runtimeIssue;
+  if (!status) return undefined;
+  return [
+    status.computer_id,
+    status.runtime_type,
+    status.status,
+    status.connection_status ?? "",
+    status.error_code ?? "",
+  ].join(":");
+}
 
 function DirectPeerAvailability({
   children,
@@ -61,21 +88,49 @@ function DirectPeerAvailability({
   state: ReturnType<typeof projectDirectPeerState>;
 }>) {
   const t = useT();
-  if (state.deleted) return <DeletedAgentNotice />;
+  const signature = runtimeNoticeSignature(state);
+  const dismissedSignature = useSyncExternalStore(
+    subscribeChatNoticeDismissals,
+    () => readDismissedRuntimeNotice(state.scopeId),
+    () => undefined,
+  );
+
+  // Clear persisted dismissal once the local runtime is confirmed healthy so a
+  // later outage or auth drop surfaces again.
+  useEffect(() => {
+    if (state.runtimeHealthy) {
+      clearDismissedRuntimeNotice(state.scopeId);
+    }
+  }, [state.runtimeHealthy, state.scopeId]);
+
+  if (state.deleted) return null;
   if (state.directoryUnavailable) {
     return <AgentDirectoryUnavailableNotice onRetry={onRetry} />;
   }
+  const dismissed = Boolean(signature && dismissedSignature === signature);
   return (
     <>
-      {state.runtimeStatusUnavailable ? (
-        <p
-          className="room-notice-enter room-readable py-3 text-sm text-app-muted"
+      {!dismissed && state.runtimeStatusUnavailable ? (
+        <ChatComposerNotice
+          onDismiss={
+            signature
+              ? () => dismissRuntimeNotice(state.scopeId, signature)
+              : undefined
+          }
           role="status"
+          tone="neutral"
         >
           {t(composerMessages.localAgentStatusUnavailable)}
-        </p>
-      ) : state.runtimeIssue ? (
-        <LocalRuntimeAttentionNotice status={state.runtimeIssue} />
+        </ChatComposerNotice>
+      ) : !dismissed && state.runtimeIssue ? (
+        <LocalRuntimeAttentionNotice
+          onDismiss={
+            signature
+              ? () => dismissRuntimeNotice(state.scopeId, signature)
+              : undefined
+          }
+          status={state.runtimeIssue}
+        />
       ) : null}
       {children}
     </>
@@ -92,12 +147,22 @@ export function RoomComposerDock({
   outboxError?: string;
   state: ReturnType<typeof projectDirectPeerState>;
 }>) {
+  const [dismissedOutboxError, setDismissedOutboxError] = useState<
+    string | undefined
+  >();
+  if (!outboxError && dismissedOutboxError !== undefined) {
+    setDismissedOutboxError(undefined);
+  }
   return (
     <div className="room-composer-dock shrink-0 px-3">
-      {outboxError ? (
-        <p className="mb-2 text-sm text-app-danger" role="alert">
+      {outboxError && dismissedOutboxError !== outboxError ? (
+        <ChatComposerNotice
+          onDismiss={() => setDismissedOutboxError(outboxError)}
+          role="alert"
+          tone="danger"
+        >
           {outboxError}
-        </p>
+        </ChatComposerNotice>
       ) : null}
       <DirectPeerAvailability onRetry={onRetry} state={state}>
         {children}
@@ -109,36 +174,28 @@ export function RoomComposerDock({
 function AgentDirectoryUnavailableNotice({ onRetry }: { onRetry: () => void }) {
   const t = useT();
   return (
-    <div
-      className="room-readable flex items-center justify-between gap-3 py-4 text-sm text-app-body"
-      role="alert"
-    >
-      <span>{t(composerMessages.agentStatusUnavailable)}</span>
-      <Button onClick={onRetry} size="compact" tone="secondary">
-        {t(commonMessages.retry)}
-      </Button>
-    </div>
-  );
-}
-
-function DeletedAgentNotice() {
-  const t = useT();
-  return (
-    <div className="room-readable py-4 text-sm text-app-muted" role="status">
-      {t(composerMessages.agentDeleted)}
+    <div className="py-2">
+      <ChatSoftBanner
+        action={<ChatNoticeRetryButton onClick={onRetry} />}
+        role="alert"
+        tone="danger"
+      >
+        {t(composerMessages.agentStatusUnavailable)}
+      </ChatSoftBanner>
     </div>
   );
 }
 
 function LocalRuntimeAttentionNotice({
+  onDismiss,
   status,
 }: {
+  onDismiss?: () => void;
   status: NonNullable<
     TeamHubTenantAgentAvailabilitySnapshot["local_runtime_status"]
   >;
 }) {
   const { language, t } = useTranslation();
-  const desktop = useDesktopComputer();
   const reconnecting = status.connection_status === "reconnecting";
   const unknown =
     status.status === "unknown" || status.connection_status === "unknown";
@@ -158,11 +215,11 @@ function LocalRuntimeAttentionNotice({
         status.display_name,
         t,
       ) ?? t(composerMessages.checkLocalRuntime));
-  // One line: the cause, and for a sign-in the command that fixes it. The
-  // composer stays usable, so it needs no reassurance line.
+
   return (
-    <div
-      className="room-notice-enter room-readable flex items-center gap-2 py-2 text-xs text-app-muted"
+    <ChatComposerNotice
+      onDismiss={transient ? undefined : onDismiss}
+      pulse={transient}
       role="status"
       title={
         status.observed_at
@@ -175,25 +232,13 @@ function LocalRuntimeAttentionNotice({
             })
           : status.message
       }
+      tone={transient ? "neutral" : "warning"}
     >
-      <StatusDot tone="warning" />
-      <span className="font-medium text-app-ink">{reason}</span>
-      {status.status === "authentication_required" ? (
-        <span>
-          <RichMessage
-            message={composerMessages.signInHint}
-            tags={{ code: (text) => <code className="font-mono">{text}</code> }}
-            values={{
-              command: signInCommand(status.runtime_type, undefined, desktop),
-            }}
-          />
-          {status.runtime_type === "pi"
-            ? ` ${t(computerSetupMessages.piSignIn)}`
-            : status.runtime_type === "antigravity"
-              ? ` ${t(computerSetupMessages.antigravitySignIn)}`
-              : null}
-        </span>
-      ) : null}
-    </div>
+      <span
+        className={transient ? "text-app-muted" : "font-medium text-app-ink"}
+      >
+        {reason}
+      </span>
+    </ChatComposerNotice>
   );
 }

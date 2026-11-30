@@ -55,7 +55,7 @@ import {
 } from "./route-loading-surface";
 import { TeamHubEventSync } from "./event-sync";
 import { useAnotherMeNotifications } from "./another-me-notifications";
-import { clearDismissedBackgroundFailure } from "./chat/another-me-background-failure-dismissal";
+import { clearDismissedBackgroundFailure } from "./chat/chat-notice-dismissal";
 import { requireRoomRouteParam } from "./room-route-params";
 import { useScrollPaneActivity } from "./use-scroll-pane-activity";
 import {
