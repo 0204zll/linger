@@ -156,6 +156,34 @@ describe("TeamHub event signals", () => {
       observer.stop();
   });
 
+  it("refreshes Tenant Room activity on room-run-status hints without refetching availability", async () => {
+    const queryClient = new QueryClient();
+    const activity = observe(
+      queryClient,
+      tenantRoomActivityQueryKey("tenant-a"),
+    );
+    const availability = observe(
+      queryClient,
+      tenantAgentAvailabilityQueryKey("tenant-a"),
+    );
+    await vi.waitFor(() => expect(activity.fetch).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(availability.fetch).toHaveBeenCalledOnce());
+
+    await applyTeamHubEventSignal(queryClient, {
+      hint: {
+        id: "room-1",
+        resource: "room-run-status",
+        tenant_id: "tenant-a",
+      },
+      type: "resource.invalidated",
+    });
+
+    await vi.waitFor(() => expect(activity.fetch).toHaveBeenCalledTimes(2));
+    expect(availability.fetch).toHaveBeenCalledOnce();
+    activity.stop();
+    availability.stop();
+  });
+
   it("refreshes only the named Computer's models for a local-models hint", async () => {
     const queryClient = new QueryClient();
     const lab = observe(queryClient, localModelsQueryKey("tenant-a", "lab"));

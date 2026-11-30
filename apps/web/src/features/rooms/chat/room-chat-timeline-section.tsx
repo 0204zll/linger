@@ -55,6 +55,7 @@ export function RoomChatTimelineSection({
       awayFromLatest={timeline.awayFromLatest}
       onJumpToLatest={timeline.scrollToLatest}
       actorDisplayNames={actions.actorDisplayNames}
+      bottomClearance={state.timelineBottomClearance}
       canLoadOlder={messages.hasNextPage}
       currentActorId={currentActorId}
       documentTitles={documentTitles}

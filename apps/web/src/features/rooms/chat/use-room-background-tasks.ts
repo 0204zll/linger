@@ -16,10 +16,12 @@ export function roomBackgroundTasksQueryKey(tenantId: string, roomId: string) {
  */
 export function useRoomBackgroundTasks({
   client,
+  enabled = true,
   roomId,
   tenantId,
 }: {
   client: TeamHubClient;
+  enabled?: boolean;
   roomId: string;
   tenantId: string;
 }) {
@@ -31,7 +33,7 @@ export function useRoomBackgroundTasks({
           params: { path: { roomId } },
         }),
       ),
-    enabled: Boolean(roomId),
+    enabled: enabled && Boolean(roomId),
     refetchInterval: (query) =>
       query.state.data?.items.length ? 10_000 : false,
   });

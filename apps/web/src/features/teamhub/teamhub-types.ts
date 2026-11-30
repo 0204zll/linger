@@ -375,6 +375,7 @@ export type TeamHubTenant = components["schemas"]["Tenant"];
 // are not referenced by a path response, so the generator emits no type.
 export type TeamHubInvalidationResource =
   | "room"
+  | "room-run-status"
   | "directory"
   | "agents"
   | "another-me"

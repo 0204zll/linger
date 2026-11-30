@@ -3079,6 +3079,18 @@ describe("Room Message timeline cards", () => {
     ).toBe(true);
   });
 
+  it("reserves extra bottom clearance when the background tasks pill floats above the dock", () => {
+    const message = ordinaryAgentMessage();
+    const { container, rerender } = renderTimeline(message);
+    expect(container.querySelector(".room-readable")).toHaveClass("pb-8");
+
+    rerender(timelineElement(message, { bottomClearance: "pill" }));
+    expect(container.querySelector(".room-readable")).toHaveClass("pb-12");
+
+    rerender(timelineElement(message, { bottomClearance: "dock_with_pill" }));
+    expect(container.querySelector(".room-readable")).toHaveClass("pb-20");
+  });
+
   it("marks a working Agent's avatar live and keeps its activity out of the timeline", () => {
     const message = ordinaryAgentMessage();
     renderTimeline(message, {
@@ -3597,6 +3609,7 @@ describe("Agent reply arrival", () => {
 function renderTimeline(
   message: TeamHubMessage | TeamHubMessage[],
   interactions: {
+    bottomClearance?: ComponentProps<typeof MessageTimeline>["bottomClearance"];
     documentMetadata?: ComponentProps<
       typeof MessageTimeline
     >["documentMetadata"];

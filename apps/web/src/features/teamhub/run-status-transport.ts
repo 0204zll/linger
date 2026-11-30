@@ -105,7 +105,7 @@ export function createRunStatusTransport({
         if (signal.type === "resource.invalidated") {
           const { hint } = signal;
           if (
-            hint.resource === "agents" ||
+            (hint.resource === "room-run-status" && hint.id === input.roomId) ||
             (hint.resource === "room" &&
               hint.id === input.roomId &&
               (hint.room_seq ?? 0) > seenRoomSeq)

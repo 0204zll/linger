@@ -19,6 +19,8 @@ const (
 	// InvalidateRoom: the Room's summary, unread state, read state, or a card
 	// shown in it changed. The id is the Room ID; Sequence is its room_seq.
 	InvalidateRoom = "room"
+	// InvalidateRoomRunStatus: the Run statuses shown in a Room changed. The id is the Room ID.
+	InvalidateRoomRunStatus = "room-run-status"
 	// InvalidateDirectory: Tenant Actors, Agents, or Room members changed. The id is the Tenant ID.
 	InvalidateDirectory = "directory"
 	// InvalidateAgents: Agent availability, status, or activity changed. The id is the Tenant ID.
@@ -48,7 +50,7 @@ const (
 )
 
 var invalidationResources = map[string]bool{
-	InvalidateRoom: true, InvalidateDirectory: true, InvalidateAgents: true, InvalidateAnotherMe: true,
+	InvalidateRoom: true, InvalidateRoomRunStatus: true, InvalidateDirectory: true, InvalidateAgents: true, InvalidateAnotherMe: true,
 	InvalidateComputers: true, InvalidateConnections: true, InvalidateWorkItems: true, InvalidateDocument: true,
 	InvalidateDocumentAccess: true, InvalidateLocalModels: true, InvalidateLocalSpeech: true,
 }

@@ -343,6 +343,34 @@ describe("Room Chat", () => {
     expect(opened.activityRunStatusId ?? opened.anchorMessageId).toBeTruthy();
   });
 
+  it("reserves timeline bottom clearance when both the status dock and background tasks pill are visible", async () => {
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on("GET", "/v0/rooms/{roomId}/background-tasks", () => ({
+      items: [
+        {
+          id: "task-bg-1",
+          title: "Prepare quarterly brief",
+          requirement: "Collect notes and summarize.",
+          created_at: "2026-10-28T14:05:00Z",
+        },
+      ],
+    }));
+
+    await act(async () => {
+      await renderRoomChat(runtime, await loadedRoomChatQueryClient(runtime));
+    });
+
+    await screen.findByTestId("agent-streaming-status-dock");
+    await screen.findByRole("button", {
+      name: "1 task running in the background",
+    });
+    expect(document.querySelector(".bottom-10")).not.toBeNull();
+    const timelineLane = document.querySelector(
+      ".room-timeline > .room-readable",
+    );
+    expect(timelineLane).toHaveClass("pb-20");
+  });
+
   it("shows the Run a sent message wakes until its pushed Run status ends", async () => {
     const fixture = createTestTeamHubRuntime();
     const createMessage = vi.spyOn(

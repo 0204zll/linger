@@ -31,14 +31,22 @@ export function BackgroundTasksIndicator({
   client,
   dockVisible = false,
   roomId,
+  tasks: providedTasks,
   tenantId,
 }: {
   client: TeamHubClient;
   dockVisible?: boolean;
   roomId: string;
+  tasks?: readonly TeamHubRoomBackgroundTask[];
   tenantId: string;
 }) {
-  const tasks = useRoomBackgroundTasks({ client, roomId, tenantId });
+  const fetchedTasks = useRoomBackgroundTasks({
+    client,
+    enabled: providedTasks === undefined,
+    roomId,
+    tenantId,
+  });
+  const tasks = providedTasks ?? fetchedTasks;
   const cancel = useCancelRoomBackgroundTask({ client, roomId, tenantId });
   // The opened Task stays open after it finishes and leaves the list.
   const [opened, setOpened] = useState<TeamHubRoomBackgroundTask>();

@@ -167,6 +167,11 @@ async function applyInvalidation(
         refreshAgentStatus(queryClient, tenantId),
       ]);
       return;
+    case "room-run-status":
+      await refreshActiveQueries(queryClient, [
+        tenantRoomActivityQueryKey(tenantId),
+      ]);
+      return;
     case "agents":
     case "computers": {
       const queries: QueryKey[] = [

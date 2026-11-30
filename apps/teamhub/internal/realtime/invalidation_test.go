@@ -27,18 +27,30 @@ func TestInvalidatePublishesOnTheTenantTopic(t *testing.T) {
 	if len(notifier.sent) != 1 || notifier.sent[0] != want {
 		t.Fatalf("sent=%+v want %+v", notifier.sent, want)
 	}
+	if err := Invalidate(context.Background(), notifier, Invalidation{
+		TenantID: "tenant_1", Resource: InvalidateRoomRunStatus, ID: "room_1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wantRoomRunStatus := store.PublishInvalidationParams{
+		Topic: "tenant:tenant_1", Kind: "invalidate.room-run-status", ResourceID: "room_1", Sequence: 0,
+	}
+	if len(notifier.sent) != 2 || notifier.sent[1] != wantRoomRunStatus {
+		t.Fatalf("sent=%+v want %+v", notifier.sent, wantRoomRunStatus)
+	}
 	for name, hint := range map[string]Invalidation{
-		"unknown resource":           {TenantID: "tenant_1", Resource: "secrets", ID: "x"},
-		"missing tenant":             {Resource: InvalidateDocument, ID: "document_1"},
-		"missing id":                 {TenantID: "tenant_1", Resource: InvalidateDocument},
-		"room_seq on a Tenant hint":  {TenantID: "tenant_1", Resource: InvalidateDirectory, ID: "tenant_1", RoomSeq: 1},
-		"line break in the identity": {TenantID: "tenant_1", Resource: InvalidateDocument, ID: "a\nb"},
+		"unknown resource":              {TenantID: "tenant_1", Resource: "secrets", ID: "x"},
+		"missing tenant":                {Resource: InvalidateDocument, ID: "document_1"},
+		"missing id":                    {TenantID: "tenant_1", Resource: InvalidateDocument},
+		"room_seq on a Tenant hint":     {TenantID: "tenant_1", Resource: InvalidateDirectory, ID: "tenant_1", RoomSeq: 1},
+		"room_seq on a room-run-status": {TenantID: "tenant_1", Resource: InvalidateRoomRunStatus, ID: "room_1", RoomSeq: 1},
+		"line break in the identity":    {TenantID: "tenant_1", Resource: InvalidateDocument, ID: "a\nb"},
 	} {
 		if err := Invalidate(context.Background(), notifier, hint); err == nil {
 			t.Fatalf("%s accepted", name)
 		}
 	}
-	if len(notifier.sent) != 1 {
+	if len(notifier.sent) != 2 {
 		t.Fatalf("rejected hints were sent: %+v", notifier.sent)
 	}
 }
@@ -51,6 +63,14 @@ func TestDecodeInvalidationNotification(t *testing.T) {
 	hint, ok := InvalidationFromEvent(notification.Event())
 	if !ok || hint != (Invalidation{TenantID: "tenant_1", Resource: InvalidateDocument, ID: "document_1"}) {
 		t.Fatalf("hint=%+v ok=%t", hint, ok)
+	}
+	roomRunNotice, err := DecodeNotification([]byte(`{"topic":"tenant:tenant_1","kind":"invalidate.room-run-status","resource_id":"room_1","sequence":0,"revision":0}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	roomRunHint, ok := InvalidationFromEvent(roomRunNotice.Event())
+	if !ok || roomRunHint != (Invalidation{TenantID: "tenant_1", Resource: InvalidateRoomRunStatus, ID: "room_1"}) {
+		t.Fatalf("roomRunHint=%+v ok=%t", roomRunHint, ok)
 	}
 	if _, err := DecodeNotification([]byte(`{"topic":"tenant:tenant_1","kind":"invalidate.room","resource_id":"room_1","sequence":4,"revision":0}`)); err != nil {
 		t.Fatalf("Room hint with room_seq rejected: %v", err)

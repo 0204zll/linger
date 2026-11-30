@@ -4,6 +4,7 @@ components:
       type: string
       description: >-
         What changed. room: the Room summary, unread or read state, or a card shown in the Room
+        (id is the Room ID). room-run-status: the active Run statuses shown in a Room changed
         (id is the Room ID). document: a Document's metadata, access, comments, or access requests
         (id is the Document ID). document-access: the same, and the Document's access may have been
         revoked, so cached Document bytes must be dropped (id is the Document ID). directory, agents (availability, status, and activity),
@@ -14,6 +15,7 @@ components:
       enum:
         [
           room,
+          room-run-status,
           directory,
           agents,
           another-me,

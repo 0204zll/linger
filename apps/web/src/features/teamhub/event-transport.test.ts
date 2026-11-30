@@ -142,12 +142,17 @@ describe("TeamHub event transport", () => {
     sources[0]!.dispatch("resource.invalidated", roomHint("room-1"));
     sources[0]!.dispatch("resource.invalidated", roomHint("room-other"));
     sources[0]!.dispatch("resource.invalidated", {
+      id: "room-1",
+      resource: "room-run-status",
+      tenant_id: "tenant-1",
+    });
+    sources[0]!.dispatch("resource.invalidated", {
       id: "tenant-1",
       resource: "a-future-resource",
       tenant_id: "tenant-1",
     });
 
-    await vi.waitFor(() => expect(signals).toHaveLength(2));
+    await vi.waitFor(() => expect(signals).toHaveLength(3));
     expect(room.invalidated).toHaveBeenCalledOnce();
     expect(sources).toHaveLength(1);
   });

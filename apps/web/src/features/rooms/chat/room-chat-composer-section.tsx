@@ -1,4 +1,4 @@
-import { lazy, Suspense, type ComponentProps, useState } from "react";
+import { lazy, Suspense, type ComponentProps } from "react";
 
 import { isRunWorking } from "@/features/teamhub/run-status";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
@@ -13,10 +13,7 @@ import { MessageComposer } from "./message-composer";
 import type { MessageDocumentOption } from "./message-composer-references";
 import { RoomChatComposerNotices } from "./room-chat-composer-notices";
 import { BackgroundTasksIndicator } from "./background-tasks-indicator";
-import {
-  AgentStreamingStatusDock,
-  hasAgentStreamingStatusDockEntries,
-} from "./message-timeline";
+import { AgentStreamingStatusDock } from "./message-timeline";
 import { roomOffersVoiceMaterials } from "./voice-mode/voice-materials-context";
 import { RoomComposerDock } from "./room-composer-dock";
 import { composerMessages } from "./composer.messages";
@@ -43,9 +40,6 @@ export function RoomChatComposerSection({
   state,
 }: RoomChatComposerSectionProps) {
   const t = useT();
-  const [dismissedRunStatusIds, setDismissedRunStatusIds] = useState<
-    readonly string[]
-  >([]);
   const {
     client,
     documentsPending,
@@ -62,9 +56,13 @@ export function RoomChatComposerSection({
     agentAvailability,
     agentDirectory,
     agentStreaming,
+    backgroundTasks,
     currentActorId,
     delivery,
+    dismissRunStatus,
+    dismissedRunStatusIds,
     dock,
+    dockVisible,
     documentOptions,
     draftScope,
     initialDraft,
@@ -81,11 +79,6 @@ export function RoomChatComposerSection({
     openActorProfile,
     sendMessage,
   } = actions;
-  const dockVisible = hasAgentStreamingStatusDockEntries({
-    ...dock,
-    dismissedRunStatusIds,
-    t,
-  });
   return room.participation === "left" ? (
     <RoomRejoinBanner room={room} />
   ) : (
@@ -109,16 +102,13 @@ export function RoomChatComposerSection({
         client={client}
         dockVisible={dockVisible}
         roomId={roomId}
+        tasks={backgroundTasks}
         tenantId={tenantId}
       />
       <AgentStreamingStatusDock
         {...dock}
         dismissedRunStatusIds={dismissedRunStatusIds}
-        onDismissRunStatus={(runStatusId) =>
-          setDismissedRunStatusIds((prev) =>
-            prev.includes(runStatusId) ? prev : [...prev, runStatusId],
-          )
-        }
+        onDismissRunStatus={dismissRunStatus}
       />
       <RoomMessageComposer
         agentPeek={{

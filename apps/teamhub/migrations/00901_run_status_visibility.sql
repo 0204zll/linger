@@ -314,7 +314,7 @@ BEGIN
  INSERT INTO agent_local_run_inputs(run_id,context_key,input_id,relation,ordinal)
  VALUES(v_run,p_context,p_input,'initial',v_ordinal);
  IF v_status_room_id IS NOT NULL AND v_tenant_id IS NOT NULL THEN
-  PERFORM publish_teamhub_realtime_wake('tenant:'||v_tenant_id,'invalidate.agents',v_tenant_id,0,0);
+  PERFORM publish_teamhub_realtime_wake('tenant:'||v_tenant_id,'invalidate.room-run-status',v_status_room_id,0,0);
  END IF;
  PERFORM publish_teamhub_realtime_wake('agent-inbox:all','run.queued',p_context,0,0);
 END;

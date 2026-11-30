@@ -103,8 +103,14 @@ type LinkedSourceMessage =
   | { kind: "loading" }
   | { kind: "ready"; message: TeamHubMessage };
 
+export type MessageTimelineBottomClearance =
+  | "default"
+  | "pill"
+  | "dock_with_pill";
+
 interface MessageTimelineProps {
   actorDisplayNames?: Readonly<Record<string, string>>;
+  bottomClearance?: MessageTimelineBottomClearance;
   canLoadOlder: boolean;
   currentActorId?: string;
   documentTitles?: Readonly<Record<string, string>>;
@@ -161,6 +167,7 @@ interface MessageTimelineProps {
 
 export function MessageTimeline({
   actorDisplayNames = EMPTY_LABELS,
+  bottomClearance = "default",
   canLoadOlder,
   currentActorId,
   documentTitles = EMPTY_LABELS,
@@ -228,6 +235,12 @@ export function MessageTimeline({
       }),
     [runStatuses, runtimePresentationEventsByRunStatusId, t],
   );
+  const bottomPaddingClass =
+    bottomClearance === "dock_with_pill"
+      ? "pb-20"
+      : bottomClearance === "pill"
+        ? "pb-12"
+        : "pb-8";
   const hasTimelineContent = Boolean(
     candidateMessages.length || pendingMessages.length || voiceLiveDraft,
   );
@@ -337,7 +350,12 @@ export function MessageTimeline({
         />
       ) : null}
       <div
-        className={`room-readable px-0 ${hasTimelineContent || canLoadOlder ? "pt-3 pb-8" : "my-auto py-5"}`}
+        className={cn(
+          "room-readable px-0",
+          hasTimelineContent || canLoadOlder
+            ? `pt-3 ${bottomPaddingClass}`
+            : "my-auto py-5",
+        )}
       >
         {/* Earlier Messages load as the reader scrolls near the top. */}
         {loadingOlder ? <LoadingOlderMessages /> : null}
