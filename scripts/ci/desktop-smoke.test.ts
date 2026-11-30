@@ -525,8 +525,8 @@ describe("POSIX package layout and file verification", () => {
     await mkdir(outsideSealedDir, { recursive: true });
     await mkdir(sealedDir, { recursive: true });
     await writeFile(identityFile, "sealed-toolkit\n");
-    await symlink(outsideFile, join(sealedDir, "linked-outside.identity"));
     if (process.platform !== "win32") {
+      await symlink(outsideFile, join(sealedDir, "linked-outside.identity"));
       await symlink(outsideSealedDir, join(smokeHome, "linked-outside-dir"));
       await chmod(outsideFile, 0o444);
       await chmod(outsideSealedDir, 0o555);

@@ -17,6 +17,7 @@ import { deflateRawSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+  buildWindowsProcessListScript,
   parseWindowsCimProcesses,
   parseWindowsNetstatListeners,
   snapshotHostProcesses,
@@ -870,6 +871,22 @@ describe("verify-linger host-helpers", () => {
         JSON.stringify([{ p: 203, l: "C:\\Linger\\daemon.exe" }]),
       ),
     ).toEqual([{ pid: 203, ppid: 0, cmd: "C:\\Linger\\daemon.exe" }]);
+  });
+
+  it("builds a UTF-16LE-encodable Windows process listing script with native Win32 fallback and UTF-8 stdout", () => {
+    const script = buildWindowsProcessListScript();
+    const encoded = Buffer.from(script, "utf16le").toString("base64");
+    expect(Buffer.from(encoded, "base64").toString("utf16le")).toBe(script);
+    // PowerShell single-quoted here-string terminators must start at column 0.
+    expect(script).toMatch(/\n'@\n/);
+    expect(script).toContain(
+      "$env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')",
+    );
+    expect(script).toContain("Get-CimInstance Win32_Process");
+    expect(script).toContain("NtQueryInformationProcess");
+    expect(script).toContain("OpenProcess(0x1000u, false, pid)");
+    expect(script).toContain("rl <= 131072");
+    expect(script).toContain("[Console]::OpenStandardOutput()");
   });
 });
 
