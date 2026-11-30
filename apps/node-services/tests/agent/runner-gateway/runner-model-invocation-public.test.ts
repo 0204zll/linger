@@ -391,7 +391,12 @@ describe("RunnerGateway model invocation", () => {
   });
 
   it("promotes concurrency after a silent background probe stays as fast, and aborts a probe when interactive work arrives", async () => {
-    const { gateway, peer, connection } = await connect();
+    let now = 10_000;
+    const { gateway, peer, connection } = await connect(
+      invokingHello(),
+      defaultAgentPlacement(),
+      { now: () => now },
+    );
     try {
       const usage = {
         input_tokens: 4_000,
@@ -407,6 +412,7 @@ describe("RunnerGateway model invocation", () => {
         await vi.waitFor(() =>
           expect(sentInvocations(peer)).toHaveLength(i + 1),
         );
+        now += 900;
         await invoked(
           connection,
           sentInvocations(peer)[i]!,
@@ -449,6 +455,7 @@ describe("RunnerGateway model invocation", () => {
       );
       await vi.waitFor(() => expect(sentInvocations(peer)).toHaveLength(6));
       expect(sentInvocations(peer)[5]!.input).toBe("urgent ask");
+      now += 900;
       await invoked(connection, sentInvocations(peer)[5]!, "completed", usage);
       await ask;
 
@@ -463,6 +470,7 @@ describe("RunnerGateway model invocation", () => {
       );
       await vi.waitFor(() => expect(sentInvocations(peer)).toHaveLength(8));
       const [run1, run2] = sentInvocations(peer).slice(6);
+      now += 900;
       await invoked(connection, run1!, "completed", usage);
       await invoked(connection, run2!, "completed", usage);
       await Promise.all([p1, p2]);
@@ -1537,6 +1545,313 @@ describe("RunnerGateway model invocation", () => {
           },
         },
       ]);
+    } finally {
+      connection.disconnect();
+    }
+  });
+
+  it("keeps a two-slot local Pi model at confirmed limit two and clamps background medium effort to low so interactive Room Runs are not starved", async () => {
+    const piDiagnostics = runtimeDiagnostics({
+      ready: ["pi"],
+      link: "api",
+    }).map((diag) =>
+      diag.type === "pi"
+        ? {
+            ...diag,
+            models: [
+              {
+                id: "local/qwen-27b",
+                label: "Qwen 27B",
+                allowed_reasoning_effort: ["none", "low", "high"] as (
+                  | "none"
+                  | "low"
+                  | "high"
+                )[],
+                is_default: true,
+                link: "api" as const,
+              },
+            ],
+          }
+        : diag,
+    ) as RunnerHello["runtime_diagnostics"];
+    let now = 10_000;
+    const { gateway, peer, connection } = await connect(
+      {
+        ...invokingHello(),
+        runtimes: ["pi"],
+        runtime_diagnostics: piDiagnostics,
+      },
+      defaultAgentPlacement({
+        agentId: "agent-another-me",
+        runtime: { type: "pi", model: "local/qwen-27b" },
+      }),
+      { now: () => now },
+    );
+    const model = createRuntimeModelCall({
+      gateway: runtimeModelGateway(gateway),
+      placements: async () => [],
+    });
+    const placement = {
+      tenantId: "tenant-acme",
+      ownerActorId: "human-alice",
+      agentId: "agent-another-me",
+      computerId: "runner-local",
+      runtimeType: "pi" as const,
+    };
+    const usage = {
+      input_tokens: 4_000,
+      cached_input_tokens: 0,
+      output_tokens: 100,
+    };
+    const replyWithDuration = (
+      command: Pick<ModelInvoke, "command_id" | "invoke_id">,
+      durationMs: number,
+    ) =>
+      connection.receive({
+        type: "executed",
+        kind: "model_invoke",
+        command_id: command.command_id,
+        runner_id: "runner-local",
+        invoke_id: command.invoke_id,
+        outcome: "completed",
+        text: '{"summary":"ok"}',
+        duration_ms: durationMs,
+        usage,
+      });
+    try {
+      // Three lone background calls establish the baseline.
+      for (let i = 0; i < 3; i++) {
+        const base = model.text({
+          kind: "memory",
+          key: `base:${i}`,
+          placement,
+          effort: "medium",
+          input: `base ${i}`,
+        });
+        await vi.waitFor(() =>
+          expect(sentInvocations(peer)).toHaveLength(i + 1),
+        );
+        expect(sentInvocations(peer)[i]!.reasoning_effort).toBe("low");
+        now += 900;
+        await replyWithDuration(sentInvocations(peer)[i]!, 900);
+        await base;
+      }
+
+      // Two concurrent background calls pass the two-slot probe -> confirmed = 2.
+      const p1 = model.text({
+        kind: "memory",
+        key: "probe2:1",
+        placement,
+        effort: "medium",
+        input: "p1",
+      });
+      const p2 = model.text({
+        kind: "wiki",
+        key: "probe2:2",
+        placement,
+        effort: "medium",
+        input: "p2",
+      });
+      await vi.waitFor(() => expect(sentInvocations(peer)).toHaveLength(5));
+      now += 950;
+      await replyWithDuration(sentInvocations(peer)[3]!, 950);
+      await replyWithDuration(sentInvocations(peer)[4]!, 950);
+      await Promise.all([p1, p2]);
+
+      // Four concurrent background calls trigger a fixed wave of 3 for probe 3.
+      const b1 = model.text({
+        kind: "memory",
+        key: "burst:1",
+        placement,
+        effort: "medium",
+        input: "b1",
+      });
+      const b2 = model.text({
+        kind: "memory",
+        key: "burst:2",
+        placement,
+        effort: "medium",
+        input: "b2",
+      });
+      const b3 = model.text({
+        kind: "wiki",
+        key: "burst:3",
+        placement,
+        effort: "medium",
+        input: "b3",
+      });
+      const b4 = model.text({
+        kind: "wiki",
+        key: "burst:4",
+        placement,
+        effort: "medium",
+        input: "b4",
+      });
+      await vi.waitFor(() => expect(sentInvocations(peer)).toHaveLength(8));
+      const [cmd1, cmd2, cmd3] = sentInvocations(peer).slice(5);
+      expect([cmd1, cmd2, cmd3].map((c) => c!.reasoning_effort)).toEqual([
+        "low",
+        "low",
+        "low",
+      ]);
+
+      // Two fast slots finish; b4 stays queued until b3 settles.
+      now += 900;
+      await replyWithDuration(cmd1!, 900);
+      await replyWithDuration(cmd2!, 900);
+      expect(sentInvocations(peer)).toHaveLength(8);
+
+      // b3 queued on the 2-slot server (1.56x slowdown): probe 3 fails and
+      // confirmed limit stays at 2.
+      now += 500;
+      await replyWithDuration(cmd3!, 1_400);
+      await Promise.all([b1, b2, b3]);
+      await vi.waitFor(() => expect(sentInvocations(peer)).toHaveLength(9));
+      const cmd4 = sentInvocations(peer)[8]!;
+
+      // With b4 occupying slot 1, a second background Wiki call waits instead
+      // of saturating slot 2, while an interactive Room chat Run starts at once.
+      const b5 = model.text({
+        kind: "wiki",
+        key: "burst:5",
+        placement,
+        effort: "medium",
+        input: "b5",
+      });
+      const baseTarget = sessionTarget();
+      const chat = gateway.startOperation({
+        ...baseTarget,
+        agentId: "agent-another-me",
+        runKind: "chat",
+        request: {
+          ...baseTarget.request,
+          runtime: { type: "pi", model: "local/qwen-27b" },
+        },
+      });
+      await expect(settlesWithin(chat, 100)).resolves.toBe(true);
+      expect(sentInvocations(peer)).toHaveLength(9);
+
+      const chatOp = await chat;
+      const start = peer.sent.find(
+        (envelope): envelope is OperationStart =>
+          envelope.type === "operation.start" &&
+          envelope.operation_id === chatOp.operationId,
+      )!;
+      await connection.receive(
+        event(start, 1, {
+          type: "operation.accepted",
+          command_id: start.command_id,
+          runner_pid: 200,
+        }),
+      );
+      await connection.receive(
+        event(start, 2, {
+          type: "operation.completed",
+          result: {
+            type: "run",
+            final_response: "hi",
+            session: { thread_id: "thread-chat" },
+          },
+        }),
+      );
+      await chatOp.result;
+      await replyWithDuration(cmd4, 900);
+      await b4;
+      await vi.waitFor(() => expect(sentInvocations(peer)).toHaveLength(10));
+      now += 900;
+      await replyWithDuration(sentInvocations(peer)[9]!, 900);
+      await b5;
+    } finally {
+      model.close();
+      connection.disconnect();
+    }
+  });
+
+  it("defers starting the next probe wave until the finishing background call releases its lease", async () => {
+    let now = 10_000;
+    const { gateway, peer, connection } = await connect(
+      invokingHello(),
+      defaultAgentPlacement(),
+      { now: () => now },
+    );
+    const usage = {
+      input_tokens: 4_000,
+      cached_input_tokens: 0,
+      output_tokens: 100,
+    };
+    try {
+      // Establish the first two baseline samples cleanly.
+      for (let i = 0; i < 2; i++) {
+        const pending = gateway.invokeModel(
+          "runner-local",
+          request({ input: `base ${i}`, queue: queued("memory") }),
+        );
+        await vi.waitFor(() =>
+          expect(sentInvocations(peer)).toHaveLength(i + 1),
+        );
+        now += 900;
+        await invoked(
+          connection,
+          sentInvocations(peer)[i]!,
+          "completed",
+          usage,
+        );
+        await pending;
+      }
+
+      // Queue two background calls behind the 3rd baseline call, plus two more
+      // behind that wave so promotion 1 -> 2 finishes with exactly 2 waiters.
+      const base3 = gateway.invokeModel(
+        "runner-local",
+        request({ input: "base 2", queue: queued("memory") }),
+      );
+      await vi.waitFor(() => expect(sentInvocations(peer)).toHaveLength(3));
+      const p1 = gateway.invokeModel(
+        "runner-local",
+        request({ input: "probe 1", queue: queued("memory") }),
+      );
+      const p2 = gateway.invokeModel(
+        "runner-local",
+        request({ input: "probe 2", queue: queued("memory") }),
+      );
+      const tail1 = gateway.invokeModel(
+        "runner-local",
+        request({ input: "tail 1", queue: queued("wiki") }),
+      );
+      const tail2 = gateway.invokeModel(
+        "runner-local",
+        request({ input: "tail 2", queue: queued("wiki") }),
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(sentInvocations(peer)).toHaveLength(3);
+
+      // Finishing base3 must release its lease before launching probe 2 so BOTH
+      // p1 and p2 start together in a real P=2 wave (not just p1 alone).
+      now += 900;
+      await invoked(connection, sentInvocations(peer)[2]!, "completed", usage);
+      await base3;
+      await vi.waitFor(() => expect(sentInvocations(peer)).toHaveLength(5));
+      const [cmdP1, cmdP2] = sentInvocations(peer).slice(3);
+
+      // Both probe-2 calls complete at baseline speed -> confirmed promotes to 2.
+      // Only two background calls [tail1, tail2] remain queued, so NO phantom
+      // P=3 wave may start: only tail1 is admitted under softLimit(2) = 1.
+      now += 900;
+      await invoked(connection, cmdP1!, "completed", usage);
+      await invoked(connection, cmdP2!, "completed", usage);
+      await Promise.all([p1, p2]);
+      await vi.waitFor(() => expect(sentInvocations(peer)).toHaveLength(6));
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(sentInvocations(peer)).toHaveLength(6);
+      expect(sentInvocations(peer)[5]!.input).toBe("tail 1");
+
+      now += 900;
+      await invoked(connection, sentInvocations(peer)[5]!, "completed", usage);
+      await tail1;
+      await vi.waitFor(() => expect(sentInvocations(peer)).toHaveLength(7));
+      now += 900;
+      await invoked(connection, sentInvocations(peer)[6]!, "completed", usage);
+      await tail2;
     } finally {
       connection.disconnect();
     }

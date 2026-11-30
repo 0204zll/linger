@@ -213,7 +213,7 @@ export class RunnerGateway
             : undefined,
         );
       },
-      Date.now,
+      options.now ?? Date.now,
       // A background model call is below every Run, so it is swapped out first.
       (endpoint, priority, count) => {
         if (

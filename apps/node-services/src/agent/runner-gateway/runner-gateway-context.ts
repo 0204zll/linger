@@ -203,6 +203,8 @@ export interface RunnerGatewayOptions {
    * its Computer has not confirmed the stop. */
   readonly stoppedTaskGraceMs?: number;
   readonly createId?: () => string;
+  /** Clock in milliseconds used by ModelQueue occupancy and probe windows. */
+  readonly now?: () => number;
   readonly runtimeModels?: LocalRuntimeModelCatalog;
   /**
    * Turns on Context View content for Computers: the welcome names the URL
