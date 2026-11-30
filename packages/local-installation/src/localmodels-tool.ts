@@ -1107,6 +1107,14 @@ function isReadOnlyOrStopCommand(args: readonly string[]): boolean {
       verb === "remove" ||
       verb === "cancel"
     );
+  if (group === "speech")
+    return (
+      verb === "status" ||
+      verb === "unload" ||
+      verb === "remove" ||
+      verb === "cancel" ||
+      verb === "stop"
+    );
   if (group === "foundations") return verb === "stop";
   if (group === "gateway") return verb === "stop";
   if (group === "source")
@@ -1834,6 +1842,29 @@ export async function stopLocalmodels(
     }
     await unloadAll(unloadableLibraryModels(last) ?? []);
   }
+  if (existsSync(path.join(localmodelsStateDirectory(home), "speech"))) {
+    const speechStatus = await step(
+      ["speech", "status", "--base-dir", base, "--json"],
+      "speech status",
+      false,
+    );
+    if (speechStatus.code === 0) {
+      const parsed = parseSpeechStatusForStop(speechStatus.stdout);
+      for (const model of parsed.activeJobs) {
+        await step(
+          ["speech", "cancel", model, "--base-dir", base, "--json"],
+          `speech cancel ${model}`,
+          false,
+        );
+      }
+      if (parsed.shouldStop) {
+        await step(
+          ["speech", "stop", "--base-dir", base, "--json"],
+          "speech stop",
+        );
+      }
+    }
+  }
   if (!options.keepController)
     await step([
       "foundations",
@@ -1844,6 +1875,36 @@ export async function stopLocalmodels(
     ]);
   await step(["stack", "down", "--json"]);
   if (failed.length) throw new Error(failed.join("; "));
+}
+
+function parseSpeechStatusForStop(stdout: string): {
+  activeJobs: string[];
+  shouldStop: boolean;
+} {
+  try {
+    const doc = JSON.parse(stdout) as {
+      models?: { id?: unknown; state?: unknown }[];
+      runtime?: { running?: unknown; state?: unknown };
+    };
+    const activeJobs: string[] = [];
+    let hasLoadedOrLoading = false;
+    if (Array.isArray(doc.models)) {
+      for (const model of doc.models) {
+        if (typeof model?.id !== "string" || typeof model?.state !== "string")
+          continue;
+        if (model.state === "downloading" || model.state === "loading") {
+          activeJobs.push(model.id);
+        }
+        if (model.state === "loading" || model.state === "loaded") {
+          hasLoadedOrLoading = true;
+        }
+      }
+    }
+    const running = doc.runtime?.running === true;
+    return { activeJobs, shouldStop: running || hasLoadedOrLoading };
+  } catch {
+    return { activeJobs: [], shouldStop: false };
+  }
 }
 const STOPPED_DOWNLOAD_ERROR_CODES = new Set([
   "DOWNLOAD_FAILED",

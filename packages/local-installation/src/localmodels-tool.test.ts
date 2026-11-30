@@ -841,6 +841,45 @@ test("unloads failed server models on quit while skipping stopped downloads", as
     ["stack", "down", "--json"],
   ]);
 });
+test("cancels active speech jobs and stops the speech sidecar on quit when speech state exists", async () => {
+  const f = await fixture();
+  const speechStateDir = path.join(f.home, "runtime/localmodels/state/speech");
+  await mkdir(speechStateDir, { recursive: true });
+  vi.stubEnv("LINGER_LOCALMODELS_TOOL_JSON", JSON.stringify(f.source));
+  const base = path.join(f.home, "runtime/localmodels/models");
+  const run = vi.fn<typeof runLocalmodels>(async (_home, args) => {
+    if (args[0] === "library" && args[1] === "status") {
+      return libraryStatus([]);
+    }
+    if (args[0] === "speech" && args[1] === "status") {
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          schema: "localmodels.speech-status/v1",
+          runtime: { running: true, state: "loaded" },
+          models: [
+            { id: "sensevoice-small", state: "downloading" },
+            { id: "whisper-large-v3-turbo", state: "loaded" },
+          ],
+        }),
+        stderr: "",
+      };
+    }
+    return { code: 0, stdout: "{}", stderr: "" };
+  });
+  await stopLocalmodels(
+    f.home,
+    { signal: AbortSignal.timeout(5000), keepController: true },
+    { run },
+  );
+  expect(run.mock.calls.map(([, args]) => args)).toEqual([
+    ["library", "status", "--base-dir", base, "--json"],
+    ["speech", "status", "--base-dir", base, "--json"],
+    ["speech", "cancel", "sensevoice-small", "--base-dir", base, "--json"],
+    ["speech", "stop", "--base-dir", base, "--json"],
+    ["stack", "down", "--json"],
+  ]);
+});
 test("stops the stack even when the library could not be read or a model did not unload, and names each failure", async () => {
   const unloadFailed = vi.fn<typeof runLocalmodels>(async (_home, args) =>
     args[1] === "status"

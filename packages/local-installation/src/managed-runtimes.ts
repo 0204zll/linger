@@ -690,6 +690,26 @@ function matchesBundledPiVersion(stdout: string, version: string): boolean {
   return pattern.test(firstLine);
 }
 
+function mergeProcessEnvironment(
+  base: NodeJS.ProcessEnv,
+  overrides: NodeJS.ProcessEnv | undefined,
+  platform: NodeJS.Platform,
+): NodeJS.ProcessEnv {
+  if (!overrides) return base;
+  if (platform !== "win32") return { ...base, ...overrides };
+  // Windows environment names are case-insensitive; remove differing-case keys
+  // (such as inherited `Path` when an override supplies `PATH`) so overrides
+  // replace rather than duplicate values.
+  const overrideKeys = new Set(
+    Object.keys(overrides).map((key) => key.toUpperCase()),
+  );
+  const merged: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(base)) {
+    if (!overrideKeys.has(key.toUpperCase())) merged[key] = value;
+  }
+  return { ...merged, ...overrides };
+}
+
 async function tryFastBindBundledPi(
   options: RuntimePreparationOptions,
   dependencies: RuntimeDependencies,
@@ -699,9 +719,11 @@ async function tryFastBindBundledPi(
     platform,
   });
   if (!bundledPi) return undefined;
-  const effectiveEnv = options.env
-    ? { ...process.env, ...options.env }
-    : process.env;
+  const effectiveEnv = mergeProcessEnvironment(
+    process.env,
+    options.env,
+    platform,
+  );
   const higher = await findHigherPrecedencePi(effectiveEnv, {
     home: options.home,
     bundledPi,

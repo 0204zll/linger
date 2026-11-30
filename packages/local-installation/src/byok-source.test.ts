@@ -609,6 +609,7 @@ describe("prepareByokNativeRuntime", () => {
         env: {
           HOME: isolatedUserHome,
           USERPROFILE: isolatedUserHome,
+          APPDATA: "",
           PATH: "",
           SIMPLEX_PI_PATH: "",
           LINGER_PI_PATH: "",
