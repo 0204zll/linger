@@ -70,7 +70,9 @@ import {
 } from "./agent-status-line";
 import {
   VoiceLiveDraftRow,
+  VoiceLiveReplyRow,
   type VoiceLiveDraft,
+  type VoiceLiveReply,
 } from "./voice-mode/voice-live-draft";
 import type { RoomCardDecision } from "../cards/room-message-card-contract";
 import type { DocumentCardMetadata } from "../files/document-card-metadata";
@@ -98,6 +100,7 @@ const EMPTY_RUNTIME_EVENTS: Readonly<
 > = {};
 
 const EMPTY_STATIC_AGENT_ACTOR_IDS: ReadonlySet<string> = new Set();
+const EMPTY_VOICE_LIVE_REPLIES: readonly VoiceLiveReply[] = [];
 
 type LinkedSourceMessage =
   | { kind: "error"; retry: () => void }
@@ -126,8 +129,11 @@ interface MessageTimelineProps {
   redeliverRoomRun?: (runId: string) => Promise<TeamHubRoomRunRedeliverResult>;
   runStatuses?: readonly TeamHubRunStatus[];
   scopeKey?: readonly string[];
+  /** Committed live reply IDs that already streamed in place via VoiceLiveReplyRow. */
+  settledLiveReplyMessageIds?: ReadonlySet<string>;
   terminalNotice?: string;
   voiceLiveDraft?: VoiceLiveDraft;
+  voiceLiveReplies?: readonly VoiceLiveReply[];
   waitingDecisionSince?: ReadonlyMap<string, string>;
   memberActorIds?: ReadonlySet<string>;
   mentionableActorIds?: ReadonlySet<string>;
@@ -187,8 +193,10 @@ export function MessageTimeline({
   redeliverRoomRun,
   runStatuses = EMPTY_RUN_STATUSES,
   scopeKey = EMPTY_SCOPE_KEY,
+  settledLiveReplyMessageIds = EMPTY_STATIC_AGENT_ACTOR_IDS,
   terminalNotice,
   voiceLiveDraft,
+  voiceLiveReplies = EMPTY_VOICE_LIVE_REPLIES,
   waitingDecisionSince,
   memberActorIds = EMPTY_STATIC_AGENT_ACTOR_IDS,
   mentionableActorIds = EMPTY_STATIC_AGENT_ACTOR_IDS,
@@ -274,8 +282,18 @@ export function MessageTimeline({
     candidateMessages.length ||
     pendingMessages.length ||
     voiceLiveDraft ||
+    voiceLiveReplies.length ||
     terminalRunNotices.length ||
     terminalNotice,
+  );
+  // Replies that already finished generating belong to turns already in
+  // candidateMessages/pendingMessages (above any next-turn voiceLiveDraft);
+  // actively generating replies follow the current voiceLiveDraft.
+  const settledPendingLiveReplies = voiceLiveReplies.filter(
+    (reply) => !reply.pending,
+  );
+  const streamingLiveReplies = voiceLiveReplies.filter(
+    (reply) => reply.pending,
   );
   const avatarContext = useMemo(
     () => ({
@@ -314,7 +332,10 @@ export function MessageTimeline({
           </div>
         ) : null}
         <MessageRow
-          entering={message.created_at > openedAtNewest}
+          entering={
+            message.created_at > openedAtNewest &&
+            !settledLiveReplyMessageIds.has(message.id)
+          }
           showAuthor={
             startsConversation ||
             previous?.author.id !== message.author.id ||
@@ -438,12 +459,53 @@ export function MessageTimeline({
                 </Fragment>
               );
             })}
+            {settledPendingLiveReplies.map((reply, index) => {
+              const previous = candidateMessages.at(-1);
+              const startsGroup =
+                index === 0
+                  ? pendingMessages.length > 0 ||
+                    previous?.author.id !== reply.actor.id ||
+                    isRoomNotice(previous)
+                  : settledPendingLiveReplies[index - 1]!.actor.id !==
+                    reply.actor.id;
+              return (
+                <VoiceLiveReplyRow
+                  key={reply.id}
+                  reply={reply}
+                  startsGroup={startsGroup}
+                />
+              );
+            })}
             {voiceLiveDraft ? (
               <VoiceLiveDraftRow
                 draft={voiceLiveDraft}
-                startsGroup={pendingMessages.length === 0 && startsOwnGroup}
+                startsGroup={
+                  settledPendingLiveReplies.length > 0 ||
+                  (pendingMessages.length === 0 && startsOwnGroup)
+                }
               />
             ) : null}
+            {streamingLiveReplies.map((reply, index) => {
+              const previous = candidateMessages.at(-1);
+              const startsGroup =
+                index === 0
+                  ? Boolean(voiceLiveDraft) ||
+                    pendingMessages.length > 0 ||
+                    (settledPendingLiveReplies.length === 0
+                      ? previous?.author.id !== reply.actor.id ||
+                        isRoomNotice(previous)
+                      : settledPendingLiveReplies.at(-1)!.actor.id !==
+                        reply.actor.id)
+                  : streamingLiveReplies[index - 1]!.actor.id !==
+                    reply.actor.id;
+              return (
+                <VoiceLiveReplyRow
+                  key={reply.id}
+                  reply={reply}
+                  startsGroup={startsGroup}
+                />
+              );
+            })}
             <TerminalRunNoticeRows
               onOpenAgentActivity={onOpenAgentActivity}
               redeliverRoomRun={redeliverRoomRun}

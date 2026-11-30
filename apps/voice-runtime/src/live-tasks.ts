@@ -92,12 +92,11 @@ export class TaskTracker {
     }
     for (const task of list) {
       let tracked = this.tasks.get(task.task_id);
-      // Work from before this call is known, not news. A restarted worker
-      // still tells this call's own reports.
-      const earlier =
-        !tracked &&
-        !task.started_in_this_call &&
-        !task.replies.some((reply) => reply.delivered === false);
+      // Work from before this call is silent background context, not news to
+      // announce on open or greeting. A restarted worker still tells this
+      // call's own reports (`started_in_this_call`), and any new report that
+      // arrives later during this call still triggers once tracked.
+      const earlier = !tracked && !task.started_in_this_call;
       if (!tracked) {
         tracked = { state: task.state, seen: new Set() };
         this.tasks.set(task.task_id, tracked);

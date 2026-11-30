@@ -253,9 +253,7 @@ describe("XaiLiveSession", () => {
       reasoning: { effort: "none" },
       turn_detection: {
         type: "server_vad",
-        threshold: 0.5,
-        prefix_padding_ms: 300,
-        silence_duration_ms: 450,
+        silence_duration_ms: 400,
       },
       tools: [{ type: "function", name: "lookup" }, { type: "web_search" }],
       audio: {
@@ -1146,9 +1144,10 @@ describe("XaiLiveSession", () => {
       }
       session.cancel({ localSpeech: true, playedMs: 500 });
       session.appendAudio(Int16Array.from([7, 8]));
-      await waitForSent(provider.sent, 2);
+      await waitForSent(provider.sent, finished ? 2 : 3);
       expect(provider.sent.map((event) => event.type)).toEqual([
         "session.update",
+        ...(finished ? [] : ["response.cancel"]),
         "binary",
       ]);
       if (!finished)
@@ -1174,8 +1173,10 @@ describe("XaiLiveSession", () => {
         { type: "transcript_delta", itemId: "u2", text: "Wait" },
         { type: "transcript_delta", itemId: "u2", text: "Wait for me" },
       ]);
-      await waitForSent(provider.sent, finished ? 3 : 4);
-      expect(provider.sent.slice(2).map((event) => event.type)).toEqual([
+      await waitForSent(provider.sent, finished ? 3 : 5);
+      expect(
+        provider.sent.slice(finished ? 2 : 3).map((event) => event.type),
+      ).toEqual([
         ...(finished ? [] : ["conversation.item.create"]),
         "conversation.item.truncate",
       ]);
@@ -1202,9 +1203,11 @@ describe("XaiLiveSession", () => {
     // A cough the provider never takes for speech.
     session.cancel({ localSpeech: true, playedMs: 500 });
     provider.emit({ type: "response.done", response: { status: "completed" } });
-    await waitForSent(provider.sent, 3);
-    // Nothing left to cancel: the cut-off note and the truncation land now.
+    await waitForSent(provider.sent, 4);
+    // response.cancel stopped the old generation at once; the cut-off note and
+    // truncation land once the reply finishes with no active speech.
     expect(provider.sent.slice(1).map((event) => event.type)).toEqual([
+      "response.cancel",
       "conversation.item.create",
       "conversation.item.truncate",
     ]);
@@ -1215,7 +1218,87 @@ describe("XaiLiveSession", () => {
     // Released once, it never lands again at a later speech start.
     provider.emit({ type: "input_audio_buffer.speech_started", item_id: "u2" });
     await collect(session, 2);
+    expect(provider.sent).toHaveLength(4);
+    await session.close();
+  });
+
+  it("keeps a held local barge-in edit across response.done while local speech audio is still streaming", async () => {
+    const provider = await fakeProvider();
+    const session = await open(provider.url);
+    provider.emit(
+      { type: "response.created", response: { id: "r1" } },
+      {
+        type: "response.output_item.added",
+        item: { type: "message", id: "a1" },
+      },
+      { type: "response.output_audio.delta", delta: pcmBase64(5) },
+    );
+    await collect(session, 3);
+    session.cancel({ localSpeech: true, playedMs: 500 });
+    session.appendAudio(Int16Array.from([7, 8]));
+    await waitForSent(provider.sent, 3);
+    // The interrupted reply finishes while the user is still talking, before
+    // server VAD opens the input: response.cancel already ran, and conversation
+    // edits wait for speech_started so interim captions keep streaming.
+    provider.emit({ type: "response.done", response: { status: "completed" } });
+    await collect(session, 1);
+    expect(provider.sent.map((event) => event.type)).toEqual([
+      "session.update",
+      "response.cancel",
+      "binary",
+    ]);
+    // Once server VAD opens speech_started, the held cut-off note and
+    // truncation land without stalling interim transcripts.
+    provider.emit(
+      { type: "input_audio_buffer.speech_started", item_id: "u2" },
+      {
+        type: "conversation.item.input_audio_transcription.updated",
+        item_id: "u2",
+        transcript: "Use Gmail",
+      },
+    );
+    expect(await collect(session, 2)).toEqual([
+      { type: "speech_started", itemId: "u2" },
+      { type: "transcript_delta", itemId: "u2", text: "Use Gmail" },
+    ]);
+    await waitForSent(provider.sent, 5);
+    expect(provider.sent.slice(3).map((event) => event.type)).toEqual([
+      "conversation.item.create",
+      "conversation.item.truncate",
+    ]);
+    await session.close();
+  });
+
+  it("releases a held local barge-in edit after sustained local silence without speech_started", async () => {
+    const provider = await fakeProvider();
+    const session = await open(provider.url);
+    provider.emit(
+      { type: "response.created", response: { id: "r1" } },
+      {
+        type: "response.output_item.added",
+        item: { type: "message", id: "a1" },
+      },
+      { type: "response.output_audio.delta", delta: pcmBase64(5) },
+    );
+    await collect(session, 3);
+    session.cancel({ localSpeech: true, playedMs: 500 });
+    session.appendAudio(Int16Array.from([7, 8]));
+    await waitForSent(provider.sent, 3);
+    provider.emit({ type: "response.done", response: { status: "completed" } });
+    await collect(session, 1);
     expect(provider.sent).toHaveLength(3);
+    // A brief initial silent frame leaves RTT headroom for an in-flight speech_started.
+    session.appendAudio(new Int16Array(480));
+    await waitForSent(provider.sent, 4);
+    expect(provider.sent).toHaveLength(4);
+    // Sustained local silence (1.2 s @ 24 kHz) without server speech_started
+    // releases the held edit so it cannot linger into a later turn.
+    session.appendAudio(new Int16Array(28_800));
+    await waitForSent(provider.sent, 7);
+    expect(provider.sent.slice(5).map((event) => event.type)).toEqual([
+      "conversation.item.create",
+      "conversation.item.truncate",
+    ]);
     await session.close();
   });
 
@@ -1312,6 +1395,28 @@ describe("XaiLiveSession", () => {
     expect(provider.sent.slice(1).map((event) => event.type)).toEqual([
       "conversation.item.create",
       "response.create",
+    ]);
+    await session.close();
+  });
+
+  it("drops a queued update cue when the active reply is canceled", async () => {
+    const provider = await fakeProvider();
+    const session = await open(provider.url);
+    const started = collect(session, 1);
+    provider.emit({ type: "response.created", response: { id: "r1" } });
+    expect(await started).toEqual([{ type: "response_started" }]);
+    session.tell("A result arrived.", false, "u1");
+    session.cancel();
+    await waitForSent(provider.sent, 2);
+    provider.emit({
+      type: "response.done",
+      response: { id: "r1", status: "cancelled" },
+    });
+    await collect(session, 1);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(provider.sent.map((event) => event.type)).toEqual([
+      "session.update",
+      "response.cancel",
     ]);
     await session.close();
   });
@@ -1559,7 +1664,8 @@ describe("withLanguage", () => {
       long.startsWith("ok\n\nIf this result leads to another tool call"),
     ).toBe(true);
     expect(long).toContain("…”)");
-    expect(long).toContain("with I as its subject");
+    expect(long).toContain("first-person pronoun of the user's language");
+    expect(long).not.toContain("with I as its subject");
     expect(long).toContain("make that call now without a word");
   });
 });

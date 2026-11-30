@@ -11,6 +11,7 @@ function Timeline({
   pendingMessageCount = 0,
   progressVersion = "",
   messageIds = [],
+  smoothAutoFollow = false,
 }: {
   visible: boolean;
   scope?: { accountId: string; tenantId: string; roomId: string };
@@ -20,6 +21,7 @@ function Timeline({
   pendingMessageCount?: number;
   progressVersion?: string;
   messageIds?: string[];
+  smoothAutoFollow?: boolean;
 }) {
   const scroll = useRoomTimelineScroll({
     firstMessageId,
@@ -30,6 +32,7 @@ function Timeline({
     pendingMessageCount,
     progressVersion,
     scope,
+    smoothAutoFollow,
   });
   return visible ? (
     <>
@@ -364,5 +367,104 @@ describe("Room timeline lane resize", () => {
     fireEvent.scroll(timeline);
     reflow(500, [0, 650, 1150], 1500);
     expect(timeline.scrollTop).toBe(1500);
+  });
+});
+
+describe("Live smooth auto-follow", () => {
+  it("glides smoothly only when smoothAutoFollow is enabled, keeping initial render and normal chat instant", () => {
+    let height = 1000;
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(
+      () => height,
+    );
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(200);
+    const scrollTo = vi.fn();
+    Element.prototype.scrollTo = scrollTo;
+
+    const view = render(
+      <Timeline visible smoothAutoFollow messageCount={10} />,
+    );
+    const timeline = screen.getByLabelText("Room timeline");
+    // Initial render snaps immediately instead of gliding from top.
+    expect(scrollTo).not.toHaveBeenCalled();
+    expect(timeline.scrollTop).toBe(1000);
+
+    // Subsequent Live updates glide smoothly to the new bottom.
+    timeline.scrollTop = 800;
+    height = 1120;
+    view.rerender(
+      <Timeline
+        visible
+        smoothAutoFollow
+        messageCount={10}
+        pendingMessageCount={1}
+        progressVersion="live-reply-1"
+      />,
+    );
+    expect(scrollTo).toHaveBeenCalledWith({ top: 920, behavior: "smooth" });
+
+    // Intermediate scroll events moving down during glide keep auto-follow active.
+    timeline.scrollTop = 860;
+    fireEvent.scroll(timeline);
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+
+    // Scrolling up cancels the glide and stops auto-follow.
+    timeline.scrollTop = 600;
+    fireEvent.scroll(timeline);
+    expect(
+      screen.getByRole("button", { name: "Jump to latest" }),
+    ).toBeVisible();
+
+    // Normal text chat (smoothAutoFollow omitted / false) stays instant.
+    scrollTo.mockClear();
+    view.rerender(<Timeline visible={false} messageCount={10} />);
+    height = 1200;
+    view.rerender(<Timeline visible messageCount={11} />);
+    expect(scrollTo).not.toHaveBeenCalled();
+  });
+
+  it("resets lastScrollTop across Room switches so the first smooth glide in a shorter Live Room is not cancelled", () => {
+    let height = 6000;
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(
+      () => height,
+    );
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(200);
+    const scrollTo = vi.fn();
+    Element.prototype.scrollTo = scrollTo;
+
+    const scopeA = { accountId: "a", roomId: "room-a", tenantId: "t" };
+    const scopeB = { accountId: "a", roomId: "room-b", tenantId: "t" };
+    const view = render(<Timeline visible scope={scopeA} messageCount={50} />);
+    const timelineA = screen.getByLabelText("Room timeline");
+    timelineA.scrollTop = 5000;
+    fireEvent.scroll(timelineA);
+
+    // Remount the timeline DOM node for a fresh shorter Room B in Live mode.
+    view.rerender(<Timeline visible={false} scope={scopeB} messageCount={1} />);
+    height = 200;
+    view.rerender(
+      <Timeline visible smoothAutoFollow scope={scopeB} messageCount={1} />,
+    );
+    const timelineB = screen.getByLabelText("Room timeline");
+    timelineB.scrollTop = 0;
+
+    // First Live reply overflows Room B and begins a smooth glide from 0 -> 200.
+    height = 400;
+    view.rerender(
+      <Timeline
+        visible
+        smoothAutoFollow
+        scope={scopeB}
+        messageCount={1}
+        pendingMessageCount={1}
+        progressVersion="live-reply-b"
+      />,
+    );
+    expect(scrollTo).toHaveBeenCalledWith({ top: 200, behavior: "smooth" });
+
+    // Intermediate downward scroll event (40 < old 5000, not yet near bottom)
+    // must NOT be mistaken for scrolling up.
+    timelineB.scrollTop = 40;
+    fireEvent.scroll(timelineB);
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
   });
 });

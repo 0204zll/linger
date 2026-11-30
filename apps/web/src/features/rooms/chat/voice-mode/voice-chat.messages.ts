@@ -11,6 +11,7 @@ export const voiceChatMessages = defineMessages("voiceChat", {
   selections: "Selected voice materials",
   removeSelection: "Remove selection from {title}",
   liveDraft: "Live voice draft",
+  liveReply: "Live voice reply",
 
   // Why a selection was not added or sent.
   addFailed: "This selection could not be added. Please try again.",

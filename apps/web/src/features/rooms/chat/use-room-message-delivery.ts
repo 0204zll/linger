@@ -221,7 +221,11 @@ export function useRoomMessageDelivery({
       });
       networkStartedRef.current.delete(current.clientId);
       attemptsRef.current.delete(current.clientId);
-      rememberOwnSend(result.message.id, sending.createdAt);
+      // A live voice turn was already shown by VoiceLiveDraftRow, so committing
+      // it should settle in place without replaying the pop entrance.
+      if (!sending.voiceLiveTurn) {
+        rememberOwnSend(result.message.id, sending.createdAt);
+      }
       // Attachments come back in upload order.
       sending.attachmentInputs.forEach(({ file }, index) => {
         const attachment = result.message.attachments?.[index];

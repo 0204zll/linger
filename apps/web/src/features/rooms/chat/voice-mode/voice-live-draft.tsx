@@ -1,6 +1,10 @@
-import type { TeamHubActorRef } from "@/features/teamhub/teamhub-types";
+import type {
+  TeamHubActorRef,
+  TeamHubMessage,
+} from "@/features/teamhub/teamhub-types";
 import { ActorAvatar } from "../../members/actor-avatar";
 import { useT } from "@/i18n/use-translation";
+import type { VoiceLiveLine } from "./live/voice-live-arbiter";
 import { voiceChatMessages as m } from "./voice-chat.messages";
 import { FadingText } from "./fading-text";
 
@@ -9,6 +13,149 @@ export interface VoiceLiveDraft {
   error?: string;
   statusLabel: string;
   text: string;
+}
+
+export interface VoiceLiveReply {
+  actor: TeamHubActorRef;
+  id: string;
+  /** True while the live model is still generating this reply. */
+  pending: boolean;
+  text: string;
+}
+
+/** Clock-skew buffer when matching live transcript lines to persisted messages. */
+const LIVE_REPLY_MATCH_SKEW_MS = 5_000;
+
+function normalizeLiveReplyText(text: string) {
+  return text.trim().replace(/\s+/g, " ");
+}
+
+/**
+ * Resolves live Agent reply lines that have not yet landed in TeamHub's
+ * persisted timeline, and identifies persisted reply IDs that already streamed
+ * live so their handoff does not replay entrance animations.
+ */
+export function resolveRoomLiveReplies({
+  actor,
+  excludedMessageIdsByLineId,
+  messages,
+  startedAt,
+  transcript,
+}: {
+  actor: TeamHubActorRef | undefined;
+  excludedMessageIdsByLineId?: ReadonlyMap<string, ReadonlySet<string>>;
+  messages: readonly TeamHubMessage[];
+  startedAt: string;
+  transcript: readonly VoiceLiveLine[];
+}): {
+  replies: VoiceLiveReply[];
+  settledMessageIds: ReadonlySet<string>;
+} {
+  const since = Date.parse(startedAt) - LIVE_REPLY_MATCH_SKEW_MS;
+  const persistedReplies = actor
+    ? messages.filter(
+        (message) =>
+          message.message_kind === "conversation" &&
+          message.author.kind === "agent" &&
+          message.author.id === actor.id &&
+          Date.parse(message.created_at) >= since &&
+          message.raw_message.trim() !== "",
+      )
+    : [];
+  const settledMessageIds = new Set<string>();
+  const replies: VoiceLiveReply[] = [];
+  let nextPersistedIndex = 0;
+  for (const line of transcript) {
+    if (line.speaker !== "live" || !line.text.trim()) continue;
+    if (!line.pending && !line.id.endsWith(":reply")) continue;
+    const normalized = normalizeLiveReplyText(line.text);
+    const excluded = excludedMessageIdsByLineId?.get(line.id);
+    let matched: TeamHubMessage | undefined;
+    let matchIndex = -1;
+    if (!line.pending) {
+      for (
+        let index = nextPersistedIndex;
+        index < persistedReplies.length;
+        index += 1
+      ) {
+        const message = persistedReplies[index];
+        if (!message || excluded?.has(message.id)) continue;
+        if (normalizeLiveReplyText(message.raw_message) === normalized) {
+          matched = message;
+          matchIndex = index;
+          break;
+        }
+      }
+    }
+    if (matched) {
+      settledMessageIds.add(matched.id);
+      nextPersistedIndex = matchIndex + 1;
+      continue;
+    }
+    if (actor && (line.pending || line.id.endsWith(":reply"))) {
+      replies.push({
+        actor,
+        id: line.id,
+        pending: Boolean(line.pending),
+        text: line.text,
+      });
+    }
+  }
+  return { replies, settledMessageIds };
+}
+
+export function VoiceLiveReplyRow({
+  reply,
+  startsGroup = true,
+}: {
+  reply: VoiceLiveReply;
+  startsGroup?: boolean;
+}) {
+  const t = useT();
+  if (!reply.text.trim()) return null;
+  return (
+    <article
+      aria-label={t(m.liveReply)}
+      className="room-message-card message-row"
+      data-author-kind="agent"
+      data-current-actor="false"
+      data-group-start={startsGroup}
+      data-voice-live-reply="true"
+    >
+      <div className="room-message-avatar">
+        {startsGroup ? (
+          <ActorAvatar
+            actorId={reply.actor.id}
+            kind={reply.actor.kind}
+            name={reply.actor.display_name}
+            size="sm"
+          />
+        ) : null}
+      </div>
+      <div className="room-message-content min-w-0 flex-1">
+        {startsGroup ? (
+          <div className="room-message-header flex min-w-0 items-center gap-2">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
+              <span className="room-message-author inline-flex max-w-full items-center truncate rounded text-sm leading-5 text-app-ink">
+                <span className="truncate">{reply.actor.display_name}</span>
+              </span>
+            </div>
+          </div>
+        ) : null}
+        <div className="room-message-body-line flex min-w-0 items-end">
+          <div className="room-message-body-main min-w-0">
+            <div className="room-message-bubble voice-live-fade-in min-w-0">
+              <div className="message-row-body text-app-ink">
+                <p className="whitespace-pre-wrap break-words">
+                  <FadingText text={reply.text} />
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </article>
+  );
 }
 
 export function VoiceLiveDraftRow({

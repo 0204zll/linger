@@ -3569,6 +3569,7 @@
     "selections": "选中的语音材料",
     "removeSelection": "移除来自 {title} 的选中内容",
     "liveDraft": "实时语音草稿",
+    "liveReply": "实时语音回复",
     "addFailed": "无法添加这段选中内容，请再试一次。",
     "onlyMessageText": "从其他 Room 只能添加消息文字。",
     "selectionTooLong": "请从可用的文档或消息中选择最多 {characters} 个字符。",

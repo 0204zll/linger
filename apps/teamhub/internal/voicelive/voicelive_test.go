@@ -290,10 +290,13 @@ func TestInstructionsNameTheRoomAndNeverRefuseBackgroundWork(t *testing.T) {
 // keeps replies short without teaching them, as Voice Runtime's tone rule does.
 func TestInstructionsKeepRepliesWarmNotBare(t *testing.T) {
 	text := Instructions("A", "R", UserMemory{})
-	for _, want := range []string{"Short is never bare", "React first", "with I as its subject"} {
+	for _, want := range []string{"Short is never bare", "React first", "first-person pronoun of the user's language"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("the persona misses %q", want)
 		}
+	}
+	if strings.Contains(text, "with I as its subject") {
+		t.Fatal("the persona must not instruct literal English \"I\" as subject")
 	}
 	for _, bare := range []string{"→ “Sent.”", "is a whole answer", "No reason, no remark", "without forcing a pronoun"} {
 		if strings.Contains(text, bare) {

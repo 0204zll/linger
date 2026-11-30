@@ -86,13 +86,40 @@ describe("TaskTracker", () => {
   it("keeps reports from earlier calls as context and tells only approval waits", () => {
     const tracker = new TaskTracker();
     const earlier = tracker.apply([
-      task("reported", ["The report is written"], false),
+      {
+        ...task("reported", ["The report is written"], false),
+        replies: [
+          {
+            message_id: "r0",
+            text: "The report is written",
+            delivered: false,
+          },
+        ],
+      },
       { ...task("waiting_for_approval", [], false), task_id: "t2" },
     ]);
     expect(earlier.notes.map((note) => note.taskId)).toEqual(["t1"]);
     expect(earlier.updates).toMatchObject([{ taskId: "t2", kind: "approval" }]);
     const later = tracker.apply([
-      task("reported", ["The report is written", "Added one more page"], false),
+      {
+        ...task(
+          "reported",
+          ["The report is written", "Added one more page"],
+          false,
+        ),
+        replies: [
+          {
+            message_id: "r0",
+            text: "The report is written",
+            delivered: false,
+          },
+          {
+            message_id: "r1",
+            text: "Added one more page",
+            delivered: false,
+          },
+        ],
+      },
       { ...task("reported", ["The weekly report is sent"]), task_id: "t3" },
     ]);
     expect(later.updates.map((update) => update.taskId)).toEqual(["t1", "t3"]);

@@ -50,8 +50,10 @@ export function RoomChatTimelineSection({
     mentionOptions,
     onboarding,
     presentedMessages,
+    settledLiveReplyMessageIds,
     timeline,
     voiceLiveDraft,
+    voiceLiveReplies,
   } = state;
   const terminalNotice =
     room.participation === "left"
@@ -90,7 +92,9 @@ export function RoomChatTimelineSection({
       }
       messages={presentedMessages}
       messagesArriving={onboarding.messagesHeld}
+      settledLiveReplyMessageIds={settledLiveReplyMessageIds}
       voiceLiveDraft={voiceLiveDraft ?? undefined}
+      voiceLiveReplies={voiceLiveReplies}
       redeliverRoomRun={dock.redeliverRoomRun}
       runStatuses={conversation.streamingRunStatuses}
       runtimePresentationEventsByRunStatusId={
