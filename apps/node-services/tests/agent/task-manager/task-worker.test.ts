@@ -1944,13 +1944,19 @@ describe("Task Worker idle loop", () => {
   const idleWorker = (
     claim: TeamHubTaskWorkerClient["claim"],
     pollIntervalMs = 500,
+    overrides: {
+      readonly transition?: TeamHubTaskWorkerClient["transition"];
+      readonly log?: NonNullable<
+        Parameters<typeof createTaskWorker>[0]["logger"]
+      >["log"];
+    } = {},
   ) =>
     createTaskWorker({
       client: {
         claim,
         get: vi.fn(),
         heartbeat: vi.fn(),
-        transition: vi.fn(),
+        transition: overrides.transition ?? vi.fn(),
       },
       agentManager: {
         steerActiveTurn: vi.fn(async () => null),
@@ -1960,7 +1966,7 @@ describe("Task Worker idle loop", () => {
         observeTurn: vi.fn(),
       },
       pollIntervalMs,
-      logger: { log: vi.fn(), child: vi.fn() },
+      logger: { log: overrides.log ?? vi.fn(), child: vi.fn() },
     });
 
   it("waits the reported delay, or the idle cap without one", async () => {
@@ -2097,5 +2103,179 @@ describe("Task Worker idle loop", () => {
     await vi.waitFor(() => expect(claim).toHaveBeenCalledOnce());
     await worker.close();
     expect(claim.mock.calls[0]?.[0].signal?.aborted).toBe(true);
+  });
+
+  it("backs off exponentially on consecutive failures, caps at 30 s, and resets on success", async () => {
+    vi.useFakeTimers();
+    const log =
+      vi.fn<
+        NonNullable<Parameters<typeof createTaskWorker>[0]["logger"]>["log"]
+      >();
+    const claim = vi
+      .fn<TeamHubTaskWorkerClient["claim"]>()
+      .mockRejectedValueOnce(new Error("TeamHub 500 #1"))
+      .mockRejectedValueOnce(new Error("TeamHub 500 #2"))
+      .mockRejectedValueOnce(new Error("TeamHub 500 #3"))
+      .mockRejectedValueOnce(new Error("TeamHub 500 #4"))
+      .mockRejectedValueOnce(new Error("TeamHub 500 #5"))
+      .mockRejectedValueOnce(new Error("TeamHub 500 #6"))
+      .mockRejectedValueOnce(new Error("TeamHub 500 #7"))
+      .mockRejectedValueOnce(new Error("TeamHub 500 #8"))
+      .mockResolvedValueOnce({ claimed: null, nextClaimDelayMs: 2_000 })
+      .mockRejectedValueOnce(new Error("TeamHub 500 #9"))
+      .mockResolvedValue({ claimed: null });
+    const worker = idleWorker(claim, 500, { log });
+    try {
+      worker.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(claim).toHaveBeenCalledTimes(1);
+
+      const expectedDelays = [
+        500, 1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000,
+      ];
+      for (const [index, delayMs] of expectedDelays.entries()) {
+        await vi.advanceTimersByTimeAsync(delayMs - 1);
+        expect(claim).toHaveBeenCalledTimes(index + 1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(claim).toHaveBeenCalledTimes(index + 2);
+      }
+
+      // The 9th call succeeded with nextClaimDelayMs=2_000 and reset backoff.
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(claim).toHaveBeenCalledTimes(9);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(claim).toHaveBeenCalledTimes(10);
+
+      // The 10th call failed; backoff restarts from pollIntervalMs (500 ms).
+      await vi.advanceTimersByTimeAsync(499);
+      expect(claim).toHaveBeenCalledTimes(10);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(claim).toHaveBeenCalledTimes(11);
+
+      const loggedDelays = log.mock.calls
+        .filter((call) => call[1] === "task_worker.drive_failed")
+        .map((call) => call[2]?.retry_delay_ms);
+      expect(loggedDelays).toEqual([...expectedDelays, 500]);
+    } finally {
+      await worker.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("resets failure backoff after driving a claimed Task", async () => {
+    vi.useFakeTimers();
+    const claimedExecution = execution({
+      status: "running",
+      participants: [],
+      effects: [],
+    });
+    const claimedBundle = { lease: taskLease(), execution: claimedExecution };
+    const claim = vi
+      .fn<TeamHubTaskWorkerClient["claim"]>()
+      .mockRejectedValueOnce(new Error("TeamHub 500 #1"))
+      .mockRejectedValueOnce(new Error("TeamHub 500 #2"))
+      .mockResolvedValueOnce({ claimed: claimedBundle })
+      .mockRejectedValueOnce(new Error("TeamHub 500 #3"))
+      .mockResolvedValue({ claimed: null });
+    const transition = vi
+      .fn<TeamHubTaskWorkerClient["transition"]>()
+      .mockResolvedValue({ execution: claimedExecution });
+    const worker = idleWorker(claim, 500, { transition });
+    try {
+      worker.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(claim).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(500);
+      expect(claim).toHaveBeenCalledTimes(2);
+
+      // After the second failure (1_000 ms), call 3 drives a Task (waitMs=0)
+      // and immediately issues call 4, which fails and must restart at 500 ms.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(claim).toHaveBeenCalledTimes(4);
+      expect(transition).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(499);
+      expect(claim).toHaveBeenCalledTimes(4);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(claim).toHaveBeenCalledTimes(5);
+    } finally {
+      await worker.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries immediately on wake during failure backoff without resetting backoff on continued failure", async () => {
+    vi.useFakeTimers();
+    const claim = vi
+      .fn<TeamHubTaskWorkerClient["claim"]>()
+      .mockRejectedValueOnce(new Error("TeamHub 500 #1"))
+      .mockRejectedValueOnce(new Error("TeamHub 500 #2"))
+      .mockRejectedValueOnce(new Error("TeamHub 500 #3"))
+      .mockResolvedValueOnce({ claimed: null })
+      .mockRejectedValueOnce(new Error("TeamHub 500 #4"))
+      .mockResolvedValue({ claimed: null });
+    const worker = idleWorker(claim, 500);
+    try {
+      worker.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(claim).toHaveBeenCalledTimes(1);
+
+      // A wake during the first 500 ms backoff retries immediately instead of
+      // waiting out the timer, but if that retry also fails, the backoff
+      // advances to 1_000 ms rather than resetting.
+      worker.wake();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(claim).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(999);
+      expect(claim).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(claim).toHaveBeenCalledTimes(3);
+
+      // Now sleeping in a 2_000 ms backoff; a reconnect wake retries at once,
+      // succeeds, and resets the failure backoff back to 500 ms.
+      worker.wake();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(claim).toHaveBeenCalledTimes(4);
+
+      worker.wake();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(claim).toHaveBeenCalledTimes(5);
+
+      await vi.advanceTimersByTimeAsync(499);
+      expect(claim).toHaveBeenCalledTimes(5);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(claim).toHaveBeenCalledTimes(6);
+    } finally {
+      await worker.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("closes promptly during failure backoff without claiming again", async () => {
+    vi.useFakeTimers();
+    const claim = vi
+      .fn<TeamHubTaskWorkerClient["claim"]>()
+      .mockRejectedValue(new Error("TeamHub 500"));
+    const worker = idleWorker(claim, 500);
+    try {
+      worker.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(claim).toHaveBeenCalledTimes(1);
+
+      let closed = false;
+      const closing = worker.close().then(() => {
+        closed = true;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(closed).toBe(true);
+      await closing;
+
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(claim).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

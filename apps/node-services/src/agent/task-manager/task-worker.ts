@@ -25,6 +25,7 @@ import type {
 
 const DEFAULT_LEASE_SECONDS = 15;
 const DEFAULT_POLL_INTERVAL_MS = 500;
+const MAX_FAILURE_BACKOFF_MS = 30_000;
 // TeamHub wakes the Worker through the Agent wake stream when a commit may
 // make a Task claimable, and reports when a pending Task becomes due; this
 // cap only recovers a lost wake.
@@ -54,7 +55,7 @@ export interface TaskWorkerOptions {
   readonly client: TeamHubTaskWorkerClient;
   readonly workerId?: string;
   readonly leaseSeconds?: number;
-  /** Backoff after a failed claim or drive. */
+  /** Initial backoff after a failed claim or drive, doubling up to 30 s. */
   readonly pollIntervalMs?: number;
   readonly logger?: AgentLogger;
 }
@@ -139,6 +140,7 @@ export const createTaskWorker = (options: TaskWorkerOptions): TaskWorker => {
   if (!Number.isSafeInteger(pollIntervalMs) || pollIntervalMs < 1) {
     throw new TypeError("pollIntervalMs must be a positive safe integer");
   }
+  const maxFailureBackoffMs = Math.max(pollIntervalMs, MAX_FAILURE_BACKOFF_MS);
   const logger =
     options.logger ?? createAgentLogger({ component: "task-worker", workerId });
   const closeController = new AbortController();
@@ -186,16 +188,26 @@ export const createTaskWorker = (options: TaskWorkerOptions): TaskWorker => {
     if (loop) return;
     loop = (async () => {
       logger.log("info", "task_worker.started");
+      let failureBackoffMs = pollIntervalMs;
       while (!closeController.signal.aborted) {
         // Taken before claiming, so a wake during the claim is not lost.
         const wakeSignal = wakeController.signal;
-        let waitMs = pollIntervalMs;
+        let waitMs: number;
         try {
           waitMs = await claimAndDrive(closeController.signal);
+          failureBackoffMs = pollIntervalMs;
           if (waitMs === 0) continue;
         } catch (error) {
           if (closeController.signal.aborted) break;
-          logger.log("warn", "task_worker.drive_failed", { error });
+          waitMs = failureBackoffMs;
+          failureBackoffMs = Math.min(
+            failureBackoffMs * 2,
+            maxFailureBackoffMs,
+          );
+          logger.log("warn", "task_worker.drive_failed", {
+            error,
+            retry_delay_ms: waitMs,
+          });
         }
         await waitForWake(
           waitMs,
