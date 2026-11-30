@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	"golang.org/x/sys/windows"
@@ -29,7 +30,45 @@ func TestInspectDoesNotAdoptSystemProcess(t *testing.T) {
 	}
 }
 
+// disableDebugPrivilege turns SeDebugPrivilege off for this process until the
+// test ends: an elevated runner or debugger holds it enabled, and it bypasses
+// the process DACL the test relies on to deny termination. A token without the
+// privilege is left as it is.
+func disableDebugPrivilege(t *testing.T) {
+	t.Helper()
+	var token windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ADJUST_PRIVILEGES|windows.TOKEN_QUERY, &token); err != nil {
+		t.Fatal(err)
+	}
+	name, err := windows.UTF16PtrFromString("SeDebugPrivilege")
+	if err != nil {
+		_ = token.Close()
+		t.Fatal(err)
+	}
+	var luid windows.LUID
+	if err := windows.LookupPrivilegeValue(nil, name, &luid); err != nil {
+		_ = token.Close()
+		t.Fatal(err)
+	}
+	disabled := windows.Tokenprivileges{PrivilegeCount: 1}
+	disabled.Privileges[0] = windows.LUIDAndAttributes{Luid: luid}
+	var previous windows.Tokenprivileges
+	var size uint32
+	if err := windows.AdjustTokenPrivileges(token, false, &disabled, uint32(unsafe.Sizeof(previous)), &previous, &size); err != nil {
+		_ = token.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		// previous lists the privilege only when the call changed it.
+		if previous.PrivilegeCount > 0 {
+			_ = windows.AdjustTokenPrivileges(token, false, &previous, 0, nil, nil)
+		}
+		_ = token.Close()
+	})
+}
+
 func TestOpenMatchingChecksGenerationBeforeTerminationPermission(t *testing.T) {
+	disableDebugPrivilege(t)
 	child := exec.Command(os.Args[0], "-test.run=^TestProcessFixture$")
 	child.Env = append(os.Environ(), "LINGER_WINPROCESS_FIXTURE=1")
 	if err := child.Start(); err != nil {
