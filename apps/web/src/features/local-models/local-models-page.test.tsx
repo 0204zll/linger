@@ -9,7 +9,7 @@ import {
   within,
 } from "@testing-library/react";
 import { StrictMode, Suspense } from "react";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router";
+import { createMemoryRouter, RouterProvider, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { TeamHubEventSync } from "@/features/rooms/event-sync";
@@ -143,35 +143,33 @@ async function renderPage(
   await queryClient.ensureQueryData(
     localComputersQueryOptions(fixture.runtime.client, tenantId),
   );
+  const router = createMemoryRouter(
+    [
+      {
+        element: (
+          <Suspense fallback={<p>Loading page</p>}>
+            <ModelsPage />
+            <CurrentSearch />
+          </Suspense>
+        ),
+        path: "/t/:tenantId/settings/models",
+      },
+      {
+        element: <p>Computers page</p>,
+        path: "/t/:tenantId/settings/computers",
+      },
+      {
+        element: <p>Another Me room</p>,
+        path: "/t/:tenantId/rooms/:roomId/chat",
+      },
+    ],
+    { initialEntries: [`/t/${tenantId}/settings/models${search}`] },
+  );
   const tree = (
     <QueryClientProvider client={queryClient}>
       <TeamHubRuntimeProvider runtime={fixture.runtime}>
         <TeamHubEventSync />
-        <MemoryRouter
-          initialEntries={[`/t/${tenantId}/settings/models${search}`]}
-        >
-          <Suspense fallback={<p>Loading page</p>}>
-            <Routes>
-              <Route
-                element={
-                  <>
-                    <ModelsPage />
-                    <CurrentSearch />
-                  </>
-                }
-                path="/t/:tenantId/settings/models"
-              />
-              <Route
-                element={<p>Computers page</p>}
-                path="/t/:tenantId/settings/computers"
-              />
-              <Route
-                element={<p>Another Me room</p>}
-                path="/t/:tenantId/rooms/:roomId/chat"
-              />
-            </Routes>
-          </Suspense>
-        </MemoryRouter>
+        <RouterProvider router={router} />
       </TeamHubRuntimeProvider>
     </QueryClientProvider>
   );

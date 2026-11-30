@@ -1,4 +1,4 @@
-import { LinkSquare02Icon } from "@hugeicons/core-free-icons";
+import { Cancel01Icon, LinkSquare02Icon } from "@hugeicons/core-free-icons";
 import {
   INKLING_2_MINI_ANNOUNCEMENT_URL,
   INKLING_2_MINI_HF_URL,
@@ -13,6 +13,24 @@ import { ThinkingMachinesMark } from "./local-model-brand-icon";
 import { localModelsMessages as m } from "./local-models.messages";
 
 const INKLING_TITLE = "Inkling 2 Mini";
+const FEATURED_SPOTLIGHT_STORAGE_KEY =
+  "linger.models.dismissedSpotlight:inkling-2-mini";
+
+export function isFeaturedSpotlightDismissed(): boolean {
+  try {
+    return window.localStorage.getItem(FEATURED_SPOTLIGHT_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function dismissFeaturedSpotlight(): void {
+  try {
+    window.localStorage.setItem(FEATURED_SPOTLIGHT_STORAGE_KEY, "1");
+  } catch {
+    // Ignore storage quota or private-mode errors.
+  }
+}
 
 /**
  * Editorial partner frame for Thinking Machines' Inkling 2 Mini at the top of
@@ -20,7 +38,13 @@ const INKLING_TITLE = "Inkling 2 Mini";
  * status, progress, details and actions stay in one place, and falls back to a
  * partner highlight when the Computer's catalog does not include it.
  */
-export function FeaturedModelSpotlight({ children }: { children?: ReactNode }) {
+export function FeaturedModelSpotlight({
+  children,
+  onDismiss,
+}: {
+  children?: ReactNode;
+  onDismiss: () => void;
+}) {
   const t = useT();
   const hasEntry = Boolean(children);
 
@@ -76,6 +100,16 @@ export function FeaturedModelSpotlight({ children }: { children?: ReactNode }) {
             <span>{t(m.featuredHuggingFace)}</span>
             <Icon className="shrink-0" icon={LinkSquare02Icon} size={13} />
           </a>
+          <button
+            aria-label={t(m.featuredDismiss)}
+            className="grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
+            data-voice-close
+            onClick={onDismiss}
+            title={t(m.featuredDismiss)}
+            type="button"
+          >
+            <Icon icon={Cancel01Icon} size={14} />
+          </button>
         </div>
       </div>
       {children ? <div>{children}</div> : null}

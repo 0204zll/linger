@@ -11,11 +11,18 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router";
+import {
+  Link,
+  useBlocker,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from "react-router";
 
 import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
 import { Icon } from "@/components/ui/icon";
+import { ModalDialog } from "@/components/ui/modal-dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { relativeTime } from "@/features/local-computer/computer-relative-time";
 import { useDesktopComputer } from "@/features/local-computer/desktop-computer";
@@ -57,7 +64,11 @@ import {
   isAgentUsingModel,
   usedByAgentNames,
 } from "./local-model-agents";
-import { FeaturedModelSpotlight } from "./featured-model-spotlight";
+import {
+  dismissFeaturedSpotlight,
+  FeaturedModelSpotlight,
+  isFeaturedSpotlightDismissed,
+} from "./featured-model-spotlight";
 import { AdvancedDialog } from "./local-model-details";
 import { ModelRow } from "./local-model-row";
 import { ModelStorageSummaryRow } from "./model-storage-location";
@@ -109,7 +120,7 @@ import {
   type ModelEntry,
   type ModelStatus,
 } from "./local-models-rules";
-import { ByokPanel } from "./byok-panel";
+import { type ByokDraftState, ByokPanel, isByokDraftDirty } from "./byok-panel";
 import {
   ModelSourceTabs,
   type ModelsVoiceTabStatus,
@@ -508,6 +519,27 @@ function ComputerModels({
     tenantId,
   });
   const switching = switcher.pending !== undefined;
+  // Preserve BYOK edits across Local model ↔ BYOK ↔ Voice tab switches on this
+  // Computer, resetting automatically after a successful save or mode switch.
+  const byokDraftKey = status ? `${status.mode}:${switcher.saveRevision}` : "";
+  const [byokDraftState, setByokDraftState] = useState<{
+    draft: ByokDraftState;
+    key: string;
+  } | null>(null);
+  const activeByokDraft =
+    byokDraftState && byokDraftState.key === byokDraftKey
+      ? byokDraftState.draft
+      : undefined;
+  const hasUnsavedByokChanges = Boolean(
+    status && activeByokDraft && isByokDraftDirty(activeByokDraft, status),
+  );
+  const byokNavigationBlocker = useBlocker(
+    ({ currentLocation, nextLocation }) =>
+      hasUnsavedByokChanges &&
+      !switching &&
+      currentLocation.pathname !== nextLocation.pathname &&
+      nextLocation.pathname !== "/login",
+  );
   const refresh = useMutation<
     LocalModelsRefreshAccepted,
     Error,
@@ -632,6 +664,35 @@ function ComputerModels({
 
   return (
     <>
+      {byokNavigationBlocker.state === "blocked" ? (
+        <ModalDialog
+          description={t(m.byokDiscardUnsavedDescription)}
+          footer={
+            <>
+              <Button
+                onClick={() => byokNavigationBlocker.reset()}
+                size="compact"
+                tone="secondary"
+              >
+                {t(commonMessages.cancel)}
+              </Button>
+              <Button
+                data-voice-risk="never"
+                onClick={() => byokNavigationBlocker.proceed()}
+                size="compact"
+                tone="danger"
+              >
+                {t(m.byokDiscardChanges)}
+              </Button>
+            </>
+          }
+          onClose={() => byokNavigationBlocker.reset()}
+          size="sm"
+          title={t(m.byokDiscardUnsavedTitle)}
+        >
+          {null}
+        </ModalDialog>
+      ) : null}
       <header className="flex flex-wrap items-start justify-between gap-3 sm:gap-4">
         <div className="min-w-48 flex-1">
           <h1 className="text-2xl text-foreground">{t(m.title)}</h1>
@@ -757,7 +818,13 @@ function ComputerModels({
           <ByokPanel
             computerId={computerId}
             disabled={switching || offline}
-            key={`${status.mode}:${switcher.saveRevision}`}
+            draft={activeByokDraft}
+            key={byokDraftKey}
+            onDraftChange={(next) =>
+              setByokDraftState(
+                next ? { draft: next, key: byokDraftKey } : null,
+              )
+            }
             status={status}
             switcher={switcher}
             tenantId={tenantId}
@@ -1349,6 +1416,9 @@ function Library({
   );
   const driverInstallState = desktopDriver?.installState;
   const [driverBannerDismissed, setDriverBannerDismissed] = useState(false);
+  const [spotlightDismissed, setSpotlightDismissed] = useState(
+    isFeaturedSpotlightDismissed,
+  );
   const resumedDriverVersionRef = useRef<string | null>(null);
   const onRefreshRef = useRef(onRefresh);
   useEffect(() => {
@@ -1486,11 +1556,21 @@ function Library({
     );
   };
 
-  const spotlightNode = (
-    <FeaturedModelSpotlight>
+  function handleDismissSpotlight() {
+    dismissFeaturedSpotlight();
+    setSpotlightDismissed(true);
+  }
+
+  const showSpotlight = !blocker && !spotlightDismissed;
+  const spotlightNode = showSpotlight ? (
+    <FeaturedModelSpotlight onDismiss={handleDismissSpotlight}>
       {sections.spotlight ? renderModelGroup(sections.spotlight, true) : null}
     </FeaturedModelSpotlight>
-  );
+  ) : sections.spotlight ? (
+    <div className="overflow-hidden rounded-2xl bg-card shadow-sm">
+      {renderModelGroup(sections.spotlight, false)}
+    </div>
+  ) : null;
 
   return (
     <>
@@ -1783,9 +1863,6 @@ function Library({
           ) : null}
           {entries.length === 0 ? (
             <>
-              <div className="mt-5">
-                <FeaturedModelSpotlight />
-              </div>
               <EmptyState title={t(m.noModelsTitle)}>
                 {t(m.noModelsBody, { name })}
               </EmptyState>

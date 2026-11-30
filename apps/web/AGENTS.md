@@ -61,13 +61,18 @@ build:assets` to check the initial JS budget.
   one place (matched via `@linger/service-kit/featured-models`, preferring a
   hardware-fitting `DRIVER_UPDATE_REQUIRED` variant over a
   `MEMORY_INSUFFICIENT` one, moving below `Available to download` when
-  unavailable while other models fit, and degrading to a partner highlight with
-  external links when absent from the catalog), guides owners through outdated
-  NVIDIA drivers via `UpdateDriverDialog` (`local-model-driver-dialog.tsx`)
-  with engine-scoped driver guidance, signed one-click Windows installation
-  with live progress and post-reboot resume banners
-  (`window.lingerDesktop.driverUpdate`), desktop NVIDIA App launch, copyable
-  Linux commands, and focus-triggered rechecks, groups sibling quantizations of
+  unavailable while other models fit, degrading to a partner highlight with
+  external links when absent from a non-empty catalog, hiding when the catalog
+  is empty or a host blocker is active, and supporting persistent localStorage
+  dismissal while keeping its catalog row unframed), guides owners through
+  outdated NVIDIA drivers via `UpdateDriverDialog`
+  (`local-model-driver-dialog.tsx`) with engine-scoped driver guidance, signed
+  one-click Windows installation with live progress and post-reboot resume
+  banners (`window.lingerDesktop.driverUpdate`), desktop NVIDIA App launch,
+  copyable Linux commands with WAI-ARIA keyboard-navigable distro tabs, and
+  focus-triggered rechecks, preserves unsaved BYOK edits across tab switches on
+  the same Computer (with an API key reveal toggle and a route-leave
+  confirmation dialog via `useBlocker`), groups sibling quantizations of
   the same logical model (via structured `source_url`) into a single card with
   a clean base title and right-aligned quantization pill (interactive pill
   switcher for multiple versions, matching static pill for a single version)

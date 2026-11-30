@@ -3,6 +3,8 @@ import {
   Cancel01Icon,
   CheckmarkCircle02Icon,
   RefreshIcon,
+  ViewIcon,
+  ViewOffIcon,
 } from "@hugeicons/core-free-icons";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -11,7 +13,6 @@ import {
   useEffect,
   useEffectEvent,
   useId,
-  useReducer,
   useRef,
   useState,
 } from "react";
@@ -83,7 +84,7 @@ function abortController(ref: { current: AbortController | null }) {
   ref.current = null;
 }
 
-interface ByokDraftState {
+export interface ByokDraftState {
   apiKey: string;
   editing: boolean;
   modelId: string;
@@ -91,8 +92,36 @@ interface ByokDraftState {
   urlValue: string;
 }
 
+export function initialByokDraft(status: ModelSourceStatus): ByokDraftState {
+  const saved = status.byok;
+  const initialUrl = formatByokFullUrl(saved);
+  const initialModelId = saved.model_id ?? "";
+  const hasSavedConfig = Boolean(
+    saved.configured && initialUrl && initialModelId,
+  );
+  return {
+    apiKey: "",
+    editing: !hasSavedConfig,
+    modelId: initialModelId,
+    replacingKey: !saved.key_saved,
+    urlValue: initialUrl,
+  };
+}
+
+export function isByokDraftDirty(
+  draft: ByokDraftState,
+  status: ModelSourceStatus,
+): boolean {
+  if (!draft.editing) return false;
+  const baseline = initialByokDraft(status);
+  return (
+    draft.urlValue !== baseline.urlValue ||
+    draft.modelId !== baseline.modelId ||
+    draft.apiKey !== baseline.apiKey
+  );
+}
+
 type ByokDraftAction =
-  | { type: "cancel"; initial: ByokDraftState }
   | { type: "keepSavedKey" }
   | { type: "normalizeUrl" }
   | { type: "replaceKey" }
@@ -109,8 +138,6 @@ function byokDraftReducer(
   switch (action.type) {
     case "startEditing":
       return { ...state, editing: true };
-    case "cancel":
-      return action.initial;
     case "setUrl":
       return { ...state, urlValue: action.value };
     case "normalizeUrl":
@@ -136,12 +163,17 @@ function byokDraftReducer(
 export function ByokPanel({
   computerId,
   disabled,
+  draft,
+  onDraftChange,
   status,
   switcher,
   tenantId,
 }: {
   computerId: string;
   disabled: boolean;
+  /** Preserved form state across Local model ↔ BYOK tab switches on one Computer. */
+  draft?: ByokDraftState;
+  onDraftChange: (draft: ByokDraftState | null) => void;
   status: ModelSourceStatus;
   switcher: ModelSourceSwitcher;
   tenantId: string;
@@ -150,20 +182,18 @@ export function ByokPanel({
   const { client } = useTeamHubRuntime();
   const queryClient = useQueryClient();
   const saved = status.byok;
-  const initialUrl = formatByokFullUrl(saved);
-  const initialModelId = saved.model_id ?? "";
-  const hasSavedConfig = Boolean(
-    saved.configured && initialUrl && initialModelId,
-  );
-  const initialDraft: ByokDraftState = {
-    apiKey: "",
-    editing: !hasSavedConfig,
-    modelId: initialModelId,
-    replacingKey: !saved.key_saved,
-    urlValue: initialUrl,
-  };
-  const [draft, dispatchDraft] = useReducer(byokDraftReducer, initialDraft);
-  const { apiKey, editing, modelId, replacingKey, urlValue } = draft;
+  const initialDraft = initialByokDraft(status);
+  const initialUrl = initialDraft.urlValue;
+  const initialModelId = initialDraft.modelId;
+  const hasSavedConfig = !initialDraft.editing;
+  const currentDraft = draft ?? initialDraft;
+  const { apiKey, editing, modelId, replacingKey, urlValue } = currentDraft;
+
+  function dispatchDraft(action: ByokDraftAction) {
+    onDraftChange(byokDraftReducer(currentDraft, action));
+  }
+
+  const [apiKeyVisible, setApiKeyVisible] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [toastShown, setToastShown] = useState(false);
   const ids = useId();
@@ -332,7 +362,8 @@ export function ByokPanel({
   }
 
   function cancelEditing() {
-    dispatchDraft({ initial: initialDraft, type: "cancel" });
+    setApiKeyVisible(false);
+    onDraftChange(null);
     resetAll();
   }
 
@@ -531,6 +562,7 @@ export function ByokPanel({
                 className="text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
                 disabled={disabled}
                 onClick={() => {
+                  setApiKeyVisible(false);
                   dispatchDraft({ type: "keepSavedKey" });
                   resetAll();
                 }}
@@ -566,20 +598,38 @@ export function ByokPanel({
               </button>
             </div>
           ) : (
-            <input
-              autoComplete="new-password"
-              className={byokInputClassName}
-              disabled={disabled}
-              id={`${ids}-key`}
-              onChange={(event) => {
-                dispatchDraft({ type: "setApiKey", value: event.target.value });
-                resetAll();
-              }}
-              placeholder={canReuseSavedKey ? t(m.keySavedHint) : undefined}
-              ref={keyInputRef}
-              type="password"
-              value={apiKey}
-            />
+            <div className="relative">
+              <input
+                autoComplete="new-password"
+                className={cn(byokInputClassName, "pr-10")}
+                disabled={disabled}
+                id={`${ids}-key`}
+                onChange={(event) => {
+                  dispatchDraft({
+                    type: "setApiKey",
+                    value: event.target.value,
+                  });
+                  resetAll();
+                }}
+                placeholder={canReuseSavedKey ? t(m.keySavedHint) : undefined}
+                ref={keyInputRef}
+                type={apiKeyVisible ? "text" : "password"}
+                value={apiKey}
+              />
+              <button
+                aria-label={t(
+                  apiKeyVisible ? m.byokMaskApiKey : m.byokShowApiKey,
+                )}
+                aria-pressed={apiKeyVisible}
+                className="absolute inset-y-0 right-1 my-auto grid size-8 place-items-center rounded-lg text-muted-foreground transition-colors duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 motion-reduce:transition-none"
+                disabled={disabled}
+                onClick={() => setApiKeyVisible((visible) => !visible)}
+                title={t(apiKeyVisible ? m.byokMaskApiKey : m.byokShowApiKey)}
+                type="button"
+              >
+                <Icon icon={apiKeyVisible ? ViewOffIcon : ViewIcon} size={16} />
+              </button>
+            </div>
           )}
         </div>
 

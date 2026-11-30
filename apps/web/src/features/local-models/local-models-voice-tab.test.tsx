@@ -9,7 +9,7 @@ import {
   within,
 } from "@testing-library/react";
 import { Suspense } from "react";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router";
+import { createMemoryRouter, RouterProvider, useLocation } from "react-router";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { TeamHubEventSync } from "@/features/rooms/event-sync";
@@ -149,24 +149,29 @@ function renderModelsPage(
     defaultOptions: { queries: { retry: false } },
   });
 
+  const router = createMemoryRouter(
+    [
+      {
+        element: (
+          <Suspense fallback={null}>
+            <ModelsPage />
+          </Suspense>
+        ),
+        path: "/t/:tenantId/settings/models",
+      },
+      {
+        element: <VoiceSettingsStub />,
+        path: "/t/:tenantId/settings/voice",
+      },
+    ],
+    { initialEntries: [`/t/${tenantId}/settings/models`] },
+  );
+
   render(
     <QueryClientProvider client={queryClient}>
       <TeamHubRuntimeProvider runtime={runtime}>
         <TeamHubEventSync />
-        <MemoryRouter initialEntries={[`/t/${tenantId}/settings/models`]}>
-          <Suspense fallback={null}>
-            <Routes>
-              <Route
-                element={<ModelsPage />}
-                path="/t/:tenantId/settings/models"
-              />
-              <Route
-                element={<VoiceSettingsStub />}
-                path="/t/:tenantId/settings/voice"
-              />
-            </Routes>
-          </Suspense>
-        </MemoryRouter>
+        <RouterProvider router={router} />
       </TeamHubRuntimeProvider>
     </QueryClientProvider>,
   );
