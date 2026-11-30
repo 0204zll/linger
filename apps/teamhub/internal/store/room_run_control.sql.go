@@ -132,9 +132,24 @@ JOIN actors caller
 JOIN active_room_members membership
   ON membership.room_id=room.id
  AND membership.actor_id=caller.id
+LEFT JOIN agent_registrations registration
+  ON registration.actor_id=context.agent_actor_id
+ AND registration.tenant_id=context.tenant_id
+LEFT JOIN local_computers computer
+  ON computer.computer_id=registration.computer_id
+ AND computer.removed_at IS NULL
 WHERE context.context_kind='meta'
   AND context.tenant_id=$2::text
-  AND run.status IN ('queued','running')
+  AND (
+    run.status='running'
+    OR (
+      run.status='queued'
+      AND (
+        coalesce(registration.computer_id,'')=''
+        OR computer.status='online'
+      )
+    )
+  )
   AND run.status_room_id IS NOT NULL
   AND NOT agent_local_run_replied(run.run_id)
   AND status_room.deleted_at IS NULL
@@ -151,8 +166,11 @@ type ListRunningRoomIDsForTenantAccountParams struct {
 	TenantID  string `json:"tenant_id"`
 }
 
-// Active (queued or running) Meta Local Runs with a visible status Room that
-// have not replied light the Room; a Thread lights its parent.
+// Active Meta Local Runs with a visible status Room that have not replied light
+// the Room; a Thread lights its parent. Queued Runs whose Local Computer is not
+// online stay off the sidebar so an offline Computer never leaves a Room
+// spinning indefinitely, while Cloud Agents and online Computers stay aligned
+// 1:1 with the Dock.
 func (q *Queries) ListRunningRoomIDsForTenantAccount(ctx context.Context, arg ListRunningRoomIDsForTenantAccountParams) ([]string, error) {
 	rows, err := q.db.Query(ctx, listRunningRoomIDsForTenantAccount, arg.AccountID, arg.TenantID)
 	if err != nil {

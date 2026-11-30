@@ -12,6 +12,7 @@ import (
 func TestTenantRoomActivityAuthorizationAndLifecycle(t *testing.T) {
 	allowParallelIntegrationTest(t)
 	env, alice := newAgentRunEnv(t, "http://unused-agent.invalid")
+	seedRegisteredAgentComputers(t, env.pool)
 	runtime := agentruntimestate.New(env.pool)
 	createRun := func(client *http.Client, label, agentID, actorID string) (string, string) {
 		t.Helper()
@@ -144,6 +145,31 @@ func TestTenantRoomActivityAuthorizationAndLifecycle(t *testing.T) {
 	assertRooms(deletedRoom)
 	if code, _, body := env.request(alice, http.MethodDelete, "/v0/rooms/"+deletedRoom, nil, "activity-delete-group"); code != http.StatusNoContent {
 		t.Fatalf("delete Room %d %s", code, body)
+	}
+	assertRooms()
+
+	// Queued Runs waiting on an offline Local Computer must not spin the sidebar indefinitely;
+	// bringing that Computer online lights the Room 1:1 with the Dock.
+	if _, err := env.pool.Exec(t.Context(), `
+		INSERT INTO local_computers(
+			computer_id,display_name,status,owner_tenant_id,owner_actor_id,runtime_inventory,workspace_grants,runtime_diagnostics
+		) VALUES(
+			'computer-activity-offline','Offline Mac','offline','tenant_acme','actor_acme_alice','["codex"]','[]','[]'
+		)`); err != nil {
+		t.Fatal(err)
+	}
+	insertRuntimeRegistrationFixture(t, env.pool, "activity-offline-agent", "active")
+	if _, err := env.pool.Exec(t.Context(), `UPDATE agent_registrations SET computer_id='computer-activity-offline' WHERE actor_id='actor-activity-offline-agent'`); err != nil {
+		t.Fatal(err)
+	}
+	offlineRoom, _ := createRun(alice, "activity-offline-queued", "activity-offline-agent", "actor-activity-offline-agent")
+	assertRooms()
+	if _, err := env.pool.Exec(t.Context(), `UPDATE local_computers SET status='online',last_seen_at=clock_timestamp() WHERE computer_id='computer-activity-offline'`); err != nil {
+		t.Fatal(err)
+	}
+	assertRooms(offlineRoom)
+	if _, err := env.pool.Exec(t.Context(), `UPDATE agent_local_runs SET status='succeeded',terminal='{"type":"succeeded"}',finished_at=clock_timestamp() WHERE run_id='activity-offline-queued'`); err != nil {
+		t.Fatal(err)
 	}
 	assertRooms()
 }

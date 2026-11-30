@@ -18,6 +18,7 @@ import (
 func TestRoomThreadRunShowsInItsThread(t *testing.T) {
 	allowParallelIntegrationTest(t)
 	env := newRuntimeStateTestEnv(t)
+	seedRegisteredAgentComputers(t, env.pool)
 	ctx := t.Context()
 	queries := store.New(env.pool)
 	const parentID, threadID = testRuntimeInboxRoom, "room_thread_run_status"
