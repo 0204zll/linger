@@ -1,10 +1,17 @@
 import { describe, expect, it } from "vitest";
 
-import { featureMatches } from "../../../src/agent/agent-features/compose.js";
+import {
+  composeContextFeatures,
+  featureMatches,
+} from "../../../src/agent/agent-features/compose.js";
+import { createContextInstructionsFeature } from "../../../src/agent/agent-features/context-instructions/index.js";
 import {
   createEmojiReactionFeature,
   EMOJI_REACTION_INSTRUCTIONS,
+  EMOJI_REACTION_INSTRUCTIONS_MINIMAL,
 } from "../../../src/agent/agent-features/emoji-reaction/index.js";
+import { createToolApprovalFeature } from "../../../src/agent/agent-features/tool-approval/index.js";
+import { makeTestFeatureContext } from "./fixtures.js";
 
 describe("emoji-reaction feature", () => {
   it("guides every Agent type in Contexts that see Room conversation", () => {
@@ -29,5 +36,31 @@ describe("emoji-reaction feature", () => {
       "the Reaction never replaces a needed answer",
     ])
       expect(EMOJI_REACTION_INSTRUCTIONS).toContain(text);
+  });
+
+  it("provides a concise minimal variant for 16K context windows", () => {
+    const { context } = makeTestFeatureContext({
+      ref: { kind: "meta", agentId: "agent-1", roomId: "room-1" },
+      roomKind: "direct",
+    });
+    const composed = composeContextFeatures({
+      context,
+      features: [
+        createContextInstructionsFeature(),
+        createToolApprovalFeature(),
+        createEmojiReactionFeature(),
+      ],
+    });
+    const minimal = composed.contextInstructions({
+      connectedApps: true,
+      connectedAppKeys: [],
+      connectableAppKeys: [],
+      instructionTier: "minimal",
+    });
+    expect(minimal).toContain(EMOJI_REACTION_INSTRUCTIONS_MINIMAL);
+    expect(EMOJI_REACTION_INSTRUCTIONS_MINIMAL).toContain(
+      "teamhub message emoji <message-id> <emoji-id>",
+    );
+    expect(EMOJI_REACTION_INSTRUCTIONS_MINIMAL.length).toBeLessThanOrEqual(420);
   });
 });

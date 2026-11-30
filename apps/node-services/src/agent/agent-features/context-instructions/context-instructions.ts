@@ -6,21 +6,25 @@ import type {
 import type { MetaRoomKind } from "../../executor/context-ref.js";
 import { renderAgentInstructions } from "../../prompt/agent-instructions.js";
 import { renderBehaviorPattern } from "../../prompt/behavior-pattern.js";
+import type { InstructionTier } from "../../prompt/instruction-tier.js";
 import { renderCompactMetaInstructions } from "../../prompt/compact-meta-instructions.js";
 import {
   renderAlterEgoTaskContext,
   renderEnvironmentKnowledgeStatic,
 } from "../../prompt/environment-knowledge.js";
 import { renderMetaInstructions } from "../../prompt/meta-instructions.js";
+import { renderMinimalMetaInstructions } from "../../prompt/minimal-meta-instructions.js";
 import {
   PERSONALITY_SPEC,
   PERSONALITY_SPEC_COMPACT,
+  PERSONALITY_SPEC_MINIMAL,
 } from "../../prompt/personality-spec.js";
 import {
   PERSONAL_CONTEXT_METHOD_STATIC,
   renderConnectedAppContextSources,
 } from "../../prompt/personal-context-method.js";
 import {
+  PERSONAL_KNOWLEDGE_AND_CONTEXT_MINIMAL,
   PERSONAL_KNOWLEDGE_POLICY,
   PERSONAL_KNOWLEDGE_POLICY_COMPACT,
 } from "../../prompt/personal-knowledge-policy.js";
@@ -38,8 +42,8 @@ interface ExecutionContextDeveloperInstructionsCommonInput {
   readonly connectedAppKeys: readonly string[];
   /** Keys of every catalog app the Human can connect. */
   readonly connectableAppKeys: readonly string[];
-  /** The Runtime model's context window is small: use the compact recipe. */
-  readonly compactInstructions: boolean;
+  /** Selected 3-tier prompt sizing for the placed Runtime model. */
+  readonly instructionTier: InstructionTier;
 }
 
 export type ExecutionContextDeveloperInstructionsInput =
@@ -73,9 +77,15 @@ export function assembleExecutionContextDeveloperInstructions(
   input: ExecutionContextDeveloperInstructionsInput,
 ): SplitInstructions {
   const representedHuman = input.representedHuman ?? input.sponsor;
-  const compact = input.compactInstructions;
-  if (input.contextKind === "meta")
-    return (compact ? renderCompactMetaInstructions : renderMetaInstructions)({
+  const tier = input.instructionTier;
+  if (input.contextKind === "meta") {
+    const renderMeta =
+      tier === "minimal"
+        ? renderMinimalMetaInstructions
+        : tier === "compact"
+          ? renderCompactMetaInstructions
+          : renderMetaInstructions;
+    return renderMeta({
       agentName: input.agentName,
       agentActorId: input.agentActorId,
       agentType: input.agentType,
@@ -86,19 +96,29 @@ export function assembleExecutionContextDeveloperInstructions(
       connectedAppKeys: input.connectedAppKeys,
       connectableAppKeys: input.connectableAppKeys,
     });
+  }
+  const compact = tier !== "full";
   const staticParts: string[] = [
-    compact ? PERSONALITY_SPEC_COMPACT : PERSONALITY_SPEC,
-    renderTeamHubCommands(input),
+    tier === "minimal"
+      ? PERSONALITY_SPEC_MINIMAL
+      : tier === "compact"
+        ? PERSONALITY_SPEC_COMPACT
+        : PERSONALITY_SPEC,
+    renderTeamHubCommands(input, tier),
   ];
   if (input.contextKind !== "document") {
-    staticParts.push(
-      PERSONAL_CONTEXT_METHOD_STATIC,
-      compact ? PERSONAL_KNOWLEDGE_POLICY_COMPACT : PERSONAL_KNOWLEDGE_POLICY,
-    );
+    if (tier === "minimal") {
+      staticParts.push(PERSONAL_KNOWLEDGE_AND_CONTEXT_MINIMAL);
+    } else {
+      staticParts.push(
+        PERSONAL_CONTEXT_METHOD_STATIC,
+        compact ? PERSONAL_KNOWLEDGE_POLICY_COMPACT : PERSONAL_KNOWLEDGE_POLICY,
+      );
+    }
   }
   staticParts.push(
-    renderEnvironmentKnowledgeStatic(input.contextKind, compact),
-    renderBehaviorPattern({ contextKind: input.contextKind, compact }),
+    renderEnvironmentKnowledgeStatic(input.contextKind, tier),
+    renderBehaviorPattern({ contextKind: input.contextKind, tier }),
   );
   const dynamicParts: string[] = [
     renderAgentInstructions({
@@ -126,6 +146,22 @@ const CONNECTED_APP_WRITES = ` Connected app writes are an exception: when an ex
 
 const COMPACT_CONNECTED_APP_WRITES = ` Never rerun a connected app write whose outcome is unknown; check the app first.`;
 
+function renderMinimalTeamHubCommands(
+  input: Exclude<
+    ExecutionContextDeveloperInstructionsInput,
+    { readonly contextKind: "meta" }
+  >,
+): string {
+  const common = `Run teamhub via shell (never call a tool named teamhub; never join with &&, pipes, or $(...)). Use teamhub <domain> <action> --help for flags, --file - for stdin, --json for JSON. Credentials are installed; never read them. Reuse --operation-id printed on unknown errors${input.connectedApps ? "; check connected apps before rerunning an unknown write" : ""}.`;
+  if (input.contextKind === "document")
+    return `<teamhub-commands>\n${common}
+Use the thread ID in input: teamhub docs comment get <thread-id>, reply <thread-id> --content "...", replace <thread-id> --content "..." (only if explicitly asked). Never send Room messages.
+</teamhub-commands>`;
+  return `<teamhub-commands>\n${common}
+In a Task you can't message people or create Docs, Rooms, or Tasks (auth/connection cards like teamhub browser connect or computer permissions request are allowed). Read with teamhub message read, docs get, and docs list; edit an existing Document only if asked. Write outputs under ./playground/<current-task-id>/.
+</teamhub-commands>`;
+}
+
 function renderCompactTeamHubCommands(
   input: Exclude<
     ExecutionContextDeveloperInstructionsInput,
@@ -147,8 +183,10 @@ function renderTeamHubCommands(
     ExecutionContextDeveloperInstructionsInput,
     { readonly contextKind: "meta" }
   >,
+  tier: InstructionTier,
 ): string {
-  if (input.compactInstructions) return renderCompactTeamHubCommands(input);
+  if (tier === "minimal") return renderMinimalTeamHubCommands(input);
+  if (tier === "compact") return renderCompactTeamHubCommands(input);
   const common = `Use teamhub through your shell for internal business operations. teamhub --help and teamhub <domain> <action> --help describe the static command catalog, not current permissions; TeamHub checks current authority on every request. Use ordinary flags for text and business identifiers, --file - for a body from stdin, and --json for structured results. Credentials are installed by the Runtime; never read, log, copy or override them. Internal commands do not need MCP discovery; external MCP tools remain separate.
 For commands that expose --operation-id, use a unique ID for each logical write. After an unknown TeamHub HTTP outcome, rerun the exact command with the same input and the operation ID the error printed: TeamHub returns the original result instead of writing twice. Without --operation-id every run is a new write.${input.connectedApps ? CONNECTED_APP_WRITES : ""} An operation ID does not replace CAS.`;
   if (input.contextKind === "document")

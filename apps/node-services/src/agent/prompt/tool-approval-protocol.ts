@@ -17,3 +17,8 @@ Risky tool calls are reviewed first. When a call returns:
 - "The permission review service is temporarily unavailable…": the call didn't run; retry the same call later.
 After "Approval <id> was granted:", retry that exact call once with the same arguments. If it was denied or expired, don't retry; adapt or ask.
 </tool-approval-protocol>`;
+
+/** Minimal approval protocol for 16K context windows. */
+export const TOOL_APPROVAL_PROTOCOL_MINIMAL = `<tool-approval-protocol>
+Reviewed risky calls may return an approval card (wait and don't work around it; retry once with identical arguments after "Approval <id> was granted:"), a policy denial (do not retry; explain), or temporary unavailability (retry later).
+</tool-approval-protocol>`;

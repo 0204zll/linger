@@ -1,4 +1,4 @@
-{"hook":"context.contributeContextInstructions","facts":{"connectedApps":true,"connectedAppKeys":[],"connectableAppKeys":[],"compactInstructions":false}}
+{"hook":"context.contributeContextInstructions","facts":{"connectedApps":true,"connectedAppKeys":[],"connectableAppKeys":[],"instructionTier":"full"}}
 {"hook":"context.onContextBound","context":{"kind":"meta","agentId":"agent-trace","roomId":"room-trace"},"bootstrap":"new"}
 {"step":"state.enqueueTrustedTurn","messageIds":["m-1"],"runId":"run-1"}
 {"hook":"activation.prepareRuntime","context":{"kind":"meta","agentId":"agent-trace","roomId":"room-trace"},"newSession":true}

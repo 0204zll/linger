@@ -286,5 +286,5 @@ func (op *operation) closeLinux() error {
 	return nil
 }
 
-// NativeLinuxToolGuide describes how a provider targets the signed-in Linux desktop.
-const NativeLinuxToolGuide = `Use computer.ui_exec. Within the script, use ui.page for the managed browser or await ui.computer.get_window_state({}) for the signed-in user's Linux X11 desktop. Native click_element and set_value use numbers from the latest state. Use ui.emit(await ui.computer.screenshot({})) for a screenshot. Coordinates are screenshot pixels. ui.computer.open_url uses the user's default browser and existing profile. When ui.page meets a CAPTCHA, block page, or sign-in wall, read the humanlike-browse skill and use ui.computer.launch_app({agent_browser:true, urls:[homeURL]}) with ui.computer.report_blocker({kind,url}) (best suited for unattended/Xvfb displays). Use desktop tools for an existing Firefox session; browser tools use a separate Chrome profile. `
+// NativeLinuxToolGuide describes Linux desktop and browser entry points.
+const NativeLinuxToolGuide = `Use computer.ui_exec for Linux desktop and browser automation: ui.page for the managed browser, and ui.computer (get_window_state, screenshot, run_actions, open_url) for the signed-in X11 desktop (use desktop tools for existing Firefox; read the humanlike-browse skill for watched or signed-in sites). Search with ` + "`teamhub web search`" + `.`

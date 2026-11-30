@@ -33,11 +33,13 @@ var defaultPrefixFetchClient = &http.Client{
 type staticPrefixVariants struct {
 	Full    string `json:"full"`
 	Compact string `json:"compact"`
+	Minimal string `json:"minimal,omitempty"`
 }
 
 type staticPrefixBundle struct {
 	Version                 int    `json:"version"`
 	Marker                  string `json:"marker"`
+	MinimalMaxContextTokens int    `json:"minimal_max_context_tokens,omitempty"`
 	CompactMaxContextTokens int    `json:"compact_max_context_tokens"`
 	Prefixes                struct {
 		Meta     staticPrefixVariants `json:"meta"`
@@ -89,10 +91,17 @@ func (r *PrefixWarmupRunner) Warmup(ctx context.Context, target localmodels.Pref
 		return true, nil
 	}
 
+	useMinimal := bundle.MinimalMaxContextTokens > 0 && target.ContextTokens > 0 &&
+		target.ContextTokens <= uint64(bundle.MinimalMaxContextTokens) &&
+		strings.TrimSpace(bundle.Prefixes.Meta.Minimal) != "" &&
+		strings.TrimSpace(bundle.Prefixes.AlterEgo.Minimal) != ""
 	useCompact := target.ContextTokens > 0 && target.ContextTokens <= uint64(bundle.CompactMaxContextTokens)
 	metaPrefix := bundle.Prefixes.Meta.Full
 	alterEgoPrefix := bundle.Prefixes.AlterEgo.Full
-	if useCompact {
+	if useMinimal {
+		metaPrefix = bundle.Prefixes.Meta.Minimal
+		alterEgoPrefix = bundle.Prefixes.AlterEgo.Minimal
+	} else if useCompact {
 		metaPrefix = bundle.Prefixes.Meta.Compact
 		alterEgoPrefix = bundle.Prefixes.AlterEgo.Compact
 	}

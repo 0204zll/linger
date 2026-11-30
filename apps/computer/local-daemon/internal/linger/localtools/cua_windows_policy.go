@@ -293,12 +293,6 @@ func (c *cuaSession) openWindowsURL(args json.RawMessage) (json.RawMessage, erro
 	})
 }
 
-// WindowsToolGuide describes Windows targeting, route selection, and the
-// background-only rule to the Runtime.
-const WindowsToolGuide = `Use computer.ui_exec for desktop and browser interaction. Choose the route by intent:
-- To inspect, verify, or automate a public web page or workspace HTML file (including file:// URLs inside the workspace), use ui.page(url) in the managed browser. Never start an ad-hoc PowerShell HTTP server just to preview workspace HTML.
-- When ui.page meets a CAPTCHA, block page, or sign-in wall, or when a task needs the user's sign-in on a watched site, read the humanlike-browse skill and open that site's home page in the user's browser with ui.computer.launch_app({agent_browser:true, urls:[homeURL]}). Call ui.computer.report_blocker({kind,url}) at once on any captcha, verification, sign-in wall, rate limit, or unavailable item.
-- To open a URL or local HTML file in the user's default browser for the user to see, call ui.computer.open_url({url}). To deliver a generated HTML or report in chat, attach the file rather than opening a browser.
-- To control a native Windows app, find it with ui.computer.list_windows({}) and act through let v = await ui.window(pid, window_id).observe(); then v.click(role, name), v.type(role, name, text), v.press(key), v.hotkey(keys), or v.observe(). Window actions return the updated full window tree.
-The user keeps working on this PC. Every input goes to the window you name in the background: no input moves the user's mouse, changes the window in front or reaches the app the user is using. Double_click and right_click in Chrome, Edge, and Electron are refused. An input refused with COMPUTER_INPUT_NOT_SENT was not sent: try another route or tell the user. A minimized window named by window_id is restored behind the window in front without taking the user's focus when you read or input to it; after an input reports that it restored the window, read the window before the next input.
-To connect the user's everyday signed-in Chrome, or when a browser call returns BROWSER_CONNECTION_REQUIRED or BROWSER_CONNECTION_INVALID, run ` + "`teamhub browser connect`" + ` to post a browser connection card and end the turn to wait for the result; never ask for the extension token in a message or ask to relaunch Chrome with --remote-debugging-port.`
+// WindowsToolGuide describes Windows targeting and Chrome entry points.
+const WindowsToolGuide = `Use computer.ui_exec for desktop and browser automation: ui.page for web pages and workspace HTML, ui.window(pid, window_id) / ui.computer (list_windows, open_url) for background Windows apps, and the humanlike-browse skill for watched or signed-in sites. Search with ` + "`teamhub web search`" + `.
+Everyday Chrome: to connect, or on BROWSER_CONNECTION_REQUIRED or BROWSER_CONNECTION_INVALID, run ` + "`teamhub browser connect`" + ` and end the turn (never ask for tokens or --remote-debugging-port).`

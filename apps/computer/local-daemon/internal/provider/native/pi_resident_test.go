@@ -768,3 +768,42 @@ func TestPiRuntimeNeverWritesPersonalSettings(t *testing.T) {
 		t.Fatalf("personal settings.json changed to %q (%v)", after, err)
 	}
 }
+
+func TestPiContextWindowTierSwitchRespawnsResident(t *testing.T) {
+	h := piNewResidentHome(t, nil)
+	skillDir := filepath.Join(h.dir, ".agents", "skills", "docx")
+	if err := os.MkdirAll(skillDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: docx\ndescription: Word helper\n---\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.createParked("tier-session", RunSpec{ContextWindow: 16 * 1024})
+	if h.lines("spawn") != 1 {
+		t.Fatalf("initial spawns = %d, want 1", h.lines("spawn"))
+	}
+
+	// Same 16K tier keeps the parked process.
+	if _, outcome := h.turn("same tier", RunSpec{ResumeID: "tier-session", ContextWindow: 16 * 1024}); outcome.Status != statusCompleted {
+		t.Fatalf("same tier resume = %+v", outcome)
+	}
+	if h.lines("spawn") != 1 {
+		t.Fatalf("spawns after same-tier resume = %d, want 1", h.lines("spawn"))
+	}
+
+	// Switching above 16K must respawn rather than reusing a minimal-tier process.
+	if _, outcome := h.turn("compact tier", RunSpec{ResumeID: "tier-session", ContextWindow: 32 * 1024}); outcome.Status != statusCompleted {
+		t.Fatalf("compact tier resume = %+v", outcome)
+	}
+	if h.lines("spawn") != 2 {
+		t.Fatalf("spawns after tier upgrade = %d, want 2", h.lines("spawn"))
+	}
+
+	// Switching back to 16K must respawn again.
+	if _, outcome := h.turn("minimal tier", RunSpec{ResumeID: "tier-session", ContextWindow: 16 * 1024}); outcome.Status != statusCompleted {
+		t.Fatalf("minimal tier resume = %+v", outcome)
+	}
+	if h.lines("spawn") != 3 {
+		t.Fatalf("spawns after tier downgrade = %d, want 3", h.lines("spawn"))
+	}
+}

@@ -40,7 +40,7 @@ import type {
   ContextRuntimeSkillDescriptor,
 } from "./activation.js";
 import type { RuntimeViewPlan } from "./workspace.js";
-import { COMPACT_INSTRUCTIONS_MAX_CONTEXT_WINDOW } from "../prompt/index.js";
+import { instructionTierForContextWindow } from "../prompt/instruction-tier.js";
 
 type CliRunContextScope = CliRunContext["scope"];
 
@@ -221,10 +221,11 @@ export function createLocalContextRuntimeBackend(
         modelId,
         request.runtime.reasoningEffort,
       );
+      const instructionTier = instructionTierForContextWindow(
+        model.contextWindow,
+      );
       return {
-        compactInstructions:
-          model.contextWindow !== undefined &&
-          model.contextWindow <= COMPACT_INSTRUCTIONS_MAX_CONTEXT_WINDOW,
+        instructionTier,
       };
     },
     activate: (request) => activateLocalContextRuntime(options, request),
@@ -509,7 +510,9 @@ async function activateLocalContextRuntime(
         : { reasoning_effort: request.runtime.reasoningEffort }),
     };
     const provider = new RemoteCodexProvider({
-      ...(request.compactInstructions ? { compactInstructions: true } : {}),
+      ...(request.instructionTier
+        ? { instructionTier: request.instructionTier }
+        : {}),
       ...(request.stopHook ? { stopHook: true } : {}),
       ...(cliRuntimeConfiguration
         ? { beforePresencePrepare: cliRuntimeConfiguration.refresh }

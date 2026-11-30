@@ -37,7 +37,7 @@ func (p *piRuntime) prestart(ctx context.Context, root string, plan piLaunchPlan
 	}
 	var err error
 	plan.canSyncMCP = p.canSyncMCP()
-	plan.shape, err = piShapeFor(plan.program, p.args(plan, piInstructionsName, plan.canSyncMCP), p.profile, spec, mcpShape)
+	plan.shape, err = piShapeFor(plan.program, p.args(plan, piInstructionsName, plan.canSyncMCP), p.profile, spec, plan.effectiveSystemPrompt, mcpShape)
 	if err != nil {
 		return nil, err
 	}

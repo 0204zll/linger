@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -9,7 +11,9 @@ import { createUserMemoryTracker } from "../../../src/agent/agent-features/user-
 import type { AgentLogger } from "../../../src/agent/observability/agent-log.js";
 import {
   COMPACT_INSTRUCTIONS_MAX_CONTEXT_WINDOW,
+  MINIMAL_INSTRUCTIONS_MAX_CONTEXT_WINDOW,
   STATIC_PREFIX_END_MARKER,
+  type InstructionTier,
   renderStaticPrefixBundle,
 } from "../../../src/agent/prompt/index.js";
 import type { ExecutionContextRef } from "../../../src/agent/executor/context-ref.js";
@@ -22,18 +26,18 @@ const warmupSponsor = {
 
 interface PrefixCase {
   readonly contextKind: "meta" | "alter_ego";
-  readonly compact: boolean;
+  readonly tier: InstructionTier;
   readonly connectedApps: boolean;
   readonly permissionReview: boolean;
 }
 
 const cases: readonly PrefixCase[] = (["meta", "alter_ego"] as const).flatMap(
   (contextKind) =>
-    [false, true].flatMap((compact) =>
+    (["full", "compact", "minimal"] as const).flatMap((tier) =>
       [false, true].flatMap((connectedApps) =>
         [false, true].map((permissionReview) => ({
           contextKind,
-          compact,
+          tier,
           connectedApps,
           permissionReview,
         })),
@@ -131,7 +135,7 @@ function renderComposedStaticPrefix(entry: PrefixCase): string {
       connectedApps: entry.connectedApps,
       connectedAppKeys: [],
       connectableAppKeys: [],
-      compactInstructions: entry.compact,
+      instructionTier: entry.tier,
     });
   if (!composed) {
     throw new Error("Expected composed context instructions");
@@ -158,7 +162,7 @@ const WARMUP_PLACEHOLDERS = [
 ] as const;
 
 describe("renderStaticPrefixBundle", () => {
-  it("reports schema version, marker, and compact context threshold", () => {
+  it("reports schema version, marker, and compact/minimal context thresholds", () => {
     const bundle = renderStaticPrefixBundle({
       connectedApps: true,
       permissionReview: true,
@@ -169,17 +173,48 @@ describe("renderStaticPrefixBundle", () => {
       COMPACT_INSTRUCTIONS_MAX_CONTEXT_WINDOW,
     );
     expect(bundle.compact_max_context_tokens).toBe(128 * 1024);
+    expect(bundle.minimal_max_context_tokens).toBe(
+      MINIMAL_INSTRUCTIONS_MAX_CONTEXT_WINDOW,
+    );
+    expect(bundle.minimal_max_context_tokens).toBe(16 * 1024);
+  });
+
+  it("pins the 16K minimal threshold to the Daemon Pi skills threshold", () => {
+    const goFile = path.resolve(
+      import.meta.dirname,
+      "../../../../computer/local-daemon/internal/provider/native/pi_skills.go",
+    );
+    const source = readFileSync(goFile, "utf8");
+    const match =
+      /const piMinimalSkillsMaxContextWindow = (\d+)\s*\*\s*1024/u.exec(source);
+    expect(match).not.toBeNull();
+    expect(Number(match![1]) * 1024).toBe(
+      MINIMAL_INSTRUCTIONS_MAX_CONTEXT_WINDOW,
+    );
+  });
+
+  it("keeps minimal static prefixes well within the 16K context budget", () => {
+    const bundle = renderStaticPrefixBundle({
+      connectedApps: true,
+      permissionReview: true,
+    });
+    // Minimal Meta static prefix (~1,800 tok max) leaves room for dynamic tail,
+    // Daemon ToolGuide, minimal skill index, and ~1,450 tok Pi/MCP tool schemas.
+    expect(bundle.prefixes.meta.minimal.length).toBeLessThanOrEqual(7_600);
+    expect(bundle.prefixes.alter_ego.minimal.length).toBeLessThanOrEqual(4_200);
+    expect(bundle.prefixes.meta.minimal.length).toBeLessThan(
+      bundle.prefixes.meta.compact.length * 0.5,
+    );
   });
 
   it.each(cases)(
-    "matches full builtin feature composition byte-for-byte ($contextKind, compact=$compact, connectedApps=$connectedApps, permissionReview=$permissionReview)",
+    "matches full builtin feature composition byte-for-byte ($contextKind, tier=$tier, connectedApps=$connectedApps, permissionReview=$permissionReview)",
     (entry) => {
       const bundle = renderStaticPrefixBundle({
         connectedApps: entry.connectedApps,
         permissionReview: entry.permissionReview,
       });
-      const variant = entry.compact ? "compact" : "full";
-      const rendered = bundle.prefixes[entry.contextKind][variant];
+      const rendered = bundle.prefixes[entry.contextKind][entry.tier];
       expect(rendered).toBe(renderComposedStaticPrefix(entry));
       for (const placeholder of WARMUP_PLACEHOLDERS) {
         expect(rendered).not.toContain(placeholder);

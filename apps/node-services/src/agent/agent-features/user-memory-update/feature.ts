@@ -47,7 +47,10 @@ export function createUserMemoryUpdateFeature(deps: {
                   deps.memories.hold(contextKey, latest);
                 else {
                   offered = latest;
-                  text = renderUserMemoryUpdate(latest);
+                  text = renderUserMemoryUpdate(
+                    latest,
+                    deps.memories.instructionTier(contextKey),
+                  );
                 }
               }
               decided.set(key, text);

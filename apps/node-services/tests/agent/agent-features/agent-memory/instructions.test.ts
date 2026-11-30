@@ -14,7 +14,7 @@ const common = {
   connectedApps: true,
   connectedAppKeys: [],
   connectableAppKeys: [],
-  compactInstructions: false,
+  instructionTier: "full",
 } as const;
 
 const contexts: readonly (readonly [

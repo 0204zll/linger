@@ -333,7 +333,7 @@ export class ContextExecutor<TRuntimeSettings> {
           connectedApps: true,
           connectedAppKeys: [],
           connectableAppKeys: [],
-          compactInstructions: false,
+          instructionTier: "full",
         }),
       ),
     );

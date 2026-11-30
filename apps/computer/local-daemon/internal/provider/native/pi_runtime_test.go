@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
 )
@@ -784,12 +785,14 @@ func TestPiPlatformLaunchArgumentsAndEnvironment(t *testing.T) {
 		// prestart and Start produce identical piShapeFor argv when ManagedMCPExtension is set on Windows.
 		piEnableResidency(t, DefaultResidentCap)
 		prePlan := piLaunchPlan{
-			program:    rt.profile.Program,
-			spec:       RunSpec{Dir: h.dir, SystemPrompt: "brief"},
-			canSyncMCP: rt.canSyncMCP(),
+			program:               rt.profile.Program,
+			effectiveSystemPrompt: "brief",
+			spec:                  RunSpec{Dir: h.dir, SystemPrompt: "brief"},
+			canSyncMCP:            rt.canSyncMCP(),
 		}
 		startPlan := piLaunchPlan{
-			program: rt.profile.Program,
+			program:               rt.profile.Program,
+			effectiveSystemPrompt: "brief",
 			spec: RunSpec{
 				Dir:                h.dir,
 				SystemPrompt:       "brief",
@@ -800,11 +803,11 @@ func TestPiPlatformLaunchArgumentsAndEnvironment(t *testing.T) {
 		}
 		prestartArgs := rt.args(prePlan, piInstructionsName, prePlan.canSyncMCP)
 		startArgs := rt.args(startPlan, piInstructionsName, true)
-		preShape, err := piShapeFor(prePlan.program, prestartArgs, rt.profile, prePlan.spec, "")
+		preShape, err := piShapeFor(prePlan.program, prestartArgs, rt.profile, prePlan.spec, prePlan.effectiveSystemPrompt, "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		startShape, err := piShapeFor(startPlan.program, startArgs, rt.profile, startPlan.spec, "computer")
+		startShape, err := piShapeFor(startPlan.program, startArgs, rt.profile, startPlan.spec, startPlan.effectiveSystemPrompt, "computer")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1512,4 +1515,162 @@ func TestPiErrorClassificationAndCompactionEndOutcomes(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestPiMinimalSkillIndexFor16KContextWindow(t *testing.T) {
+	argv := filepath.Join(t.TempDir(), "argv")
+	h := piNewHarness(t, "finish", map[string]string{piFakeArgvEnv: argv})
+
+	// Populate the real built-in SKILL.md files to verify yaml.v3 parsing and total size.
+	builtinRoot := filepath.Join("..", "..", "..", "..", "..", "..", "skills", "builtin")
+	builtinDirs, err := os.ReadDir(builtinRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var allBuiltins []string
+	for _, entry := range builtinDirs {
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		versions, verErr := os.ReadDir(filepath.Join(builtinRoot, entry.Name()))
+		if verErr != nil {
+			t.Fatal(verErr)
+		}
+		var latest string
+		for _, v := range versions {
+			if v.IsDir() {
+				latest = v.Name()
+			}
+		}
+		if latest == "" {
+			continue
+		}
+		raw, readErr := os.ReadFile(filepath.Join(builtinRoot, entry.Name(), latest, "SKILL.md"))
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		allBuiltins = append(allBuiltins, entry.Name())
+		destDir := filepath.Join(h.dir, ".agents", "skills", entry.Name())
+		if err := os.MkdirAll(destDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(destDir, "SKILL.md"), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(allBuiltins) != 20 {
+		t.Fatalf("loaded %d built-in skills, want 20 (%v)", len(allBuiltins), allBuiltins)
+	}
+
+	fullIndex := piMinimalSkillIndex(h.dir)
+	for _, name := range allBuiltins {
+		if !strings.Contains(fullIndex, name+": ") {
+			t.Fatalf("all-builtin minimal index missing description for %q:\n%s", name, fullIndex)
+		}
+	}
+	if len(fullIndex) > 1500 {
+		t.Fatalf("all-20 minimal skill index exceeded budget: %d chars\n%s", len(fullIndex), fullIndex)
+	}
+
+	// Replace with custom/folded-YAML/override/multibyte skills to verify dynamic parsing.
+	if err := os.RemoveAll(filepath.Join(h.dir, ".agents", "skills")); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"pdf":          "---\nname: pdf\ndescription: Custom user PDF helper overrides any builtin wording\n---\n",
+		"custom-audit": "---\nname: custom-audit\ndescription: >\n  Audit deployment manifests cleanly\n  and verify configs\n---\n",
+		"accent-notes": "---\nname: accent-notes\ndescription: \"Caf\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9 r\u00e9sum\u00e9\u00e9\u00e9\u00e9 na\u00efve\u00e9\u00e9\u00e9 \u00fcber\u00e9\u00e9\u00e9\u00e9 \u00e0\u00e7\u00ea\u00ee\u00f4\u00fb\u00e9\u00e8 \u00eb\u00ef\u00fc\u00f6\u00df\u00e9\u00f1\u00e4\u00e9\u00e9\u00e9 extra\"\n---\n",
+	} {
+		dir := filepath.Join(h.dir, ".agents", "skills", name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	staticPrefix := "STATIC_PART\n\n<!-- LINGER_STATIC_PREFIX_END -->\n\nDYNAMIC_PART"
+	_, outcome := piCollect(t, h.start(t.Context(), "go", RunSpec{
+		AssignSessionID: "minimal-16k",
+		SystemPrompt:    staticPrefix,
+		ContextWindow:   16 * 1024,
+	}))
+	if outcome.Status != statusCompleted {
+		t.Fatalf("16K run outcome = %+v", outcome)
+	}
+	argvBytes, _ := os.ReadFile(argv)
+	if strings.Contains(string(argvBytes), "--skill") {
+		t.Fatalf("16K launch should omit --skill, got argv %q", argvBytes)
+	}
+	instructions, err := os.ReadFile(filepath.Join(h.root, "minimal-16k", piInstructionsName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt := string(instructions)
+	if !utf8.ValidString(prompt) {
+		t.Fatalf("minimal skill index produced invalid UTF-8: %q", prompt)
+	}
+	if !strings.HasPrefix(prompt, staticPrefix+"\n\n<skills>") {
+		t.Fatalf("minimal skill index should follow dynamic prompt after StaticPrefixEndMarker:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "pdf: Custom user PDF helper overrides any builtin") ||
+		!strings.Contains(prompt, "custom-audit: Audit deployment manifests cleanly and verify configs") ||
+		!strings.Contains(prompt, "accent-notes: Caf\u00e9") {
+		t.Fatalf("missing dynamically parsed skills in minimal index:\n%s", prompt)
+	}
+	for _, line := range strings.Split(prompt, "\n") {
+		if after, ok := strings.CutPrefix(line, "accent-notes: "); ok {
+			if n := utf8.RuneCountInString(after); n != piSkillHintMaxRunes {
+				t.Fatalf("accent-notes hint rune count = %d, want %d (%q)", n, piSkillHintMaxRunes, after)
+			}
+			if strings.Contains(after, "extra") {
+				t.Fatalf("accent-notes hint should truncate before trailing word: %q", after)
+			}
+		}
+	}
+	if strings.Contains(prompt, "custom-audit: >") || strings.Contains(prompt, "collaborate") {
+		t.Fatalf("unexpected folded indicator or unmaterialized skill in minimal index:\n%s", prompt)
+	}
+
+	// Context window above 16K keeps --skill and omits the inline index.
+	_, outcome = piCollect(t, h.start(t.Context(), "go", RunSpec{
+		AssignSessionID: "compact-32k",
+		SystemPrompt:    staticPrefix,
+		ContextWindow:   32 * 1024,
+	}))
+	if outcome.Status != statusCompleted {
+		t.Fatalf("32K run outcome = %+v", outcome)
+	}
+	argvBytes, _ = os.ReadFile(argv)
+	if !strings.Contains(string(argvBytes), "--skill\n"+filepath.Join(h.dir, ".agents", "skills")) {
+		t.Fatalf("32K launch should pass --skill, got argv %q", argvBytes)
+	}
+	compactInstructions, err := os.ReadFile(filepath.Join(h.root, "compact-32k", piInstructionsName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(compactInstructions) != staticPrefix {
+		t.Fatalf("32K instructions should equal SystemPrompt without inline index, got %q", compactInstructions)
+	}
+}
+
+func TestPiMinimalSkillsThresholdMatchesNode(t *testing.T) {
+	tsPath := filepath.Join("..", "..", "..", "..", "..", "node-services", "src", "agent", "prompt", "instruction-tier.ts")
+	raw, err := os.ReadFile(tsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	re := regexp.MustCompile(`export const MINIMAL_INSTRUCTIONS_MAX_CONTEXT_WINDOW = (\d+)\s*\*\s*1024`)
+	m := re.FindSubmatch(raw)
+	if len(m) != 2 {
+		t.Fatalf("could not parse MINIMAL_INSTRUCTIONS_MAX_CONTEXT_WINDOW from %s", tsPath)
+	}
+	kib, err := strconv.Atoi(string(m[1]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := kib * 1024; got != piMinimalSkillsMaxContextWindow {
+		t.Fatalf("Node threshold = %d, Daemon piMinimalSkillsMaxContextWindow = %d", got, piMinimalSkillsMaxContextWindow)
+	}
 }

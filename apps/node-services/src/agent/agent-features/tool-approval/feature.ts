@@ -3,6 +3,7 @@ import { CONTEXT_INSTRUCTIONS_FEATURE_ID } from "../context-instructions/feature
 import {
   TOOL_APPROVAL_PROTOCOL,
   TOOL_APPROVAL_PROTOCOL_COMPACT,
+  TOOL_APPROVAL_PROTOCOL_MINIMAL,
 } from "../../prompt/tool-approval-protocol.js";
 
 export const TOOL_APPROVAL_FEATURE_ID = "tool-approval";
@@ -28,10 +29,13 @@ export const createToolApprovalFeature = (): FeatureDeclaration =>
         },
       },
       create: () => ({
-        contributeContextInstructions: (_view, facts) =>
-          facts.compactInstructions
+        contributeContextInstructions: (_view, facts) => {
+          if (facts.instructionTier === "minimal")
+            return TOOL_APPROVAL_PROTOCOL_MINIMAL;
+          return facts.instructionTier === "compact"
             ? TOOL_APPROVAL_PROTOCOL_COMPACT
-            : TOOL_APPROVAL_PROTOCOL,
+            : TOOL_APPROVAL_PROTOCOL;
+        },
       }),
     },
   });

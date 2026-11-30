@@ -35,6 +35,7 @@ import type {
   ActivationFeatureView,
   ContextInstructionFacts,
 } from "../agent-features/contracts.js";
+import type { InstructionTier } from "../prompt/instruction-tier.js";
 import {
   isLocalComputerOfflineError,
   LocalRuntimeAdmissionUnavailableError,
@@ -74,11 +75,8 @@ export interface ContextRuntimeBackendRequest<TRuntimeSettings> {
   readonly permissionReview?: true;
   /** Runs invoke Runtime stop hooks before finishing a turn. */
   readonly stopHook?: true;
-  /**
-   * The developer instructions are the compact version, so the Runtime's own
-   * instruction wrapper uses its compact version too.
-   */
-  readonly compactInstructions?: true;
+  /** Selected 3-tier prompt sizing for the placed Runtime model. */
+  readonly instructionTier?: InstructionTier;
   readonly previousSession?: RuntimeSession;
   readonly viewPlan: RuntimeViewPlan;
   readonly agent: AgentDefinition;
@@ -103,8 +101,8 @@ export interface ContextRuntimeBackendPreflightRequest<TRuntimeSettings> {
 
 /** What preflight learned about the placed Runtime model. */
 export interface ContextRuntimeBackendPreflight {
-  /** The model's context window calls for the compact instructions. */
-  readonly compactInstructions: boolean;
+  /** Selected 3-tier prompt sizing for the placed Runtime model. */
+  readonly instructionTier: InstructionTier;
 }
 
 export interface ContextRuntimeBackendActivation {
@@ -404,7 +402,8 @@ async function activateContextRuntime<TRuntimeSettings>(
       runtime: request.runtime,
       signal,
     });
-    const compactInstructions = preflight?.compactInstructions === true;
+    const instructionTier: InstructionTier =
+      preflight?.instructionTier ?? "full";
     signal.throwIfAborted();
     // A-class activation features own memory.md resolution and
     // Agent Memory projection. They do not depend on the resource,
@@ -432,6 +431,7 @@ async function activateContextRuntime<TRuntimeSettings>(
       newSession:
         request.mode === "start" ||
         runtimeSessionStartsFresh(request.previousSession),
+      instructionTier,
     });
     void featurePreparationPromise.catch(() => undefined);
     const {
@@ -456,14 +456,14 @@ async function activateContextRuntime<TRuntimeSettings>(
     enterStage("prepare_runtime_view");
     const backendRequest = activationBackendRequest(request, {
       runtimeInstanceKey,
-      compactInstructions,
+      instructionTier,
       agent: instructedAgent(
         request,
         featurePreparation.developerInstructions,
         connectedApps,
         connectedAppKeys,
         connectableAppKeys,
-        compactInstructions,
+        instructionTier,
       ),
       executionResources,
       signal,
@@ -683,16 +683,16 @@ const instructedAgent = <TRuntimeSettings>(
   connectedApps: boolean | undefined,
   connectedAppKeys: readonly string[],
   connectableAppKeys: readonly string[],
-  compactInstructions: boolean,
+  instructionTier: InstructionTier,
 ): AgentDefinition => {
   const instructed =
     request.renderDeveloperInstructions &&
-    (connectedApps !== undefined || compactInstructions)
+    (connectedApps !== undefined || instructionTier !== "full")
       ? request.renderDeveloperInstructions({
           connectedApps: connectedApps ?? true,
           connectedAppKeys,
           connectableAppKeys,
-          compactInstructions,
+          instructionTier,
         })
       : request.agent.developerInstructions;
   return {
@@ -707,7 +707,7 @@ const activationBackendRequest = <TRuntimeSettings>(
   request: ContextRuntimeActivationRequest<TRuntimeSettings>,
   activation: {
     readonly runtimeInstanceKey: string;
-    readonly compactInstructions: boolean;
+    readonly instructionTier: InstructionTier;
     readonly agent: AgentDefinition;
     readonly executionResources: ExecutionResources | undefined;
     readonly signal: AbortSignal;
@@ -721,9 +721,9 @@ const activationBackendRequest = <TRuntimeSettings>(
   ...(request.executionEpoch ? { executionEpoch: request.executionEpoch } : {}),
   ...(request.permissionReview ? { permissionReview: true as const } : {}),
   ...(request.stopHook ? { stopHook: true as const } : {}),
-  ...(activation.compactInstructions
-    ? { compactInstructions: true as const }
-    : {}),
+  ...(activation.instructionTier === "full"
+    ? {}
+    : { instructionTier: activation.instructionTier }),
   ...(request.mode === "resume"
     ? { previousSession: request.previousSession }
     : {}),

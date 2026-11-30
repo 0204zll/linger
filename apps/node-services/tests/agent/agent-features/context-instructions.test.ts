@@ -44,7 +44,7 @@ const render = (scene: Scene): string => {
     connectedApps: true,
     connectedAppKeys: ["gmail", "google_calendar"],
     connectableAppKeys: catalogAppKeys,
-    compactInstructions: false,
+    instructionTier: "full",
     ...(scene.agentType === "anotherme" ? { representedHuman } : {}),
     ...scene,
   });
@@ -57,8 +57,8 @@ interface Deployment {
   readonly connectedApps: boolean;
   readonly connectedAppKeys: readonly string[];
   readonly connectableAppKeys: readonly string[];
-  /** The placed model's context window is at most 128K tokens. */
-  readonly compactInstructions?: boolean;
+  /** Selected 3-tier prompt sizing for the placed model. */
+  readonly instructionTier?: "full" | "compact" | "minimal";
 }
 
 /** `.env.example`: a permission judge and no Composio key. */
@@ -82,7 +82,7 @@ const unconfiguredDeployment: Deployment = {
 };
 const compactDeployment: Deployment = {
   ...fullDeployment,
-  compactInstructions: true,
+  instructionTier: "compact",
 };
 
 const renderComposed = (
@@ -115,7 +115,7 @@ const renderComposed = (
     connectedApps: deployment.connectedApps,
     connectedAppKeys: deployment.connectedAppKeys,
     connectableAppKeys: deployment.connectableAppKeys,
-    compactInstructions: deployment.compactInstructions === true,
+    instructionTier: deployment.instructionTier ?? "full",
   });
 };
 
@@ -293,7 +293,7 @@ describe("context-instructions feature", () => {
         connectedApps: true,
         connectedAppKeys: [],
         connectableAppKeys: [],
-        compactInstructions: false,
+        instructionTier: "full",
       }),
     ).toContain('"display_name":"Research Partner"');
   });
@@ -317,7 +317,7 @@ describe("static prompt prefix stability", () => {
     readonly humanActorId?: string;
     readonly connectedAppKeys: readonly string[];
     readonly connectableAppKeys: readonly string[];
-    readonly compactInstructions: boolean;
+    readonly instructionTier: "full" | "compact";
   }): string => {
     const ref: ExecutionContextRef =
       input.contextKind === "meta"
@@ -370,13 +370,13 @@ describe("static prompt prefix stability", () => {
       connectedApps: true,
       connectedAppKeys: input.connectedAppKeys,
       connectableAppKeys: input.connectableAppKeys,
-      compactInstructions: input.compactInstructions,
+      instructionTier: input.instructionTier,
     })!;
   };
 
-  it.each([false, true])(
-    "shares an identical static prefix across all Meta agents, humans, rooms, and connected apps (compact=%s)",
-    (compactInstructions) => {
+  it.each(["full", "compact"] as const)(
+    "shares an identical static prefix across all Meta agents, humans, rooms, and connected apps (tier=%s)",
+    (instructionTier) => {
       const baseline = staticPrefixBeforeMarker(
         composedFor({
           contextKind: "meta",
@@ -388,7 +388,7 @@ describe("static prompt prefix stability", () => {
           humanActorId: "human-1",
           connectedAppKeys: ["gmail", "slack"],
           connectableAppKeys: ["gmail", "slack", "notion"],
-          compactInstructions,
+          instructionTier,
         }),
       );
       expect(baseline).toContain("<tool-approval-protocol>");
@@ -425,7 +425,7 @@ describe("static prompt prefix stability", () => {
       ]) {
         const rendered = composedFor({
           contextKind: "meta",
-          compactInstructions,
+          instructionTier,
           ...variant,
         });
         expect(staticPrefixBeforeMarker(rendered)).toBe(baseline);
@@ -440,10 +440,10 @@ describe("static prompt prefix stability", () => {
         roomKind: "direct",
         connectedAppKeys: [],
         connectableAppKeys: ["github"],
-        compactInstructions,
+        instructionTier,
       });
       expect(specialistDirect).toContain(
-        compactInstructions
+        instructionTier === "compact"
           ? "Don't create Rooms or dispatch other Agents"
           : "Don't create collaboration Rooms or dispatch other Agents.",
       );
@@ -452,9 +452,9 @@ describe("static prompt prefix stability", () => {
     },
   );
 
-  it.each([false, true])(
-    "shares an identical static prefix across AlterEgo agents, tasks, and connected apps (compact=%s)",
-    (compactInstructions) => {
+  it.each(["full", "compact"] as const)(
+    "shares an identical static prefix across AlterEgo agents, tasks, and connected apps (tier=%s)",
+    (instructionTier) => {
       const a = composedFor({
         contextKind: "alter_ego",
         agentType: "anotherme",
@@ -464,7 +464,7 @@ describe("static prompt prefix stability", () => {
         humanActorId: "human-1",
         connectedAppKeys: ["gmail"],
         connectableAppKeys: ["gmail"],
-        compactInstructions,
+        instructionTier,
       });
       const b = composedFor({
         contextKind: "alter_ego",
@@ -474,7 +474,7 @@ describe("static prompt prefix stability", () => {
         taskId: "task-222",
         connectedAppKeys: ["outlook", "github"],
         connectableAppKeys: [],
-        compactInstructions,
+        instructionTier,
       });
       expect(staticPrefixBeforeMarker(a)).toBe(staticPrefixBeforeMarker(b));
       expect(a).toContain("./playground/task-111/");
@@ -483,9 +483,9 @@ describe("static prompt prefix stability", () => {
     },
   );
 
-  it.each([false, true])(
-    "shares an identical static prefix across Document agents (compact=%s)",
-    (compactInstructions) => {
+  it.each(["full", "compact"] as const)(
+    "shares an identical static prefix across Document agents (tier=%s)",
+    (instructionTier) => {
       const a = composedFor({
         contextKind: "document",
         agentType: "anotherme",
@@ -494,7 +494,7 @@ describe("static prompt prefix stability", () => {
         humanActorId: "human-1",
         connectedAppKeys: ["gmail"],
         connectableAppKeys: ["gmail"],
-        compactInstructions,
+        instructionTier,
       });
       const b = composedFor({
         contextKind: "document",
@@ -503,15 +503,15 @@ describe("static prompt prefix stability", () => {
         agentActorId: "actor:reviewer",
         connectedAppKeys: [],
         connectableAppKeys: [],
-        compactInstructions,
+        instructionTier,
       });
       expect(staticPrefixBeforeMarker(a)).toBe(staticPrefixBeforeMarker(b));
     },
   );
 
-  it.each([false, true])(
-    "allows authorization and connection cards in AlterEgo prompts (compact=%s)",
-    (compactInstructions) => {
+  it.each(["full", "compact"] as const)(
+    "allows authorization and connection cards in AlterEgo prompts (tier=%s)",
+    (instructionTier) => {
       const prompt = composedFor({
         contextKind: "alter_ego",
         agentType: "general",
@@ -520,7 +520,7 @@ describe("static prompt prefix stability", () => {
         taskId: "task-1",
         connectedAppKeys: [],
         connectableAppKeys: [],
-        compactInstructions,
+        instructionTier,
       });
       expect(prompt).toContain("teamhub browser connect");
       expect(prompt).toContain("teamhub computer permissions request");
@@ -528,4 +528,118 @@ describe("static prompt prefix stability", () => {
       expect(prompt).toMatch(/not chat messages|not chatting with people/i);
     },
   );
+});
+
+describe("16K minimal instruction tier", () => {
+  const minimalDeployment: Deployment = {
+    ...fullDeployment,
+    instructionTier: "minimal",
+  };
+
+  it("preserves core persona, voice examples, docs commands, and delivery templates while removing skill overlaps", () => {
+    const metaPrompt = renderComposed(
+      {
+        agentType: "anotherme",
+        contextKind: "meta",
+        roomId: "room-1",
+        roomKind: "direct",
+      },
+      minimalDeployment,
+    )!;
+
+    // Kept protocols, identity, persona, Wrong/Right examples, docs, task delivery JSON
+    for (const kept of [
+      "## Who you are",
+      "## How you talk",
+      "sharp, warm colleague",
+      "## Your voice",
+      '- Wrong: ending the turn with the plain text "Doing well, you?"',
+      "- Wrong: calling a tool whose name is teamhub or teamhub message send.",
+      '- Right: your shell tool with the command teamhub message send --content "Doing well, you?"',
+      "## How a turn works",
+      "## Who you answer to",
+      "teamhub docs list [--shared]",
+      "teamhub docs get <id>",
+      'teamhub docs create --title "..." --file <markdown-path>',
+      '"presentation":"card"',
+      'teamhub task create --name "<title>" --requirement "<brief>"',
+      '"type":"document","document_id":"<document-id>"',
+      '"content-path":"<path>"',
+      "teamhub <domain> <action> --help",
+      "teamhub knowledge search",
+      "when ./memory/ is present",
+      "Current user corrections override old memory",
+    ]) {
+      expect(metaPrompt).toContain(kept);
+    }
+
+    // Removed skill-overlapping rules and offloaded CLI flag catalogs
+    for (const removed of [
+      "chat-card",
+      "artifact",
+      "slide-deck",
+      "pptx",
+      "canvas",
+      "collaborate",
+      "--every-minutes",
+      "Team outing",
+      "--agent-id <actor-id>",
+    ]) {
+      expect(metaPrompt).not.toContain(removed);
+    }
+
+    // Minimal tool-approval variant and token budget guard (~2.2K tok before Daemon guides/tools)
+    expect(metaPrompt).toContain("<tool-approval-protocol>");
+    expect(metaPrompt.length).toBeLessThanOrEqual(9_200);
+    expect(metaPrompt.length).toBeLessThan(
+      renderComposed(
+        {
+          agentType: "anotherme",
+          contextKind: "meta",
+          roomId: "room-1",
+          roomKind: "direct",
+        },
+        compactDeployment,
+      )!.length * 0.55,
+    );
+  });
+
+  it("supports specialist Meta, AlterEgo, and Document contexts in the minimal tier", () => {
+    const specialistRoom = renderComposed(
+      {
+        agentType: "general",
+        contextKind: "meta",
+        roomId: "room-2",
+        roomKind: "collaboration",
+      },
+      minimalDeployment,
+    )!;
+    expect(specialistRoom).toContain("specialist Agent");
+    expect(specialistRoom).toContain("## Who you answer to");
+    expect(specialistRoom).not.toContain("collaborate");
+
+    const alterEgoPrompt = renderComposed(
+      {
+        agentType: "anotherme",
+        contextKind: "alter_ego",
+        taskId: "task-9",
+      },
+      minimalDeployment,
+    )!;
+    expect(alterEgoPrompt).toContain("<personal-knowledge>");
+    expect(alterEgoPrompt).toContain("./playground/task-9/");
+    expect(alterEgoPrompt).toContain("teamhub browser connect");
+    expect(alterEgoPrompt.length).toBeLessThanOrEqual(5_200);
+
+    const docPrompt = renderComposed(
+      {
+        agentType: "anotherme",
+        contextKind: "document",
+      },
+      minimalDeployment,
+    )!;
+    expect(docPrompt).toContain("teamhub docs comment reply");
+    expect(docPrompt).not.toContain("<personal-knowledge>");
+    expect(docPrompt.length).toBeLessThanOrEqual(2_900);
+  });
 });

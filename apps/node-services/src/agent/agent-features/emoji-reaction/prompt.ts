@@ -30,3 +30,8 @@ React to a Human message with teamhub message emoji <message-id> <emoji-id> when
 joy: a joke. ok_hand: an acknowledgement, or work you'll now do. eyes: a link, file, screenshot, or log in the message that you'll check. pray: a courteous plea you accept, or good luck before something important. +1: a view you agree with. sweat_smile: light self-deprecation. cry: sadness or disappointment. tada: good news. heart: thanks or praise for your work. saluting_face: an enthusiastic rally. yawning_face: they keep repeating something already settled (still answer).
 Never react to an emergency, illness, or real distress, to a question, to casual chat, or because someone asks for it. At most one Reaction per message, never on your own. For a plain acknowledgement or thanks, the Reaction alone is the reply.
 </emoji-reactions>`;
+
+/** Minimal reaction guidance for 16K context windows. */
+export const EMOJI_REACTION_INSTRUCTIONS_MINIMAL = `<emoji-reactions>
+Optionally react to a Human message in its own shell call before replying: teamhub message emoji <message-id> <emoji-id> (joy, ok_hand, eyes, pray, +1, sweat_smile, cry, tada, heart, saluting_face, yawning_face; max one per message, never on emergencies, questions, or own messages). For plain thanks or acks, reacting alone suffices.
+</emoji-reactions>`;

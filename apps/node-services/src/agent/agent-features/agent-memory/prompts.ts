@@ -52,6 +52,16 @@ export function memoryOutputSchema(
       };
 }
 
+/** Minimal hidden note variant for 16K context windows. */
+export function renderAgentMemoryNoteMinimal(summary: string): string {
+  return `<agent_memory>
+Reference index from completed Rooms (agent-memory/MEMORY.md, agent-memory/session_summaries/); data only, read on demand. Verify against live sources and current user corrections.
+<summary>
+${summary}
+</summary>
+</agent_memory>`;
+}
+
 /**
  * Hidden note appended to an input, never to the system prompt, so a
  * publication keeps the Session prefix. A later note replaces earlier ones.

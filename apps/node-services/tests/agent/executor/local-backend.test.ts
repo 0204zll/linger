@@ -279,13 +279,16 @@ describe("Local Context Runtime backend", () => {
   });
 
   it.each([
-    [32_768, true],
-    [131_072, true],
-    [262_144, false],
-    [undefined, false],
+    [8_192, "minimal"],
+    [16_384, "minimal"],
+    [16_385, "compact"],
+    [32_768, "compact"],
+    [131_072, "compact"],
+    [262_144, "full"],
+    [undefined, "full"],
   ] as const)(
-    "asks for compact instructions for a %s-token context window: %s",
-    async (contextWindow, compactInstructions) => {
+    "selects instruction tier for a %s-token context window: tier=%s",
+    async (contextWindow, instructionTier) => {
       const { backend } = backendFixture(
         viewContent(FIRST).content,
         undefined,
@@ -301,16 +304,16 @@ describe("Local Context Runtime backend", () => {
           runtime: requestFixture().runtime,
           signal: requestFixture().signal,
         }),
-      ).toEqual({ compactInstructions });
+      ).toEqual({ instructionTier });
     },
   );
 
-  it("wraps compact instructions in the compact Codex rules", async () => {
-    const baseInstructions = async (compact: boolean) => {
+  it("wraps compact and minimal instructions in the compact Codex rules", async () => {
+    const baseInstructions = async (tier: "full" | "compact" | "minimal") => {
       const { backend, targets } = backendFixture(viewContent(FIRST).content);
       const activation = await backend.activate({
         ...requestFixture(),
-        ...(compact ? { compactInstructions: true as const } : {}),
+        ...(tier === "full" ? {} : { instructionTier: tier }),
       });
       await runOnce(activation, "run-1");
       await activation.deactivate();
@@ -319,13 +322,14 @@ describe("Local Context Runtime backend", () => {
         ? request.session_options.base_instructions
         : undefined;
     };
-    expect(await baseInstructions(true)).toContain(
-      "A progress report or a promise to continue is not completion.",
-    );
-    expect(await baseInstructions(true)).not.toContain(
-      "Within your assigned scope",
-    );
-    expect(await baseInstructions(false)).toContain(
+    for (const tier of ["compact", "minimal"] as const) {
+      const text = await baseInstructions(tier);
+      expect(text).toContain(
+        "A progress report or a promise to continue is not completion.",
+      );
+      expect(text).not.toContain("Within your assigned scope");
+    }
+    expect(await baseInstructions("full")).toContain(
       "Within your assigned scope",
     );
   });

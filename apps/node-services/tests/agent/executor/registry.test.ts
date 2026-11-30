@@ -3748,7 +3748,7 @@ describe("Execution Context AgentManager", () => {
           connectedApps: false,
           connectedAppKeys: [],
           connectableAppKeys: [],
-          compactInstructions: false,
+          instructionTier: "full",
         }),
       ).not.toContain("Connected app writes");
     },

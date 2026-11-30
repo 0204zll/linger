@@ -315,7 +315,7 @@ describe("composeContextFeatures", () => {
         connectedApps: true,
         connectedAppKeys: [],
         connectableAppKeys: [],
-        compactInstructions: false,
+        instructionTier: "full",
       }),
     ).toBe("A\n\nC");
   });
@@ -341,7 +341,7 @@ describe("composeContextFeatures", () => {
         connectedApps: true,
         connectedAppKeys: [],
         connectableAppKeys: [],
-        compactInstructions: false,
+        instructionTier: "full",
       }),
     ).toBe(
       "STATIC_BASE\n\nSTATIC_FEATURE\n\n<!-- LINGER_STATIC_PREFIX_END -->\n\nDYNAMIC_TAIL",

@@ -6,21 +6,26 @@ import type { FeatureContext } from "../agent-features/contracts.js";
 import type { BuiltinFeatureHost } from "../agent-features/host-ports.js";
 import type { ExecutionContextRef } from "../executor/context-ref.js";
 import type { AgentLogger } from "../observability/agent-log.js";
+import {
+  COMPACT_INSTRUCTIONS_MAX_CONTEXT_WINDOW,
+  MINIMAL_INSTRUCTIONS_MAX_CONTEXT_WINDOW,
+  type InstructionTier,
+} from "./instruction-tier.js";
 import { STATIC_PREFIX_END_MARKER } from "./prefix-boundary.js";
 
-// Models with at most a 128K-token context window, such as local models, get
-// the compact instructions.
-export const COMPACT_INSTRUCTIONS_MAX_CONTEXT_WINDOW = 128 * 1024;
+export { COMPACT_INSTRUCTIONS_MAX_CONTEXT_WINDOW };
 
 export interface StaticPrefixVariants {
   readonly full: string;
   readonly compact: string;
+  readonly minimal: string;
 }
 
 export interface StaticPrefixBundle {
   readonly version: 1;
   readonly marker: string;
   readonly compact_max_context_tokens: number;
+  readonly minimal_max_context_tokens: number;
   readonly prefixes: {
     readonly meta: StaticPrefixVariants;
     readonly alter_ego: StaticPrefixVariants;
@@ -63,7 +68,7 @@ function getStaticBuiltinFeatures(): BuiltinAgentFeatures {
 
 function renderStaticPrefixVariant(
   contextKind: "meta" | "alter_ego",
-  compact: boolean,
+  tier: InstructionTier,
   options: RenderStaticPrefixBundleOptions,
 ): string {
   const ref: ExecutionContextRef =
@@ -101,7 +106,7 @@ function renderStaticPrefixVariant(
       connectedApps: options.connectedApps,
       connectedAppKeys: [],
       connectableAppKeys: [],
-      compactInstructions: compact,
+      instructionTier: tier,
     });
   const delimiter = `\n\n${STATIC_PREFIX_END_MARKER}`;
   const markerIndex = composed?.indexOf(delimiter) ?? -1;
@@ -124,14 +129,17 @@ export function renderStaticPrefixBundle(
     version: 1,
     marker: STATIC_PREFIX_END_MARKER,
     compact_max_context_tokens: COMPACT_INSTRUCTIONS_MAX_CONTEXT_WINDOW,
+    minimal_max_context_tokens: MINIMAL_INSTRUCTIONS_MAX_CONTEXT_WINDOW,
     prefixes: {
       meta: {
-        full: renderStaticPrefixVariant("meta", false, options),
-        compact: renderStaticPrefixVariant("meta", true, options),
+        full: renderStaticPrefixVariant("meta", "full", options),
+        compact: renderStaticPrefixVariant("meta", "compact", options),
+        minimal: renderStaticPrefixVariant("meta", "minimal", options),
       },
       alter_ego: {
-        full: renderStaticPrefixVariant("alter_ego", false, options),
-        compact: renderStaticPrefixVariant("alter_ego", true, options),
+        full: renderStaticPrefixVariant("alter_ego", "full", options),
+        compact: renderStaticPrefixVariant("alter_ego", "compact", options),
+        minimal: renderStaticPrefixVariant("alter_ego", "minimal", options),
       },
     },
   };

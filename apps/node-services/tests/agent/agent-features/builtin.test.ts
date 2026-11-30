@@ -188,7 +188,7 @@ describe("createBuiltinAgentFeatures", () => {
         connectedApps: true,
         connectedAppKeys: [],
         connectableAppKeys: [],
-        compactInstructions: false,
+        instructionTier: "full",
       }),
     ).not.toContain("<tool-approval-protocol>");
     expect(builtin.activationDeclarations).toEqual([]);
@@ -213,7 +213,7 @@ describe("createBuiltinAgentFeatures", () => {
             connectedApps: true,
             connectedAppKeys: [],
             connectableAppKeys: [],
-            compactInstructions: false,
+            instructionTier: "full",
           }) ?? "",
       };
     };
@@ -298,7 +298,7 @@ describe("createBuiltinAgentFeatures", () => {
         connectedApps: true,
         connectedAppKeys: [],
         connectableAppKeys: [],
-        compactInstructions: false,
+        instructionTier: "full",
       }),
     ).toContain("## Who you are");
     expect(
@@ -306,7 +306,7 @@ describe("createBuiltinAgentFeatures", () => {
         connectedApps: true,
         connectedAppKeys: [],
         connectableAppKeys: [],
-        compactInstructions: false,
+        instructionTier: "full",
       }),
     ).toContain("teamhub message emoji <message-id> <emoji>");
     // The run-status projection is wired.

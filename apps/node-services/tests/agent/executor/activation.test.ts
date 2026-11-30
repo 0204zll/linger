@@ -847,7 +847,7 @@ describe("Context Runtime Activator", () => {
       readonly activate?: (
         request: ContextRuntimeBackendRequest<{ type: string }>,
       ) => Promise<ContextRuntimeBackendActivation>;
-      readonly compactInstructions?: boolean;
+      readonly instructionTier?: "full" | "compact" | "minimal";
     }) => {
       const events: string[] = [];
       const ref = metaRef();
@@ -861,11 +861,11 @@ describe("Context Runtime Activator", () => {
           async releaseRuntimeView() {},
         },
         resolveBackend: () => ({
-          ...(input?.compactInstructions === undefined
+          ...(input?.instructionTier === undefined
             ? {}
             : {
                 preflight: () => ({
-                  compactInstructions: input.compactInstructions!,
+                  instructionTier: input.instructionTier!,
                 }),
               }),
           async activate(request) {
@@ -1031,11 +1031,11 @@ describe("Context Runtime Activator", () => {
       },
     );
 
-    it.each([true, false])(
-      "renders compact instructions when preflight asks for them (%s)",
-      async (compactInstructions) => {
+    it.each(["compact", "full"] as const)(
+      "renders tier instructions when preflight selects them (%s)",
+      async (instructionTier) => {
         const harness = wired({
-          compactInstructions,
+          instructionTier,
           agentResourcesResolver: {
             resolve: vi.fn(async () => ({
               effectiveSha256: "e".repeat(64),
@@ -1048,20 +1048,64 @@ describe("Context Runtime Activator", () => {
         });
         const active = await harness.activate({
           renderDeveloperInstructions: (facts) =>
-            `compact:${String(facts.compactInstructions)}`,
+            `tier:${facts.instructionTier}`,
         });
         try {
           expect(harness.requests[0]!.agent.developerInstructions).toBe(
-            `compact:${String(compactInstructions)}`,
+            `tier:${instructionTier}`,
           );
-          expect(harness.requests[0]!.compactInstructions).toBe(
-            compactInstructions ? true : undefined,
+          expect(harness.requests[0]!.instructionTier).toBe(
+            instructionTier === "full" ? undefined : instructionTier,
           );
         } finally {
           await active.deactivate();
         }
       },
     );
+
+    it("propagates minimal instruction tier through preflight to developer instructions and user memory", async () => {
+      const oversized = [
+        "# Memory",
+        "## Communication & Working Style",
+        "- Keep replies to one line [2026-11-01]",
+        "## History",
+        ...Array.from(
+          { length: 40 },
+          (_, i) => `- Entry ${i}: ${"x".repeat(45)}`,
+        ),
+      ].join("\n");
+      const resolveUserMemory = vi.fn(async () => ({
+        version: 3,
+        markdown: oversized,
+      }));
+      const harness = wired({
+        instructionTier: "minimal",
+        services: { resolveUserMemory },
+        agentResourcesResolver: {
+          resolve: vi.fn(async () => ({
+            effectiveSha256: "e".repeat(64),
+            skills: [],
+            connectedApps: true,
+            connectedAppKeys: [],
+            connectableAppKeys: [],
+          })),
+        },
+      });
+      const active = await harness.activate({
+        renderDeveloperInstructions: (facts) => `tier:${facts.instructionTier}`,
+      });
+      try {
+        const instructions = harness.requests[0]!.agent.developerInstructions!;
+        expect(instructions).toContain("tier:minimal");
+        expect(instructions).toContain("if ./memory/ is present");
+        expect(instructions).toContain("./memory/me/memory.md");
+        expect(instructions).toContain("Keep replies to one line");
+        expect(instructions).not.toContain("Entry 39");
+        expect(harness.requests[0]!.instructionTier).toBe("minimal");
+      } finally {
+        await active.deactivate();
+      }
+    });
 
     it("keeps Agent Memory out of the instructions and maps its files", async () => {
       const prepare = vi.fn(async () => ({

@@ -15,6 +15,7 @@ import type { CanonicalInboxMessage } from "./inbox-source/types.js";
 import type { AgentInput, RunEvent } from "../executor/provider.js";
 import type { RuntimeStatusUpdate } from "../executor/runtime-status.js";
 import type { SplitInstructions } from "../prompt/index.js";
+import type { InstructionTier } from "../prompt/instruction-tier.js";
 
 /** A type that may be returned directly or as a Promise. */
 export type MaybePromise<T> = T | Promise<T>;
@@ -90,10 +91,10 @@ export interface ContextInstructionFacts {
   /** Keys of every catalog app the Human can connect, such as linear. */
   readonly connectableAppKeys: readonly string[];
   /**
-   * The placed Runtime model's context window is at most 128K tokens, so
-   * every section uses its compact version.
+   * 3-tier prompt sizing selected from the placed Runtime model's context
+   * window: "minimal" (<= 16K), "compact" (<= 128K), or "full" (> 128K / unknown).
    */
-  readonly compactInstructions: boolean;
+  readonly instructionTier: InstructionTier;
 }
 
 /**
@@ -357,6 +358,11 @@ export interface RuntimePreparationInput {
   readonly signal: AbortSignal;
   /** The next Run starts the native conversation; absent means it continues one. */
   readonly newSession?: boolean;
+  /**
+   * Selected 3-tier prompt sizing for this activation; defaults to "full" when
+   * omitted in direct feature tests.
+   */
+  readonly instructionTier?: InstructionTier;
 }
 
 /** One feature's contribution to Runtime activation. */

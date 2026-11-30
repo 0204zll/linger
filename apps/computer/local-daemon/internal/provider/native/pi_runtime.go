@@ -65,16 +65,17 @@ func piThinkingLevel(effort string) (string, error) {
 // piLaunchPlan is everything Start resolved before it takes or spawns a
 // process for one turn.
 type piLaunchPlan struct {
-	prompt     string
-	spec       RunSpec
-	program    string
-	thinking   string
-	sessionID  string
-	sessionDir string
-	fence      releaseFence
-	shape      *piShape // nil when the process may not park
-	targets    map[string]string
-	canSyncMCP bool
+	prompt                string
+	effectiveSystemPrompt string
+	spec                  RunSpec
+	program               string
+	thinking              string
+	sessionID             string
+	sessionDir            string
+	fence                 releaseFence
+	shape                 *piShape // nil when the process may not park
+	targets               map[string]string
+	canSyncMCP            bool
 }
 
 func (p *piRuntime) Start(ctx context.Context, prompt string, spec RunSpec) (*Run, error) {
@@ -109,6 +110,7 @@ func (p *piRuntime) Start(ctx context.Context, prompt string, spec RunSpec) (*Ru
 			return nil, err
 		}
 	}
+	plan.effectiveSystemPrompt = piEffectiveSystemPrompt(spec)
 	if spec.providerPrepare() {
 		return p.prestart(ctx, root, plan)
 	}
@@ -116,7 +118,7 @@ func (p *piRuntime) Start(ctx context.Context, prompt string, spec RunSpec) (*Ru
 	if eligible && piResidents.enabled() {
 		plan.targets = targets
 		plan.canSyncMCP = p.canSyncMCP()
-		plan.shape, err = piShapeFor(plan.program, p.args(plan, piInstructionsName, len(targets) > 0 || plan.canSyncMCP), p.profile, spec, mcpShape)
+		plan.shape, err = piShapeFor(plan.program, p.args(plan, piInstructionsName, len(targets) > 0 || plan.canSyncMCP), p.profile, spec, plan.effectiveSystemPrompt, mcpShape)
 		if err != nil {
 			return nil, err
 		}
@@ -252,9 +254,9 @@ func (p *piRuntime) launchProcess(plan piLaunchPlan, lock *os.File) (*piProcess,
 	}()
 	spec := plan.spec
 	instructions := ""
-	if spec.SystemPrompt != "" {
+	if plan.effectiveSystemPrompt != "" {
 		instructions = filepath.Join(plan.sessionDir, piInstructionsName)
-		if err := piWritePrivate(instructions, []byte(spec.SystemPrompt)); err != nil {
+		if err := piWritePrivate(instructions, []byte(plan.effectiveSystemPrompt)); err != nil {
 			return nil, fmt.Errorf("Pi instructions could not be written: %w", err)
 		}
 	}
@@ -353,7 +355,7 @@ func (p *piRuntime) spawn(ctx context.Context, plan piLaunchPlan, lock *os.File)
 func (p *piRuntime) args(plan piLaunchPlan, instructions string, wired bool) []string {
 	spec := plan.spec
 	prompt := ""
-	if spec.SystemPrompt != "" {
+	if plan.effectiveSystemPrompt != "" {
 		prompt = instructions
 	}
 	args := append([]string{"--mode", "rpc"}, PiRPCResourceArgs(prompt)...)
@@ -366,9 +368,11 @@ func (p *piRuntime) args(plan piLaunchPlan, instructions string, wired bool) []s
 	if spec.Title != "" {
 		args = append(args, "--name", spec.Title)
 	}
-	if skills := filepath.Join(spec.Dir, ".agents", "skills"); spec.Dir != "" {
-		if info, err := os.Stat(skills); err == nil && info.IsDir() {
-			args = append(args, "--skill", skills)
+	if !usesMinimalSkillIndex(spec) {
+		if skills := filepath.Join(spec.Dir, ".agents", "skills"); spec.Dir != "" {
+			if info, err := os.Stat(skills); err == nil && info.IsDir() {
+				args = append(args, "--skill", skills)
+			}
 		}
 	}
 	// The managed extension carries bash pipefail, the shell text check (for

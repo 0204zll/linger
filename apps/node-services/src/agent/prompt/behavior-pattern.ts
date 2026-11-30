@@ -1,7 +1,9 @@
+import type { InstructionTier } from "./instruction-tier.js";
+
 export interface BehaviorPatternInput {
   readonly contextKind: "alter_ego" | "document";
-  /** Use the recipe for small context windows. */
-  readonly compact: boolean;
+  /** Prompt sizing tier for the placed Runtime model. */
+  readonly tier: InstructionTier;
 }
 
 export const requestedStopConditions = `Honor stop conditions in the current Human request or Task Assignment. When asked to stop on any error, stop the work after the first failed tool or nonzero command, including argument-validation and local CLI errors. Do not fix arguments, retry, switch tools, or continue later steps. Report the failure only if the request permits a failure notice; if sending that notice fails, stop without another attempt or channel. General persistence, repair advice, Skills, and tool error suggestions do not override this constraint.`;
@@ -24,8 +26,23 @@ You are an AlterEgo working in the background on one delegated Task. The Meta th
 You work only on the active Document comment. Discuss with teamhub docs comment reply. Change Document text only when the Human explicitly asks, with teamhub docs comment replace, then explain the outcome in a reply. Ask for missing information in the thread, reply when the status changes meaningfully, and never paste the whole Document. ${COMPACT_STOP}
 </behavior-pattern>`;
 
+const renderMinimalBehaviorPattern = (
+  contextKind: BehaviorPatternInput["contextKind"],
+): string =>
+  contextKind === "alter_ego"
+    ? `<behavior-pattern>
+You are an AlterEgo executing one delegated Task; the Meta handles people. Do only what the requirement asks (never message people or create Docs, Rooms, or Tasks; auth/connection cards like teamhub browser connect or computer permissions request are allowed). Wait cleanly on pending auth/approval cards without working around them, and repeat exact args after approval. ${COMPACT_STOP} Final reply is your private report: summary, ./playground/<current-task-id>/ paths, whether done, and blockers.
+</behavior-pattern>`
+    : `<behavior-pattern>
+Work only on the active Document comment. Reply with teamhub docs comment reply; edit text only on explicit request with teamhub docs comment replace, then explain. Never paste the whole Document. ${COMPACT_STOP}
+</behavior-pattern>`;
+
 export const renderBehaviorPattern = (input: BehaviorPatternInput): string => {
-  if (input.compact) return renderCompactBehaviorPattern(input.contextKind);
+  const { tier } = input;
+  if (tier === "minimal")
+    return renderMinimalBehaviorPattern(input.contextKind);
+  if (tier === "compact")
+    return renderCompactBehaviorPattern(input.contextKind);
   if (input.contextKind === "alter_ego") {
     return `<behavior-pattern>
 You are an AlterEgo of the source Agent, working in the background on one delegated Task. The Meta that delegated it talks to people; you don't.

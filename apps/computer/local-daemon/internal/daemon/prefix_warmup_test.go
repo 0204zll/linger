@@ -305,6 +305,87 @@ func TestPrefixWarmupRunnerSelectsVariantAndCleansTempDir(t *testing.T) {
 	}
 }
 
+func TestPrefixWarmupRunnerSelectsMinimalVariantWithCompactFallback(t *testing.T) {
+	includeMinimal := true
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/conn/static-prefixes/v1" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		meta := map[string]any{"full": "META-FULL", "compact": "META-COMPACT"}
+		alter := map[string]any{"full": "ALTER-FULL", "compact": "ALTER-COMPACT"}
+		payload := map[string]any{
+			"version":                    1,
+			"marker":                     lingercontext.StaticPrefixEndMarker,
+			"compact_max_context_tokens": 128 * 1024,
+			"prefixes": map[string]any{
+				"meta":      meta,
+				"alter_ego": alter,
+			},
+		}
+		if includeMinimal {
+			meta["minimal"] = "META-MINIMAL"
+			alter["minimal"] = "ALTER-MINIMAL"
+			payload["minimal_max_context_tokens"] = 16 * 1024
+		}
+		_ = json.NewEncoder(w).Encode(payload)
+	}))
+	defer server.Close()
+
+	var instructions []string
+	runner := &PrefixWarmupRunner{
+		ContentURL: func() string { return server.URL + "/conn" },
+		PiInstallation: func() (lingercontext.ProviderInstallation, bool) {
+			return lingercontext.ProviderInstallation{ExecutablePath: "/usr/local/bin/pi"}, true
+		},
+		ManagedMCPExtension: "/opt/tools/pi-mcp.mjs",
+		ToolGuide:           "ToolGuide",
+		TeamHubCLI:          true,
+		HTTPClient:          server.Client(),
+		RunWarmup: func(_ context.Context, _ native.Profile, _ string, instructionsFile, _ string, _ native.StrataPinSpec, _ json.RawMessage) error {
+			data, err := os.ReadFile(instructionsFile)
+			if err != nil {
+				return err
+			}
+			instructions = append(instructions, string(data))
+			return nil
+		},
+	}
+
+	guides := lingercontext.PiDaemonStaticGuides(nil, "ToolGuide", "", true, true, true)
+	done, err := runner.Warmup(t.Context(), localmodels.PrefixWarmupTarget{
+		ModelID:       "model-16k",
+		PiModel:       "localmodels/model-16k",
+		Engine:        "polystrata",
+		ContextTokens: 16 * 1024,
+	})
+	if err != nil || !done || len(instructions) != 2 {
+		t.Fatalf("minimal Warmup = (%t, %v, len=%d)", done, err, len(instructions))
+	}
+	if instructions[0] != lingercontext.AssembleWarmupSystemPrompt("META-MINIMAL", guides) ||
+		instructions[1] != lingercontext.AssembleWarmupSystemPrompt("ALTER-MINIMAL", guides) {
+		t.Fatalf("expected minimal prefixes, got %#v", instructions)
+	}
+
+	// Older Agent Service omits minimal variants: daemon safely falls back to compact.
+	includeMinimal = false
+	instructions = nil
+	done, err = runner.Warmup(t.Context(), localmodels.PrefixWarmupTarget{
+		ModelID:       "model-16k",
+		PiModel:       "localmodels/model-16k",
+		Engine:        "polystrata",
+		ContextTokens: 16 * 1024,
+	})
+	if err != nil || !done || len(instructions) != 2 {
+		t.Fatalf("fallback Warmup = (%t, %v, len=%d)", done, err, len(instructions))
+	}
+	if instructions[0] != lingercontext.AssembleWarmupSystemPrompt("META-COMPACT", guides) ||
+		instructions[1] != lingercontext.AssembleWarmupSystemPrompt("ALTER-COMPACT", guides) {
+		t.Fatalf("expected compact fallback, got %#v", instructions)
+	}
+}
+
 func TestPrefixWarmupRunnerOpensAndClosesMCPServersOnce(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/conn/static-prefixes/v1" {

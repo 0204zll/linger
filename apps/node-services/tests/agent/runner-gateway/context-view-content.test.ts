@@ -255,9 +255,18 @@ describe("Context View content", () => {
       version: 1 as const,
       marker: "<!-- LINGER_STATIC_PREFIX_END -->",
       compact_max_context_tokens: 128 * 1024,
+      minimal_max_context_tokens: 16 * 1024,
       prefixes: {
-        meta: { full: "meta-full", compact: "meta-compact" },
-        alter_ego: { full: "alter-full", compact: "alter-compact" },
+        meta: {
+          full: "meta-full",
+          compact: "meta-compact",
+          minimal: "meta-minimal",
+        },
+        alter_ego: {
+          full: "alter-full",
+          compact: "alter-compact",
+          minimal: "alter-minimal",
+        },
       },
     };
     const views = createContextViewContent({

@@ -8,6 +8,7 @@ import {
   createUserMemoryFeature,
   createUserMemoryTracker,
   USER_MEMORY_FEATURE_ID,
+  USER_MEMORY_MINIMAL_INLINE_MAX_BYTES,
 } from "../../../src/agent/agent-features/user-memory/index.js";
 import { createUserMemoryUpdateFeature } from "../../../src/agent/agent-features/user-memory-update/index.js";
 import type { AgentUserMemory } from "../../../src/agent/executor/types.js";
@@ -191,5 +192,104 @@ describe("memory.md delivery", () => {
       features,
     });
     expect(general.matched).not.toContain(USER_MEMORY_FEATURE_ID);
+  });
+
+  it("truncates memory.md over 2 KB in minimal tier while preserving Communication & Working Style and path hint", async () => {
+    const oversized = [
+      "# Memory",
+      "",
+      "## Profile",
+      ...Array.from(
+        { length: 40 },
+        (_, i) => `- Profile entry ${i}: ${"x".repeat(40)}`,
+      ),
+      "",
+      "## Communication & Working Style",
+      "- Answer with the conclusion first [2026-11-01]",
+      "- Keep status updates to one line [2026-11-02]",
+      "",
+      "## Milestones",
+      ...Array.from(
+        { length: 40 },
+        (_, i) => `- Milestone ${i}: ${"y".repeat(40)}`,
+      ),
+    ].join("\n");
+    expect(Buffer.byteLength(oversized, "utf8")).toBeGreaterThan(
+      USER_MEMORY_MINIMAL_INLINE_MAX_BYTES,
+    );
+
+    const { features, memories } = setup({ version: 9, markdown: oversized });
+    const prepared = await composeActivationFeatures({
+      view: makeTestActivationView(),
+      features,
+    }).prepare({
+      signal: new AbortController().signal,
+      instructionTier: "minimal",
+    });
+    const instructions = prepared.developerInstructions.join("\n");
+    expect(instructions).toContain('<user-memory version="9">');
+    expect(instructions).toContain("if ./memory/ is present");
+    expect(instructions).toContain("./memory/me/memory.md");
+    expect(instructions).toContain("Communication & Working Style");
+    expect(instructions).toContain("Answer with the conclusion first");
+    expect(instructions).not.toContain("Milestone 39");
+    expect(instructions.length).toBeLessThan(2_000);
+
+    memories.record("agent-1", {
+      version: 10,
+      markdown: `${oversized}\n- Milestone 40: ${"z".repeat(40)}`,
+    });
+    const context = composeContextFeatures({
+      context: makeTestFeatureContext().context,
+      features,
+    });
+    const updated = context.prepareInput({
+      ...makeTestMessage("check"),
+      messageId: "m-min",
+    }).rawMessage;
+    expect(updated).toContain('<user-memory-update version="10">');
+    expect(updated).toContain("if ./memory/ is present");
+    expect(updated).toContain("./memory/me/memory.md");
+    expect(updated).toContain("Answer with the conclusion first");
+    expect(updated).not.toContain("Milestone 40");
+    expect(updated.length).toBeLessThan(2_000);
+
+    // Moving the same Context back to "full" resets update rendering to full text.
+    const fullPrepared = await composeActivationFeatures({
+      view: makeTestActivationView(),
+      features,
+    }).prepare({
+      signal: new AbortController().signal,
+      instructionTier: "full",
+    });
+    expect(fullPrepared.developerInstructions.join("\n")).toContain(
+      "Milestone 40",
+    );
+    memories.record("agent-1", {
+      version: 11,
+      markdown: `${oversized}\n- Milestone 41: ${"w".repeat(40)}`,
+    });
+    const fullUpdated = context.prepareInput({
+      ...makeTestMessage("check again"),
+      messageId: "m-full",
+    }).rawMessage;
+    expect(fullUpdated).toContain('<user-memory-update version="11">');
+    expect(fullUpdated).toContain("Milestone 41");
+    expect(fullUpdated).not.toContain("truncated from");
+  });
+
+  it("inlines small memory.md completely in minimal tier without claiming a disk path", async () => {
+    const { features } = setup(v1);
+    const prepared = await composeActivationFeatures({
+      view: makeTestActivationView(),
+      features,
+    }).prepare({
+      signal: new AbortController().signal,
+      instructionTier: "minimal",
+    });
+    const instructions = prepared.developerInstructions.join("\n");
+    expect(instructions).toContain("Meetings in the afternoon");
+    expect(instructions).not.toContain("truncated from");
+    expect(instructions).not.toContain("./memory/me/memory.md");
   });
 });

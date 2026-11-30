@@ -7,6 +7,7 @@ import {
   type RunnerCapacityPermit,
 } from "./runner-operation.js";
 import { codexAgentInstructions } from "../codex-agent-instructions.js";
+import type { InstructionTier } from "../prompt/instruction-tier.js";
 import { randomUUID } from "node:crypto";
 import { setTimeout as waitForAdmission } from "node:timers/promises";
 import { LocalComputerOfflineError } from "./local-computer-management.js";
@@ -110,8 +111,8 @@ export interface RemoteRuntimeProviderOptions {
   readonly logger?: AgentLogger;
   readonly target: RemoteRuntimeTarget;
   readonly runtime: RuntimeConfig;
-  /** Codex wraps the compact developer instructions in its compact rules. */
-  readonly compactInstructions?: true;
+  /** Selected prompt sizing tier for Runtime wrappers. */
+  readonly instructionTier?: InstructionTier;
   /** Enables Runtime stop-hook checks on this Context's Runs and prepares. */
   readonly stopHook?: true;
   readonly contextRunResources: RemoteContextRunResourceResolver;
@@ -145,7 +146,7 @@ export class RemoteRuntimeProvider implements AgentProvider {
   readonly #logger?: AgentLogger;
   readonly #target: RemoteRuntimeTarget;
   readonly #runtime: RuntimeConfig;
-  readonly #compactInstructions: boolean;
+  readonly #instructionTier?: InstructionTier;
   readonly #stopHook: boolean;
   readonly #contextRunResources: RemoteContextRunResourceResolver;
   readonly #debugInspector?: RunnerContextDebugInspector;
@@ -199,7 +200,7 @@ export class RemoteRuntimeProvider implements AgentProvider {
     this.#logger = options.logger;
     this.#target = options.target;
     this.#runtime = options.runtime;
-    this.#compactInstructions = options.compactInstructions === true;
+    this.#instructionTier = options.instructionTier;
     this.#stopHook = options.stopHook === true;
     this.#contextRunResources = options.contextRunResources;
     this.#debugInspector = options.debugInspector;
@@ -372,7 +373,9 @@ export class RemoteRuntimeProvider implements AgentProvider {
             ...options,
             ...codexAgentInstructions({
               ...options,
-              compactInstructions: this.#compactInstructions,
+              ...(this.#instructionTier
+                ? { instructionTier: this.#instructionTier }
+                : {}),
             }),
           }
         : options,
@@ -418,7 +421,9 @@ export class RemoteRuntimeProvider implements AgentProvider {
             ...options,
             ...codexAgentInstructions({
               ...options,
-              compactInstructions: this.#compactInstructions,
+              ...(this.#instructionTier
+                ? { instructionTier: this.#instructionTier }
+                : {}),
             }),
           }
         : options,

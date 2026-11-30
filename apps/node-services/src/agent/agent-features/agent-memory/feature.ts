@@ -5,7 +5,11 @@ import {
 import { defineFeature, type FeatureDeclaration } from "../contracts.js";
 import type { AgentMemoryCoordinator } from "./coordinator.js";
 import type { AgentMemoryProjection } from "./projection.js";
-import { renderAgentMemoryNote } from "./prompts.js";
+import {
+  renderAgentMemoryNote,
+  renderAgentMemoryNoteMinimal,
+} from "./prompts.js";
+import type { InstructionTier } from "../../prompt/instruction-tier.js";
 
 export const AGENT_MEMORY_FEATURE_ID = "agent-memory";
 
@@ -27,6 +31,8 @@ interface MemoryNoteState {
   due: boolean;
   /** Summary mapped by the latest Runtime activation; absent before publication. */
   mapped?: string;
+  /** Prompt sizing tier of the active Runtime, so minimal renders concisely. */
+  instructionTier?: InstructionTier;
   /** Input carrying the latest note, so a replay of it renders the same. */
   carrier?: { readonly messageId: string; readonly text: string };
 }
@@ -93,12 +99,16 @@ export const createAgentMemoryFeature = (
               return { text: note.carrier.text };
             if (!note.due) return null;
             note.due = false;
+            const renderNote =
+              note.instructionTier === "minimal"
+                ? renderAgentMemoryNoteMinimal
+                : renderAgentMemoryNote;
             note.carrier =
               note.mapped === undefined
                 ? undefined
                 : {
                     messageId: message.messageId,
-                    text: renderAgentMemoryNote(note.mapped),
+                    text: renderNote(note.mapped),
                   };
             return note.carrier ? { text: note.carrier.text } : null;
           },
@@ -116,6 +126,7 @@ export const createAgentMemoryFeature = (
           const note = notes.get(encodeExecutionContextRef(view.ref));
           if (note) {
             note.mapped = prepared.summary;
+            note.instructionTier = input.instructionTier ?? "full";
             if (input.newSession) note.due = true;
           }
           return {

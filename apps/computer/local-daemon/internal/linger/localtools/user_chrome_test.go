@@ -931,6 +931,43 @@ func TestToolGuidesCoverEverydayChromeConnection(t *testing.T) {
 	}
 }
 
+func TestToolGuidesStayLeanWithoutPlaybookDuplication(t *testing.T) {
+	for _, want := range []string{
+		"computer.ui_exec",
+		"ui.window",
+		"ui.page",
+		"ui.computer",
+		"teamhub web search",
+		"teamhub computer permissions status",
+		"teamhub computer permissions request",
+		"teamhub browser connect",
+	} {
+		if !strings.Contains(MacToolGuide, want) {
+			t.Fatalf("MacToolGuide missing essential entry point %q", want)
+		}
+	}
+	for name, guide := range map[string]string{
+		"MacToolGuide":         MacToolGuide,
+		"WindowsToolGuide":     WindowsToolGuide,
+		"NativeLinuxToolGuide": NativeLinuxToolGuide,
+	} {
+		for _, duplicated := range []string{
+			"max_depth: 3",
+			"accepts no synthetic keys",
+			"report_blocker",
+			"COMPUTER_INPUT_NOT_SENT",
+			"PowerShell HTTP server",
+		} {
+			if strings.Contains(guide, duplicated) {
+				t.Fatalf("%s still duplicates lazy playbook text %q", name, duplicated)
+			}
+		}
+	}
+	if len(MacToolGuide) > 900 || len(WindowsToolGuide) > 650 || len(NativeLinuxToolGuide) > 450 {
+		t.Fatalf("ToolGuides exceeded lean budget: mac=%d win=%d linux=%d", len(MacToolGuide), len(WindowsToolGuide), len(NativeLinuxToolGuide))
+	}
+}
+
 func TestInstalledChromeDetectionAndSkipRememberFallback(t *testing.T) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
 		t.Skip("everyday Chrome exists only on macOS and Windows")

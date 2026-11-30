@@ -1,14 +1,17 @@
+import type { InstructionTier } from "./prompt/instruction-tier.js";
 import { STATIC_PREFIX_END_MARKER } from "./prompt/prefix-boundary.js";
 
 /** Product Agent identity and platform policy replace Codex's native base prompt. */
 export const codexAgentInstructions = (options: {
   readonly baseInstructions?: string;
   readonly developerInstructions?: string;
-  readonly compactInstructions?: boolean;
+  readonly instructionTier?: InstructionTier;
 }): { baseInstructions: string; developerInstructions: undefined } => {
-  const responsibility = options.compactInstructions
-    ? CODEX_EXECUTION_RESPONSIBILITY_COMPACT
-    : CODEX_EXECUTION_RESPONSIBILITY;
+  const tier = options.instructionTier ?? "full";
+  const responsibility =
+    tier === "full"
+      ? CODEX_EXECUTION_RESPONSIBILITY
+      : CODEX_EXECUTION_RESPONSIBILITY_COMPACT;
   const developer = options.developerInstructions?.trim() ?? "";
   const markerIndex = developer.indexOf(STATIC_PREFIX_END_MARKER);
   if (markerIndex !== -1) {

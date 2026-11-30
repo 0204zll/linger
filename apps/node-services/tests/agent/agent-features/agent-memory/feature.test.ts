@@ -221,6 +221,7 @@ describe("createAgentMemoryFeature memory note", () => {
     const activate = async (
       summary: string | undefined,
       newSession: boolean,
+      instructionTier?: "full" | "compact" | "minimal",
     ) => {
       published = summary;
       const activation = composeActivationFeatures({
@@ -230,6 +231,7 @@ describe("createAgentMemoryFeature memory note", () => {
       await activation.prepare({
         signal: new AbortController().signal,
         newSession,
+        ...(instructionTier ? { instructionTier } : {}),
       });
       await activation.release();
     };
@@ -295,5 +297,36 @@ describe("createAgentMemoryFeature memory note", () => {
     await activate("B index", true);
     expect(restored.input("m-3")).toContain("B index");
     await restored.release();
+  });
+
+  it("uses the minimal note variant on minimal activation and resets on full activation", async () => {
+    const { bind, activate } = setup();
+    const context = bind();
+    await activate("Minimal index", true, "minimal");
+    const first = context.input("m-min");
+    expect(first).toContain("<agent_memory>");
+    expect(first).toContain("<summary>\nMinimal index\n</summary>");
+    expect(first).not.toContain(
+      "This note comes from Agent Service, not from the sender.",
+    );
+    expect(first.length).toBeLessThan(350);
+
+    // Switching back to a full model (explicitly or with tier omitted) resets the note variant.
+    await activate("Full index", true, "full");
+    const next = context.input("m-full");
+    expect(next).toContain("<summary>\nFull index\n</summary>");
+    expect(next).toContain(
+      "This note comes from Agent Service, not from the sender.",
+    );
+
+    await activate("Minimal again", true, "minimal");
+    expect(context.input("m-min-2")).not.toContain(
+      "This note comes from Agent Service, not from the sender.",
+    );
+    await activate("Omitted resets to full", true);
+    expect(context.input("m-omitted")).toContain(
+      "This note comes from Agent Service, not from the sender.",
+    );
+    await context.release();
   });
 });

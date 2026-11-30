@@ -387,8 +387,8 @@ downloaded model that Run's Agent names.
   temporary schema-only `computer` MCP server when computer UI tools are
   enabled, and runs one-shot `--no-session` Pi turns with `LINGER_PI_STRATA_PIN`
   to prefill and pin RAM-resident KV prefixes (`linger-meta` and
-  `linger-alter-ego`, selecting compact or full instructions from the model's
-  context window; roughly 0.5 GiB of host RAM per pinned prefix on typical
+  `linger-alter-ego`, selecting minimal, compact, or full instructions from the
+  model's context window; roughly 0.5 GiB of host RAM per pinned prefix on typical
   4B-9B models). Warm-up leaves the model's snapshot `state` as `loaded`, skips
   non-PolyStrata engines, defers cleanly when runtime prerequisites
   (`contentURL` or Pi installation) are not ready yet, and marks completed, HTTP
