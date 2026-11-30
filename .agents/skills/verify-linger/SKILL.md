@@ -177,6 +177,26 @@ node .agents/skills/verify-linger/scripts/verify-local-client.mjs
 
 It runs the host-applicable deterministic checks (`@linger/service-kit` BYOK rules, `@linger/local-installation` including Windows-native ACL/process tests on Windows hosts, `@linger/linger-installer`, `@linger/desktop`, Python packaging unit tests, and Go Daemon `localmodels`/`model_source` tests), then runs an isolated live Local Installer loopback proof (private modes, CSRF Origin rejection, one-time token exchange and replay rejection, `/api/environment`, `/api/instances`, BYOK SSRF refusal, and clean `--stop`). Pass `--smoke-only` to run only the live installer loopback proof. It records `source.txt`, `source.patch`, `changed-files.sha256`, `run.log`, `proof.json`, and `exit-code.txt` under `test-results/verify-linger/local-client.XXXXXX/`, and reports non-host OS checks as `skippedOs`. Electron GUI journeys, real GPU/Metal/CUDA weight downloads, auto-updater swaps, and external BYOK inference remain separate recipes in [Desktop Client and Local Installer](features/desktop-and-installer.md) and [Local Models and BYOK](features/local-models-and-byok.md).
 
+For Desktop release and release-candidate P0 resilience checks (see [Release and release candidate regression](features/README.md#release-and-release-candidate-regression)):
+
+```bash
+# Localhost boundary & diagnostics/log canary redaction audit (P0 #4)
+node .agents/skills/verify-linger/scripts/verify-local-client.mjs \
+  --audit-host --audit-home <dir> --diagnostics-zip <zip> --canary-file <file>
+
+# Network resilience: deterministic self-test and live Desktop fault-injecting proxy (P0 #3)
+node .agents/skills/verify-linger/scripts/verify-network-faults.mjs --mode self-test
+node .agents/skills/verify-linger/scripts/verify-network-faults.mjs --mode proxy
+
+# Previous-release upgrade, Quit -> Reopen, cold restart and Room proof (P0 #1)
+node .agents/skills/verify-linger/scripts/verify-desktop-upgrade.mjs --help
+
+# Mid-Run force-quit and supervised service kill recovery against a live Desktop install (P0 #2)
+node .agents/skills/verify-linger/scripts/verify-sleep-quit.mjs \
+  --app-exe <linger-executable> --launch '<start-command>' \
+  --phases baseline,crash-mid-run,relaunch,service-kill
+```
+
 Every Playwright spec in `apps/web/e2e` runs against the real TeamHub and Document Runtime stack; no fixture build exists. UI behavior without a real-stack spec is covered by Web unit tests, which do not prove persistence or Agent execution.
 
 ## Evidence
@@ -189,6 +209,8 @@ Each run retains `test-results/verify-linger/run.XXXXXX/`:
 - `report/index.html` links Playwright steps and attachments.
 
 Capture actions and resulting states. For mutations, also capture a second read of the saved value. The baseline uses a fresh browser context so prior IndexedDB and cookies cannot supply the content. Capture public API responses or resulting files when the mapped feature has those side effects. A final screenshot or HTTP 200 alone is insufficient.
+
+For Desktop release P0 failure and recovery checks, prove all four universal invariants on every scenario: data durability verified by a fresh read, truthful UI state matching actual runtime state, clean recovery or rerun without duplicate side effects, and redacted root-cause logs free of leaked secrets or canary tokens.
 
 Judge Agent output against the requested outcome and expected author.
 For an exact-marker reply, require the exact ordinary message body.
@@ -229,7 +251,14 @@ Substitute the recorded ports if overridden. If teardown was interrupted, report
 
 ## Helpers
 
-`scripts/verify.sh` allocates evidence and invokes Playwright. It accepts Playwright flags and returns its exit code. `scripts/doctor.sh` performs only GET requests and listener inspection. `scripts/verify-local-client.mjs` runs cross-platform (Linux, macOS, Windows) Desktop, Installer, Local Models, and BYOK checks plus an isolated live Local Installer loopback proof, retaining evidence under `test-results/verify-linger/local-client.XXXXXX/`. All three are executable; invoke them as shown above. Config and spec files run through Playwright, not as standalone scripts.
+- `scripts/verify.sh` allocates evidence and invokes Playwright; it accepts Playwright flags and returns its exit code.
+- `scripts/doctor.sh` performs only read-only GET requests and listener inspection.
+- `scripts/verify-local-client.mjs` runs cross-platform (Linux, macOS, Windows) Desktop, Installer, Local Models, and BYOK checks plus an isolated live Local Installer loopback proof, and supports `--audit-host` for loopback listener boundary and diagnostics/log canary redaction audits, retaining evidence under `test-results/verify-linger/local-client.XXXXXX/`.
+- `scripts/verify-sleep-quit.mjs` attaches to an installed Desktop running local models to exercise process-tree freeze/thaw, `crash-mid-run`, `engine-kill`, `service-kill`, `quit`, and `relaunch` recovery with real Room Runs (`test-results/verify-linger/sleep-quit.XXXXXX/`).
+- `scripts/verify-network-faults.mjs` verifies network resilience via `--mode self-test` (deterministic proxy blocking, HTTP Range download resume, and SHA-256 verification) and `--mode proxy` (live Desktop offline local-model execution and transient disconnect recovery).
+- `scripts/verify-desktop-upgrade.mjs` drives release-to-release Desktop upgrades on a disposable host/VM (artifact SHA-256 verification, baseline Room and Document creation, upgrade over running services, old-path process leak check, Quit → Reopen, cold restart, and `room-journey.mjs` proof).
+
+Invoke these helpers as shown above. Config and spec files run through Playwright, not as standalone scripts.
 
 For requested repairs, follow the user's execution roles, edit scope and round limit.
 Keep original failures and revalidate their business outcomes after each repair.

@@ -1,8 +1,13 @@
 import http from "node:http";
 import { afterEach, expect, test, vi } from "vitest";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import {
+  atomicPrivate,
+  initializeInstance,
+  privateDirectory,
+} from "@linger/local-installation/instance";
 import { startInstallerServer } from "./server.js";
 const cleanup: Array<() => Promise<unknown>> = [];
 afterEach(async () => {
@@ -181,4 +186,104 @@ test("an unopened private launcher remains usable during the manager idle window
   } finally {
     clock.mockRestore();
   }
+});
+
+test("starts, exchanges a one-time session, lists instances, and closes cleanly under a non-ASCII home path with spaces", async () => {
+  const home = await mkdtemp(
+    path.join(tmpdir(), "installer-caf\u00e9 \u30c6\u30b9\u30c8-"),
+  );
+  cleanup.push(() => rm(home, { recursive: true, force: true }));
+  const webDir = path.join(home, "web");
+  await mkdir(webDir);
+  await writeFile(path.join(webDir, "index.html"), "offline installer");
+
+  const server = await startInstallerServer({ home, sourceRepo: home, webDir });
+  cleanup.push(server.close);
+
+  expect(new URL(server.origin).hostname).toBe("127.0.0.1");
+  expect(await (await fetch(server.origin)).text()).toBe("offline installer");
+
+  const sessionResponse = await fetch(`${server.origin}/api/session`, {
+    method: "POST",
+    headers: { Origin: server.origin, "Content-Type": "application/json" },
+    body: JSON.stringify({ token: server.bootstrapToken }),
+  });
+  expect(sessionResponse.status).toBe(200);
+  const cookie = sessionResponse.headers.get("set-cookie")!.split(";")[0]!;
+
+  expect(
+    (
+      await fetch(`${server.origin}/api/session`, {
+        method: "POST",
+        headers: { Origin: server.origin, "Content-Type": "application/json" },
+        body: JSON.stringify({ token: server.bootstrapToken }),
+      })
+    ).status,
+  ).toBe(401);
+
+  const instancesResponse = await fetch(`${server.origin}/api/instances`, {
+    headers: { Cookie: cookie },
+  });
+  expect(instancesResponse.status).toBe(200);
+  expect(await instancesResponse.json()).toEqual({ items: [] });
+
+  await server.close();
+  await server.closed;
+});
+
+test("returns INVALID_REQUEST on a corrupt sibling instance.json without crashing or mutating disk state", async () => {
+  const home = await mkdtemp(path.join(tmpdir(), "installer-corrupt-"));
+  cleanup.push(() => rm(home, { recursive: true, force: true }));
+  const webDir = path.join(home, "web");
+  await mkdir(webDir);
+  await writeFile(path.join(webDir, "index.html"), "offline installer");
+
+  const healthy = await initializeInstance({ name: "healthy", home });
+  const healthyFile = path.join(healthy.root, "instance.json");
+  const healthyBytes = await readFile(healthyFile, "utf8");
+
+  const server = await startInstallerServer({ home, sourceRepo: home, webDir });
+  cleanup.push(server.close);
+
+  const sessionResponse = await fetch(`${server.origin}/api/session`, {
+    method: "POST",
+    headers: { Origin: server.origin, "Content-Type": "application/json" },
+    body: JSON.stringify({ token: server.bootstrapToken }),
+  });
+  expect(sessionResponse.status).toBe(200);
+  const cookie = sessionResponse.headers.get("set-cookie")!.split(";")[0]!;
+
+  const beforeCorrupt = await fetch(`${server.origin}/api/instances`, {
+    headers: { Cookie: cookie },
+  });
+  expect(beforeCorrupt.status).toBe(200);
+  expect(await beforeCorrupt.json()).toEqual({
+    items: [{ name: "healthy", origin: healthy.origin, mode: "source-native" }],
+  });
+
+  const corruptDir = path.join(home, "instances", "corrupt");
+  await privateDirectory(corruptDir);
+  const corruptFile = path.join(corruptDir, "instance.json");
+  const truncated = '{"name":';
+  await atomicPrivate(corruptFile, truncated);
+
+  const corruptResponse = await fetch(`${server.origin}/api/instances`, {
+    headers: { Cookie: cookie },
+  });
+  expect(corruptResponse.status).toBe(400);
+  expect(await corruptResponse.json()).toEqual({
+    code: "INVALID_REQUEST",
+    message:
+      "Invalid request. Check the configuration and environment, then retry.",
+  });
+
+  expect(await readFile(corruptFile, "utf8")).toBe(truncated);
+  expect(await readFile(healthyFile, "utf8")).toBe(healthyBytes);
+
+  expect(await (await fetch(server.origin)).text()).toBe("offline installer");
+  const jobsResponse = await fetch(`${server.origin}/api/jobs`, {
+    headers: { Cookie: cookie },
+  });
+  expect(jobsResponse.status).toBe(200);
+  expect(await jobsResponse.json()).toEqual({ items: [] });
 });

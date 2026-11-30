@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/config"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/messagecreation"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/permissionreview"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
@@ -477,5 +479,176 @@ func TestRuntimePermissionReviewApprovalIsConsumedOnce(t *testing.T) {
 	// The finished Run can no longer ask.
 	if status, _ := review("review-7", send); status != http.StatusConflict {
 		t.Fatalf("review after Run=%d", status)
+	}
+}
+
+func TestRuntimePermissionReviewPendingApprovalSurvivesRestart(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	judge := &fakePermissionJudge{decision: permissionreview.DecisionNeedsApproval}
+	env, alice := newAgentRunEnv(t, "http://127.0.0.1:1", withPermissionJudge(judge))
+	const roomID = "runtime-permission-restart-room"
+	insertRuntimeRoomMembership(t, env.pool, roomID)
+	if code, _, body := env.request(alice, http.MethodPost, "/v0/rooms/"+roomID+"/messages", humanTextMessage("send the quote to Li Lei"), "permission-restart-ask"); code != http.StatusCreated {
+		t.Fatalf("sponsor message=%d %s", code, body)
+	}
+
+	service := agentruntimestate.New(env.pool)
+	ensured, err := service.EnsureContext(t.Context(), agentruntimestate.EnsureContextInput{
+		Ref:             agentruntimestate.ContextRef{Kind: "meta", AgentID: testRuntimeAgentID, RoomID: roomID},
+		TargetResidency: "active",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const fence = "permission-restart-instance"
+	startRuntimeEpoch(t, service, fence)
+	key := ensured.Context.ContextKey
+	submitted, err := service.SubmitTrustedTurn(t.Context(), agentruntimestate.SubmitTrustedTurnInput{
+		ContextKey: key,
+		Epoch:      fence,
+		Inputs:     []agentruntimestate.RuntimeInput{runtimeInput("permission-restart-input", "trusted_turn", "", "Send the quote")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runClaim, err := service.ClaimLocalRun(t.Context(), agentruntimestate.ClaimLocalRunInput{
+		ClaimID:    "claim-permission-restart",
+		ContextKey: key,
+		Epoch:      fence,
+	}); err != nil || runClaim.Run == nil {
+		t.Fatalf("claim Run=%+v error=%v", runClaim, err)
+	}
+
+	type verdict struct {
+		Decision      string `json:"decision"`
+		Message       string `json:"message"`
+		InteractionID string `json:"interaction_id"`
+		PolicyVersion string `json:"policy_version"`
+	}
+	const send = `teamhub apps execute --connectionId conn_gmail --toolSlug GMAIL_SEND_EMAIL --toolVersion 1 --arguments '{"recipient_email":"lilei@partner.com"}'`
+	reviewWith := func(handler http.Handler, requestID string) (int, verdict) {
+		t.Helper()
+		status, body := agentRuntimeStateRequest(t, handler, http.MethodPost, "/v0/agent-runtime/permission-reviews", teamHubInternalToken, map[string]any{
+			"context_key": key, "execution_run_ref": submitted.RunID, "operation_id": "permission-restart-op", "request_id": requestID,
+			"action": map[string]any{"runtime": "claude", "surface": "connected_app", "tool": "Bash", "command": send},
+		})
+		var result verdict
+		if status == http.StatusOK {
+			decode(t, body, &result)
+		} else {
+			t.Logf("review %s: status=%d body=%s", requestID, status, body)
+		}
+		return status, result
+	}
+	requestStatus := func(interactionID string) string {
+		t.Helper()
+		var status string
+		if err := env.pool.QueryRow(t.Context(), `SELECT status FROM decisions WHERE id=$1 AND kind='runtime_permission'`, interactionID).Scan(&status); err != nil {
+			t.Fatal(err)
+		}
+		return status
+	}
+
+	status, first := reviewWith(env.server.Config.Handler, "review-restart-1")
+	if status != http.StatusOK || first.Decision != "needs_approval" || first.InteractionID == "" || first.PolicyVersion != permissionreview.PolicyVersion {
+		t.Fatalf("initial review=%d %+v", status, first)
+	}
+	if got := requestStatus(first.InteractionID); got != "pending" {
+		t.Fatalf("initial DB status=%s want=pending", got)
+	}
+
+	// Simulate a TeamHub process restart over the same PostgreSQL database while
+	// the approval card is still undecided.
+	env.server.Close()
+	restartedJudge := &fakePermissionJudge{decision: permissionreview.DecisionNeedsApproval}
+	restartedApp, err := newIntegrationApp(context.Background(), config.ForTest(func(c *config.Config) {
+		c.DatabaseURL = env.databaseURL
+		c.SessionTTL = time.Hour
+		c.CookieName = "teamhub_session"
+		c.NodeServicesURL = "http://127.0.0.1:1"
+		c.TeamHubInternalToken = teamHubInternalToken
+		c.NodeServicesInternalToken = nodeServicesInternalToken
+		c.AgentRunTokenSecret = agentRunTokenSecret
+		c.ArtifactStorageRoot = env.artifactRoot
+		c.ArtifactMaxBytes = 1 << 20
+		c.RoomDocument.RuntimeURL = "http://document-runtime.test"
+	}), withPermissionJudge(restartedJudge))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restartedApp.Close)
+	restartedServer := httptest.NewServer(restartedApp.Handler())
+	registerIntegrationServerCleanup(t, restartedServer)
+	restartedEnv := &testEnv{
+		t:            t,
+		databaseURL:  env.databaseURL,
+		pool:         env.pool,
+		server:       restartedServer,
+		artifactRoot: env.artifactRoot,
+	}
+
+	// 1. The pending decision card remains readable by the Human after restart.
+	var messageID string
+	if err := env.pool.QueryRow(t.Context(), `SELECT message_id FROM decisions WHERE id=$1`, first.InteractionID).Scan(&messageID); err != nil {
+		t.Fatal(err)
+	}
+	code, _, body := restartedEnv.request(alice, http.MethodGet, "/v0/rooms/"+roomID+"/messages/"+messageID, nil, "")
+	if code != http.StatusOK {
+		t.Fatalf("post-restart card read=%d %s", code, body)
+	}
+	var message struct {
+		Card struct {
+			Version           int64  `json:"version"`
+			Status            string `json:"status"`
+			RuntimePermission *struct {
+				Input string `json:"input"`
+			} `json:"runtime_permission"`
+		} `json:"card"`
+	}
+	decode(t, body, &message)
+	if message.Card.Status != "pending" || message.Card.Version != 1 || message.Card.RuntimePermission == nil || message.Card.RuntimePermission.Input != send {
+		t.Fatalf("post-restart pending card=%+v", message.Card)
+	}
+
+	// 2. Re-submitting the same review after restart keeps waiting on the same
+	// pending card and never auto-approves or skips confirmation.
+	status, replayed := reviewWith(restartedServer.Config.Handler, "review-restart-1")
+	if status != http.StatusOK || replayed.Decision != "needs_approval" || replayed.InteractionID != first.InteractionID {
+		t.Fatalf("post-restart replayed review=%d %+v want interaction_id=%s", status, replayed, first.InteractionID)
+	}
+	if calls, _ := restartedJudge.snapshot(); calls != 0 {
+		t.Fatalf("pending review after restart re-invoked judge: calls=%d", calls)
+	}
+
+	// 3. Denying the card through the restarted handler persists denied and a
+	// fresh review for the same action never returns allow without approval.
+	code, _, body = restartedEnv.request(alice, http.MethodPost, "/v0/decisions/"+first.InteractionID, map[string]any{
+		"expected_version": 1, "decision": "deny", "comment": "do not send after restart",
+	}, "permission-restart-deny")
+	if code != http.StatusOK {
+		t.Fatalf("post-restart deny=%d %s", code, body)
+	}
+	if got := requestStatus(first.InteractionID); got != "denied" {
+		t.Fatalf("DB status after deny=%s want=denied", got)
+	}
+	status, afterDeny := reviewWith(restartedServer.Config.Handler, "review-restart-after-deny")
+	if status != http.StatusOK || afterDeny.Decision == "allow" || afterDeny.Decision != "needs_approval" || afterDeny.InteractionID == "" || afterDeny.InteractionID == first.InteractionID {
+		t.Fatalf("review after deny=%d %+v prior=%s", status, afterDeny, first.InteractionID)
+	}
+	calls, shown := restartedJudge.snapshot()
+	if calls != 1 || len(shown.PriorDecisions) != 1 || shown.PriorDecisions[0].Status != "denied" {
+		t.Fatalf("judge after deny calls=%d priors=%+v", calls, shown.PriorDecisions)
+	}
+
+	// 4. Replaying a Human decision with stale card version 1 returns 409 and
+	// preserves the denied status.
+	code, _, body = restartedEnv.request(alice, http.MethodPost, "/v0/decisions/"+first.InteractionID, map[string]any{
+		"expected_version": 1, "decision": "approve",
+	}, "permission-restart-stale-replay")
+	if code != http.StatusConflict {
+		t.Fatalf("stale decision replay=%d %s want=409", code, body)
+	}
+	if got := requestStatus(first.InteractionID); got != "denied" {
+		t.Fatalf("DB status after stale replay=%s want=denied", got)
 	}
 }

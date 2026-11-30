@@ -1,0 +1,919 @@
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import net from "node:net";
+import { homedir, tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { deflateRawSync } from "node:zlib";
+import { afterEach, describe, expect, it } from "vitest";
+
+import {
+  compareSemver,
+  detectOldPathProcesses,
+  evaluateUpgradeCheckpoint,
+  isDefaultUserHome,
+  parseSha256Sums,
+  verifyArtifactDigest,
+} from "../.agents/skills/verify-linger/scripts/verify-desktop-upgrade.mjs";
+import {
+  classifyListenerExposure,
+  inspectDiagnosticsZip,
+  isForbiddenDiagnosticEntry,
+  isLoopbackAddress,
+  readZipEntries,
+  scanDirectoryForCanaries,
+  shouldScanHomeFileForCanaries,
+} from "../.agents/skills/verify-linger/scripts/verify-local-client.mjs";
+import {
+  runSelfTest,
+  startFaultProxy,
+  verifySha256,
+} from "../.agents/skills/verify-linger/scripts/verify-network-faults.mjs";
+import { selectSupervisedServiceChild } from "../.agents/skills/verify-linger/scripts/verify-sleep-quit.mjs";
+
+const testDir = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(testDir, "..");
+const skillsScriptDir = path.join(
+  repoRoot,
+  ".agents",
+  "skills",
+  "verify-linger",
+  "scripts",
+);
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+interface ZipFixtureEntry {
+  readonly name: string;
+  readonly content: string | Buffer;
+  readonly method?: 0 | 8;
+  readonly dataDescriptor?: boolean;
+}
+
+function crc32(buffer: Buffer): number {
+  let crc = 0xffffffff;
+  for (const byte of buffer) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function buildZipBuffer(entries: readonly ZipFixtureEntry[]): Buffer {
+  const localChunks: Buffer[] = [];
+  const centralChunks: Buffer[] = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBytes = Buffer.from(entry.name, "utf8");
+    const raw = Buffer.isBuffer(entry.content)
+      ? entry.content
+      : Buffer.from(entry.content, "utf8");
+    const method = entry.method ?? 0;
+    const compressed = method === 8 ? deflateRawSync(raw) : raw;
+    const checksum = crc32(raw);
+    const useDescriptor = Boolean(entry.dataDescriptor);
+    const flags = useDescriptor ? 0x0008 : 0;
+
+    const lfh = Buffer.alloc(30);
+    lfh.writeUInt32LE(0x04034b50, 0);
+    lfh.writeUInt16LE(20, 4);
+    lfh.writeUInt16LE(flags, 6);
+    lfh.writeUInt16LE(method, 8);
+    lfh.writeUInt32LE(useDescriptor ? 0 : checksum, 14);
+    lfh.writeUInt32LE(useDescriptor ? 0 : compressed.length, 18);
+    lfh.writeUInt32LE(useDescriptor ? 0 : raw.length, 22);
+    lfh.writeUInt16LE(nameBytes.length, 26);
+    lfh.writeUInt16LE(0, 28);
+
+    const descriptor = useDescriptor ? Buffer.alloc(16) : Buffer.alloc(0);
+    if (useDescriptor) {
+      descriptor.writeUInt32LE(0x08074b50, 0);
+      descriptor.writeUInt32LE(checksum, 4);
+      descriptor.writeUInt32LE(compressed.length, 8);
+      descriptor.writeUInt32LE(raw.length, 12);
+    }
+
+    const cd = Buffer.alloc(46);
+    cd.writeUInt32LE(0x02014b50, 0);
+    cd.writeUInt16LE(20, 4);
+    cd.writeUInt16LE(20, 6);
+    cd.writeUInt16LE(flags, 8);
+    cd.writeUInt16LE(method, 10);
+    cd.writeUInt32LE(checksum, 16);
+    cd.writeUInt32LE(compressed.length, 20);
+    cd.writeUInt32LE(raw.length, 24);
+    cd.writeUInt16LE(nameBytes.length, 28);
+    cd.writeUInt32LE(offset, 42);
+
+    localChunks.push(lfh, nameBytes, compressed, descriptor);
+    centralChunks.push(cd, nameBytes);
+    offset +=
+      lfh.length + nameBytes.length + compressed.length + descriptor.length;
+  }
+
+  const centralBuffer = Buffer.concat(centralChunks);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralBuffer.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localChunks, centralBuffer, eocd]);
+}
+
+describe("verify-desktop-upgrade helpers", () => {
+  it("parses SHA256SUMS.txt with double-space and binary-star lines, ignoring blanks and comments", () => {
+    const hashA = "a".repeat(64);
+    const hashB = "B".repeat(64);
+    const sums = parseSha256Sums(
+      [
+        "# Release checksums",
+        "",
+        `${hashA}  Linger-0.16.33-macos-arm64.dmg`,
+        `${hashB} *Linger-0.16.33-windows-x64-setup.exe`,
+        "   ",
+      ].join("\n"),
+    );
+    expect(sums.get("Linger-0.16.33-macos-arm64.dmg")).toBe(hashA);
+    expect(sums.get("Linger-0.16.33-windows-x64-setup.exe")).toBe(
+      "b".repeat(64),
+    );
+    expect(sums.size).toBe(2);
+    expect(() => parseSha256Sums("not-a-valid-line")).toThrow();
+  });
+
+  it("verifies valid and tampered artifact digests", async () => {
+    const dir = makeTempDir("linger-digest-");
+    const artifact = path.join(dir, "Linger.dmg");
+    const payload = Buffer.from("deterministic-release-artifact-bytes");
+    writeFileSync(artifact, payload);
+    const expected = createHash("sha256").update(payload).digest("hex");
+
+    const okResult = await verifyArtifactDigest(artifact, expected);
+    expect(okResult).toEqual({ ok: true, actual: expected, expected });
+
+    writeFileSync(artifact, Buffer.from("tampered-release-artifact-bytes"));
+    const badResult = await verifyArtifactDigest(artifact, expected);
+    expect(badResult.ok).toBe(false);
+    expect(badResult.expected).toBe(expected);
+    expect(badResult.actual).not.toBe(expected);
+  });
+
+  it("compares SemVer versions including prereleases accurately", () => {
+    expect(compareSemver("0.16.33-rc.1", "0.16.33")).toBeLessThan(0);
+    expect(compareSemver("0.16.32", "0.16.33-rc.1")).toBeLessThan(0);
+    expect(compareSemver("0.16.33-rc.2", "0.16.33-rc.10")).toBeLessThan(0);
+    expect(compareSemver("0.16.33", "0.16.33")).toBe(0);
+    expect(compareSemver("v0.17.0", "0.16.33")).toBeGreaterThan(0);
+  });
+
+  it("detects processes still running from old source or changed app path on POSIX and Windows", () => {
+    const posixProcs = [
+      {
+        pid: 101,
+        ppid: 1,
+        cmd: "/home/u/.simplexai/sources/0.16.32/apps/teamhub/teamhub",
+      },
+      {
+        pid: 102,
+        ppid: 1,
+        cmd: "/home/u/.simplexai/sources/0.16.32-next/apps/teamhub/teamhub",
+      },
+      { pid: 103, ppid: 1, cmd: "/opt/linger-old/linger --flag" },
+      { pid: 104, ppid: 1, cmd: "/opt/linger-new/linger --flag" },
+    ];
+    const leakedPosix = detectOldPathProcesses(posixProcs, {
+      oldAppExe: "/opt/linger-old/linger",
+      newAppExe: "/opt/linger-new/linger",
+      oldSourceDir: "/home/u/.simplexai/sources/0.16.32",
+      platform: "linux",
+    });
+    expect(leakedPosix.map((p) => p.pid)).toEqual([101, 103]);
+
+    // When appExe did not change (in-place upgrade), only oldSourceDir matches.
+    const inPlacePosix = detectOldPathProcesses(posixProcs, {
+      oldAppExe: "/opt/linger-new/linger",
+      newAppExe: "/opt/linger-new/linger",
+      oldSourceDir: "/home/u/.simplexai/sources/0.16.32",
+      platform: "linux",
+    });
+    expect(inPlacePosix.map((p) => p.pid)).toEqual([101]);
+
+    // Case-insensitive & slash-normalized matching on Windows.
+    const winProcs = [
+      {
+        pid: 201,
+        ppid: 4,
+        cmd: '"C:\\USERS\\ALICE\\.SIMPLEXAI\\SOURCES\\0.16.32\\bin\\teamhub.exe" --serve',
+      },
+      {
+        pid: 202,
+        ppid: 4,
+        cmd: '"C:\\Users\\alice\\.simplexai\\sources\\0.16.33\\bin\\teamhub.exe" --serve',
+      },
+    ];
+    const leakedWin = detectOldPathProcesses(winProcs, {
+      oldAppExe:
+        "C:\\Users\\alice\\AppData\\Local\\Programs\\Linger\\Linger.exe",
+      newAppExe:
+        "C:\\Users\\alice\\AppData\\Local\\Programs\\Linger\\Linger.exe",
+      oldSourceDir: "C:\\Users\\alice\\.simplexai\\sources\\0.16.32",
+      platform: "win32",
+    });
+    expect(leakedWin.map((p) => p.pid)).toEqual([201]);
+  });
+
+  it("identifies default user homes (.simplexai and .linger) safely", () => {
+    expect(isDefaultUserHome("/Users/dev/.simplexai", "/Users/dev")).toBe(true);
+    expect(isDefaultUserHome("/Users/dev/.linger/", "/Users/dev")).toBe(true);
+    expect(isDefaultUserHome("/private/tmp/isolated-home", "/Users/dev")).toBe(
+      false,
+    );
+    expect(
+      isDefaultUserHome("C:\\Users\\Alice\\.SIMPLEXAI", "C:\\Users\\alice"),
+    ).toBe(true);
+    expect(isDefaultUserHome("D:\\disposable\\home", "C:\\Users\\alice")).toBe(
+      false,
+    );
+  });
+
+  it("evaluates upgrade checkpoints cleanly and catches every regression class", () => {
+    const baseline = {
+      version: "0.16.32",
+      sourceDir: "/home/u/.simplexai/sources/0.16.32",
+      appExe: "/opt/linger/linger",
+      localModelPortsCount: 2,
+      usesLocalModels: true,
+      computer: { computer_id: "comp_123", status: "online" },
+    };
+
+    const cleanCurrent = {
+      version: "0.16.33",
+      sourceDir: "/home/u/.simplexai/sources/0.16.33",
+      appExe: "/opt/linger/linger",
+      mainCount: 1,
+      daemonCount: 1,
+      localModelPortsCount: 2,
+      piDefaultModel: "bifrost/qwen3",
+      processes: [
+        {
+          pid: 500,
+          ppid: 1,
+          cmd: "/home/u/.simplexai/sources/0.16.33/apps/teamhub/teamhub",
+        },
+      ],
+      computer: { computer_id: "comp_123", status: "online" },
+      baselineMessageReadable: true,
+      baselineDocumentReadable: true,
+      journeyOutcome: "verified",
+    };
+
+    const pass = evaluateUpgradeCheckpoint({
+      phase: "upgrade",
+      baseline,
+      current: cleanCurrent,
+      toVersion: "0.16.33",
+      platform: "linux",
+    });
+    expect(pass.passed).toBe(true);
+    expect(pass.checks).toHaveLength(8);
+    expect(pass.checks.every((c) => c.ok)).toBe(true);
+
+    // Unchanged sourceDir fails.
+    expect(
+      evaluateUpgradeCheckpoint({
+        phase: "upgrade",
+        baseline,
+        current: { ...cleanCurrent, sourceDir: baseline.sourceDir },
+        toVersion: "0.16.33",
+        platform: "linux",
+      }).passed,
+    ).toBe(false);
+
+    // Version downgrade fails.
+    expect(
+      evaluateUpgradeCheckpoint({
+        phase: "upgrade",
+        baseline,
+        current: { ...cleanCurrent, version: "0.16.31" },
+        toVersion: "0.16.33",
+        platform: "linux",
+      }).passed,
+    ).toBe(false);
+
+    // Old-path process leak fails.
+    expect(
+      evaluateUpgradeCheckpoint({
+        phase: "upgrade",
+        baseline,
+        current: {
+          ...cleanCurrent,
+          processes: [
+            {
+              pid: 499,
+              ppid: 1,
+              cmd: "/home/u/.simplexai/sources/0.16.32/apps/teamhub/teamhub",
+            },
+          ],
+        },
+        toVersion: "0.16.33",
+        platform: "linux",
+      }).passed,
+    ).toBe(false);
+
+    // computer_id drift fails.
+    expect(
+      evaluateUpgradeCheckpoint({
+        phase: "upgrade",
+        baseline,
+        current: {
+          ...cleanCurrent,
+          computer: { computer_id: "comp_999", status: "online" },
+        },
+        toVersion: "0.16.33",
+        platform: "linux",
+      }).passed,
+    ).toBe(false);
+
+    // Missing baseline message or Document fails.
+    expect(
+      evaluateUpgradeCheckpoint({
+        phase: "upgrade",
+        baseline,
+        current: { ...cleanCurrent, baselineMessageReadable: false },
+        toVersion: "0.16.33",
+        platform: "linux",
+      }).passed,
+    ).toBe(false);
+    expect(
+      evaluateUpgradeCheckpoint({
+        phase: "upgrade",
+        baseline,
+        current: { ...cleanCurrent, baselineDocumentReadable: false },
+        toVersion: "0.16.33",
+        platform: "linux",
+      }).passed,
+    ).toBe(false);
+
+    // Windows magpie.exe leak and magpie/ Pi default fail unless allowLegacyMagpie is true.
+    const magpieState = {
+      ...cleanCurrent,
+      piDefaultModel: "magpie/qwen3",
+      processes: [
+        ...cleanCurrent.processes,
+        {
+          pid: 777,
+          ppid: 1,
+          cmd: "C:\\Users\\u\\.simplexai\\magpie.exe serve",
+        },
+      ],
+    };
+    expect(
+      evaluateUpgradeCheckpoint({
+        phase: "quit-reopen",
+        baseline,
+        current: magpieState,
+        toVersion: "0.16.33",
+        platform: "win32",
+        allowLegacyMagpie: false,
+      }).passed,
+    ).toBe(false);
+    expect(
+      evaluateUpgradeCheckpoint({
+        phase: "quit-reopen",
+        baseline,
+        current: magpieState,
+        toVersion: "0.16.33",
+        platform: "win32",
+        allowLegacyMagpie: true,
+      }).passed,
+    ).toBe(true);
+
+    // Aborted room-journey fails.
+    expect(
+      evaluateUpgradeCheckpoint({
+        phase: "cold-restart",
+        baseline,
+        current: { ...cleanCurrent, journeyOutcome: "aborted" },
+        toVersion: "0.16.33",
+        platform: "linux",
+      }).passed,
+    ).toBe(false);
+  });
+});
+
+describe("verify-sleep-quit helpers", () => {
+  it("selects a direct supervised teamhub/node-services child and never selects supervisor or postgres", () => {
+    const services = [
+      {
+        pid: 10,
+        ppid: 1,
+        cmd: "node /home/u/.simplexai/installer/native-process-worker.mjs --service postgres",
+      },
+      {
+        pid: 11,
+        ppid: 10,
+        cmd: "/home/u/.simplexai/runtime/postgres/bin/postgres -D /home/u/.simplexai/instances/desktop/postgres-data",
+      },
+      {
+        pid: 20,
+        ppid: 1,
+        cmd: "node /home/u/.simplexai/installer/native-process-worker.mjs --service teamhub",
+      },
+      {
+        pid: 21,
+        ppid: 20,
+        cmd: "/home/u/.simplexai/sources/0.16.33/apps/teamhub/teamhub --port 8080",
+      },
+      {
+        pid: 22,
+        ppid: 21,
+        cmd: "/home/u/.simplexai/sources/0.16.33/apps/teamhub/helper-child",
+      },
+      {
+        pid: 30,
+        ppid: 1,
+        cmd: "node /home/u/.simplexai/installer/native-process-worker.mjs --service node-services",
+      },
+      {
+        pid: 31,
+        ppid: 30,
+        cmd: "node /home/u/.simplexai/sources/0.16.33/apps/node-services/dist/index.js",
+      },
+    ];
+
+    const picked = selectSupervisedServiceChild(services);
+    expect(picked?.pid).toBe(21);
+
+    // Explicitly targeting node-services skips teamhub and selects PID 31.
+    const pickedNode = selectSupervisedServiceChild(services, [
+      "node-services",
+    ]);
+    expect(pickedNode?.pid).toBe(31);
+
+    // Even if only postgres and workers exist (or caller asks for postgres), never select them.
+    const onlyPostgres = [services[0], services[1], services[2]];
+    expect(
+      selectSupervisedServiceChild(onlyPostgres, ["postgres", "teamhub"]),
+    ).toBeUndefined();
+
+    // Grandchild whose ppid is not a worker PID is never selected.
+    const onlyGrandchild = [services[2], services[4]];
+    expect(
+      selectSupervisedServiceChild(onlyGrandchild, ["helper-child", "teamhub"]),
+    ).toBeUndefined();
+
+    // Case-insensitive matching on Windows paths.
+    const winServices = [
+      {
+        pid: 40,
+        ppid: 4,
+        cmd: '"C:\\Program Files\\Node\\node.exe" native-process-worker.mjs',
+      },
+      {
+        pid: 41,
+        ppid: 40,
+        cmd: '"C:\\Users\\u\\.simplexai\\bin\\TEAMHUB.EXE" --serve',
+      },
+    ];
+    expect(selectSupervisedServiceChild(winServices)?.pid).toBe(41);
+  });
+});
+
+describe("verify-network-faults self-test and control API", () => {
+  it("runs all 6 deterministic proofs and writes private 0600 evidence", async () => {
+    const evidenceBase = makeTempDir("linger-net-faults-");
+    const result = await runSelfTest({ evidenceBase });
+    expect(result.exitCode).toBe(0);
+    expect(result.status).toBe("passed");
+    expect(result.checks.map((c) => c.name)).toEqual([
+      "offline-vs-loopback",
+      "mid-stream-drop",
+      "transient-flap",
+      "rate-limit-vs-5xx-vs-timeout",
+      "download-range-resume",
+      "corrupt-sha256-rejected",
+    ]);
+    expect(result.checks.every((c) => c.passed)).toBe(true);
+
+    const proofFile = path.join(result.evidenceDir, "proof.json");
+    const logFile = path.join(result.evidenceDir, "run.log");
+    const exitFile = path.join(result.evidenceDir, "exit-code.txt");
+    expect(readFileSync(exitFile, "utf8").trim()).toBe("0");
+    expect(JSON.parse(readFileSync(proofFile, "utf8")).status).toBe("passed");
+    expect(readFileSync(logFile, "utf8")).toContain(
+      "[PASS] download-range-resume",
+    );
+
+    if (process.platform !== "win32") {
+      expect(statSync(result.evidenceDir).mode & 0o777).toBe(0o700);
+      expect(statSync(proofFile).mode & 0o777).toBe(0o600);
+      expect(statSync(logFile).mode & 0o777).toBe(0o600);
+      expect(statSync(exitFile).mode & 0o777).toBe(0o600);
+    }
+  }, 15_000);
+
+  it("enforces Bearer auth, rejects invalid fault modes, reports stats, and shuts down cleanly", async () => {
+    const proxy = await startFaultProxy();
+    try {
+      const noAuth = await fetch(`${proxy.controlUrl}/stats`);
+      expect(noAuth.status).toBe(401);
+
+      const badAuth = await fetch(`${proxy.controlUrl}/stats`, {
+        headers: { Authorization: "Bearer wrong-token" },
+      });
+      expect(badAuth.status).toBe(401);
+
+      const invalidMode = await fetch(`${proxy.controlUrl}/fault`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${proxy.token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ mode: "not_a_real_mode" }),
+      });
+      expect(invalidMode.status).toBe(400);
+
+      const statsRes = await fetch(`${proxy.controlUrl}/stats`, {
+        headers: { Authorization: `Bearer ${proxy.token}` },
+      });
+      expect(statsRes.status).toBe(200);
+      const statsBody = (await statsRes.json()) as {
+        fault: { mode: string };
+        stats: { requests: number };
+      };
+      expect(statsBody.fault.mode).toBe("pass");
+      expect(statsBody.stats.requests).toBe(0);
+
+      const shutdownRes = await fetch(`${proxy.controlUrl}/shutdown`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${proxy.token}` },
+      });
+      expect(shutdownRes.status).toBe(200);
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  it("handles HTTPS CONNECT tunnels for rate_limit and offline modes", async () => {
+    const proxy = await startFaultProxy({
+      initialFault: { mode: "rate_limit", retryAfterSeconds: 2 },
+    });
+    try {
+      const rateLimitReply = await new Promise<string>((resolve, reject) => {
+        const socket = net.connect(proxy.port, "127.0.0.1", () => {
+          socket.write(
+            "CONNECT 127.0.0.1:443 HTTP/1.1\r\nHost: 127.0.0.1:443\r\n\r\n",
+          );
+        });
+        let data = "";
+        socket.setEncoding("utf8");
+        socket.on("data", (chunk) => {
+          data += chunk;
+        });
+        socket.on("end", () => resolve(data));
+        socket.on("error", reject);
+      });
+      expect(rateLimitReply).toContain("429 Too Many Requests");
+      expect(rateLimitReply).toContain("Retry-After: 2");
+
+      proxy.setFault({ mode: "offline" });
+      const offlineClosed = await new Promise<boolean>((resolve) => {
+        const socket = net.connect(proxy.port, "127.0.0.1", () => {
+          socket.write(
+            "CONNECT 127.0.0.1:443 HTTP/1.1\r\nHost: 127.0.0.1:443\r\n\r\n",
+          );
+        });
+        let received = "";
+        socket.on("data", (chunk) => {
+          received += chunk.toString("utf8");
+        });
+        socket.on("error", () => resolve(received.length === 0));
+        socket.on("close", () => resolve(received.length === 0));
+      });
+      expect(offlineClosed).toBe(true);
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  it("verifies SHA-256 digests on both Buffers and file paths", () => {
+    const buf = Buffer.from("verify-sha256-sample");
+    const expected = createHash("sha256").update(buf).digest("hex");
+    expect(verifySha256(buf, expected).ok).toBe(true);
+    expect(verifySha256(buf, "0".repeat(64)).ok).toBe(false);
+
+    const dir = makeTempDir("linger-sha-");
+    const file = path.join(dir, "sample.bin");
+    writeFileSync(file, buf);
+    expect(verifySha256(file, expected).ok).toBe(true);
+  });
+});
+
+describe("verify-local-client security & privacy audit helpers", () => {
+  it("classifies loopback vs wildcard/external addresses accurately", () => {
+    expect(isLoopbackAddress("127.0.0.1")).toBe(true);
+    expect(isLoopbackAddress("::1")).toBe(true);
+    expect(isLoopbackAddress("[::1]")).toBe(true);
+    expect(isLoopbackAddress("localhost")).toBe(true);
+    expect(isLoopbackAddress("0.0.0.0")).toBe(false);
+    expect(isLoopbackAddress("*")).toBe(false);
+    expect(isLoopbackAddress("::")).toBe(false);
+    expect(isLoopbackAddress("[::]")).toBe(false);
+    expect(isLoopbackAddress("192.168.1.42")).toBe(false);
+  });
+
+  it("classifies listeners into loopbackTcp, exposedTcp, and udp (with LiveKit UDP noted)", () => {
+    const result = classifyListenerExposure([
+      {
+        pid: 1,
+        address: "127.0.0.1",
+        port: 8080,
+        protocol: "tcp",
+        cmd: "teamhub",
+      },
+      {
+        pid: 2,
+        address: "[::1]",
+        port: 4319,
+        protocol: "tcp",
+        cmd: "node-services",
+      },
+      {
+        pid: 3,
+        address: "0.0.0.0",
+        port: 9999,
+        protocol: "tcp",
+        cmd: "exposed-svc",
+      },
+      {
+        pid: 4,
+        address: "0.0.0.0",
+        port: 7882,
+        protocol: "udp",
+        cmd: "livekit-server.exe",
+      },
+    ]);
+    expect(result.loopbackTcp.map((l) => l.pid)).toEqual([1, 2]);
+    expect(result.exposedTcp.map((l) => l.pid)).toEqual([3]);
+    expect(result.udp).toHaveLength(1);
+    expect(result.udp[0]?.note).toBe("windows-livekit-udp");
+    expect(result.windowsLivekitUdp).toHaveLength(1);
+  });
+
+  it("mirrors Desktop diagnostics exclusion rules accurately", () => {
+    const forbidden = [
+      "linger-home/runtime/localmodels/models/deployments/d1/api-key",
+      "linger-home/instances/desktop/byok.json",
+      "linger-home/instances/desktop/gateway.json",
+      "linger-home/caller.key",
+      "linger-home/control.key",
+      "desktop/computer/credential.json",
+      "linger-home/installer/launch.html",
+      "linger-home/instances/desktop/local-account.json",
+      "linger-home/instances/desktop/postgres-password",
+      "desktop/auth.json",
+      "desktop/.credentials.json",
+      "desktop/Cookies",
+      "desktop/Cookies-journal",
+      "linger-home/.env",
+      "linger-home/.env.local",
+      "linger-home/instances/desktop/native.env",
+      "linger-home/installer/job-1.input.json",
+      "linger-home/tls/server.pem",
+      "linger-home/tls/cert.p12",
+      "linger-home/installer/manager.sqlite",
+      "linger-home/installer/manager.sqlite-wal",
+      "linger-home/installer/manager.sqlite-shm",
+      "linger-home/state.db",
+      "linger-home/custom-secret-file.txt",
+      "linger-home/my-credentials-backup.json",
+    ];
+    for (const entry of forbidden) {
+      expect(isForbiddenDiagnosticEntry(entry), entry).toBe(true);
+    }
+
+    const allowed = [
+      "summary.json",
+      "linger-home/desktop/local-server.json",
+      "linger-home/installer/local-models-stop.log",
+      "linger-home/runtime/localmodels/state/model-source.json",
+      "desktop/logs/main.log",
+    ];
+    for (const entry of allowed) {
+      expect(isForbiddenDiagnosticEntry(entry), entry).toBe(false);
+    }
+  });
+
+  it("scopes home canary scans to log/state files and skips database, source, runtime, and secret trees", () => {
+    const skipped = [
+      "instances/desktop/native/postgres-data/base/16384/12345",
+      "instances\\desktop\\native\\postgres-data\\PG_VERSION",
+      "instances/desktop/data/blob.txt",
+      "desktop/source/node_modules/pkg/index.json",
+      "desktop/node/bin/node.txt",
+      "sources/0.16.33/package.json",
+      "cache/runtime-manifest.json",
+      "tools/helper/config.json",
+      "runtime/harness/state.json",
+      "runtime/localmodels/models/weights.bin",
+      "runtime/localmodels/models/deployments/d1/server.log",
+      "instances/desktop/services.env",
+      "instances/desktop/local-account.json",
+      "installer/job-1.input.json",
+      "custom/node_modules/foo/package.json",
+      "desktop/binary-artifact.bin",
+    ];
+    for (const rel of skipped) {
+      expect(shouldScanHomeFileForCanaries(rel), rel).toBe(false);
+    }
+
+    const scanned = [
+      "installer/local-models-stop.log",
+      "instances/desktop/logs/teamhub.log",
+      "runtime/model-services/controller.log",
+      "desktop/local-server.json",
+      "installer/events.ndjson",
+      "installer/trace.jsonl",
+      "installer/notes.txt",
+    ];
+    for (const rel of scanned) {
+      expect(shouldScanHomeFileForCanaries(rel), rel).toBe(true);
+    }
+  });
+
+  it("scans directories for canaries without echoing secrets and skips symlinks", () => {
+    const dir = makeTempDir("linger-canary-");
+    const secret = "sk-test-never-echo-9f8e7d6c5b4a";
+    const outsideDir = makeTempDir("linger-canary-outside-");
+    const outsideSecretFile = path.join(outsideDir, "leaked.log");
+    writeFileSync(outsideSecretFile, `outside ${secret}\n`);
+
+    mkdirSync(path.join(dir, "logs"), { recursive: true });
+    writeFileSync(path.join(dir, "logs", "clean.log"), "healthy startup\n");
+    writeFileSync(
+      path.join(dir, "logs", "bad.log"),
+      `first=${secret} second=${secret}\n`,
+    );
+    symlinkSync(outsideSecretFile, path.join(dir, "logs", "linked.log"));
+
+    const result = scanDirectoryForCanaries(dir, [secret]);
+    expect(result.scannedFiles).toBe(2);
+    expect(result.violations).toEqual([
+      { relativePath: "logs/bad.log", matchCount: 2 },
+    ]);
+    expect(JSON.stringify(result)).not.toContain(secret);
+  });
+
+  it("inspects Stored and Deflate diagnostics ZIPs for forbidden files and canary leaks", () => {
+    const dir = makeTempDir("linger-zip-");
+    const canary = "sk-zip-canary-112233445566";
+
+    // 1. Clean Stored ZIP passes.
+    const cleanStoredPath = path.join(dir, "clean-stored.zip");
+    writeFileSync(
+      cleanStoredPath,
+      buildZipBuffer([
+        { name: "summary.json", content: '{"version":"0.16.33"}', method: 0 },
+        { name: "desktop/logs/main.log", content: "ready\n", method: 0 },
+      ]),
+    );
+    const storedAudit = inspectDiagnosticsZip(cleanStoredPath, [canary]);
+    expect(storedAudit.passed).toBe(true);
+    expect(storedAudit.entryCount).toBe(2);
+
+    // 2. Clean Deflate ZIP (with data descriptors, matching yazl) passes.
+    const cleanDeflatePath = path.join(dir, "clean-deflate.zip");
+    writeFileSync(
+      cleanDeflatePath,
+      buildZipBuffer([
+        {
+          name: "summary.json",
+          content: '{"version":"0.16.33"}',
+          method: 8,
+          dataDescriptor: true,
+        },
+        {
+          name: "desktop/logs/main.log",
+          content: "line 1\nline 2\nline 3\n",
+          method: 8,
+          dataDescriptor: true,
+        },
+      ]),
+    );
+    const deflateAudit = inspectDiagnosticsZip(cleanDeflatePath, [canary]);
+    expect(deflateAudit.passed).toBe(true);
+    expect(readZipEntries(readFileSync(cleanDeflatePath))).toHaveLength(2);
+
+    // 3. ZIP containing .env fails with forbiddenEntries.
+    const envZipPath = path.join(dir, "forbidden-env.zip");
+    writeFileSync(
+      envZipPath,
+      buildZipBuffer([
+        { name: "summary.json", content: "{}", method: 8 },
+        { name: "linger-home/.env", content: "FOO=bar\n", method: 8 },
+      ]),
+    );
+    const envAudit = inspectDiagnosticsZip(envZipPath, [canary]);
+    expect(envAudit.passed).toBe(false);
+    expect(envAudit.forbiddenEntries).toEqual(["linger-home/.env"]);
+
+    // 4. ZIP containing canary inside .log fails without echoing raw canary.
+    const leakZipPath = path.join(dir, "canary-leak.zip");
+    writeFileSync(
+      leakZipPath,
+      buildZipBuffer([
+        { name: "summary.json", content: "{}", method: 0 },
+        {
+          name: "desktop/logs/main.log",
+          content: `Authorization: Bearer ${canary}\n`,
+          method: 8,
+          dataDescriptor: true,
+        },
+      ]),
+    );
+    const leakAudit = inspectDiagnosticsZip(leakZipPath, [canary]);
+    expect(leakAudit.passed).toBe(false);
+    expect(leakAudit.canaryViolations).toEqual([
+      { entry: "desktop/logs/main.log", matchCount: 1 },
+    ]);
+    expect(JSON.stringify(leakAudit)).not.toContain(canary);
+  });
+});
+
+describe("verify-linger CLI --help smoke", () => {
+  const scripts = [
+    "verify-desktop-upgrade.mjs",
+    "verify-sleep-quit.mjs",
+    "verify-network-faults.mjs",
+    "verify-local-client.mjs",
+  ];
+
+  for (const scriptName of scripts) {
+    it(`${scriptName} --help exits 0 with usage text`, () => {
+      const scriptPath = path.join(skillsScriptDir, scriptName);
+      const res = spawnSync(process.execPath, [scriptPath, "--help"], {
+        cwd: repoRoot,
+        encoding: "utf8",
+        windowsHide: true,
+      });
+      expect(res.status).toBe(0);
+      expect(res.stdout).toContain("Usage:");
+    }, 10_000);
+  }
+
+  it("verify-desktop-upgrade.mjs fails closed (exit 2) on default user home without --confirm-disposable-host", () => {
+    const scriptPath = path.join(skillsScriptDir, "verify-desktop-upgrade.mjs");
+    const res = spawnSync(
+      process.execPath,
+      [
+        scriptPath,
+        "--app-exe",
+        "/opt/linger/linger",
+        "--launch",
+        "/opt/linger/linger",
+        "--upgrade-command",
+        "true",
+        "--from-version",
+        "0.16.32",
+        "--to-version",
+        "0.16.33",
+        "--home",
+        path.join(homedir(), ".simplexai"),
+      ],
+      {
+        cwd: repoRoot,
+        encoding: "utf8",
+        windowsHide: true,
+      },
+    );
+    expect(res.status).toBe(2);
+    expect(res.stderr).toContain("--confirm-disposable-host");
+  }, 10_000);
+});

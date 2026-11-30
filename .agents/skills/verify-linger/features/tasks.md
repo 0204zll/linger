@@ -89,8 +89,9 @@ Reuse `apps/computer/local-daemon/internal/linger/context/shared_task_test.go` a
 
 ## Runtime permission decisions
 
-**Reuse:** TeamHub permission-review integration tests and typed-card UI tests.
+**Reuse:** TeamHub permission-review integration tests and typed-card UI tests (`TestRuntimePermissionReviewPendingApprovalSurvivesRestart` is deterministic CI proof that pending approval cards survive TeamHub restarts without skipping confirmation).
 Use real TeamHub for an actual permission claim; a fake callback returning allow cannot prove the policy.
+When changing approval or connector write paths, also run one live restart and retry verification (see [External action failure and recovery](#external-action-failure-and-recovery)) to confirm zero skipped confirmations and zero duplicate external objects.
 
 **Setup:** Record the deployed `TEAMHUB_PERMISSION_REVIEW` value. It is opt-in and defaults to false; a disabled judge does not install the Runtime permission hook. Report enabled-judge approval/denial scenarios as not executed on that deployment, rather than treating missing cards as failures. Connector write confirmations and deterministic Task-target guards are separate mechanisms and do not require this flag. Never silently change the deployment default to satisfy a test.
 

@@ -8,6 +8,7 @@ import { prepareLiveKitSettings } from "./native-livekit.js";
 import { expectPrivate } from "./test-support/private.js";
 import {
   type Instance,
+  atomicPrivate,
   initializeInstance,
   loadInstance,
   readLocalIdentityKey,
@@ -223,4 +224,37 @@ it("persists the initial Computer display name across retries", async () => {
     computerName: "Retry keeps the name",
   });
   expect(second.computerName).toBe("My work computer");
+});
+it("persists and reloads private instance state under a non-ASCII home path with spaces", async () => {
+  const root = await mkdtemp(
+    path.join(tmpdir(), "linger-instance-caf\u00e9 \u30c6\u30b9\u30c8-"),
+  );
+  homes.push(root);
+  const created = await initializeInstance({ name: "default", home: root });
+  expect(await loadInstance({ name: "default", home: root })).toEqual(created);
+  await expectPrivate(created.root, "directory");
+  await expectPrivate(path.join(created.root, "instance.json"));
+  await expectPrivate(path.join(created.root, "services.env"));
+  await expectPrivate(path.join(created.root, "local-identity.key"));
+  const secrets = parseEnv(
+    await readFile(path.join(created.root, "services.env"), "utf8"),
+  );
+  expect(secrets.LINGER_POSTGRES_PASSWORD).toMatch(/^[a-f0-9]{64}$/);
+  expect(secrets.LINGER_SECRET_SEED).toMatch(/^[a-f0-9]{64}$/);
+  expect(
+    Buffer.from(secrets.TEAMHUB_SECRET_ENCRYPTION_KEY!, "base64"),
+  ).toHaveLength(32);
+  const identityKey = await readLocalIdentityKey(created.root);
+  expect(Buffer.from(identityKey!, "base64")).toHaveLength(32);
+});
+it("rejects truncated instance.json cleanly without deleting or overwriting the file on disk", async () => {
+  const root = await home();
+  const instance = await initializeInstance({ name: "damaged", home: root });
+  const file = path.join(instance.root, "instance.json");
+  const truncated = '{"name":';
+  await atomicPrivate(file, truncated);
+  await expect(loadInstance({ name: "damaged", home: root })).rejects.toThrow(
+    SyntaxError,
+  );
+  expect(await readFile(file, "utf8")).toBe(truncated);
 });
