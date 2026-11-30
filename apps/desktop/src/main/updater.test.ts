@@ -11,6 +11,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import * as fsPromises from "node:fs/promises";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
@@ -19,6 +21,7 @@ import { ZipFile } from "yazl";
 import type { ComputerDaemonModule } from "./computer-daemon.js";
 import type { DesktopConfig } from "./config.js";
 import { stubModule, tempDirectory, testHost } from "./test-support.js";
+import { updateFetch } from "./update-fetch.js";
 import {
   type SpawnSetup,
   type UpdateState,
@@ -32,6 +35,11 @@ const RELEASES = "https://github.com/simplexai-labs/linger/releases";
 const PACKAGE = Buffer.from("new app archive");
 
 vi.mock("node:fs/promises", { spy: true });
+vi.mock("./update-fetch.js", { spy: true });
+const { updateFetch: realUpdateFetch } =
+  await vi.importActual<typeof import("./update-fetch.js")>(
+    "./update-fetch.js",
+  );
 
 // Capture unfaked setTimeout so deferred-cleanup helpers wait real wall-clock
 // time while tests fake setTimeout and clearTimeout.
@@ -262,6 +270,51 @@ describe("UpdaterModule", () => {
     await waitFor(() => updater.state().kind === "ready");
     expect(updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
     await host.stop("quit");
+  });
+
+  it("downloads through Node's HTTP client and fails cleanly when the connection drops mid-package", async () => {
+    const feed = release("0.17.0");
+    let drops = 1;
+    const server = http.createServer((request, response) => {
+      const body = feed.files[`https://github.com${request.url}`];
+      if (!body) {
+        response.writeHead(404, { connection: "close" });
+        response.end();
+        return;
+      }
+      response.writeHead(200, {
+        "content-length": body.length,
+        connection: "close",
+      });
+      if (request.url!.endsWith(".tar.gz") && drops-- > 0)
+        response.write(body.subarray(0, 4), () => response.socket?.destroy());
+      else response.end(body);
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    const { port } = server.address() as AddressInfo;
+    // The feed stays https; only the host is swapped for the local server.
+    vi.mocked(updateFetch).mockImplementation((url) =>
+      realUpdateFetch(new URL(url.pathname, `http://127.0.0.1:${port}`)),
+    );
+    vi.stubGlobal("fetch", () => {
+      throw new Error("The updater must not use the global fetch");
+    });
+    try {
+      const { updater, downloads } = await setup(feed, { fetch: undefined });
+      await updater.check();
+      expect(updater.state().kind).toBe("failed");
+      expect(readdirSync(downloads)).toEqual([]);
+      await updater.check();
+      expect(updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
+      expect(vi.mocked(updateFetch)).toHaveBeenCalledTimes(6);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.mocked(updateFetch).mockReset();
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 
   it("applies exponential backoff capped at checkIntervalMs and deduplicates repeated update.check_failed warnings", async () => {

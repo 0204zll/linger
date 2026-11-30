@@ -303,8 +303,13 @@ with its size and SHA-256:
 ```
 
 The app downloads the package from `releases/download/desktop-v<version>/` and
-checks its size and SHA-256 while downloading. What happens next depends on
-how Linger was installed:
+checks its size and SHA-256 while downloading. The feed and the package are
+fetched with Node's own HTTP client (`update-fetch.ts`), not `fetch`: the
+undici in Electron's Node throws an uncaught assertion, shown as a crash
+dialog, when a server closes a `Connection: close` response while a slow disk
+holds the download back. A dropped connection deletes the partial file and
+fails the check, which is retried after five minutes, backing off up to an
+hour. What happens next depends on how Linger was installed:
 
 | Install                 | Update                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

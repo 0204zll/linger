@@ -1,5 +1,6 @@
 import { execFile, spawn as spawnProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { createReadStream, createWriteStream } from "node:fs";
 import {
   copyFile,
@@ -19,6 +20,7 @@ import { promisify } from "node:util";
 import type { ComputerDaemonModule } from "./computer-daemon.js";
 import { unpackArchive } from "./local-server.js";
 import type { Module, ModuleContext } from "./modules.js";
+import { updateFetch } from "./update-fetch.js";
 import {
   DEFAULT_FEED_URL,
   ManifestError,
@@ -92,7 +94,8 @@ export interface UpdaterOptions {
     stagedPath: string,
     signal: AbortSignal,
   ) => Promise<void>;
-  readonly fetch?: typeof fetch;
+  // Defaults to updateFetch, not the global fetch.
+  readonly fetch?: (url: URL) => Promise<Response>;
   // Unpacks the archive into `directory`: on macOS the folder holding the
   // app bundle, on Windows the staged app folder itself.
   readonly extract?: (archive: string, directory: string) => Promise<void>;
@@ -498,7 +501,7 @@ export class UpdaterModule implements Module {
   // signature and the checksums, not the host, decide what is trusted.
   // Undefined when the file does not exist.
   async #get(url: URL): Promise<Buffer | undefined> {
-    const response = await (this.#options.fetch ?? fetch)(url);
+    const response = await (this.#options.fetch ?? updateFetch)(url);
     if (response.status === 404) return undefined;
     if (!response.ok)
       throw new UpdateError(`${url.pathname} returned ${response.status}`);
@@ -508,16 +511,17 @@ export class UpdaterModule implements Module {
   // Streams to disk while hashing; a mismatch deletes the file.
   async #download(url: URL, file: string, pkg: UpdatePackage): Promise<void> {
     await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-    const response = await (this.#options.fetch ?? fetch)(url);
+    const response = await (this.#options.fetch ?? updateFetch)(url);
     if (!response.ok || !response.body)
       throw new UpdateError(`${url.pathname} returned ${response.status}`);
+    const sink = createWriteStream(file, { mode: 0o600 });
     try {
-      await this.#verify(
-        Readable.fromWeb(response.body as never),
-        pkg,
-        createWriteStream(file, { mode: 0o600 }),
-      );
+      await this.#verify(Readable.fromWeb(response.body as never), pkg, sink);
     } catch (error) {
+      // A body that fails early can do so before the file has even opened;
+      // removed before it closes, the file would be created again behind
+      // the removal and left half-written.
+      if (!sink.closed) await once(sink, "close").catch(() => {});
       await rm(file, this.#rmOptions()).catch(() => undefined);
       throw error;
     }
