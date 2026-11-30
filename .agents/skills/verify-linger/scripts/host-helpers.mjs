@@ -7,25 +7,82 @@ import { createReadStream } from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
+function resolveWindowsSystemRoot(systemRoot = process.env.SystemRoot) {
+  return (
+    (typeof systemRoot === "string" ? systemRoot.trim() : "") || "C:\\Windows"
+  );
+}
+
+export function parseWindowsCimProcesses(stdout) {
+  const text = String(stdout ?? "")
+    .replace(/^\uFEFF/, "")
+    .trim();
+  if (!text) return [];
+  const parsed = JSON.parse(text);
+  let rawRows;
+  if (Array.isArray(parsed)) {
+    rawRows = parsed;
+  } else if (parsed && typeof parsed === "object") {
+    if (Array.isArray(parsed.p)) {
+      rawRows = parsed.p;
+    } else if (parsed.p && typeof parsed.p === "object") {
+      rawRows = [parsed.p];
+    } else if (parsed.p == null) {
+      rawRows = [];
+    } else {
+      rawRows = [parsed];
+    }
+  } else {
+    return [];
+  }
+
+  const processes = [];
+  for (const row of rawRows) {
+    if (!row || typeof row !== "object") continue;
+    const pid = Number(row.p);
+    const rawPpid = Number(row.q ?? 0);
+    const ppid = Number.isInteger(rawPpid) && rawPpid >= 0 ? rawPpid : 0;
+    const cmd = typeof row.l === "string" ? row.l : "";
+    if (!Number.isInteger(pid) || pid <= 0 || cmd.trim().length === 0) {
+      continue;
+    }
+    processes.push({ pid, ppid, cmd });
+  }
+  return processes;
+}
+
 export function listProcesses() {
   if (process.platform === "win32") {
+    const powershellExe = path.win32.join(
+      resolveWindowsSystemRoot(),
+      "System32",
+      "WindowsPowerShell",
+      "v1.0",
+      "powershell.exe",
+    );
     const script =
-      "Get-CimInstance Win32_Process | ForEach-Object { '{0}`t{1}`t{2}' -f $_.ProcessId,$_.ParentProcessId,$_.CommandLine }";
-    const out =
-      spawnSync(
-        "powershell.exe",
-        ["-NoProfile", "-NonInteractive", "-Command", script],
-        { encoding: "utf8", windowsHide: true, maxBuffer: 64 << 20 },
-      ).stdout ?? "";
-    return out
-      .split(/\r?\n/)
-      .map((line) => line.split("\t"))
-      .filter((parts) => parts.length >= 3 && parts[2])
-      .map(([pid, ppid, ...cmd]) => ({
-        pid: Number(pid),
-        ppid: Number(ppid),
-        cmd: cmd.join("\t"),
-      }));
+      "$ErrorActionPreference = 'Stop'; $p = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CommandLine | ForEach-Object { [pscustomobject]@{ p = $_.ProcessId; q = $_.ParentProcessId; l = [string]$_.CommandLine } }); [pscustomobject]@{ p = $p } | ConvertTo-Json -Compress -Depth 3";
+    const result = spawnSync(
+      powershellExe,
+      ["-NoProfile", "-NonInteractive", "-Command", script],
+      {
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: 30_000,
+        maxBuffer: 64 << 20,
+      },
+    );
+    if (result.error) {
+      throw new Error(
+        `Failed to inspect Windows processes with powershell.exe: ${result.error.message}`,
+      );
+    }
+    if (result.status !== 0) {
+      throw new Error(
+        `Windows process listing (powershell.exe) exited ${result.status}: ${(result.stderr ?? "").trim()}`,
+      );
+    }
+    return parseWindowsCimProcesses(result.stdout ?? "");
   }
   const out =
     spawnSync("ps", ["-axo", "pid=,ppid=,stat=,args="], {
@@ -110,9 +167,11 @@ export function listWindowsNetstatListeners({
   includeUdp = false,
   systemRoot = process.env.SystemRoot,
 } = {}) {
-  const resolvedRoot =
-    (typeof systemRoot === "string" ? systemRoot.trim() : "") || "C:\\Windows";
-  const netstatExe = path.win32.join(resolvedRoot, "System32", "netstat.exe");
+  const netstatExe = path.win32.join(
+    resolveWindowsSystemRoot(systemRoot),
+    "System32",
+    "netstat.exe",
+  );
   const result = spawnSync(netstatExe, ["-ano"], {
     encoding: "utf8",
     windowsHide: true,

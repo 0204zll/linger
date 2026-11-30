@@ -26,7 +26,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { inflateRawSync } from "node:zlib";
 
-import { listWindowsNetstatListeners } from "./host-helpers.mjs";
+import { listProcesses, listWindowsNetstatListeners } from "./host-helpers.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptDir, "../../../..");
@@ -359,34 +359,9 @@ export function inspectDiagnosticsZip(zipPath, canaries = []) {
 // --- Process & listener collection (for --audit-host) ---------------------
 
 function listHostProcesses() {
-  if (isWindows) {
-    const script =
-      "Get-CimInstance Win32_Process | ForEach-Object { '{0}`t{1}' -f $_.ProcessId,$_.CommandLine }";
-    const out =
-      spawnSync(
-        "powershell.exe",
-        ["-NoProfile", "-NonInteractive", "-Command", script],
-        { encoding: "utf8", windowsHide: true, maxBuffer: 64 << 20 },
-      ).stdout ?? "";
-    const byPid = new Map();
-    for (const line of out.split(/\r?\n/)) {
-      const [pidText, ...cmdParts] = line.split("\t");
-      const pid = Number(pidText);
-      const cmd = cmdParts.join("\t").trim();
-      if (pid && cmd) byPid.set(pid, cmd);
-    }
-    return byPid;
-  }
-  const out =
-    spawnSync("ps", ["-axo", "pid=,args="], {
-      encoding: "utf8",
-      env: { ...process.env, LC_ALL: "C" },
-      maxBuffer: 64 << 20,
-    }).stdout ?? "";
   const byPid = new Map();
-  for (const line of out.split("\n")) {
-    const match = /^\s*(\d+)\s+(.*)$/.exec(line);
-    if (match) byPid.set(Number(match[1]), match[2]);
+  for (const proc of listProcesses()) {
+    if (proc.pid && proc.cmd) byPid.set(proc.pid, proc.cmd);
   }
   return byPid;
 }

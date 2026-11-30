@@ -1,6 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { constants, existsSync, statSync } from "node:fs";
-import { access, mkdtemp, rm, stat } from "node:fs/promises";
+import {
+  access,
+  chmod,
+  lstat,
+  mkdtemp,
+  readdir,
+  rm,
+  stat,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -226,6 +234,38 @@ export function verifyMacSignature(
   }
 }
 
+async function makeTreeWritable(entryPath) {
+  let info;
+  try {
+    info = await lstat(entryPath);
+  } catch (error) {
+    if (error?.code === "ENOENT") return;
+    throw error;
+  }
+  // Never follow symlinks so external targets are never chmodded.
+  if (info.isSymbolicLink() || !info.isDirectory()) return;
+  await chmod(entryPath, 0o700).catch((error) => {
+    if (error?.code !== "ENOENT") throw error;
+  });
+  let entries;
+  try {
+    entries = await readdir(entryPath);
+  } catch (error) {
+    if (error?.code === "ENOENT") return;
+    throw error;
+  }
+  for (const name of entries) {
+    await makeTreeWritable(join(entryPath, name));
+  }
+}
+
+// Restores directory write bits before removing a smoke home so sealed
+// read-only toolkit trees (for example localmodels 0555/0444) unlink cleanly.
+export async function removeSmokeHome(dir) {
+  await makeTreeWritable(dir);
+  await rm(dir, { recursive: true, force: true });
+}
+
 async function main(argv = process.argv.slice(2)) {
   const { values } = parseArgs({
     args: argv,
@@ -296,7 +336,7 @@ async function main(argv = process.argv.slice(2)) {
     });
   } finally {
     if (ownedHome) {
-      await rm(home, { recursive: true, force: true });
+      await removeSmokeHome(home);
     }
   }
 }

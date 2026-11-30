@@ -354,7 +354,7 @@ export async function verifyInstallerSecurity(
 
   checkAlive?.();
   const unauthResponse = await fetch(`${origin}/api/instances`, {
-    headers: { origin },
+    headers: { origin, connection: "close" },
     signal: requestSignal(signal),
     redirect: "error",
   });
@@ -371,6 +371,7 @@ export async function verifyInstallerSecurity(
     headers: {
       origin: "https://evil.example",
       "content-type": "application/json",
+      connection: "close",
     },
     body: JSON.stringify({ token }),
     signal: requestSignal(signal),
@@ -392,6 +393,7 @@ export async function verifyInstallerSecurity(
     headers: {
       origin,
       "content-type": "application/json",
+      connection: "close",
     },
     body: JSON.stringify({ token }),
     signal: requestSignal(signal),
@@ -418,6 +420,7 @@ export async function verifyInstallerSecurity(
     headers: {
       origin,
       "content-type": "application/json",
+      connection: "close",
     },
     body: JSON.stringify({ token }),
     signal: requestSignal(signal),
@@ -585,6 +588,7 @@ export async function runPackagedInstallerPiSmoke({
           origin,
           "content-type": "application/json",
           cookie,
+          connection: "close",
         },
         signal: requestSignal(signal),
         redirect: "error",

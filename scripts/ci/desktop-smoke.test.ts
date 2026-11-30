@@ -1,11 +1,14 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { existsSync } from "node:fs";
 import {
   chmod,
+  lstat,
   mkdir,
   mkdtemp,
   readFile,
   rm,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -23,6 +26,7 @@ import {
   windowsNetstatExecutable,
 } from "./desktop-smoke-helpers.mjs";
 import {
+  removeSmokeHome,
   resolvePosixPackagePaths,
   verifyMacSignature,
   verifyPosixPackageFiles,
@@ -48,8 +52,10 @@ async function startInstallerFixture(options: SecurityFixtureOptions = {}) {
   const bootstrapToken = "A".repeat(43);
   let consumed = false;
   let origin = "";
+  const connectionHeaders: Array<string | undefined> = [];
 
   const server = createServer(async (req, res) => {
+    connectionHeaders.push(req.headers.connection);
     const chunks: Buffer[] = [];
     for await (const chunk of req) {
       chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
@@ -117,7 +123,7 @@ async function startInstallerFixture(options: SecurityFixtureOptions = {}) {
   activeServers.push(server);
   const address = server.address() as AddressInfo;
   origin = `http://127.0.0.1:${address.port}`;
-  return { origin, token: bootstrapToken };
+  return { origin, token: bootstrapToken, connectionHeaders };
 }
 
 async function createPosixFixture(
@@ -355,6 +361,12 @@ describe("verifyInstallerSecurity", () => {
     ).resolves.toEqual({
       cookie: "linger_installer_session=valid-session-token",
     });
+    expect(fixture.connectionHeaders).toEqual([
+      "close",
+      "close",
+      "close",
+      "close",
+    ]);
   });
 
   it("fails when unauthenticated GET /api/instances does not return 401", async () => {
@@ -499,6 +511,45 @@ describe("POSIX package layout and file verification", () => {
     await expect(verifyPosixPackageFiles("linux-x64", root)).rejects.toThrow(
       /Missing required packaged file \(extension\)/,
     );
+  });
+
+  it("removes smoke home containing read-only toolkit dirs without modifying external symlink targets", async () => {
+    const smokeHome = await makeTempDir("linger-smoke-home-");
+    const outsideDir = await makeTempDir("linger-smoke-outside-");
+    const outsideFile = join(outsideDir, "external.identity");
+    const outsideSealedDir = join(outsideDir, "sealed-outside");
+    const sealedDir = join(smokeHome, "tools", "localmodels", "abc123");
+    const identityFile = join(sealedDir, "bootstrap.identity");
+
+    await writeFile(outsideFile, "outside-readonly\n");
+    await mkdir(outsideSealedDir, { recursive: true });
+    await mkdir(sealedDir, { recursive: true });
+    await writeFile(identityFile, "sealed-toolkit\n");
+    await symlink(outsideFile, join(sealedDir, "linked-outside.identity"));
+    if (process.platform !== "win32") {
+      await symlink(outsideSealedDir, join(smokeHome, "linked-outside-dir"));
+      await chmod(outsideFile, 0o444);
+      await chmod(outsideSealedDir, 0o555);
+      await chmod(identityFile, 0o444);
+      await chmod(sealedDir, 0o555);
+    }
+
+    try {
+      await removeSmokeHome(smokeHome);
+
+      expect(existsSync(smokeHome)).toBe(false);
+      expect(existsSync(outsideFile)).toBe(true);
+      expect(await readFile(outsideFile, "utf8")).toBe("outside-readonly\n");
+      if (process.platform !== "win32") {
+        expect((await lstat(outsideFile)).mode & 0o777).toBe(0o444);
+        expect((await lstat(outsideSealedDir)).mode & 0o777).toBe(0o555);
+      }
+    } finally {
+      if (process.platform !== "win32") {
+        await chmod(outsideSealedDir, 0o700).catch(() => {});
+        await chmod(sealedDir, 0o700).catch(() => {});
+      }
+    }
   });
 });
 

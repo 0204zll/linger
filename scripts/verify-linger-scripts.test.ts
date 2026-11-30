@@ -17,6 +17,7 @@ import { deflateRawSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+  parseWindowsCimProcesses,
   parseWindowsNetstatListeners,
   snapshotHostProcesses,
 } from "../.agents/skills/verify-linger/scripts/host-helpers.mjs";
@@ -812,6 +813,63 @@ describe("verify-linger host-helpers", () => {
       { pid: 1006, address: "[::]", port: 5353, protocol: "udp" },
       { pid: 1002, address: "[::1]", port: 55123, protocol: "udp" },
     ]);
+  });
+
+  it("parses Windows CIM process JSON envelopes, single objects, filtering, and special command-line characters", () => {
+    expect(parseWindowsCimProcesses("")).toEqual([]);
+    expect(parseWindowsCimProcesses("   \r\n  ")).toEqual([]);
+    expect(parseWindowsCimProcesses(JSON.stringify({ p: [] }))).toEqual([]);
+    expect(parseWindowsCimProcesses(JSON.stringify({ p: null }))).toEqual([]);
+
+    const specialCmd =
+      '"C:\\Program Files\\Linger\\Linger.exe" --arg "has\\tliteral\ttab" --quote "\\"quoted\\""';
+    const envelopeJson = `\uFEFF${JSON.stringify({
+      p: [
+        { p: 101, q: 4, l: specialCmd },
+        { p: 102, q: null, l: "C:\\Tools\\node.exe installer.js" },
+        { p: 103, q: 4, l: "" },
+        { p: 104, q: 4, l: "   \t  " },
+        { p: 105, q: 4, l: null },
+        { p: 0, q: 0, l: "System Idle Process" },
+        { p: -5, q: 4, l: "negative-pid.exe" },
+        { p: "bad", q: 4, l: "nan-pid.exe" },
+        { p: 106.5, q: 4, l: "float-pid.exe" },
+      ],
+    })}`;
+    expect(parseWindowsCimProcesses(envelopeJson)).toEqual([
+      { pid: 101, ppid: 4, cmd: specialCmd },
+      { pid: 102, ppid: 0, cmd: "C:\\Tools\\node.exe installer.js" },
+    ]);
+
+    // PowerShell ConvertTo-Json single-item shapes: { p: { ... } } and bare object.
+    expect(
+      parseWindowsCimProcesses(
+        JSON.stringify({
+          p: { p: 201, q: 10, l: '"C:\\Linger\\node.exe" --home C:\\home' },
+        }),
+      ),
+    ).toEqual([
+      { pid: 201, ppid: 10, cmd: '"C:\\Linger\\node.exe" --home C:\\home' },
+    ]);
+
+    expect(
+      parseWindowsCimProcesses(
+        JSON.stringify({
+          p: 202,
+          q: 11,
+          l: "C:\\Linger\\teamhub.exe --port 8080",
+        }),
+      ),
+    ).toEqual([
+      { pid: 202, ppid: 11, cmd: "C:\\Linger\\teamhub.exe --port 8080" },
+    ]);
+
+    // Bare JSON array shape.
+    expect(
+      parseWindowsCimProcesses(
+        JSON.stringify([{ p: 203, l: "C:\\Linger\\daemon.exe" }]),
+      ),
+    ).toEqual([{ pid: 203, ppid: 0, cmd: "C:\\Linger\\daemon.exe" }]);
   });
 });
 
