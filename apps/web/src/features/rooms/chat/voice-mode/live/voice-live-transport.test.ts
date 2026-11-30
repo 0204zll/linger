@@ -36,6 +36,7 @@ const media = vi.hoisted(() => ({
 }));
 vi.mock("livekit-client", () => ({
   RoomEvent: {
+    ActiveSpeakersChanged: "active-speakers",
     TrackPublished: "published",
     TrackSubscribed: "subscribed",
     DataReceived: "data",
@@ -259,7 +260,8 @@ describe("live Voice Mode transport", () => {
 
   it("plays the reply in a page audio element; sound off never mutes the microphone", async () => {
     const f = fixture();
-    const connection = await openVoiceLive(f.options);
+    const audible = vi.fn();
+    const connection = await openVoiceLive({ ...f.options, audible });
     const attach = vi.fn();
     emit(
       "subscribed",
@@ -270,6 +272,16 @@ describe("live Voice Mode transport", () => {
     const audio = document.body.querySelector("audio")!;
     expect(attach).toHaveBeenCalledWith(audio);
     expect(audio.muted).toBe(false);
+
+    // Audibility tracks LiveKit active speakers without opening a remote AudioContext.
+    emit("active-speakers", [participant("publisher-live-session")]);
+    expect(audible).not.toHaveBeenCalled();
+    emit("active-speakers", [participant("agent-runtime")]);
+    emit("active-speakers", [participant("agent-runtime")]);
+    expect(audible).toHaveBeenCalledOnce();
+    emit("active-speakers", []);
+    emit("active-speakers", [participant("agent-runtime")]);
+    expect(audible).toHaveBeenCalledTimes(2);
 
     connection.setSoundOff(true);
     expect(audio.muted).toBe(true);

@@ -63,12 +63,12 @@ export function withModelNames(text: string) {
 const serverTools = [{ type: "web_search" }];
 const serverToolNames = new Set(serverTools.map((tool) => tool.type));
 
-// Reply quickly. Against real and paused Chinese speech (2026-11-09) Grok's
-// own default split 11 of 12 paused sentences; 400 ms sometimes ends a turn
-// mid-sentence, and the split turns are joined without their repeated start.
-// LiveKit's on-device end-of-turn model could not tell finished Chinese
-// sentences from unfinished ones, so the silence alone decides.
-const turnEndSilenceMs = 400;
+// Balance fast turn-taking with natural thinking pauses so Chinese and
+// English sentences are not split mid-clause, while keeping server VAD
+// responsive once local Silero gating admits speech.
+const turnEndSilenceMs = 450;
+const turnVadThreshold = 0.5;
+const turnPrefixPaddingMs = 300;
 
 const minimumSpeed = 0.7;
 const maximumSpeed = 1.5;
@@ -254,6 +254,8 @@ interface Response {
   canceled: boolean;
   /** The assistant item this response speaks, for truncation. */
   itemId?: string;
+  /** The user input item this response answers, for transcript fallback. */
+  inputId?: string;
   /** Words that may begin a tool call written out, held with their audio. */
   held: string;
   heldAudio: Int16Array[];
@@ -321,8 +323,10 @@ export class XaiLiveSession implements LiveSession {
   /** The update the wanted response says, if any. */
   private wantedResponse?: ResponseRequest;
   private afterToolInstructions = "";
-  /** Input items whose transcript the worker already received as final. */
+  /** Input items whose authoritative final transcript has already been emitted. */
   private readonly completedInputs = new Set<string>();
+  /** Input items closed only by a response.done/speech_started fallback (reconcilable by a late final). */
+  private readonly fallbackCompleted = new Map<string, string>();
   private readonly inputTexts = new Map<string, string>();
   private lastInputId?: string;
   /** The user's latest words, quoted back with tool results. */
@@ -474,6 +478,8 @@ export class XaiLiveSession implements LiveSession {
         reasoning: { effort: options.reasoningEffort },
         turn_detection: {
           type: "server_vad",
+          threshold: turnVadThreshold,
+          prefix_padding_ms: turnPrefixPaddingMs,
           silence_duration_ms: turnEndSilenceMs,
         },
         tools: [
@@ -768,6 +774,12 @@ export class XaiLiveSession implements LiveSession {
       case "input_audio_buffer.speech_started": {
         const itemId = text("item_id");
         this.#releaseInputEdit();
+        if (
+          this.lastInputId &&
+          this.lastInputId !== itemId &&
+          !this.completedInputs.has(this.lastInputId)
+        )
+          this.completeInput(this.lastInputId, false);
         this.lastInputId = itemId;
         return this.push({ type: "speech_started", itemId });
       }
@@ -785,11 +797,20 @@ export class XaiLiveSession implements LiveSession {
       }
       case "conversation.item.input_audio_transcription.completed": {
         const itemId = text("item_id");
-        this.inputTexts.set(itemId, text("transcript"));
-        this.latestWords = text("transcript") || this.latestWords;
+        if (this.completedInputs.has(itemId)) return;
+        const transcript = text("transcript");
+        const previous = this.inputTexts.get(itemId);
+        this.inputTexts.set(itemId, transcript);
+        this.latestWords = transcript || this.latestWords;
         // Interim segments also arrive as "completed", marked in_progress; the
         // final one carries no status at all, so only in_progress is interim.
-        if (event.status !== "in_progress") this.completeInput(itemId);
+        if (event.status !== "in_progress") this.completeInput(itemId, true);
+        else if (transcript && transcript !== previous)
+          this.push({
+            type: "transcript_delta",
+            itemId,
+            text: transcript,
+          });
         return;
       }
       case "response.created": {
@@ -813,6 +834,7 @@ export class XaiLiveSession implements LiveSession {
           updateId,
           tools,
           afterTool: metadata?.tool_result === "true",
+          inputId: update ? undefined : this.lastInputId,
           audioStarted: false,
           canceled: false,
           held: "",
@@ -893,6 +915,14 @@ export class XaiLiveSession implements LiveSession {
             this.runTextCall(response, response.markup);
           else this.release(response);
         }
+        if (
+          response &&
+          !canceled &&
+          !response.update &&
+          response.inputId &&
+          !this.completedInputs.has(response.inputId)
+        )
+          this.completeInput(response.inputId, false);
         this.push({
           type: "response_finished",
           canceled,
@@ -933,15 +963,14 @@ export class XaiLiveSession implements LiveSession {
   }
 
   /**
-   * The response that may emit output now, or none once it was canceled. A
-   * reply to the latest input settles that input's transcript first, since
-   * the worker binds replies to the turn it last completed.
+   * The response that may emit output now, or none once it was canceled.
+   * Settling the user's input transcript waits for the provider's final
+   * transcription event (or response.done fallback) so a fast reply does not
+   * freeze an incomplete interim transcript.
    */
   private outputResponse() {
     const response = this.response;
     if (!response || response.canceled) return undefined;
-    if (!response.update && this.lastInputId)
-      this.completeInput(this.lastInputId);
     return response;
   }
 
@@ -1080,13 +1109,27 @@ export class XaiLiveSession implements LiveSession {
     });
   }
 
-  private completeInput(itemId: string) {
+  private completeInput(itemId: string, authoritative = true) {
     if (this.completedInputs.has(itemId)) return;
-    this.completedInputs.add(itemId);
     const text = this.inputTexts.get(itemId) ?? "";
+    if (!authoritative) {
+      if (this.fallbackCompleted.has(itemId)) return;
+      this.fallbackCompleted.set(itemId, text);
+      if (this.fallbackCompleted.size > 64) {
+        const oldest = this.fallbackCompleted.keys().next().value!;
+        this.fallbackCompleted.delete(oldest);
+        this.inputTexts.delete(oldest);
+      }
+      this.push({ type: "transcript_completed", itemId, text });
+      return;
+    }
+    const fallbackText = this.fallbackCompleted.get(itemId);
+    this.fallbackCompleted.delete(itemId);
+    this.completedInputs.add(itemId);
     this.inputTexts.delete(itemId);
     if (this.completedInputs.size > 64)
       this.completedInputs.delete(this.completedInputs.values().next().value!);
+    if (fallbackText !== undefined && fallbackText === text) return;
     this.push({ type: "transcript_completed", itemId, text });
   }
 

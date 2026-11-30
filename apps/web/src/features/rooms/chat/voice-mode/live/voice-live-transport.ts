@@ -45,8 +45,6 @@ export const voiceLiveTopic = "linger.voice.live";
 export const voiceLiveReplyTrack = "linger-live-reply";
 /** The browser's own identity; never a source of replies or events. */
 const publisherPrefix = "publisher-";
-/** Reply playback louder than this counts as audible. */
-const audibleLevel = 0.05;
 /** The runtime's "0" while its provider session opens or reconnects. */
 const providerReadyAttribute = "linger.voice_provider_ready";
 
@@ -101,8 +99,8 @@ export async function openVoiceLive(input: {
   let room: Room | undefined;
   let track: LocalAudioTrack | undefined;
   let meter: (() => void) | undefined;
-  let replyMeter: (() => void) | undefined;
   let replyTrack: RemoteTrack | undefined;
+  let replyAudible = false;
   let audioStats: ReturnType<typeof setInterval> | undefined;
   let audio: HTMLAudioElement | undefined;
   let soundOff = input.soundOff;
@@ -123,8 +121,7 @@ export async function openVoiceLive(input: {
     track?.stop();
     input.level(0);
     input.microphone?.(undefined);
-    replyMeter?.();
-    replyMeter = undefined;
+    replyAudible = false;
     clearInterval(audioStats);
     audioStats = undefined;
     replyTrack = undefined;
@@ -189,13 +186,7 @@ export async function openVoiceLive(input: {
     audio.muted = soundOff;
     remote.attach(audio);
     replyTrack = remote;
-    replyMeter?.();
-    let audible = false;
-    replyMeter = observeAudioLevel(remote.mediaStreamTrack, (level) => {
-      const now = level > audibleLevel;
-      if (now && !audible) input.audible?.();
-      audible = now;
-    });
+    replyAudible = false;
   };
   try {
     creating = teamHubData(
@@ -258,6 +249,20 @@ export async function openVoiceLive(input: {
         runtimeIdentity = participant.identity;
         play(remote);
       }
+    });
+    // Detect audible reply transitions from LiveKit's server-computed RTP
+    // active-speaker updates instead of tapping the remote MediaStreamTrack
+    // with a second AudioContext, which can disturb Chromium/macOS WebRTC echo
+    // cancellation reference routing. Note: ActiveSpeakersChanged is smoothed
+    // and throttled server-side, so `first_audible_ms` reflects speaker-update
+    // arrival rather than local audio element playout onset.
+    media.on(RoomEvent.ActiveSpeakersChanged, (speakers) => {
+      if (!live()) return;
+      const now = speakers.some((speaker) =>
+        fromRuntime(speaker as RemoteParticipant),
+      );
+      if (now && !replyAudible) input.audible?.();
+      replyAudible = now;
     });
     media.on(RoomEvent.DataReceived, receiveData);
     media.on(RoomEvent.Disconnected, () =>

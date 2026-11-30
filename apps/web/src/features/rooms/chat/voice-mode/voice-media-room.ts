@@ -119,5 +119,8 @@ export function voiceMicrophoneOptions(deviceId: string | undefined) {
     echoCancellation: true,
     noiseSuppression: true,
     autoGainControl: true,
+    // Keep one clean WebRTC APM pipeline instead of stacking OS voice
+    // isolation (livekit-client's default) on top of browser noise suppression.
+    voiceIsolation: false,
   };
 }

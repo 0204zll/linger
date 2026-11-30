@@ -8,6 +8,8 @@ export interface SpeechActivity {
   speech: boolean;
   /** The window's RMS level in dBFS. */
   levelDb: number;
+  /** Raw speech probability in [0, 1] when the detector reports one. */
+  probability?: number;
 }
 
 // The detector receives the same mono 16 kHz samples as ASR. Its clock advances
@@ -106,6 +108,7 @@ export class SileroSpeechActivityDetector implements SpeechActivityDetector {
         throughSample: this.throughSample,
         speech: this.speech,
         levelDb: levelDb(this.window),
+        probability,
       });
       this.pending = 0;
     }

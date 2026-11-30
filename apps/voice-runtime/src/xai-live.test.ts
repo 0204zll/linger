@@ -251,7 +251,12 @@ describe("XaiLiveSession", () => {
     expect(update).toMatchObject({
       voice: "eve",
       reasoning: { effort: "none" },
-      turn_detection: { type: "server_vad", silence_duration_ms: 400 },
+      turn_detection: {
+        type: "server_vad",
+        threshold: 0.5,
+        prefix_padding_ms: 300,
+        silence_duration_ms: 450,
+      },
       tools: [{ type: "function", name: "lookup" }, { type: "web_search" }],
       audio: {
         input: {
@@ -294,7 +299,7 @@ describe("XaiLiveSession", () => {
     });
   });
 
-  it("completes the input before its reply and splits audio across deltas", async () => {
+  it("waits for the final transcript when reply audio starts early and splits audio across deltas", async () => {
     const provider = await fakeProvider();
     const session = await open(provider.url);
     const events = collect(session, 8);
@@ -324,7 +329,7 @@ describe("XaiLiveSession", () => {
       },
       { type: "response.output_audio_transcript.delta", delta: "OK" },
       // The settled transcript, which carries no status, arrives after the
-      // reply already started.
+      // reply already started and must not be dropped.
       {
         type: "conversation.item.input_audio_transcription.completed",
         item_id: "u1",
@@ -337,11 +342,49 @@ describe("XaiLiveSession", () => {
       { type: "speech_started", itemId: "u1" },
       { type: "transcript_delta", itemId: "u1", text: "Check" },
       { type: "response_started" },
-      { type: "transcript_completed", itemId: "u1", text: "Check" },
       { type: "audio_started", update: false },
       { type: "audio_delta", pcm: Int16Array.from([1]) },
       { type: "audio_delta", pcm: Int16Array.from([2]) },
       { type: "text_delta", text: "OK", update: false },
+      {
+        type: "transcript_completed",
+        itemId: "u1",
+        text: "Check the schedule",
+      },
+    ]);
+    await session.close();
+  });
+
+  it("does not complete a new barge-in input when the canceled reply finishes first", async () => {
+    const provider = await fakeProvider();
+    const session = await open(provider.url);
+    const events = collect(session, 5);
+    provider.emit(
+      { type: "input_audio_buffer.speech_started", item_id: "u1" },
+      {
+        type: "conversation.item.input_audio_transcription.completed",
+        item_id: "u1",
+        transcript: "Tell me a story",
+      },
+      { type: "response.created", response: { id: "r1" } },
+      { type: "input_audio_buffer.speech_started", item_id: "u2" },
+      { type: "response.done", response: { id: "r1", status: "cancelled" } },
+      {
+        type: "conversation.item.input_audio_transcription.completed",
+        item_id: "u2",
+        transcript: "Wait stop",
+      },
+    );
+    expect(await events).toEqual([
+      { type: "speech_started", itemId: "u1" },
+      { type: "transcript_completed", itemId: "u1", text: "Tell me a story" },
+      { type: "response_started" },
+      { type: "speech_started", itemId: "u2" },
+      { type: "response_finished", canceled: true },
+    ]);
+    const final = await collect(session, 1);
+    expect(final).toEqual([
+      { type: "transcript_completed", itemId: "u2", text: "Wait stop" },
     ]);
     await session.close();
   });
@@ -390,6 +433,141 @@ describe("XaiLiveSession", () => {
         type: "function_calls",
         update: false,
         calls: [{ callId: "c1", name: "lookup", arguments: "{}" }],
+      },
+    ]);
+    await session.close();
+  });
+
+  it("streams new interim text from in_progress completed transcription events", async () => {
+    const provider = await fakeProvider();
+    const session = await open(provider.url);
+    const events = collect(session, 4);
+    provider.emit(
+      { type: "input_audio_buffer.speech_started", item_id: "u1" },
+      // Some turns emit in_progress completed segments without a prior updated event.
+      {
+        type: "conversation.item.input_audio_transcription.completed",
+        item_id: "u1",
+        transcript: "Check my calendar",
+        status: "in_progress",
+      },
+      // Duplicate interim text is not re-emitted.
+      {
+        type: "conversation.item.input_audio_transcription.completed",
+        item_id: "u1",
+        transcript: "Check my calendar",
+        status: "in_progress",
+      },
+      {
+        type: "conversation.item.input_audio_transcription.completed",
+        item_id: "u1",
+        transcript: "Check my calendar for tomorrow",
+        status: "in_progress",
+      },
+      {
+        type: "conversation.item.input_audio_transcription.completed",
+        item_id: "u1",
+        transcript: "Check my calendar for tomorrow morning",
+      },
+    );
+    expect(await events).toEqual([
+      { type: "speech_started", itemId: "u1" },
+      { type: "transcript_delta", itemId: "u1", text: "Check my calendar" },
+      {
+        type: "transcript_delta",
+        itemId: "u1",
+        text: "Check my calendar for tomorrow",
+      },
+      {
+        type: "transcript_completed",
+        itemId: "u1",
+        text: "Check my calendar for tomorrow morning",
+      },
+    ]);
+    await session.close();
+  });
+
+  it("completes an input with empty text on response.done when no transcription arrives", async () => {
+    const provider = await fakeProvider();
+    const session = await open(provider.url);
+    const events = collect(session, 5);
+    provider.emit(
+      { type: "input_audio_buffer.speech_started", item_id: "u1" },
+      { type: "response.created", response: { id: "r1" } },
+      { type: "response.output_audio_transcript.delta", delta: "Sure." },
+      { type: "response.done", response: { id: "r1", status: "completed" } },
+    );
+    expect(await events).toEqual([
+      { type: "speech_started", itemId: "u1" },
+      { type: "response_started" },
+      { type: "text_delta", text: "Sure.", update: false },
+      { type: "transcript_completed", itemId: "u1", text: "" },
+      { type: "response_finished", canceled: false },
+    ]);
+    await session.close();
+  });
+
+  it("reconciles a late final transcript arriving after response.done fallback", async () => {
+    const provider = await fakeProvider();
+    const session = await open(provider.url);
+    const first = collect(session, 6);
+    provider.emit(
+      { type: "input_audio_buffer.speech_started", item_id: "u1" },
+      { type: "response.created", response: { id: "r1" } },
+      { type: "response.output_audio_transcript.delta", delta: "Sure." },
+      { type: "response.done", response: { id: "r1", status: "completed" } },
+      // Late authoritative final arrives after response.done (empty fallback).
+      {
+        type: "conversation.item.input_audio_transcription.completed",
+        item_id: "u1",
+        transcript: "Check my calendar",
+      },
+    );
+    expect(await first).toEqual([
+      { type: "speech_started", itemId: "u1" },
+      { type: "response_started" },
+      { type: "text_delta", text: "Sure.", update: false },
+      { type: "transcript_completed", itemId: "u1", text: "" },
+      { type: "response_finished", canceled: false },
+      { type: "transcript_completed", itemId: "u1", text: "Check my calendar" },
+    ]);
+
+    // Interim fallback on response.done is also reconciled by a longer late final,
+    // while an identical late final is deduplicated.
+    const second = collect(session, 7);
+    provider.emit(
+      { type: "input_audio_buffer.speech_started", item_id: "u2" },
+      {
+        type: "conversation.item.input_audio_transcription.updated",
+        item_id: "u2",
+        transcript: "Open the",
+      },
+      { type: "response.created", response: { id: "r2" } },
+      { type: "response.output_audio_transcript.delta", delta: "Done." },
+      { type: "response.done", response: { id: "r2", status: "completed" } },
+      {
+        type: "conversation.item.input_audio_transcription.completed",
+        item_id: "u2",
+        transcript: "Open the mail from Lisa",
+      },
+      // Duplicate authoritative final after reconciliation is ignored.
+      {
+        type: "conversation.item.input_audio_transcription.completed",
+        item_id: "u2",
+        transcript: "Open the mail from Lisa",
+      },
+    );
+    expect(await second).toEqual([
+      { type: "speech_started", itemId: "u2" },
+      { type: "transcript_delta", itemId: "u2", text: "Open the" },
+      { type: "response_started" },
+      { type: "text_delta", text: "Done.", update: false },
+      { type: "transcript_completed", itemId: "u2", text: "Open the" },
+      { type: "response_finished", canceled: false },
+      {
+        type: "transcript_completed",
+        itemId: "u2",
+        text: "Open the mail from Lisa",
       },
     ]);
     await session.close();
@@ -1217,7 +1395,7 @@ describe("XaiLiveSession", () => {
   it("speaks an update after an answered input, and answers the next input", async () => {
     const provider = await fakeProvider();
     const session = await open(provider.url);
-    const answered = collect(session, 3);
+    const answered = collect(session, 4);
     provider.emit(
       { type: "input_audio_buffer.speech_started", item_id: "u1" },
       { type: "response.created", response: { id: "r1" } },
@@ -1226,6 +1404,7 @@ describe("XaiLiveSession", () => {
     expect(await answered).toEqual([
       { type: "speech_started", itemId: "u1" },
       { type: "response_started" },
+      { type: "transcript_completed", itemId: "u1", text: "" },
       { type: "response_finished", canceled: false },
     ]);
     // A report arrives: its answer is asked for, so it is never canceled.
@@ -1254,7 +1433,7 @@ describe("XaiLiveSession", () => {
     ]);
     // The user's next words get an answer of their own, not one taken for
     // the report.
-    const next = collect(session, 4);
+    const next = collect(session, 3);
     provider.emit(
       { type: "input_audio_buffer.speech_started", item_id: "u2" },
       { type: "response.created", response: { id: "r3" } },
@@ -1267,7 +1446,6 @@ describe("XaiLiveSession", () => {
     expect(await next).toEqual([
       { type: "speech_started", itemId: "u2" },
       { type: "response_started" },
-      { type: "transcript_completed", itemId: "u2", text: "" },
       { type: "text_delta", text: "Yes.", update: false },
     ]);
     expect(
