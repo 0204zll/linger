@@ -169,8 +169,14 @@ const untar = async (archive: string, directory: string): Promise<void> => {
 
 // The portable zip holds one top-level Linger folder; unpackArchive strips
 // it and falls back to the built-in extractor where tar.exe cannot read it.
-const unpackWindowsApp = (archive: string, directory: string): Promise<void> =>
-  unpackArchive(archive, directory, new AbortController().signal);
+const unpackWindowsApp = (
+  archive: string,
+  directory: string,
+  platform: string,
+): Promise<void> =>
+  unpackArchive(archive, directory, new AbortController().signal, {
+    platform: platform as NodeJS.Platform,
+  });
 
 const verifyStagedWindowsApp = async (appDir: string): Promise<void> => {
   const resourcesDir = path.join(appDir, "resources");
@@ -662,7 +668,8 @@ export class UpdaterModule implements Module {
     await mkdir(stagedParent, { recursive: true });
     try {
       const app = path.join(stagedParent, "Linger");
-      await (this.#options.extract ?? unpackWindowsApp)(archive, app);
+      if (this.#options.extract) await this.#options.extract(archive, app);
+      else await unpackWindowsApp(archive, app, this.#options.platform);
       await verifyStagedWindowsApp(app);
       return app;
     } catch (error) {

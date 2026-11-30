@@ -1296,6 +1296,9 @@ describe("UpdaterModule with Windows archive self-update", () => {
     const feed = windowsRelease("0.17.0", {
       archiveBody: Buffer.concat(chunks),
     });
+    // The updater unpacks for win32: System32\\tar.exe on Windows, and on
+    // any other host its absence (ENOENT) selects the built-in extractor,
+    // so the host's own tar never sees the zip.
     const { updater, programs, host } = await setupWin(feed, {
       extract: undefined,
     });
