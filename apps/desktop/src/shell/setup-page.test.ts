@@ -2899,7 +2899,7 @@ describe("setup page install location and free space", () => {
     path: "~/.linger",
     custom: false,
     freeBytes: 80 * GB,
-    minFreeBytes: 20 * GB,
+    minFreeBytes: 6 * GB,
   };
 
   const calm = () => {
@@ -2931,7 +2931,7 @@ describe("setup page install location and free space", () => {
         path: "/Volumes/Data/Linger",
         custom: true,
         freeBytes: 120 * GB,
-        minFreeBytes: 20 * GB,
+        minFreeBytes: 6 * GB,
       }),
     );
     calm();
@@ -2954,7 +2954,7 @@ describe("setup page install location and free space", () => {
           path: long,
           custom: true,
           freeBytes: 200 * GB,
-          minFreeBytes: 20 * GB,
+          minFreeBytes: 6 * GB,
         }),
         platform: "win32",
       },
@@ -2975,8 +2975,8 @@ describe("setup page install location and free space", () => {
     const low = {
       path: "C:\\Users\\demo\\.linger",
       custom: false,
-      freeBytes: 10 * GB,
-      minFreeBytes: 20 * GB,
+      freeBytes: 3 * GB,
+      minFreeBytes: 6 * GB,
     };
     const { run } = await openPage(withLocation(small, low), "welcome");
     open("byok");
@@ -2984,7 +2984,7 @@ describe("setup page install location and free space", () => {
     expect($("location-row").dataset.warn).toBe("true");
     expect($("location-path").textContent).toBe("C:\\Users\\demo\\.linger");
     expect($("location-sub").textContent).toBe(
-      "Needs 20 GB free; this disk has 10 GB.",
+      "Needs 6 GB free; this disk has 3 GB.",
     );
     type("byok-url", "https://api.example.com");
     type("byok-key", "sk-test");
@@ -2999,7 +2999,7 @@ describe("setup page install location and free space", () => {
     await openPage(withLocation(small, low), "welcome", "zh-CN");
     open("byok");
     expect($("location-sub").textContent).toBe(
-      fill(zhCN.setup.locationSpaceLow, { needed: "20", free: "10" }),
+      fill(zhCN.setup.locationSpaceLow, { needed: "6", free: "3" }),
     );
   });
 
@@ -3007,15 +3007,15 @@ describe("setup page install location and free space", () => {
     const roomForServices = {
       path: "~/.linger",
       custom: false,
-      freeBytes: 25 * GB,
-      minFreeBytes: 20 * GB,
+      freeBytes: 10 * GB,
+      minFreeBytes: 6 * GB,
     };
     await openPage(withLocation(capable, roomForServices), "welcome");
     open("local");
-    // 25 GB covers the 20 GB the services need, not 20 + 8 for the model.
+    // 10 GB covers the 6 GB the services need, not 6 + 8 for the model.
     expect($("location-row").hidden).toBe(false);
     expect($("location-sub").textContent).toBe(
-      "Needs 28 GB free; this disk has 25 GB.",
+      "Needs 14 GB free; this disk has 10 GB.",
     );
     expect(button("local-install").disabled).toBe(true);
 
@@ -3034,7 +3034,7 @@ describe("setup page install location and free space", () => {
     const { run, push } = await openPage(
       withLocation(capable, {
         ...roomy,
-        freeBytes: 5 * GB,
+        freeBytes: 2 * GB,
         error: errorMessage,
         rejectedPath: "/Volumes/ReadOnly/Linger",
       }),
@@ -3067,7 +3067,7 @@ describe("setup page install location and free space", () => {
         path: "/Volumes/Data/Linger",
         custom: true,
         freeBytes: 0,
-        minFreeBytes: 20 * GB,
+        minFreeBytes: 6 * GB,
       }),
       "welcome",
       "zh-CN",
@@ -3077,7 +3077,7 @@ describe("setup page install location and free space", () => {
     expect($("location-reset").hidden).toBe(false);
     expect($("location-reset").textContent).toBe(zhCN.setup.resetLocation);
     expect($("location-sub").textContent).toBe(
-      fill(zhCN.setup.locationSpaceLow, { needed: "20", free: "0" }),
+      fill(zhCN.setup.locationSpaceLow, { needed: "6", free: "0" }),
     );
   });
 

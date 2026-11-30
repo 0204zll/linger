@@ -44,6 +44,7 @@ import {
   FAST_POLL_WINDOW_MS,
   LOCAL_INSTANCE,
   LOCAL_STEPS,
+  LOCATION_FREE_BYTES,
   LocalServerModule,
   MIN_MACOS,
   anotherMeMissing,
@@ -4528,7 +4529,7 @@ describe("LocalServerModule install location", () => {
     let currentHomeFree = 5 * GiB;
     const f = fixture({
       checkout: "/src",
-      freeBytes: 20 * GiB,
+      freeBytes: 6 * GiB,
       freeDiskBytes: async () => currentHomeFree,
     });
     await f.host.start();
@@ -4540,7 +4541,7 @@ describe("LocalServerModule install location", () => {
         path: f.home,
         custom: false,
         freeBytes: 5 * GiB,
-        minFreeBytes: 20 * GiB,
+        minFreeBytes: 6 * GiB,
       });
       expect(changed).toHaveBeenCalledTimes(1);
 
@@ -4555,11 +4556,33 @@ describe("LocalServerModule install location", () => {
         path: f.home,
         custom: false,
         freeBytes: 35 * GiB,
-        minFreeBytes: 20 * GiB,
+        minFreeBytes: 6 * GiB,
       });
       expect(changed).toHaveBeenCalledTimes(2);
     } finally {
       off();
+      await f.host.stop("quit");
+    }
+  });
+
+  it("defaults location.minFreeBytes to LOCATION_FREE_BYTES when freeBytes is omitted", async () => {
+    const GiB = 1024 ** 3;
+    expect(LOCATION_FREE_BYTES).toBe(6 * GiB);
+    const f = fixture({
+      checkout: "/src",
+      freeBytes: undefined,
+      freeDiskBytes: async () => 5 * GiB,
+    });
+    await f.host.start();
+    try {
+      await f.module.refreshLocationSpace();
+      expect(f.module.status().location).toEqual({
+        path: f.home,
+        custom: false,
+        freeBytes: 5 * GiB,
+        minFreeBytes: LOCATION_FREE_BYTES,
+      });
+    } finally {
       await f.host.stop("quit");
     }
   });
@@ -4759,7 +4782,7 @@ describe("LocalServerModule install location", () => {
     );
     const f = fixture({
       checkout: "/src",
-      freeBytes: 20 * GiB,
+      freeBytes: 6 * GiB,
       freeDiskBytes: probe,
     });
     await f.host.start();
@@ -4774,7 +4797,7 @@ describe("LocalServerModule install location", () => {
         path: f.home,
         custom: false,
         freeBytes: 14 * GiB,
-        minFreeBytes: 20 * GiB,
+        minFreeBytes: 6 * GiB,
       });
       resolvers[1]!(15 * GiB);
       await second;
@@ -4782,7 +4805,7 @@ describe("LocalServerModule install location", () => {
         path: f.home,
         custom: false,
         freeBytes: 15 * GiB,
-        minFreeBytes: 20 * GiB,
+        minFreeBytes: 6 * GiB,
       });
     } finally {
       await f.host.stop("quit");
@@ -4795,7 +4818,7 @@ describe("LocalServerModule install location", () => {
     const probe = vi.fn(async () => free);
     const f = fixture({
       checkout: "/src",
-      freeBytes: 20 * GiB,
+      freeBytes: 6 * GiB,
       freeDiskBytes: probe,
     });
     writeFileSync(path.join(f.home, "tool-download"), "");

@@ -262,7 +262,7 @@ it("leaves a blocked plan for the user to resolve", async () => {
       id: "disk",
       title: "Disk",
       state: "action_required",
-      detail: "Free at least 20 GiB.",
+      detail: "Free at least 6 GiB.",
     },
   ];
   history.replaceState(null, "", "/#start=1&choice=claude");
@@ -283,7 +283,7 @@ it("keeps prerequisite failures beside the primary action", async () => {
       id: "disk",
       title: "Disk",
       state: "action_required",
-      detail: "Free at least 20 GiB.",
+      detail: "Free at least 6 GiB.",
     },
   ];
   render(<App />);
@@ -292,7 +292,7 @@ it("keeps prerequisite failures beside the primary action", async () => {
   ).toHaveProperty("disabled", true);
   expect(
     screen.getByRole("status", { name: "Before installation" }).textContent,
-  ).toContain("20 GiB");
+  ).toContain("6 GiB");
 });
 it("lets runtime sign-in be skipped without retrying or blocking the product", async () => {
   vi.stubGlobal("localStorage", { getItem: () => null, setItem: persist });

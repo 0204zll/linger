@@ -618,9 +618,10 @@ export function legacyMigrationResult(
 const NATIVE_TARGETS = new Set(["darwin-arm64", "linux-x64", "win32-x64"]);
 const MiB = 1024 * 1024;
 const GiB = 1024 * MiB;
-// The free space a first installation asks for, as the installer advises;
-// a local model needs its own on top.
-export const LOCATION_FREE_BYTES = 20 * GiB;
+// Minimum free space reserved for a first installation (native base services,
+// download/extract staging, and runtime headroom); a local model adds its own
+// disk budget on top.
+export const LOCATION_FREE_BYTES = 6 * GiB;
 
 interface PrestageTask {
   readonly home: string;

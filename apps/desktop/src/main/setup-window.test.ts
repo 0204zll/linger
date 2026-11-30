@@ -419,7 +419,7 @@ describe("SetupWindowModule", () => {
           path: "/tmp/linger",
           custom: false,
           ...(freeBytes !== undefined
-            ? { freeBytes, minFreeBytes: 20 * GiB }
+            ? { freeBytes, minFreeBytes: 6 * GiB }
             : {}),
         },
         keys: { composio: false },
@@ -448,7 +448,7 @@ describe("SetupWindowModule", () => {
         path: "/tmp/linger",
         custom: false,
         freeBytes: 12 * GiB,
-        minFreeBytes: 20 * GiB,
+        minFreeBytes: 6 * GiB,
       });
     } finally {
       await host.stop("quit");
