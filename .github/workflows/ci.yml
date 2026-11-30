@@ -334,9 +334,10 @@ jobs:
             find "$cache" -type f -exec touch -m -d '2 hours ago' {} +
           fi
       # Builds every package and test for Windows, then runs the packages that
-      # hold the Windows launcher, process Job, CLI and overlay path code.
+      # hold the Windows launcher, process Job, CLI, overlay path, private
+      # file and daemon platform worker code.
       - run: go test -run '^$' ./...
-      - run: go test ./cmd/linger-computer-launcher ./cmd/linger-pi-launcher ./cmd/linger-teamhub-launcher ./internal/computercli ./internal/computerconfig ./internal/localmodels ./internal/process
+      - run: go test ./cmd/linger-computer-launcher ./cmd/linger-pi-launcher ./cmd/linger-teamhub-launcher ./internal/computercli ./internal/computerconfig ./internal/localmodels ./internal/process ./internal/platform/winprocess ./internal/platform/privatefs ./cmd/linger-computer-daemon
       - run: go test -v ./internal/provider -run '^TestWindowsAntigravityProbeUsesPrivateTempBase$'
       # A failed run saves unpruned; the next successful push prunes.
       - if: success() && github.event_name == 'push'
