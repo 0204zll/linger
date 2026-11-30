@@ -20,7 +20,6 @@ import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
 import { roomDialogMessages } from "./room-dialogs.messages";
 import { roomSettingsMessages as m } from "./room-settings.messages";
-import { sidePanelMessages } from "./task-sidebar/side-panel.messages";
 import {
   requireRoomScope,
   roomQueryKey,
@@ -106,7 +105,6 @@ function RoomSettingsContent({
       data-testid="panel-room-settings"
     >
       <RoomHeader
-        groupRoom={groupRoom}
         members={members}
         canRename={owner}
         onShare={owner ? () => setSharing(true) : undefined}
@@ -220,13 +218,11 @@ function RoomSettingsContent({
  */
 function RoomHeader({
   canRename,
-  groupRoom,
   members,
   onShare,
   room,
 }: {
   canRename: boolean;
-  groupRoom: boolean;
   members: TeamHubActorRef[];
   onShare?: () => void;
   room: TeamHubRoom;
@@ -337,16 +333,6 @@ function RoomHeader({
       {renaming && renameError ? (
         <p className="mt-1 text-xs text-app-danger" role="alert">
           {renameError}
-        </p>
-      ) : null}
-      {room.description ? (
-        <p className="mt-1 line-clamp-2 max-w-[22rem] text-xs leading-[18px] text-muted-foreground">
-          {room.description}
-        </p>
-      ) : null}
-      {groupRoom ? (
-        <p className="mt-1 text-xs tabular-nums text-muted-foreground">
-          {t(sidePanelMessages.memberCount, { count: members.length })}
         </p>
       ) : null}
     </header>

@@ -844,7 +844,8 @@ describe("RoomSurface command availability", () => {
       within(profile).queryByRole("button", { name: "Runtime" }),
     ).toBeNull();
     fireEvent.click(within(profile).getByRole("tab", { name: "Details" }));
-    expect(profile).toHaveTextContent(
+    // The header shows the name and status; the description is not repeated.
+    expect(profile).not.toHaveTextContent(
       "Coding Agent for repository analysis and implementation.",
     );
     expect(room).toHaveClass("min-w-0");
