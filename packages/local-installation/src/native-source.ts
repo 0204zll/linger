@@ -2580,7 +2580,11 @@ async function runNativeSource(
       emit({
         kind: "log",
         stage,
-        message: `Native source installation ended in ${stage}: ${error.name}: ${error.message}\n`,
+        message: `Native source installation ended in ${stage}: ${error.name}: ${error.message}${
+          error.cause instanceof Error
+            ? ` (caused by ${error.cause.name}: ${error.cause.message})`
+            : ""
+        }\n`,
       });
     emit({ kind: "stage", stage, state: "failed", message: detail });
     return {

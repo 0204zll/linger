@@ -515,7 +515,11 @@ locale still prints the recorded birth for the live leader holding the
 lease, and is otherwise left as it is. A start
 that fails before its record is kept ends what it launched: by the lease,
 or, when the lease cannot be proved, by the group of the supervisor it has
-not reaped yet, whose PID cannot belong to another program. Before the
+not reaped yet, whose PID cannot belong to another program. A supervisor
+gets 30 seconds to report ready, and such a rollback 15 seconds; on a heavily
+loaded host one lease listing can outlast that, so the rollback fails only
+when a fresh listing taken after a kill pass past the deadline still finds
+the lease. Before the
 services start, `reclaimNativeOrphans` also ends, on POSIX, a supervisor
 whose command line names a job file in this instance's process directory
 under a lease no record holds, once its environment proves that lease; an

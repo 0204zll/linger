@@ -317,6 +317,12 @@ export async function nativeConfigurationChanged(
   if (!existing || !(await serving(existing))) return false;
   return configurationHash(options) !== existing.configuration;
 }
+// How long a new supervisor gets to spawn its service and report ready, and
+// how long a failed start gets to end what it launched. On a heavily loaded
+// host (load average in the hundreds) either can take longer than 5 s,
+// failing an upgrade's resume that a manual Retry then completes.
+const SUPERVISOR_READY_MS = 30_000;
+const ROLLBACK_STOP_MS = 15_000;
 export async function startNativeProcess(
   options: NativeConfiguration & {
     root: string;
@@ -447,7 +453,7 @@ export async function startNativeProcess(
           reject(
             new Error(`Native ${options.name} supervisor start timed out.`),
           ),
-        5_000,
+        SUPERVISOR_READY_MS,
       );
       const finish = (error?: Error) => {
         clearTimeout(timer);
@@ -496,10 +502,17 @@ export async function startNativeProcess(
       child.unref();
       throw error;
     }
-    const deadline = Date.now() + 5_000;
-    for (;;) {
+    // A listing on a heavily loaded host can itself outlast the deadline, so
+    // only a fresh one taken after a kill pass proves the rollback failed.
+    const deadline = Date.now() + ROLLBACK_STOP_MS;
+    for (let pass = 0; ; pass++) {
       const owned = await nativeLeaseProcesses(lease);
       if (!owned.length) break;
+      if (pass > 0 && Date.now() >= deadline)
+        throw new Error(
+          `Native ${options.name} failed to stop after identity persistence failed.`,
+          { cause: error },
+        );
       const descendants = owned.filter(
         (candidate) => candidate.pid !== child.pid,
       );
@@ -507,11 +520,6 @@ export async function startNativeProcess(
         await signalLeasedProcess(options.name, candidate, lease, "SIGKILL");
       }
       await delay(20);
-      if (Date.now() >= deadline)
-        throw new Error(
-          `Native ${options.name} failed to stop after identity persistence failed.`,
-          { cause: error },
-        );
     }
     // When the lease could not be proved, the supervisor this call spawned
     // and has not reaped is still provably its own, and so is the group it
