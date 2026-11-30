@@ -6856,6 +6856,8 @@ export interface components {
       replied: boolean;
       agent: components["schemas"]["RoomRunStatusAgentRef"];
       status: components["schemas"]["RoomRunStatusState"];
+      /** @description True while the active Run is still queued and has not started running yet; omitted once running or terminal. */
+      queued?: boolean;
       visibility_kind?: components["schemas"]["RoomRunVisibilityKind"];
       /**
        * Format: int32

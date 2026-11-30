@@ -1157,6 +1157,51 @@ describe("RunLoop", () => {
     harness.state.close();
   });
 
+  it("retries failed early status open upon provider_ready even without pre-start status updates", async () => {
+    const openCalls: Parameters<RuntimeStatusPublisher["open"]>[0][] = [];
+    const published: RuntimeStatusUpdate[][] = [];
+    const publisher: RuntimeStatusPublisher = {
+      open: vi.fn(async (input) => {
+        openCalls.push(input);
+        if (openCalls.length === 1) {
+          throw new Error("transient early open failure");
+        }
+        return {
+          publish: async (events: readonly RuntimeStatusUpdate[]) => {
+            published.push([...events]);
+          },
+        };
+      }),
+      close: async () => undefined,
+    };
+    const harness = createHarness(undefined, undefined, publisher);
+    const run = new FakeRun([{ type: "status.changed", status: "thinking" }]);
+    harness.provider.startGate = deferred<AgentRun>();
+    enqueue(harness.state, message("wake without pre-start callback"));
+    harness.execution.start();
+
+    await vi.waitFor(() => expect(harness.provider.starts).toHaveLength(1));
+    await vi.waitFor(() => expect(openCalls).toHaveLength(1));
+    expect(openCalls[0]?.initialStatus).toEqual({
+      type: "status.changed",
+      status: "queued",
+    });
+
+    harness.provider.startGate.resolve(run);
+    await vi.waitFor(() => expect(openCalls).toHaveLength(2));
+    expect(openCalls[1]?.initialStatus).toBeUndefined();
+    await vi.waitFor(() =>
+      expect(published.flat()).toContainEqual({
+        type: "status.changed",
+        status: "thinking",
+      }),
+    );
+
+    run.complete("done");
+    await harness.execution.drain({ cancelActive: false });
+    harness.state.close();
+  });
+
   it("logs every model request and tool call on the Run's timeline", async () => {
     const harness = createHarness();
     const usage = { input: 9, cacheRead: 4, cacheWrite: 0, output: 2 };
@@ -4226,7 +4271,7 @@ describe("RunLoop injected feature ports", () => {
     await vi.waitFor(() => expect(run.waitCalls).toBe(1));
     run.complete("done");
     await harness.execution.drain({ cancelActive: false });
-    expect(publisher.opened).toBe(1);
+    expect(publisher.opened).toBe(2);
     expect(onRunEvent.mock.calls.map((call) => call[0])).toEqual(events);
     expect(harness.state.getLocalRun(runId)?.status).toBe("succeeded");
     expect(

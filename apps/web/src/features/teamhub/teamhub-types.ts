@@ -225,6 +225,7 @@ export interface TeamHubRunStatus {
   /** TeamHub's judgment that an active Run's Agent has replied and is no longer working. */
   replied: boolean;
   revision: number;
+  queued?: boolean;
   stop_reason?: string;
   visibility_kind?: TeamHubRunVisibilityKind;
   queue_ahead?: number;

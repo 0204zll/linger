@@ -9546,6 +9546,9 @@ type RoomRunStatus struct {
 	// QueueAhead Optional count of active or queued runs ahead of a starting Run waiting to run.
 	QueueAhead *int32 `json:"queue_ahead,omitempty"`
 
+	// Queued True while the active Run is still queued and has not started running yet; omitted once running or terminal.
+	Queued *bool `json:"queued,omitempty"`
+
 	// Replied The active Run's latest output is the Agent's final reply and nothing it must still answer or do came after it, while its native turn may still be ending. Clients show the Agent as no longer working; the Room list leaves the Run out the same way.
 	Replied bool `json:"replied"`
 

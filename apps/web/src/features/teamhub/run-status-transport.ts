@@ -165,6 +165,7 @@ function parseRunStatus(
     typeof run.replied !== "boolean" ||
     !Number.isSafeInteger(run.event_ordinal) ||
     (run.event_ordinal as number) < 0 ||
+    (run.queued !== undefined && typeof run.queued !== "boolean") ||
     (run.stop_reason !== undefined && typeof run.stop_reason !== "string") ||
     (run.visibility_kind !== undefined &&
       typeof run.visibility_kind !== "string") ||

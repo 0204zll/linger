@@ -165,6 +165,11 @@ components:
           $ref: "#/components/schemas/RoomRunStatusAgentRef"
         status:
           $ref: "#/components/schemas/RoomRunStatusState"
+        queued:
+          type: boolean
+          description: >-
+            True while the active Run is still queued and has not started running yet; omitted
+            once running or terminal.
         visibility_kind:
           $ref: "#/components/schemas/RoomRunVisibilityKind"
         queue_ahead:

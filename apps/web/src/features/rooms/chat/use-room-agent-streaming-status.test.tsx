@@ -472,6 +472,98 @@ describe("Room Agent streaming status", () => {
       expect.objectContaining({ id: "run-status-reviewer" }),
     ]);
   });
+
+  it("prefers an executing unreplied Run over a newer queued Run for the same Agent", () => {
+    const agent = agentRef();
+    const executing = {
+      ...runStatus(agent),
+      id: "run-status-running",
+      run_id: "run-status-running",
+      created_at: "2026-08-14T10:00:00Z",
+      updated_at: "2026-08-14T10:00:01Z",
+    };
+    const newerQueued = {
+      ...runStatus(agent),
+      id: "run-status-queued",
+      run_id: "run-status-queued",
+      queued: true,
+      visibility_kind: "starting" as const,
+      queue_ahead: 1,
+      created_at: "2026-08-14T10:01:00Z",
+      updated_at: "2026-08-14T10:01:01Z",
+    };
+    runStatusState.current = [newerQueued, executing];
+
+    const { result } = renderHook(() =>
+      useRoomAgentStreamingStatus({
+        messages: messageState.current,
+        roomId: "room-1",
+        tenantId: "tenant-1",
+      }),
+    );
+
+    expect(result.current.runStatuses).toEqual([executing]);
+  });
+
+  it("prefers a newer queued unreplied Run over an executing already-replied Run", () => {
+    const agent = agentRef();
+    const repliedExecuting = {
+      ...runStatus(agent),
+      id: "run-status-replied",
+      run_id: "run-status-replied",
+      replied: true,
+      created_at: "2026-08-14T10:00:00Z",
+      updated_at: "2026-08-14T10:00:01Z",
+    };
+    const newerQueued = {
+      ...runStatus(agent),
+      id: "run-status-queued",
+      run_id: "run-status-queued",
+      queued: true,
+      visibility_kind: "starting" as const,
+      created_at: "2026-08-14T10:01:00Z",
+      updated_at: "2026-08-14T10:01:01Z",
+    };
+    runStatusState.current = [repliedExecuting, newerQueued];
+
+    const { result } = renderHook(() =>
+      useRoomAgentStreamingStatus({
+        messages: messageState.current,
+        roomId: "room-1",
+        tenantId: "tenant-1",
+      }),
+    );
+
+    expect(result.current.runStatuses).toEqual([newerQueued]);
+  });
+
+  it("prefers a running snapshot over a queued snapshot for the same Run at equal revision and updated_at", () => {
+    const agent = agentRef();
+    const queuedSnapshot = {
+      ...runStatus(agent),
+      revision: 0,
+      queued: true,
+      visibility_kind: "starting" as const,
+      updated_at: "2026-08-14T10:00:01Z",
+    };
+    const runningSnapshot = {
+      ...runStatus(agent),
+      revision: 0,
+      visibility_kind: "foreground" as const,
+      updated_at: "2026-08-14T10:00:01Z",
+    };
+    runStatusState.current = [runningSnapshot, queuedSnapshot];
+
+    const { result } = renderHook(() =>
+      useRoomAgentStreamingStatus({
+        messages: messageState.current,
+        roomId: "room-1",
+        tenantId: "tenant-1",
+      }),
+    );
+
+    expect(result.current.runStatuses).toEqual([runningSnapshot]);
+  });
 });
 
 function outputRecord(

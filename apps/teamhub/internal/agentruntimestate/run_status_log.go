@@ -192,6 +192,10 @@ func RoomRunStatus(fields RoomRunStatusFields) httpapi.RoomRunStatus {
 	if fields.StopReason != "" {
 		status.StopReason = &fields.StopReason
 	}
+	if fields.RunStatus == "queued" {
+		queued := true
+		status.Queued = &queued
+	}
 	if fields.VisibilityKind != "" {
 		kind := httpapi.RoomRunVisibilityKind(fields.VisibilityKind)
 		status.VisibilityKind = &kind

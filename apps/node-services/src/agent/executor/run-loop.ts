@@ -1213,7 +1213,7 @@ export class RunLoop {
     execution.runtimeStatusOpening = null;
     const hadPreStartStatus = execution.preStartStatusActive;
     execution.preStartStatusActive = false;
-    if (execution.runtimeStatus === null && hadPreStartStatus) {
+    if (execution.runtimeStatus === null) {
       execution.runtimeStatus = await this.#openRuntimeStatus(
         runId,
         execution.provenance,

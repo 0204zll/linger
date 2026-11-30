@@ -241,6 +241,7 @@ describe("Run status transport", () => {
 
     const updated = {
       ...run("run-1", 1),
+      queued: true,
       visibility_kind: "starting" as const,
       queue_ahead: 2,
     };
@@ -261,15 +262,31 @@ describe("Run status transport", () => {
       kind: "agent_run.status_changed",
       run: {
         ...published("run-1", 2, "active").run,
+        queued: true,
         visibility_kind: "background_callback",
         visibility_title: "Voxel pelican",
       },
     });
     expect(collections.at(-1)?.[0]).toMatchObject({
       revision: 2,
+      queued: true,
       visibility_kind: "background_callback",
       visibility_title: "Voxel pelican",
     });
+  });
+
+  it("rejects announcements with non-boolean queued flag", async () => {
+    const onError = vi.fn();
+    const harness = createHarness([]);
+    harness.subscribe({ onError });
+    await harness.announce({
+      kind: "agent_run.status_changed",
+      run: {
+        ...published("run-1", 1, "active").run,
+        queued: "true",
+      },
+    });
+    expect(onError).toHaveBeenCalledOnce();
   });
 });
 

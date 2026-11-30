@@ -94,7 +94,7 @@ function mergeRunStatuses(
   for (const runStatus of runStatusesById.values()) {
     if (runStatus.status !== "active") continue;
     const current = latestActiveRunStatusByAgentId.get(runStatus.agent.id);
-    if (!current || compareRunStatusRecency(current, runStatus) < 0) {
+    if (!current || compareActiveRunStatusPriority(current, runStatus) < 0) {
       latestActiveRunStatusByAgentId.set(runStatus.agent.id, runStatus);
     }
   }
@@ -123,6 +123,22 @@ function mergeRunStatusSnapshot(
   }
 }
 
+function compareActiveRunStatusPriority(
+  left: TeamHubRunStatus,
+  right: TeamHubRunStatus,
+) {
+  const rankComparison = activeRunStatusRank(left) - activeRunStatusRank(right);
+  if (rankComparison !== 0) return rankComparison;
+  return compareRunStatusRecency(left, right);
+}
+
+function activeRunStatusRank(runStatus: TeamHubRunStatus) {
+  if (!runStatus.queued && !runStatus.replied) return 3;
+  if (Boolean(runStatus.queued) && !runStatus.replied) return 2;
+  if (!runStatus.queued && runStatus.replied) return 1;
+  return 0;
+}
+
 function compareRunStatusRecency(
   left: TeamHubRunStatus,
   right: TeamHubRunStatus,
@@ -141,9 +157,10 @@ function compareRunStatusSnapshotRecency(
   if (left.revision !== right.revision) return left.revision - right.revision;
   const updatedAtComparison = left.updated_at.localeCompare(right.updated_at);
   if (updatedAtComparison !== 0) return updatedAtComparison;
-  return runStatusTerminalRank(left) - runStatusTerminalRank(right);
+  return runStatusPhaseRank(left) - runStatusPhaseRank(right);
 }
 
-function runStatusTerminalRank(runStatus: TeamHubRunStatus) {
-  return runStatus.status === "active" ? 0 : 1;
+function runStatusPhaseRank(runStatus: TeamHubRunStatus) {
+  if (runStatus.status !== "active") return 2;
+  return !runStatus.queued ? 1 : 0;
 }

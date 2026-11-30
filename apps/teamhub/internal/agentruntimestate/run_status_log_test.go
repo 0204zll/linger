@@ -113,6 +113,26 @@ func TestRoomRunStatusIncludesVisibilityAndActiveStartingQueueAhead(t *testing.T
 	}
 }
 
+func TestRoomRunStatusMarksQueuedRunsOnlyWhileQueued(t *testing.T) {
+	queued := RoomRunStatus(RoomRunStatusFields{
+		RunID: "run-queued", RoomID: "room-1", RunStatus: "queued",
+		AgentActorID: "actor-1", AgentKind: "agent", AgentDisplayName: "Codex",
+	})
+	if queued.Queued == nil || !*queued.Queued {
+		t.Fatalf("queued run status Queued=%v, want true", queued.Queued)
+	}
+
+	for _, status := range []string{"running", "succeeded", "failed", "canceled"} {
+		got := RoomRunStatus(RoomRunStatusFields{
+			RunID: "run-" + status, RoomID: "room-1", RunStatus: status,
+			AgentActorID: "actor-1", AgentKind: "agent", AgentDisplayName: "Codex",
+		})
+		if got.Queued != nil {
+			t.Fatalf("status=%s unexpectedly set Queued=%t", status, *got.Queued)
+		}
+	}
+}
+
 func TestNormalizeOfferedQueuedStatusWithQueueAhead(t *testing.T) {
 	if _, err := normalizeOfferedPresentationEvent(json.RawMessage(`{"type":"status.changed","status":"queued","queue_ahead":2}`)); err != nil {
 		t.Fatalf("expected queued status with queue_ahead=2 to normalize: %v", err)
