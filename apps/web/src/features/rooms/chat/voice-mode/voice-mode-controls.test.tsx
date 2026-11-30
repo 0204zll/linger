@@ -513,9 +513,16 @@ describe("Voice Mode right after Linger starts", () => {
         "Waiting for speech recognition on this computer…",
       ),
     );
+    // The wait is said beside the disabled button, not only on hover.
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Waiting for speech recognition on this computer…",
+    );
     // The Computer reconnects and reports its local speech.
     reported = true;
     await waitFor(() => expect(transport.open).toHaveBeenCalledOnce());
+    expect(
+      screen.queryByText("Waiting for speech recognition on this computer…"),
+    ).toBeNull();
     expect(screen.queryByRole("dialog", { name: "Turn on voice" })).toBeNull();
   });
 
@@ -560,6 +567,9 @@ describe("Voice Mode right after Linger starts", () => {
       "title",
       "Waiting for speech recognition on this computer…",
     );
+    expect(
+      screen.queryByText("Waiting for speech recognition on this computer…"),
+    ).toBeNull();
     expect(transport.open).not.toHaveBeenCalled();
   });
 

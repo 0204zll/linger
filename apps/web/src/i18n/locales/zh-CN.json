@@ -3788,7 +3788,7 @@
     "sizeGb": "{gb} GB",
     "downloadProgressLabel": "{name} 下载进度",
     "downloadStepVerify": "正在校验…",
-    "downloadStarting": "正在开始下载…",
+    "downloadStarting": "正在选择最快的下载源（网络较慢时最多需要一分钟）…",
     "downloadProgressStats": "{percent}% · {done} / {total}",
     "downloadProgressStatsWithSpeed": "{percent}% · {done} / {total} · {speed}/s",
     "downloadProgressStatsWithTimeLeft": "{percent}% · {done} / {total} · {speed}/s · {left}",

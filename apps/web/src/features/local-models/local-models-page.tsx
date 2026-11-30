@@ -11,7 +11,7 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useParams, useSearchParams } from "react-router";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 
 import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
@@ -563,6 +563,7 @@ function ComputerModels({
   const t = useT();
   const { client } = useTeamHubRuntime();
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   // Only the owner switches sources, and only their own Computers carry a
   // display name here.
   const hasOwnedSource = displayName !== undefined;
@@ -909,6 +910,10 @@ function ComputerModels({
             computerId={computerId}
             computerName={computerName}
             computerOffline={offline}
+            // Cloud speech is set up in Settings › Voice, on its Cloud tab.
+            onSwitchToCloud={() =>
+              void navigate(`/t/${tenantId}/settings/voice?tab=cloud`)
+            }
             tenantId={tenantId}
           />
         </div>

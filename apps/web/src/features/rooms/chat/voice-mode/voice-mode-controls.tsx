@@ -1,6 +1,7 @@
 import {
   AudioWave01Icon,
   Cancel01Icon,
+  Loading03Icon,
   Mic01Icon,
   MicOff01Icon,
   RotateLeft01Icon,
@@ -166,6 +167,23 @@ export function VoiceModeControls(props: {
   if (!entered)
     return (
       <>
+        {waitingForLocal ? (
+          // The button stays disabled for up to 15 s while the Computer
+          // reconnects; say so beside it, not only in its hover hint.
+          <span
+            className="mr-2 inline-flex min-w-0 items-center gap-1.5 text-xs text-app-muted"
+            role="status"
+          >
+            <Icon
+              className="shrink-0 animate-spin motion-reduce:animate-none"
+              icon={Loading03Icon}
+              size={14}
+            />
+            <span className="truncate">
+              {t(voiceModeMessages.waitingForLocalSpeech)}
+            </span>
+          </span>
+        ) : null}
         <Button
           aria-label={t(
             closing ? voiceModeMessages.finishing : voiceModeMessages.start,

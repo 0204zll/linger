@@ -288,7 +288,11 @@ describe("VoiceLocalModelsSection", () => {
     const row = (await screen.findByText("SenseVoice Small (INT8)")).closest(
       "[data-speech-model]",
     ) as HTMLElement;
-    expect(within(row).getByText("Starting download…")).toBeInTheDocument();
+    expect(
+      within(row).getByText(
+        "Choosing the fastest download source (up to a minute on a slow network)…",
+      ),
+    ).toBeInTheDocument();
     expect(within(row).queryByText(/0%/)).not.toBeInTheDocument();
   });
 
