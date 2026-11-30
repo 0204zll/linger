@@ -44,10 +44,10 @@ const (
 	// firstReadTimeout bounds the status read a Run waits for when the
 	// Library has none yet.
 	firstReadTimeout = 5 * time.Second
-	// defaultIdleUnloadTTL is how long a loaded local model may sit unused
-	// before the idle sweeper unloads it with `library unload`, never
-	// `stack down`; localmodels stops Bifrost only once it serves nothing.
-	defaultIdleUnloadTTL = 15 * time.Minute
+	// defaultIdleUnloadTTL disables automatic idle unload by default so loaded
+	// local models remain resident unless a positive Options.IdleUnloadTTL is
+	// configured (avoiding half-unloaded state if gateway deregistration fails).
+	defaultIdleUnloadTTL time.Duration = 0
 	// defaultIdleSweepInterval bounds how often the idle sweeper checks for
 	// loaded models past their idle TTL.
 	defaultIdleSweepInterval = 30 * time.Second
@@ -89,8 +89,8 @@ type Options struct {
 	// WarmupPrefix runs post-load static prefix warm-up for loaded PolyStrata models.
 	WarmupPrefix func(ctx context.Context, target PrefixWarmupTarget) (bool, error)
 	// IdleUnloadTTL is how long a loaded model may sit unused before automatic
-	// unload. Zero uses defaultIdleUnloadTTL (15m); a negative duration disables
-	// idle auto-unload.
+	// `library unload`. Zero or negative disables idle auto-unload (the default);
+	// a positive duration enables the idle sweeper for that idle span.
 	IdleUnloadTTL time.Duration
 	// IdleSweepInterval controls how often the idle sweeper ticks. Zero uses
 	// defaultIdleSweepInterval (30s).

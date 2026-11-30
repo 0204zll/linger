@@ -180,6 +180,21 @@ func TestIdleSweeperDisabledWhenTTLIsNegative(t *testing.T) {
 	}
 }
 
+func TestIdleSweeperDisabledByDefaultWhenTTLIsZero(t *testing.T) {
+	fake := newFakeTool(t)
+	fake.write("status.json", status(model(testModel, "loaded")))
+	record := &recorder{}
+	clock := newTestClock(time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC))
+	library := newIdleTestLibrary(t, fake, record, clock, 0, 10*time.Millisecond)
+	library.Refresh(context.Background())
+
+	clock.Advance(2 * time.Hour)
+	library.sweepIdleModels()
+	if calls := callsWithPrefix(fake, "unload "); len(calls) != 0 {
+		t.Fatalf("default-disabled sweeper unloaded model: %v", calls)
+	}
+}
+
 func TestIdleUnloadRaceEnsureLoadedWaitsAndReloads(t *testing.T) {
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "loaded")))
