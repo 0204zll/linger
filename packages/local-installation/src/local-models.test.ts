@@ -131,10 +131,30 @@ test("delegates planning and review without pinning a model, decision or GPU", a
 });
 test("plans exactly the model picked in setup and keeps it through approval", async () => {
   const f = await fixture();
-  const planner: { quant?: string } = {};
+  const planner: { quant?: string; defaultQuants: Record<string, string> } = {
+    defaultQuants: {
+      "qwen3.6-35b-a3b": "UD-IQ4_XS",
+      "inkling-2-mini": "UD-Q4_K_M",
+      "inkling-2-mini-q3-poly": "UD-Q3_K_XL",
+      "ornith-1.5-9b": "Q4_K_M",
+    },
+  };
   const call = vi.fn<typeof runLocalmodels>(async (home, args, options) => {
     if (args[0] === "stack" && args[1] === "plan") {
       const llm = args.indexOf("--llm");
+      const id = args[llm + 1]!;
+      const quantIdx = args.indexOf("--quant");
+      if (id === "inkling-2-mini-q3-poly" && quantIdx >= 0) {
+        return {
+          code: 2,
+          stdout: "",
+          stderr:
+            "stack: --quant: inkling-2-mini-q3-poly is a Strata recipe; these pin llama.cpp only",
+        };
+      }
+      const quant =
+        planner.quant ??
+        (quantIdx >= 0 ? args[quantIdx + 1] : planner.defaultQuants[id]);
       await writeFile(
         args[args.indexOf("--out") + 1]!,
         JSON.stringify({
@@ -142,8 +162,8 @@ test("plans exactly the model picked in setup and keeps it through approval", as
           plan_id: f.id,
           llm: {
             model: {
-              id: args[llm + 1],
-              quant: planner.quant ?? args[args.indexOf("--quant") + 1],
+              id,
+              quant,
             },
           },
         }),
@@ -156,13 +176,8 @@ test("plans exactly the model picked in setup and keeps it through approval", as
   const picked = { ...f.options, localModel: "qwen3.6-35b-a3b:UD-IQ4_XS" };
   await prepareLocalModels(f.instance, picked, { localmodels: call });
   const plans = () => call.mock.calls.filter((c) => c[1][1] === "plan");
-  const plan = plans()[0]![1];
-  expect(plan.slice(2, 6)).toEqual([
-    "--llm",
-    "qwen3.6-35b-a3b",
-    "--quant",
-    "UD-IQ4_XS",
-  ]);
+  expect(plans()[0]![1].slice(2, 4)).toEqual(["--llm", "qwen3.6-35b-a3b"]);
+  expect(plans()[0]![1]).not.toContain("--quant");
   const inputs = JSON.parse(
     await readFile(
       path.join(f.home, "runtime/localmodels/plan-inputs.json"),
@@ -181,13 +196,29 @@ test("plans exactly the model picked in setup and keeps it through approval", as
   // The same pick again keeps the plan; another pick plans again.
   await prepareLocalModels(f.instance, picked, { localmodels: call });
   expect(plans()).toHaveLength(1);
+  // A Strata/PolyStrata recipe succeeds on the first call without --quant.
   await prepareLocalModels(
     f.instance,
-    { ...f.options, localModel: "inkling-2-mini:UD-Q4_K_M" },
+    { ...f.options, localModel: "inkling-2-mini-q3-poly:UD-Q3_K_XL" },
     { localmodels: call },
   );
   expect(plans()).toHaveLength(2);
-  expect(plans()[1]![1]).toContain("inkling-2-mini");
+  expect(plans()[1]![1]).toContain("inkling-2-mini-q3-poly");
+  expect(plans()[1]![1]).not.toContain("--quant");
+  // A non-default quant on a multi-variant llama.cpp model retries with --quant.
+  await prepareLocalModels(
+    f.instance,
+    { ...f.options, localModel: "qwen3.6-35b-a3b:UD-Q4_K_M" },
+    { localmodels: call },
+  );
+  expect(plans()).toHaveLength(4);
+  expect(plans()[2]![1]).not.toContain("--quant");
+  expect(plans()[3]![1].slice(2, 6)).toEqual([
+    "--llm",
+    "qwen3.6-35b-a3b",
+    "--quant",
+    "UD-Q4_K_M",
+  ]);
   // A planner that swaps in another quant is refused before saving its plan.
   planner.quant = "UD-IQ3_XXS";
   const before = await readFile(

@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { sleep } from "@linger/service-kit";
 import { resolveBundledPi } from "./bundled-pi.js";
-import { splitLibraryModel } from "./setup-models.js";
+import { planChosenLibraryModel, splitLibraryModel } from "./setup-models.js";
 import {
   atomicPrivate,
   INSTANCE_BUSY,
@@ -640,37 +640,56 @@ export async function prepareLocalModels(
     if (!saved || options.localModelsReplan || otherModel) {
       const temporary = path.join(root, `plan-${randomUUID()}.json`);
       try {
-        const result = await command([
-          "stack",
-          "plan",
-          ...(chosen ? ["--llm", chosen.id, "--quant", chosen.quant] : []),
-          "--defer-services",
-          ...(shareGpu ? ["--share-gpu"] : []),
-          "--decision",
-          "none",
-          "--base-dir",
-          path.join(root, "models"),
-          "--out",
-          temporary,
-          "--json",
-        ]);
-        if (result.code !== 0)
-          return refused(
-            "LOCAL_MODELS_UNAVAILABLE",
-            "The upstream planner could not create a local model plan",
-            ["stack", "plan"],
-            result,
-          );
-        const generated = await readPrivate(temporary);
-        if (!generated)
-          throw new Error("The upstream planner did not save a plan.");
+        const runPlan = (modelArgs: string[]) =>
+          command([
+            "stack",
+            "plan",
+            ...modelArgs,
+            "--defer-services",
+            ...(shareGpu ? ["--share-gpu"] : []),
+            "--decision",
+            "none",
+            "--base-dir",
+            path.join(root, "models"),
+            "--out",
+            temporary,
+            "--json",
+          ]);
+        let generated: string;
         if (chosen) {
-          const model = JSON.parse(generated)?.llm?.model;
-          if (model?.id !== chosen.id || model?.quant !== chosen.quant)
-            return action(
+          const outcome = await planChosenLibraryModel(
+            chosen,
+            runPlan,
+            () => readPrivate(temporary),
+            () => rm(temporary, { force: true }),
+          );
+          if (!outcome.ok) {
+            if (outcome.substituted)
+              return action(
+                "LOCAL_MODELS_UNAVAILABLE",
+                "The upstream planner did not plan the chosen local model.",
+              );
+            return refused(
               "LOCAL_MODELS_UNAVAILABLE",
-              "The upstream planner did not plan the chosen local model.",
+              "The upstream planner could not create a local model plan",
+              ["stack", "plan"],
+              outcome.result,
             );
+          }
+          generated = outcome.raw;
+        } else {
+          const result = await runPlan([]);
+          if (result.code !== 0)
+            return refused(
+              "LOCAL_MODELS_UNAVAILABLE",
+              "The upstream planner could not create a local model plan",
+              ["stack", "plan"],
+              result,
+            );
+          const read = await readPrivate(temporary);
+          if (!read)
+            throw new Error("The upstream planner did not save a plan.");
+          generated = read;
         }
         const planned = await reviewSavedModelPlan(
           home,

@@ -420,8 +420,13 @@ unscored and is left out. A failing library report leaves the list empty
 (the page keeps the planned model alone) and a failing hardware report
 leaves it without estimates; neither fails the inspection. `checkSetupModel`
 prices one picked model for this computer with `stack plan --llm <id>
---quant <q> --decision none --defer-services --offline` (and the GPU-sharing
-flag), into a temporary file: whether it fits, else the kit's refusal code
+--decision none --defer-services --offline` (omitting `--quant` first so
+Strata/PolyStrata recipes and single-variant llama.cpp entries succeed without
+hitting the llama.cpp-only `--quant` guard, retrying with `--quant <q>` only
+when a multi-variant entry defaults to another quant or refuses with
+`MEMORY_INSUFFICIENT` / `DISK_INSUFFICIENT`, and keeping the first refusal if
+that retry returns `STACK_PLAN_FAILED` or no structured code), into a
+temporary file: whether it fits, else the kit's refusal code
 (such as `MEMORY_INSUFFICIENT` or `DISK_INSUFFICIENT`), `PLAN_FAILED` when it
 names none, or `MODEL_SUBSTITUTED` when the plan picked another model; and
 its memory, download and disk needs.

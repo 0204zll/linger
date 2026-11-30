@@ -259,8 +259,6 @@ it("prices a picked model with an offline plan into a temporary file", async () 
     "plan",
     "--llm",
     "qwen3.6-35b-a3b",
-    "--quant",
-    "UD-IQ4_XS",
     "--decision",
     "none",
     "--defer-services",
@@ -271,6 +269,7 @@ it("prices a picked model with an offline plan into a temporary file", async () 
     out,
     "--json",
   ]);
+  expect(localmodels).toHaveBeenCalledTimes(1);
   expect(check).toEqual({
     library: "qwen3.6-35b-a3b:UD-IQ4_XS",
     fits: true,
@@ -284,6 +283,180 @@ it("prices a picked model with an offline plan into a temporary file", async () 
   await expect(
     import("node:fs/promises").then((fs) => fs.stat(out)),
   ).rejects.toThrow();
+});
+
+it("omits --quant for Strata recipes and pins --quant only when a multi-variant model defaults elsewhere", async () => {
+  const strata = vi.fn(async (_home: string, args: string[]) => {
+    if (args.includes("--quant")) {
+      return {
+        code: 2,
+        stdout: "",
+        stderr:
+          "stack: --quant: inkling-2-mini-q3-poly is a Strata recipe; these pin llama.cpp only",
+      };
+    }
+    await writeFile(
+      args[args.indexOf("--out") + 1]!,
+      plan(
+        { id: "inkling-2-mini-q3-poly", quant: "UD-Q3_K_XL" },
+        {
+          ram_needed_bytes: 16e9,
+          disk_needed_bytes: 15e9,
+          disk_free_bytes: 1e12,
+        },
+      ),
+    );
+    return { code: 0, stdout: "{}", stderr: "" };
+  });
+  expect(
+    await checkSetupModel("/owned", "inkling-2-mini-q3-poly:UD-Q3_K_XL", {
+      localmodels: strata,
+    }),
+  ).toMatchObject({ fits: true, memoryBytes: 16e9 });
+  expect(strata).toHaveBeenCalledTimes(1);
+  expect(strata.mock.calls[0]?.[1]).not.toContain("--quant");
+
+  // Multi-variant llama.cpp: default returns UD-IQ4_XS, so retry pins --quant UD-Q4_K_M.
+  const multiVariant = vi.fn(async (_home: string, args: string[]) => {
+    const quantIdx = args.indexOf("--quant");
+    const quant = quantIdx >= 0 ? args[quantIdx + 1]! : "UD-IQ4_XS";
+    await writeFile(
+      args[args.indexOf("--out") + 1]!,
+      plan(
+        { id: "qwen3.6-35b-a3b", quant },
+        { ram_needed_bytes: quant === "UD-Q4_K_M" ? 38e9 : 34e9 },
+      ),
+    );
+    return { code: 0, stdout: "{}", stderr: "" };
+  });
+  expect(
+    await checkSetupModel("/owned", "qwen3.6-35b-a3b:UD-Q4_K_M", {
+      localmodels: multiVariant,
+    }),
+  ).toMatchObject({ fits: true, memoryBytes: 38e9 });
+  expect(multiVariant).toHaveBeenCalledTimes(2);
+  expect(multiVariant.mock.calls[0]?.[1]).not.toContain("--quant");
+  expect(multiVariant.mock.calls[1]?.[1]).toEqual(
+    expect.arrayContaining([
+      "--llm",
+      "qwen3.6-35b-a3b",
+      "--quant",
+      "UD-Q4_K_M",
+    ]),
+  );
+
+  // Strata refusal is preserved instead of being overwritten by the --quant guard error.
+  const strataMemoryRefused = vi.fn(async (_home: string, args: string[]) => {
+    if (args.includes("--quant")) {
+      return {
+        code: 2,
+        stdout: JSON.stringify({
+          schema: "localmodels.stack-plan-error/v1",
+          event: "error",
+          code: "STACK_PLAN_FAILED",
+        }),
+        stderr:
+          "stack: --quant: inkling-2-mini-q3-poly is a Strata recipe; these pin llama.cpp only",
+      };
+    }
+    return {
+      code: 2,
+      stdout: JSON.stringify({
+        schema: "localmodels.stack-plan-error/v1",
+        event: "error",
+        code: "MEMORY_INSUFFICIENT",
+      }),
+      stderr: "stack: not enough RAM",
+    };
+  });
+  expect(
+    await checkSetupModel("/owned", "inkling-2-mini-q3-poly:UD-Q3_K_XL", {
+      localmodels: strataMemoryRefused,
+    }),
+  ).toEqual({
+    library: "inkling-2-mini-q3-poly:UD-Q3_K_XL",
+    fits: false,
+    code: "MEMORY_INSUFFICIENT",
+  });
+
+  // When the default quant refuses MEMORY_INSUFFICIENT, retrying with --quant
+  // can still succeed for a smaller variant.
+  const smallerVariantFits = vi.fn(async (_home: string, args: string[]) => {
+    if (!args.includes("--quant")) {
+      return {
+        code: 2,
+        stdout: JSON.stringify({
+          schema: "localmodels.stack-plan-error/v1",
+          event: "error",
+          code: "MEMORY_INSUFFICIENT",
+        }),
+        stderr: "stack: default quant needs more RAM",
+      };
+    }
+    const out = args[args.indexOf("--out") + 1]!;
+    await writeFile(
+      out,
+      plan(
+        { id: "qwen3.6-35b-a3b", quant: "UD-IQ3_XXS" },
+        {
+          ram_needed_bytes: 20e9,
+          download_bytes: 16e9,
+          disk_needed_bytes: 17e9,
+        },
+      ),
+    );
+    return { code: 0, stdout: "{}", stderr: "" };
+  });
+  expect(
+    await checkSetupModel("/owned", "qwen3.6-35b-a3b:UD-IQ3_XXS", {
+      localmodels: smallerVariantFits,
+    }),
+  ).toMatchObject({ fits: true, memoryBytes: 20e9 });
+  expect(smallerVariantFits).toHaveBeenCalledTimes(2);
+  expect(smallerVariantFits.mock.calls[0]?.[1]).not.toContain("--quant");
+  expect(smallerVariantFits.mock.calls[1]?.[1]).toEqual(
+    expect.arrayContaining([
+      "--llm",
+      "qwen3.6-35b-a3b",
+      "--quant",
+      "UD-IQ3_XXS",
+    ]),
+  );
+
+  // Non-resource refusals (such as HUB_UNREACHABLE or STACK_PLAN_FAILED) fail
+  // immediately without paying a second --quant probe.
+  for (const code of ["HUB_UNREACHABLE", "STACK_PLAN_FAILED"] as const) {
+    const nonRetryable = vi.fn(async () => ({
+      code: 2,
+      stdout: JSON.stringify({
+        schema: "localmodels.stack-plan-error/v1",
+        event: "error",
+        code,
+      }),
+      stderr: `stack: ${code}`,
+    }));
+    expect(
+      await checkSetupModel("/owned", "inkling-2-mini-q3-poly:UD-Q3_K_XL", {
+        localmodels: nonRetryable,
+      }),
+    ).toEqual({
+      library: "inkling-2-mini-q3-poly:UD-Q3_K_XL",
+      fits: false,
+      code,
+    });
+    expect(nonRetryable).toHaveBeenCalledTimes(1);
+  }
+
+  // Non-empty malformed plan JSON throws instead of being misreported as MODEL_SUBSTITUTED.
+  const corruptPlan = vi.fn(async (_home: string, args: string[]) => {
+    await writeFile(args[args.indexOf("--out") + 1]!, "{not-json");
+    return { code: 0, stdout: "{}", stderr: "" };
+  });
+  await expect(
+    checkSetupModel("/owned", "inkling-2-mini:UD-Q4_K_M", {
+      localmodels: corruptPlan,
+    }),
+  ).rejects.toThrow(SyntaxError);
 });
 
 it("reports the kit's refusal, a substituted model and a short disk", async () => {

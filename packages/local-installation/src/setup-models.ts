@@ -262,6 +262,96 @@ export async function listSetupModels(
   };
 }
 
+export interface StackPlanResult {
+  readonly code: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+const QUANT_RETRYABLE_REFUSALS = new Set([
+  "MEMORY_INSUFFICIENT",
+  "DISK_INSUFFICIENT",
+]);
+
+function parseStackPlanErrorCode(stdout: string): string | undefined {
+  try {
+    const refusal = record(JSON.parse(stdout));
+    const named = text(refusal?.code, 60);
+    return named && /^[A-Z0-9_]+$/.test(named) ? named : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Plans one chosen `<id>:<quant>` library model.
+ *
+ * Calls `runPlan(["--llm", id])` first (without `--quant`) because upstream
+ * `localmodels stack plan` rejects `--quant` on Strata/PolyStrata recipes,
+ * while single-variant llama.cpp entries and default variants already match
+ * without marking the plan as a debug override. Retries with
+ * `["--llm", id, "--quant", quant]` only when the first call planned another
+ * quant of the same model id or refused with `MEMORY_INSUFFICIENT` /
+ * `DISK_INSUFFICIENT` (where a smaller or cached variant may fit). If that
+ * refusal retry fails with `STACK_PLAN_FAILED` or no structured error code,
+ * preserves the first call's refusal so real hardware/disk errors are never
+ * masked.
+ */
+export async function planChosenLibraryModel(
+  chosen: { readonly id: string; readonly quant: string },
+  runPlan: (modelArgs: string[]) => Promise<StackPlanResult>,
+  readPlanText: () => Promise<string | undefined>,
+  clearPlanFile?: () => Promise<void>,
+): Promise<
+  | { readonly ok: true; readonly raw: string }
+  | { readonly ok: false; readonly substituted: true }
+  | {
+      readonly ok: false;
+      readonly substituted: false;
+      readonly result: StackPlanResult;
+    }
+> {
+  const inspect = (
+    raw: string | undefined,
+  ): "match" | "quant_mismatch" | "id_mismatch" => {
+    if (!raw) throw new Error("The upstream planner did not save a plan.");
+    const plan = record(JSON.parse(raw));
+    const model = record(record(plan?.llm)?.model);
+    if (model?.id !== chosen.id) return "id_mismatch";
+    return model?.quant === chosen.quant ? "match" : "quant_mismatch";
+  };
+
+  const tryPinned = async (fallback?: StackPlanResult) => {
+    await clearPlanFile?.();
+    const pinned = await runPlan(["--llm", chosen.id, "--quant", chosen.quant]);
+    if (pinned.code !== 0) {
+      if (fallback) {
+        const pinnedCode = parseStackPlanErrorCode(pinned.stdout);
+        if (!pinnedCode || pinnedCode === "STACK_PLAN_FAILED")
+          return { ok: false, substituted: false, result: fallback } as const;
+      }
+      return { ok: false, substituted: false, result: pinned } as const;
+    }
+    const pinnedRaw = await readPlanText();
+    const pinnedState = inspect(pinnedRaw);
+    if (pinnedState === "match") return { ok: true, raw: pinnedRaw! } as const;
+    return { ok: false, substituted: true } as const;
+  };
+
+  const first = await runPlan(["--llm", chosen.id]);
+  if (first.code === 0) {
+    const raw = await readPlanText();
+    const state = inspect(raw);
+    if (state === "match") return { ok: true, raw: raw! };
+    if (state === "quant_mismatch") return tryPinned();
+    return { ok: false, substituted: true };
+  }
+  const firstCode = parseStackPlanErrorCode(first.stdout);
+  if (firstCode && QUANT_RETRYABLE_REFUSALS.has(firstCode))
+    return tryPinned(first);
+  return { ok: false, substituted: false, result: first };
+}
+
 /** Whether one model fits now, priced by an offline install plan. */
 export interface SetupModelCheck {
   library: string;
@@ -286,55 +376,55 @@ export async function checkSetupModel(
   library: string,
   options: ModelsOptions = {},
 ): Promise<SetupModelCheck> {
-  const { id, quant } = splitLibraryModel(library);
+  const chosen = splitLibraryModel(library);
   const tool = options.localmodels ?? runLocalmodels;
   const directory = await mkdtemp(path.join(tmpdir(), "linger-model-check-"));
   const out = path.join(directory, "plan.json");
   try {
-    const result = await tool(
-      home,
-      [
-        "stack",
-        "plan",
-        "--llm",
-        id,
-        "--quant",
-        quant,
-        "--decision",
-        "none",
-        "--defer-services",
-        ...((options.shareGpu ?? DEFAULT_GPU_SHARING) ? ["--share-gpu"] : []),
-        "--offline",
-        "--base-dir",
-        options.baseDir ?? localmodelsBaseDirectory(home),
-        "--out",
-        out,
-        "--json",
-      ],
-      {
-        signal: options.signal,
-        ...(options.env ? { env: options.env } : {}),
-        timeoutMs: 60000,
-        bundledPi: null,
+    const planned = await planChosenLibraryModel(
+      chosen,
+      async (modelArgs) => {
+        const result = await tool(
+          home,
+          [
+            "stack",
+            "plan",
+            ...modelArgs,
+            "--decision",
+            "none",
+            "--defer-services",
+            ...((options.shareGpu ?? DEFAULT_GPU_SHARING)
+              ? ["--share-gpu"]
+              : []),
+            "--offline",
+            "--base-dir",
+            options.baseDir ?? localmodelsBaseDirectory(home),
+            "--out",
+            out,
+            "--json",
+          ],
+          {
+            signal: options.signal,
+            ...(options.env ? { env: options.env } : {}),
+            timeoutMs: 60000,
+            bundledPi: null,
+          },
+        );
+        options.signal?.throwIfAborted();
+        return result;
       },
+      () => readFile(out, "utf8").catch(() => undefined),
+      () => rm(out, { force: true }),
     );
-    options.signal?.throwIfAborted();
-    if (result.code !== 0) {
-      let code = "PLAN_FAILED";
-      try {
-        const refusal = record(JSON.parse(result.stdout));
-        const named = text(refusal?.code, 60);
-        if (named && /^[A-Z0-9_]+$/.test(named)) code = named;
-      } catch {
-        // Not JSON: keep the generic code.
-      }
+    if (!planned.ok) {
+      if (planned.substituted)
+        return { library, fits: false, code: "MODEL_SUBSTITUTED" };
+      const code =
+        parseStackPlanErrorCode(planned.result.stdout) ?? "PLAN_FAILED";
       return { library, fits: false, code };
     }
-    const plan = record(JSON.parse(await readFile(out, "utf8")));
-    const model = record(record(plan?.llm)?.model);
+    const plan = record(JSON.parse(planned.raw));
     const budget = record(plan?.budget);
-    if (model?.id !== id || model?.quant !== quant)
-      return { library, fits: false, code: "MODEL_SUBSTITUTED" };
     const numbers = {
       ...(byteCount(budget?.ram_needed_bytes)
         ? { memoryBytes: budget.ram_needed_bytes }

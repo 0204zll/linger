@@ -70,8 +70,24 @@ it("prices a picked local model with an offline plan in the install home", async
     fits: false,
     code: "MEMORY_INSUFFICIENT",
   });
-  const args = (localmodels.mock.calls[0] as unknown as [string, string[]])[1];
-  expect(args.slice(0, 6)).toEqual([
+  const firstArgs = (
+    localmodels.mock.calls[0] as unknown as [string, string[]]
+  )[1];
+  expect(firstArgs.slice(0, 4)).toEqual([
+    "stack",
+    "plan",
+    "--llm",
+    "qwen3.6-35b-a3b",
+  ]);
+  expect(firstArgs).not.toContain("--quant");
+  expect(firstArgs).toContain("--offline");
+  expect(firstArgs[firstArgs.indexOf("--base-dir") + 1]).toBe(
+    path.join(home, "runtime", "localmodels", "models"),
+  );
+  const pinnedArgs = (
+    localmodels.mock.calls[1] as unknown as [string, string[]]
+  )[1];
+  expect(pinnedArgs.slice(0, 6)).toEqual([
     "stack",
     "plan",
     "--llm",
@@ -79,10 +95,6 @@ it("prices a picked local model with an offline plan in the install home", async
     "--quant",
     "UD-Q4_K_M",
   ]);
-  expect(args).toContain("--offline");
-  expect(args[args.indexOf("--base-dir") + 1]).toBe(
-    path.join(home, "runtime", "localmodels", "models"),
-  );
 });
 
 it("accepts a picked local model only with the local-models choice", () => {
