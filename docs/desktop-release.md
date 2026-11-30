@@ -112,7 +112,7 @@ runs):
   `windows-setup.sha256`, verifies the Setup against `windows-setup.sha256`,
   and installs those bytes silently under a fresh standard user. It checks
   bundled PowerShell 7.6.10, live packaged installer security (loopback-only
-  origin and `Get-NetTCPConnection` TCP listener audit, unauthenticated `401`,
+  origin and `netstat.exe -ano` TCP listener audit, unauthenticated `401`,
   cross-origin refusal, and bootstrap token replay `401`), bundled Pi reuse,
   and the real Pi RPC handshake (`get_state`, `get_commands`, and the
   registered `mcp` command from the bundled managed MCP extension) with no

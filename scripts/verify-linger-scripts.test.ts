@@ -16,7 +16,10 @@ import { fileURLToPath } from "node:url";
 import { deflateRawSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { snapshotHostProcesses } from "../.agents/skills/verify-linger/scripts/host-helpers.mjs";
+import {
+  parseWindowsNetstatListeners,
+  snapshotHostProcesses,
+} from "../.agents/skills/verify-linger/scripts/host-helpers.mjs";
 import {
   compareSemver,
   detectOldPathProcesses,
@@ -767,6 +770,49 @@ describe("verify-linger host-helpers", () => {
     expect(snap.ports.localModels).toEqual([4100, 4101]);
     expect("all" in snap).toBe(false);
   });
+
+  it("parses Windows netstat.exe -ano TCP and optional UDP listeners across locales", () => {
+    const output = [
+      "",
+      "Active Connections",
+      "",
+      "  Proto  Local Address          Foreign Address        State           PID",
+      "  TCP    127.0.0.1:41234        0.0.0.0:0              LISTENING       1001",
+      "  TCP    127.0.0.1:41234        0.0.0.0:0              LISTENING       1001",
+      "  TCP    [::1]:41235            [::]:0                 EN \u00c9COUTE       1002",
+      "  TCP    [::]:445               [::]:0                 ABH\u00d6REN         1003",
+      "  TCP    [fe80::1%12]:8443      [::]:0                 \u4fa6\u542c            1004",
+      "  TCP    127.0.0.1:41234        127.0.0.1:52001        ESTABLISHED     1001",
+      "  TCP    127.0.0.1:52001        127.0.0.1:41234        TIME_WAIT       0",
+      "  TCP    127.0.0.1:41234        127.0.0.1:52002        CLOSE_WAIT      1001",
+      "  TCP    127.0.0.1:41236        0.0.0.0:0              LISTENING       0",
+      "  TCP    127.0.0.1:41237        0.0.0.0:0              1001",
+      "  UDP    0.0.0.0:7882           *:*                                    1005",
+      "  UDP    0.0.0.0:7882           *:*                                    1005",
+      "  UDP    [::]:5353              *:*                                    1006",
+      "  UDP    [::1]:55123            *:*                                    1002",
+      "  UDP    0.0.0.0:*              *:*                                    1005",
+      "  UDP    [::]:*                 *:*                                    1006",
+      "  UDP    0.0.0.0:5354           *:*                                    0",
+      "   ",
+    ].join("\r\n");
+
+    const tcpOnly = parseWindowsNetstatListeners(output);
+    expect(tcpOnly).toEqual([
+      { pid: 1001, address: "127.0.0.1", port: 41234, protocol: "tcp" },
+      { pid: 1002, address: "[::1]", port: 41235, protocol: "tcp" },
+      { pid: 1003, address: "[::]", port: 445, protocol: "tcp" },
+      { pid: 1004, address: "[fe80::1%12]", port: 8443, protocol: "tcp" },
+    ]);
+
+    const withUdp = parseWindowsNetstatListeners(output, { includeUdp: true });
+    expect(withUdp).toEqual([
+      ...tcpOnly,
+      { pid: 1005, address: "0.0.0.0", port: 7882, protocol: "udp" },
+      { pid: 1006, address: "[::]", port: 5353, protocol: "udp" },
+      { pid: 1002, address: "[::1]", port: 55123, protocol: "udp" },
+    ]);
+  });
 });
 
 describe("verify-local-client security & privacy audit helpers", () => {
@@ -774,11 +820,14 @@ describe("verify-local-client security & privacy audit helpers", () => {
     expect(isLoopbackAddress("127.0.0.1")).toBe(true);
     expect(isLoopbackAddress("::1")).toBe(true);
     expect(isLoopbackAddress("[::1]")).toBe(true);
+    expect(isLoopbackAddress("[::1%1]")).toBe(true);
+    expect(isLoopbackAddress("[::1]%lo0")).toBe(true);
     expect(isLoopbackAddress("localhost")).toBe(true);
     expect(isLoopbackAddress("0.0.0.0")).toBe(false);
     expect(isLoopbackAddress("*")).toBe(false);
     expect(isLoopbackAddress("::")).toBe(false);
     expect(isLoopbackAddress("[::]")).toBe(false);
+    expect(isLoopbackAddress("[fe80::1%12]")).toBe(false);
     expect(isLoopbackAddress("192.168.1.42")).toBe(false);
   });
 
@@ -818,6 +867,49 @@ describe("verify-local-client security & privacy audit helpers", () => {
     expect(result.udp).toHaveLength(1);
     expect(result.udp[0]?.note).toBe("windows-livekit-udp");
     expect(result.windowsLivekitUdp).toHaveLength(1);
+  });
+
+  it("classifies parsed Windows netstat.exe -ano IPv4/IPv6 TCP and UDP entries accurately", () => {
+    const netstatOutput = [
+      "Active Connections",
+      "  Proto  Local Address          Foreign Address        State           PID",
+      "  TCP    127.0.0.1:8080         0.0.0.0:0              LISTENING       11",
+      "  TCP    [::1]:4319             [::]:0                 EN \u00c9COUTE       12",
+      "  TCP    [::]:9998              [::]:0                 LISTENING       13",
+      "  TCP    [fe80::1%12]:8443      [::]:0                 ABH\u00d6REN         14",
+      "  UDP    0.0.0.0:7882           *:*                                    15",
+      "  UDP    [::]:5353              *:*                                    16",
+    ].join("\r\n");
+    const cmdByPid = new Map<number, string>([
+      [11, "teamhub.exe"],
+      [12, "node.exe node-services"],
+      [13, "exposed-ipv6.exe"],
+      [14, "exposed-link-local.exe"],
+      [15, "C:\\Users\\alice\\.simplexai\\livekit-server.exe"],
+      [16, "mdns.exe"],
+    ]);
+    const parsed = parseWindowsNetstatListeners(netstatOutput, {
+      includeUdp: true,
+    }).map((entry) => ({
+      ...entry,
+      cmd: cmdByPid.get(entry.pid) ?? "",
+    }));
+
+    const result = classifyListenerExposure(parsed);
+    expect(result.loopbackTcp.map((l) => [l.pid, l.address, l.port])).toEqual([
+      [11, "127.0.0.1", 8080],
+      [12, "[::1]", 4319],
+    ]);
+    expect(result.exposedTcp.map((l) => [l.pid, l.address, l.port])).toEqual([
+      [13, "[::]", 9998],
+      [14, "[fe80::1%12]", 8443],
+    ]);
+    expect(result.udp.map((l) => [l.pid, l.address, l.port])).toEqual([
+      [15, "0.0.0.0", 7882],
+      [16, "[::]", 5353],
+    ]);
+    expect(result.windowsLivekitUdp.map((l) => l.pid)).toEqual([15]);
+    expect(result.windowsLivekitUdp[0]?.note).toBe("windows-livekit-udp");
   });
 
   it("mirrors Desktop diagnostics exclusion rules accurately", () => {

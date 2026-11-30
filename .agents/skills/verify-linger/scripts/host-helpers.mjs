@@ -41,6 +41,97 @@ export function listProcesses() {
     .map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), cmd: m[4] }));
 }
 
+function parseNetstatEndpoint(endpoint) {
+  const localPart = String(endpoint ?? "").trim();
+  const colonIndex = localPart.lastIndexOf(":");
+  if (colonIndex <= 0) return null;
+  const address = localPart.slice(0, colonIndex).trim();
+  const portText = localPart.slice(colonIndex + 1).trim();
+  if (!/^\d+$/.test(portText)) return null;
+  const port = Number(portText);
+  if (!address || !Number.isInteger(port) || port < 1 || port > 65535) {
+    return null;
+  }
+  return { address, port };
+}
+
+export function parseWindowsNetstatListeners(
+  output,
+  { includeUdp = false } = {},
+) {
+  const text = String(output ?? "");
+  if (!text.trim()) return [];
+  const listeners = [];
+  const seen = new Set();
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const cols = line.split(/\s+/);
+    const proto = cols[0].toUpperCase();
+
+    let protocol;
+    if (proto === "TCP") {
+      // Match listening TCP rows by their wildcard peer (0.0.0.0:0 or [::]:0)
+      // instead of localized State wording, which may span multiple words.
+      if (cols.length < 5) continue;
+      if (cols[2] !== "0.0.0.0:0" && cols[2] !== "[::]:0") continue;
+      protocol = "tcp";
+    } else if (includeUdp && proto === "UDP") {
+      if (cols.length < 4 || cols[2] !== "*:*") continue;
+      protocol = "udp";
+    } else {
+      continue;
+    }
+
+    const pidText = cols[cols.length - 1];
+    if (!/^\d+$/.test(pidText)) continue;
+    const pid = Number(pidText);
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+
+    const parsed = parseNetstatEndpoint(cols[1]);
+    if (!parsed) continue;
+
+    const key = `${protocol}\0${pid}\0${parsed.address}\0${parsed.port}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    listeners.push({
+      pid,
+      address: parsed.address,
+      port: parsed.port,
+      protocol,
+    });
+  }
+
+  return listeners;
+}
+
+export function listWindowsNetstatListeners({
+  includeUdp = false,
+  systemRoot = process.env.SystemRoot,
+} = {}) {
+  const resolvedRoot =
+    (typeof systemRoot === "string" ? systemRoot.trim() : "") || "C:\\Windows";
+  const netstatExe = path.win32.join(resolvedRoot, "System32", "netstat.exe");
+  const result = spawnSync(netstatExe, ["-ano"], {
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 15_000,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  if (result.error) {
+    throw new Error(
+      `Failed to inspect Windows listeners with netstat.exe: ${result.error.message}`,
+    );
+  }
+  if (result.status !== 0) {
+    throw new Error(
+      `Windows listener check (netstat.exe) exited ${result.status}: ${(result.stderr ?? "").trim()}`,
+    );
+  }
+  return parseWindowsNetstatListeners(result.stdout ?? "", { includeUdp });
+}
+
 export function listeningPorts() {
   const ports = new Map();
   const add = (pid, port) => {
@@ -49,20 +140,8 @@ export function listeningPorts() {
     ports.get(pid).add(port);
   };
   if (process.platform === "win32") {
-    const out =
-      spawnSync(
-        "powershell.exe",
-        [
-          "-NoProfile",
-          "-NonInteractive",
-          "-Command",
-          "Get-NetTCPConnection -State Listen | ForEach-Object { '{0} {1}' -f $_.OwningProcess,$_.LocalPort }",
-        ],
-        { encoding: "utf8", windowsHide: true },
-      ).stdout ?? "";
-    for (const line of out.split(/\r?\n/)) {
-      const [pid, port] = line.trim().split(" ").map(Number);
-      add(pid, port);
+    for (const entry of listWindowsNetstatListeners({ includeUdp: false })) {
+      add(entry.pid, entry.port);
     }
   } else if (process.platform === "linux") {
     const out = spawnSync("ss", ["-ltnpH"], { encoding: "utf8" }).stdout ?? "";

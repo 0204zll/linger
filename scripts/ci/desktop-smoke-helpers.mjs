@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { access, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import path, { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -141,6 +141,12 @@ export function isLoopbackHost(address) {
   );
 }
 
+export function windowsNetstatExecutable(systemRoot = process.env.SystemRoot) {
+  const root =
+    (typeof systemRoot === "string" ? systemRoot.trim() : "") || "C:\\Windows";
+  return path.win32.join(root, "System32", "netstat.exe");
+}
+
 function parseEndpoint(endpoint) {
   const localPart = String(endpoint ?? "")
     .split("->")[0]
@@ -148,7 +154,9 @@ function parseEndpoint(endpoint) {
   const colonIndex = localPart.lastIndexOf(":");
   if (colonIndex <= 0) return null;
   const address = localPart.slice(0, colonIndex).trim();
-  const port = Number(localPart.slice(colonIndex + 1).trim());
+  const portText = localPart.slice(colonIndex + 1).trim();
+  if (!/^\d+$/.test(portText)) return null;
+  const port = Number(portText);
   if (!address || !Number.isInteger(port) || port < 1 || port > 65535) {
     return null;
   }
@@ -203,9 +211,17 @@ export function parsePidListeners(output, platform, pid) {
       const line = rawLine.trim();
       if (!line) continue;
       const cols = line.split(/\s+/);
-      if (cols.length === 2) {
-        add(cols[0], cols[1]);
-      }
+      // Match listening TCP rows by their wildcard peer (0.0.0.0:0 or [::]:0)
+      // instead of localized State wording, which may span multiple words.
+      if (cols.length < 5 || cols[0].toUpperCase() !== "TCP") continue;
+      if (cols[2] !== "0.0.0.0:0" && cols[2] !== "[::]:0") continue;
+      const pidText = cols[cols.length - 1];
+      if (!/^\d+$/.test(pidText)) continue;
+      const rowPid = Number(pidText);
+      if (!Number.isInteger(rowPid) || rowPid <= 0) continue;
+      if (targetPid !== null && rowPid !== targetPid) continue;
+      const parsed = parseEndpoint(cols[1]);
+      if (parsed) add(parsed.address, parsed.port);
     }
     return listeners;
   }
@@ -237,24 +253,20 @@ export function listPidTcpListeners(pid, platform = process.platform) {
     throw new Error(`Expected a positive integer PID, got ${String(pid)}`);
   }
   if (platform === "win32") {
-    const result = spawnSync(
-      "powershell.exe",
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        `Get-NetTCPConnection -State Listen -OwningProcess ${pid} -ErrorAction SilentlyContinue | ForEach-Object { '{0} {1}' -f $_.LocalAddress,$_.LocalPort }`,
-      ],
-      { encoding: "utf8", windowsHide: true, timeout: 15_000 },
-    );
+    const result = spawnSync(windowsNetstatExecutable(), ["-ano"], {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 15_000,
+      maxBuffer: 16 * 1024 * 1024,
+    });
     if (result.error) {
       throw new Error(
-        `Failed to inspect Windows TCP listeners: ${result.error.message}`,
+        `Failed to inspect Windows TCP listeners with netstat.exe: ${result.error.message}`,
       );
     }
     if (result.status !== 0) {
       throw new Error(
-        `Windows TCP listener check exited ${result.status}: ${(result.stderr ?? "").trim()}`,
+        `Windows TCP listener check (netstat.exe) exited ${result.status}: ${(result.stderr ?? "").trim()}`,
       );
     }
     return parsePidListeners(result.stdout ?? "", "win32", pid);
@@ -426,11 +438,31 @@ async function terminateProcess(child, platform) {
     return;
   }
   if (platform === "win32") {
-    spawnSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], {
-      stdio: "ignore",
-      timeout: 5000,
-      windowsHide: true,
-    });
+    const result = spawnSync(
+      "taskkill.exe",
+      ["/PID", String(child.pid), "/T", "/F"],
+      {
+        stdio: "ignore",
+        timeout: 5000,
+        windowsHide: true,
+      },
+    );
+    if (
+      (result.error || result.status !== 0) &&
+      child.exitCode === null &&
+      child.signalCode === null
+    ) {
+      const exited = new Promise((resolve) => {
+        child.once("exit", resolve);
+      });
+      try {
+        if (child.kill()) {
+          await Promise.race([exited, delay(2000)]);
+        }
+      } catch {
+        return;
+      }
+    }
     return;
   }
   const exited = new Promise((resolve) => {

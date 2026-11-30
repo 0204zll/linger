@@ -20,6 +20,7 @@ import {
   piToolsForPlatform,
   runPackagedInstallerPiSmoke,
   verifyInstallerSecurity,
+  windowsNetstatExecutable,
 } from "./desktop-smoke-helpers.mjs";
 import {
   resolvePosixPackagePaths,
@@ -177,12 +178,14 @@ describe("loopback host and PID listener parsing", () => {
     expect(isLoopbackHost("::ffff:127.0.0.1")).toBe(true);
     expect(isLoopbackHost("127.0.0.1%lo")).toBe(true);
     expect(isLoopbackHost("[::1]%lo0")).toBe(true);
+    expect(isLoopbackHost("[::1%1]")).toBe(true);
 
     expect(isLoopbackHost("localhost")).toBe(false);
     expect(isLoopbackHost("0.0.0.0")).toBe(false);
     expect(isLoopbackHost("*")).toBe(false);
     expect(isLoopbackHost("::")).toBe(false);
     expect(isLoopbackHost("[::]")).toBe(false);
+    expect(isLoopbackHost("[fe80::1%12]")).toBe(false);
     expect(isLoopbackHost("192.168.1.42")).toBe(false);
     expect(isLoopbackHost("10.0.0.5")).toBe(false);
     expect(isLoopbackHost("")).toBe(false);
@@ -226,24 +229,73 @@ describe("loopback host and PID listener parsing", () => {
     ]);
   });
 
-  it("parses Windows Get-NetTCPConnection listener output", () => {
+  it("resolves Windows System32 netstat.exe from SystemRoot or default", () => {
+    expect(windowsNetstatExecutable("D:\\Windows")).toBe(
+      "D:\\Windows\\System32\\netstat.exe",
+    );
+    expect(windowsNetstatExecutable("")).toBe(
+      "C:\\Windows\\System32\\netstat.exe",
+    );
+    expect(windowsNetstatExecutable("   ")).toBe(
+      "C:\\Windows\\System32\\netstat.exe",
+    );
+    expect(windowsNetstatExecutable(undefined)).toBe(
+      "C:\\Windows\\System32\\netstat.exe",
+    );
+  });
+
+  it("parses Windows netstat.exe -ano listener output with locale-agnostic matching and PID filtering", () => {
     const output = [
       "",
-      "127.0.0.1 41234",
-      "::1 41235",
-      "0.0.0.0 8080",
-      "   ",
-      "LocalAddress LocalPort",
-      "127.0.0.1",
-      "127.0.0.1 not-a-port",
-      "127.0.0.1 41234 extra",
+      "Active Connections",
       "",
+      "  Proto  Local Address          Foreign Address        State           PID",
+      "  TCP    127.0.0.1:41234        0.0.0.0:0              LISTENING       4242",
+      "  TCP    127.0.0.1:41234        0.0.0.0:0              LISTENING       4242",
+      "  TCP    0.0.0.0:8080           0.0.0.0:0              ABH\u00d6REN         4242",
+      "  TCP    [::1]:41235            [::]:0                 EN \u00c9COUTE       4242",
+      "  TCP    [::]:445               [::]:0                 \u4fa6\u542c            4",
+      "  TCP    [fe80::1%12]:8443      [::]:0                 \u4fa6\u542c            4242",
+      "  TCP    127.0.0.1:41234        127.0.0.1:52001        ESTABLISHED     4242",
+      "  TCP    127.0.0.1:52001        127.0.0.1:41234        TIME_WAIT       0",
+      "  TCP    127.0.0.1:41234        127.0.0.1:52002        CLOSE_WAIT      4242",
+      "  TCP    127.0.0.1:9999         0.0.0.0:0              LISTENING       9999",
+      "  UDP    0.0.0.0:5353           *:*                                    4242",
+      "  UDP    [::1]:55123            *:*                                    4242",
+      "  TCP    127.0.0.1:41236        0.0.0.0:0              4242",
+      "  TCP    127.0.0.1:not-a-port   0.0.0.0:0              LISTENING       4242",
+      "  TCP    127.0.0.1:41237        0.0.0.0:0              LISTENING       0",
+      "  TCP    127.0.0.1:41238        0.0.0.0:0              LISTENING       not-a-pid",
+      "   ",
     ].join("\r\n");
 
     expect(parsePidListeners(output, "win32", 4242)).toEqual([
       { address: "127.0.0.1", port: 41234 },
-      { address: "::1", port: 41235 },
       { address: "0.0.0.0", port: 8080 },
+      { address: "[::1]", port: 41235 },
+      { address: "[fe80::1%12]", port: 8443 },
+    ]);
+
+    expect(parsePidListeners(output, "win32", 4)).toEqual([
+      { address: "[::]", port: 445 },
+    ]);
+
+    expect(parsePidListeners(output, "win32", null)).toEqual([
+      { address: "127.0.0.1", port: 41234 },
+      { address: "0.0.0.0", port: 8080 },
+      { address: "[::1]", port: 41235 },
+      { address: "[::]", port: 445 },
+      { address: "[fe80::1%12]", port: 8443 },
+      { address: "127.0.0.1", port: 9999 },
+    ]);
+
+    expect(parsePidListeners(output, "win32", undefined)).toEqual([
+      { address: "127.0.0.1", port: 41234 },
+      { address: "0.0.0.0", port: 8080 },
+      { address: "[::1]", port: 41235 },
+      { address: "[::]", port: 445 },
+      { address: "[fe80::1%12]", port: 8443 },
+      { address: "127.0.0.1", port: 9999 },
     ]);
   });
 
