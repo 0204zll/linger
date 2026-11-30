@@ -299,9 +299,6 @@ describe("LocalModelsPage", () => {
     ).toBeVisible();
     expect(within(card("Gemma 3 27B")).getByText("Installed")).toBeVisible();
     expect(within(card("GPT-OSS 20B")).getByText("Recommended")).toBeVisible();
-    expect(
-      screen.getByText("22.5 GB of 48 GB GPU memory in use"),
-    ).toBeVisible();
     expect(screen.queryByText("Sample data")).not.toBeInTheDocument();
     // A model that can't be downloaded is dimmed inline under Available with no download action.
     expect(within(card("Llama 3.1 405B")).getAllByRole("button")).toHaveLength(
@@ -1331,7 +1328,6 @@ describe("LocalModelsPage", () => {
     await renderPage(setup(), "?computer=computer-mac");
     await findModels();
     expect(statuses()[0]).toBe("GPT-OSS 20B: Loaded · Memory · 14.3 GB");
-    expect(screen.getByText("14.3 GB of 51.2 GB memory in use")).toBeVisible();
 
     fireEvent.click(screen.getByRole("combobox", { name: "Computer" }));
     fireEvent.click(await screen.findByRole("option", { name: "lab-118" }));
@@ -2685,104 +2681,6 @@ describe("Model source", () => {
     expect(
       (switches[0] as { local_model_id?: string }).local_model_id,
     ).toBeTruthy();
-  });
-
-  it("guides users to free external memory, rechecks, and clears guidance when room returns", async () => {
-    const blockedPool = {
-      ...gpuPool(0, 24),
-      used_bytes: gb(16),
-    };
-    const busyView = labView({
-      models: [
-        modelView(
-          localModel({
-            availability: {
-              downloadable: false,
-              reason: {
-                code: "MEMORY_INSUFFICIENT",
-                have_bytes: gb(8),
-                need_bytes: gb(16),
-              },
-            },
-            fit: "none",
-            id: "qwen3.8-27b:IQ3_S",
-            memory_bytes: gb(16),
-            name: "Qwen3.8 27B",
-            pool: undefined,
-          }),
-        ),
-        modelView(
-          localModel({
-            id: "spark-4b:Q4_K_M",
-            memory_bytes: gb(4),
-            name: "Spark 4B",
-            pool: "gpu:0",
-          }),
-        ),
-      ],
-      pools: [blockedPool],
-    });
-    const fixture = setup([busyView]);
-    withSource(fixture, {
-      ...byokStatus,
-      mode: "subscription",
-      runtime: "claude",
-      runtime_model: "claude-sonnet",
-    });
-    await renderPage(fixture);
-
-    const tabs = await screen.findByRole("tablist", { name: "Model source" });
-    expect(
-      within(tabs).getByRole("tab", { name: "Local model", selected: true }),
-    ).toBeInTheDocument();
-    expect(
-      within(tabs).queryByRole("tab", { name: "Subscription" }),
-    ).not.toBeInTheDocument();
-    expect(
-      within(tabs).queryByRole("img", { name: "In use" }),
-    ).not.toBeInTheDocument();
-
-    const guidance = await screen.findByRole("complementary", {
-      name: "Memory guidance",
-    });
-    expect(guidance).toHaveTextContent(
-      "Free GPU memory to install a larger model",
-    );
-    await waitFor(() => expect(fixture.refreshes).toEqual(["computer-lab"]));
-    fixture.refreshes.length = 0;
-    // The card's refresh button rechecks; the guidance row repeats no action.
-    expect(within(guidance).queryByRole("button")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Recheck memory" }));
-    await waitFor(() => expect(fixture.refreshes).toEqual(["computer-lab"]));
-
-    // After closing external GPU apps, the snapshot clears the warning and unlocks the 27B model.
-    publishSnapshot(
-      fixture,
-      labView({
-        models: [
-          modelView(
-            localModel({
-              id: "qwen3.8-27b:IQ3_S",
-              memory_bytes: gb(16),
-              name: "Qwen3.8 27B",
-              pool: "gpu:0",
-              recommended: true,
-            }),
-          ),
-        ],
-        observed_at: "2026-11-13T10:05:00.000Z",
-        pools: [gpuPool(0, 24)],
-      }),
-    );
-
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("complementary", { name: "Memory guidance" }),
-      ).not.toBeInTheDocument(),
-    );
-    expect(
-      screen.getByRole("button", { name: "Download Qwen3.8 27B" }),
-    ).toBeEnabled();
   });
 
   it("rechecks memory from Make room to load on unified Macs and surfaces refresh failures", async () => {
@@ -4159,9 +4057,6 @@ describe("Model source", () => {
     });
 
     await waitFor(() => expect(getCount).toBeGreaterThan(readsBeforeSettle));
-    expect(
-      await screen.findByText("0 GB of 24 GB GPU memory in use"),
-    ).toBeVisible();
     await waitFor(() => expect(recheck).toBeEnabled());
     expect(fixture.refreshes).toEqual(["computer-lab"]);
   });
@@ -5638,7 +5533,7 @@ describe("Featured Inkling 2 Mini spotlight", () => {
       selected: true,
     });
     expect(
-      screen.getByText("22.5 GB of 48 GB GPU memory in use"),
+      screen.getByRole("button", { name: "Recheck memory" }),
     ).toBeVisible();
 
     localTab.focus();
@@ -5650,7 +5545,7 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     expect(byokTab).toHaveFocus();
     expect(screen.getByRole("form", { name: "BYOK" })).toBeVisible();
     expect(
-      screen.queryByText("22.5 GB of 48 GB GPU memory in use"),
+      screen.queryByRole("button", { name: "Recheck memory" }),
     ).not.toBeInTheDocument();
 
     fireEvent.keyDown(byokTab, { key: "ArrowLeft" });
@@ -5658,7 +5553,7 @@ describe("Featured Inkling 2 Mini spotlight", () => {
       await screen.findByRole("tab", { name: /Local model/u, selected: true }),
     ).toHaveFocus();
     expect(
-      screen.getByText("22.5 GB of 48 GB GPU memory in use"),
+      screen.getByRole("button", { name: "Recheck memory" }),
     ).toBeVisible();
   });
 
@@ -6082,8 +5977,9 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     await renderPage(setup([withStorage]));
     await findModels();
 
-    // Global storage row in MemorySummaryCard shows path + Windows Open button.
-    expect(screen.getByText(modelsDir)).toBeVisible();
+    // The page's storage entry only opens the folder; the path stays in Details.
+    expect(screen.getByText("Model storage")).toBeVisible();
+    expect(screen.queryByText(modelsDir)).not.toBeInTheDocument();
     fireEvent.click(
       screen.getByRole("button", { name: "Open in File Explorer" }),
     );
@@ -6112,7 +6008,7 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     fireEvent.click(within(details).getByRole("button", { name: "2 files" }));
     expect(details).toHaveTextContent("assets\\mmproj-Qwen3-Coder.gguf");
 
-    // Remote computer viewed inside Desktop shows Copy only (no Open in File Explorer button).
+    // A remote computer viewed inside Desktop has no folder to open here.
     cleanup();
     const remoteDir = "/Users/bob/.simplexai/runtime/localmodels/models/models";
     const remoteView = macView({
@@ -6131,7 +6027,7 @@ describe("Featured Inkling 2 Mini spotlight", () => {
       "?computer=computer-mac",
     );
     await findModels();
-    expect(screen.getByText(remoteDir)).toBeVisible();
+    expect(screen.queryByText("Model storage")).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Open in File Explorer" }),
     ).not.toBeInTheDocument();

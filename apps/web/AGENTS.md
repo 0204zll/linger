@@ -48,8 +48,9 @@ build:assets` to check the initial JS budget.
   decides fit, availability, placement, the recommendation and memory; the page
   only orders and labels them, picks the Make room default (including
   external-app cleanup & `Recheck memory` prompts when other apps occupy pool
-  memory or unified memory is constrained), shows an explicit `Memory guidance`
-  banner and `Recheck memory` button (`POST .../local-models`), lets owners
+  memory or unified memory is constrained), keeps memory in each model row and
+  `Details` rather than a page-level summary, offers a header `Recheck memory`
+  button (`POST .../local-models`), lets owners
   pick among installed local models in `SwitchToLocalNotice` or click
   `Use for Agents` on a loaded row, highlights Thinking Machines' Inkling 2
   Mini in a featured spotlight frame (`featured-model-spotlight.tsx`) wrapping
@@ -113,11 +114,13 @@ build:assets` to check the initial JS budget.
   Other apps and the rest of the `used_bytes` no holder accounts for shows as
   System & engine; without the field, all of that rest counts as Other apps.
   For the Computer's owner (`viewer_is_owner`), `model-storage-location.tsx`
-  shows the global `host.models_dir` in `MemorySummaryCard` and
-  `AdvancedDialog -> Hardware` plus per-model `model.storage` paths and file
-  lists in `ModelFacts` (preferring `storage.disk_bytes` for `On disk`), with
-  Copy path everywhere and OS-labelled local Open/Reveal controls only when
-  `isLocalDesktop` and `window.lingerDesktop.localModelsStorage` are present.
+  shows the global `host.models_dir` path in `AdvancedDialog -> Hardware` plus
+  per-model `model.storage` paths and file lists in `ModelFacts` (preferring
+  `storage.disk_bytes` for `On disk`), with Copy path on every shown path and
+  OS-labelled local Open/Reveal controls only when `isLocalDesktop` and
+  `window.lingerDesktop.localModelsStorage` are present. The Models page itself
+  shows only a `Model storage` row that opens the folder, and only on the local
+  Desktop once the folder exists.
   Opening the page or
   reconnecting an offline Computer auto-refreshes `model-source` and triggers a
   fresh `POST .../local-models` memory snapshot for the owner, while

@@ -108,7 +108,7 @@ describe("ModelStorageSummaryRow", () => {
     expect(nonOwnerRender.container).toBeEmptyDOMElement();
   });
 
-  it("shows Copy only in browsers or for remote computers, and OS-aware Open on local Desktop", async () => {
+  it("is only an entry that opens the folder, and only on the local Desktop", async () => {
     const modelsDir =
       "D:\\program\\Linger\\runtime\\localmodels\\models\\models";
     const view = labView({
@@ -123,49 +123,40 @@ describe("ModelStorageSummaryRow", () => {
     });
     const api = installDesktopStorage("win32");
 
-    // Remote computer inside Desktop hides Open button.
+    // Another Computer viewed inside Desktop has no folder to open here.
     const remote = render(
       <ModelStorageSummaryRow isLocalDesktop={false} view={view} />,
     );
-    expect(screen.getByText(modelsDir)).toBeVisible();
-    expect(
-      screen.queryByRole("button", { name: "Open in File Explorer" }),
-    ).not.toBeInTheDocument();
+    expect(remote.container).toBeEmptyDOMElement();
     remote.unmount();
 
-    // Local computer inside Windows Desktop shows Open in File Explorer.
     render(<ModelStorageSummaryRow isLocalDesktop view={view} />);
-    const openBtn = screen.getByRole("button", {
-      name: "Open in File Explorer",
-    });
-    fireEvent.click(openBtn);
+    expect(screen.getByText("Model storage")).toBeVisible();
+    expect(screen.queryByText(modelsDir)).not.toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open in File Explorer" }),
+    );
     await waitFor(() => expect(api.openFolder).toHaveBeenCalledOnce());
   });
 
-  it("handles models_dir_exists: false and OPEN_FAILED feedback", async () => {
+  it("waits for the folder to exist and says when it cannot open it", async () => {
     const modelsDir =
       "/home/alice/.simplexai/runtime/localmodels/models/models";
-    const missingView = labView({
-      computer: {
-        ...labView().computer,
-        host: {
-          ...labView().computer.host!,
-          models_dir: modelsDir,
-          models_dir_exists: false,
+    const host = { ...labView().computer.host!, models_dir: modelsDir };
+    const viewWith = (exists: boolean) =>
+      labView({
+        computer: {
+          ...labView().computer,
+          host: { ...host, models_dir_exists: exists },
         },
-      },
-    });
+      });
     installDesktopStorage("linux");
 
-    const first = render(
-      <ModelStorageSummaryRow isLocalDesktop view={missingView} />,
+    const missing = render(
+      <ModelStorageSummaryRow isLocalDesktop view={viewWith(false)} />,
     );
-    expect(screen.getByText("Created on first download")).toBeVisible();
-    expect(screen.getByRole("button", { name: "Open folder" })).toBeDisabled();
-    expect(
-      screen.getByRole("button", { name: `Copy path ${modelsDir}` }),
-    ).toBeEnabled();
-    first.unmount();
+    expect(missing.container).toBeEmptyDOMElement();
+    missing.unmount();
 
     const failingApi = installDesktopStorage("linux", {
       openFolder: vi.fn(async () => ({
@@ -174,22 +165,10 @@ describe("ModelStorageSummaryRow", () => {
         ok: false as const,
       })),
     });
-    const existingView = labView({
-      computer: {
-        ...labView().computer,
-        host: {
-          ...labView().computer.host!,
-          models_dir: modelsDir,
-          models_dir_exists: true,
-        },
-      },
-    });
-    render(<ModelStorageSummaryRow isLocalDesktop view={existingView} />);
+    render(<ModelStorageSummaryRow isLocalDesktop view={viewWith(true)} />);
     fireEvent.click(screen.getByRole("button", { name: "Open folder" }));
     await waitFor(() => expect(failingApi.openFolder).toHaveBeenCalledOnce());
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "Couldn't open folder — copy the path instead.",
-    );
+    expect(screen.getByRole("alert")).toBeVisible();
   });
 });
 

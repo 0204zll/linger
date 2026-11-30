@@ -16,6 +16,7 @@ import { formatBytes } from "@/lib/format-bytes";
 
 import {
   type DesktopModelStorageActionResult,
+  type DesktopModelStorageApi,
   type DesktopModelStorageErrorCode,
   desktopModelStorage,
   desktopPlatform,
@@ -29,7 +30,6 @@ import type {
   LocalModelStorageFile,
   LocalModelsView,
 } from "./local-models-queries";
-import { formatGigabytes } from "./local-models-rules";
 
 /** Selects a code element's text so the person can copy it by hand when the clipboard is unavailable. */
 export function selectCodeText(element: HTMLElement | null) {
@@ -231,61 +231,75 @@ function StoragePathControl({
 }
 
 /**
- * Compact global model storage footer row inside `MemorySummaryCard` (or
- * standalone card when no memory summary is rendered). Shown only to the
- * Computer's owner when `host.models_dir` is present.
+ * The Models page entry to the folder that holds downloaded models: one row
+ * that opens it in the system file manager. Shown only to the Computer's owner
+ * inside the desktop app, and only once the folder exists, since there is
+ * nothing to open before the first download. The path and free space stay in
+ * Details.
  */
 export function ModelStorageSummaryRow({
-  bordered = true,
   isLocalDesktop = false,
   view,
 }: {
-  readonly bordered?: boolean;
   readonly isLocalDesktop?: boolean;
   readonly view: LocalModelsView;
 }) {
   const t = useT();
+  const [opening, setOpening] = useState(false);
+  const [error, setError] = useState<DesktopModelStorageErrorCode | null>(null);
   const host = view.computer.host;
-  if (!view.viewer_is_owner || !host?.models_dir) return null;
-
   const storageBridge = isLocalDesktop ? desktopModelStorage() : undefined;
-  const platform = isLocalDesktop ? desktopPlatform() : undefined;
-  const folderMissing = host.models_dir_exists === false;
+  if (
+    !view.viewer_is_owner ||
+    !host?.models_dir ||
+    host.models_dir_exists === false ||
+    !storageBridge
+  ) {
+    return null;
+  }
+
+  async function open(bridge: DesktopModelStorageApi) {
+    setError(null);
+    setOpening(true);
+    try {
+      const result = await bridge.openFolder();
+      if (!result.ok) setError(result.code);
+    } catch {
+      setError("OPEN_FAILED");
+    } finally {
+      setOpening(false);
+    }
+  }
 
   return (
     <div
-      className={cn(
-        "flex flex-col gap-2 px-4 py-2.5 sm:flex-row sm:items-center sm:gap-3",
-        bordered && "border-t border-border/50 bg-muted/20",
-      )}
+      className="mt-5 rounded-2xl bg-card px-4 py-2.5 shadow-sm"
       data-model-storage-summary=""
     >
-      <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-          <Icon className="shrink-0" icon={Folder01Icon} size={14} />
+      <div className="flex items-center justify-between gap-3">
+        <span className="inline-flex min-w-0 items-center gap-2 text-sm text-foreground">
+          <Icon
+            className="shrink-0 text-muted-foreground"
+            icon={Folder01Icon}
+            size={16}
+          />
           {t(m.factModelStorage)}
         </span>
-        {host.disk_free_bytes != null ? (
-          <span className="text-[11px] tabular-nums text-muted-foreground/80">
-            ·{" "}
-            {t(m.storageDiskFree, {
-              free: formatGigabytes(host.disk_free_bytes, t),
-            })}
-          </span>
-        ) : null}
+        <Button
+          className="shrink-0"
+          loading={opening}
+          onClick={() => void open(storageBridge)}
+          size="compact"
+          tone="subtle"
+        >
+          {t(openFolderMessage(desktopPlatform()))}
+        </Button>
       </div>
-      <StoragePathControl
-        actionDisabled={folderMissing}
-        actionLabel={storageBridge ? t(openFolderMessage(platform)) : undefined}
-        actionTitle={
-          folderMissing ? t(m.storageCreatedOnFirstDownload) : undefined
-        }
-        inlineHint={
-          folderMissing ? t(m.storageCreatedOnFirstDownload) : undefined
-        }
-        onAction={storageBridge ? () => storageBridge.openFolder() : undefined}
-        path={host.models_dir}
-      />
+      {error ? (
+        <p className="mt-1.5 text-xs text-app-danger" role="alert">
+          {t(storageErrorMessage(error))}
+        </p>
+      ) : null}
     </div>
   );
 }
