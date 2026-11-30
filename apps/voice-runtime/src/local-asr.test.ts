@@ -492,6 +492,60 @@ describe("LocalASRProvider", () => {
     ).toBe(true);
   });
 
+  it("relaxes the default partial interval from 700 ms to 1200 ms once a segment exceeds 10 s", async () => {
+    const partialDurationsMs: number[] = [];
+    const provider = new LocalASRProvider({
+      mode: "chat_dictation",
+      maxSegmentMs: 22_000,
+      createVad: async () => new ScriptedVad(),
+      transcribe: async (input) => {
+        if (input.partial) {
+          partialDurationsMs.push((input.wav.length - 44) / 2 / 16);
+          return { text: `partial ${partialDurationsMs.length}` };
+        }
+        return { text: "final" };
+      },
+    });
+
+    const stream = await provider.open(new AbortController().signal);
+    const reading = (async () => {
+      for await (const _event of stream.events()) {
+        // drain
+      }
+    })();
+
+    // Feed 15s of continuous speech in 100ms chunks, letting each partial settle.
+    for (let i = 0; i < 150; i += 1) {
+      await stream.sendPCM(makePcm(100, 8_000));
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+    await stream.finish();
+    await reading;
+    await stream.close();
+
+    const beforeGaps: number[] = [];
+    const afterGaps: number[] = [];
+    for (let i = 1; i < partialDurationsMs.length; i += 1) {
+      const prev = partialDurationsMs[i - 1]!;
+      const curr = partialDurationsMs[i]!;
+      const gap = curr - prev;
+      if (curr < 10_000) beforeGaps.push(gap);
+      else if (prev >= 10_000) afterGaps.push(gap);
+    }
+
+    expect(beforeGaps.length).toBeGreaterThanOrEqual(5);
+    expect(afterGaps.length).toBeGreaterThanOrEqual(3);
+    for (const gap of beforeGaps) {
+      expect(gap).toBeGreaterThanOrEqual(700);
+      expect(gap).toBeLessThan(800);
+    }
+    for (const gap of afterGaps) {
+      expect(gap).toBeGreaterThanOrEqual(1_200);
+      expect(gap).toBeLessThan(1_300);
+    }
+  });
+
   it("sends expected payload over Runner Gateway relay and supports direct HTTP fallback", async () => {
     const relayFetch = vi.fn(async (_url: URL | string, init?: RequestInit) => {
       expect(typeof init?.body).toBe("string");
