@@ -395,9 +395,7 @@ export function createProxiedFetch(options: ProxiedFetchOptions): typeof fetch {
     const fetcher = await resolveFetcher();
     const target = input instanceof URL ? input.toString() : input;
     const requestInit: RequestInit =
-      init?.credentials !== undefined
-        ? init
-        : { ...init, credentials: "omit" };
+      init?.credentials !== undefined ? init : { ...init, credentials: "omit" };
     return fetcher(target, requestInit);
   }) as typeof fetch;
 }

@@ -102,10 +102,7 @@ import { connectComputer, stopComputer } from "./computer.js";
 import { prepareLocalEnrollment } from "./local-enrollment.js";
 import { excerptLine, lineRedactor, redact } from "./redaction.js";
 import { runProcess } from "./process.js";
-import {
-  DEFAULT_NO_PROXY,
-  systemProxyEnvironment,
-} from "./service-proxy.js";
+import { DEFAULT_NO_PROXY, systemProxyEnvironment } from "./service-proxy.js";
 import {
   installAppleDeveloperTools,
   needsAppleDeveloperTools,
