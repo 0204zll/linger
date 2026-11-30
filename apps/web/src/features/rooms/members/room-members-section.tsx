@@ -97,15 +97,6 @@ export function RoomMembersSection({
       ),
     [agentAvailability.data?.items],
   );
-  const sponsoredAgentIds = useMemo(() => {
-    const actorIds = new Set<string>();
-    for (const agent of agentDirectory.data?.items ?? []) {
-      if (agent.created_by.id === currentActorId) {
-        actorIds.add(agent.actor.id);
-      }
-    }
-    return actorIds;
-  }, [agentDirectory.data?.items, currentActorId]);
   const availableActors = useMemo(() => {
     const memberIds = new Set(members.items.map((member) => member.actor.id));
     const availableHumans = actors.items.filter(
@@ -201,11 +192,6 @@ export function RoomMembersSection({
                       {t(agentInfoMessages.agent)}
                     </span>
                   ) : null}
-                  {sponsoredAgentIds.has(member.actor.id) ? (
-                    <span className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 text-2xs font-medium text-foreground">
-                      {t(m.yours)}
-                    </span>
-                  ) : null}
                   {member.actor.kind === "agent" &&
                   agent &&
                   availabilityByActorId.has(member.actor.id) ? (
@@ -256,7 +242,6 @@ export function RoomMembersSection({
           agentDirectoryLoading={agentDirectory.isPending}
           actors={availableActors}
           availabilityByActorId={availabilityByActorId}
-          sponsoredAgentIds={sponsoredAgentIds}
           error={putMember.error?.message}
           isPending={putMember.isPending}
           onAdd={(actor) =>
@@ -341,7 +326,6 @@ function AddMemberDialog({
   onAdd,
   onClose,
   onRetryAgentDirectory,
-  sponsoredAgentIds,
 }: {
   agentDirectoryError: boolean;
   agentDirectoryLoading: boolean;
@@ -352,7 +336,6 @@ function AddMemberDialog({
   onAdd: (actor: TeamHubActor) => void;
   onClose: () => void;
   onRetryAgentDirectory: () => void;
-  sponsoredAgentIds: Set<string>;
 }) {
   const t = useT();
   return (
@@ -412,9 +395,7 @@ function AddMemberDialog({
                     {t(
                       actor.kind === "human"
                         ? agentInfoMessages.human
-                        : sponsoredAgentIds.has(actor.id)
-                          ? m.yours
-                          : agentInfoMessages.agent,
+                        : agentInfoMessages.agent,
                     )}
                   </span>
                   {availabilityByActorId.has(actor.id) ? (

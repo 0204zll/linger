@@ -265,7 +265,7 @@ describe("RoomMembersSection", () => {
       within(dialog).getByRole("button", { name: /Maya Chen/ }),
     ).toBeVisible();
     expect(
-      within(dialog).getByRole("button", { name: /Jenny's Delegate.*Yours/ }),
+      within(dialog).getByRole("button", { name: /Jenny's Delegate.*Agent/ }),
     ).toBeVisible();
     expect(
       within(dialog).getByRole("button", { name: /Lev8 GTM.*Agent/ }),

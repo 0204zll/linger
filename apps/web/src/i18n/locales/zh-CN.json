@@ -2553,7 +2553,6 @@
     "saveUnconfirmed": "TeamHub 未确认这些 Room 更改是否已保存。重试前请先查看 Room 设置。",
     "roomMembers": "Room 成员",
     "roomActions": "Room 操作",
-    "yours": "你的",
     "roleOwner": "所有者",
     "roleMember": "成员",
     "removeMember": "移除 {name}",
