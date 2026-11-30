@@ -67,7 +67,7 @@ describe("ActorAvatar", () => {
   it("draws an Agent as its animal character on a rounded square", () => {
     render(
       <ActorAvatar
-        avatarKey="figure:dog:5A8F66"
+        avatarKey="figure:fox:4167B0"
         kind="agent"
         name="Codex"
         size="nav"
@@ -78,8 +78,8 @@ describe("ActorAvatar", () => {
     expect(avatar).toHaveAttribute("title", "Codex");
     expect(avatar).toHaveClass("size-8", "rounded-[20%]", "overflow-hidden");
     const tile = avatar.querySelector<HTMLElement>(".agent-avatar-tile")!;
-    expect(tile.style.backgroundColor).toBe("rgb(90, 143, 102)");
-    expect(tile.querySelector("img")?.getAttribute("src")).toContain("dog.svg");
+    expect(tile.style.backgroundColor).toBe("rgb(65, 103, 176)");
+    expect(tile.querySelector("img")?.getAttribute("src")).toContain("fox.svg");
     expect(avatar).not.toHaveTextContent("CO");
   });
 

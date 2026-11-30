@@ -563,9 +563,6 @@ importers:
       livekit-client:
         specifier: 2.22.2
         version: 2.22.2
-      lottie-web:
-        specifier: 5.13.0
-        version: 5.13.0
       lucide-react:
         specifier: 1.21.0
         version: 1.21.0(react@19.2.7)
@@ -5600,9 +5597,6 @@ packages:
 
   lop@0.4.2:
     resolution: {integrity: sha512-RefILVDQ4DKoRZsJ4Pj22TxE3omDO47yFpkIBoDKzkqPRISs5U1cnAdg/5583YPkWPaLIYHOKRMQSvjFsO26cw==}
-
-  lottie-web@5.13.0:
-    resolution: {integrity: sha512-+gfBXl6sxXMPe8tKQm7qzLnUy5DUPJPKIyRHwtpCpyUEYjHYRJC/5gjUvdkuO2c3JllrPtHXH5UJJK8LRYl5yQ==}
 
   lovely-mermaid@0.3.3:
     resolution: {integrity: sha512-EMLJS934qwt2MLO/a5o+T/89HGbuXZPwmCpHIhHO+DVrm+y5tHlEHgpZzlC2o4yW/rFPHRFO9xSMafzqH4wH5A==}
@@ -13112,8 +13106,6 @@ snapshots:
       duck: 0.1.12
       option: 0.2.4
       underscore: 1.13.8
-
-  lottie-web@5.13.0: {}
 
   lovely-mermaid@0.3.3: {}
 

@@ -3212,21 +3212,6 @@ a[href][aria-disabled="true"],
   user-select: none;
 }
 
-/* The figure's Lottie loop sits on the still portrait and replaces it once
-   loaded; the tile's own color shows through both. */
-.agent-avatar-motion {
-  position: absolute;
-  inset: 0;
-  opacity: 0;
-  pointer-events: none;
-}
-.agent-avatar-motion[data-ready="true"] {
-  opacity: 1;
-}
-.agent-avatar-tile:has(> .agent-avatar-motion[data-ready="true"]) > img {
-  visibility: hidden;
-}
-
 .agent-avatar-tile[data-kind="image"] > img {
   position: absolute;
   inset: 12%;

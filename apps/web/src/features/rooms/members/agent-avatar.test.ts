@@ -47,19 +47,19 @@ describe("Agent avatar persistence", () => {
 
 describe("Agent avatar appearance", () => {
   it("pairs every character with the background it was drawn on", () => {
-    expect(AGENT_AVATAR_KEYS).toHaveLength(150);
-    expect(new Set(AGENT_FIGURE_NAMES).size).toBe(150);
-    expect(agentAvatarAppearance(figureKey("hen"))).toEqual({
-      color: "#523568",
-      figure: "hen",
+    expect(AGENT_AVATAR_KEYS).toHaveLength(45);
+    expect(new Set(AGENT_FIGURE_NAMES).size).toBe(45);
+    expect(agentAvatarAppearance(figureKey("owl"))).toEqual({
+      color: "#537085",
+      figure: "owl",
       kind: "figure",
     });
   });
 
   it("keeps the character when the palette recolors its background", () => {
-    expect(agentAvatarAppearance(figureKey("chipmunk", "#123abc"))).toEqual({
+    expect(agentAvatarAppearance(figureKey("squirrel", "#123abc"))).toEqual({
       color: "#123ABC",
-      figure: "chipmunk",
+      figure: "squirrel",
       kind: "figure",
     });
   });

@@ -1,160 +1,54 @@
-import { act, cleanup, render, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { cleanup, render } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
 
-import { figureKey } from "./agent-avatar";
+import { figureKey, imageKey } from "./agent-avatar";
 import { AgentAvatarPortrait } from "./agent-avatar-portrait";
 
-const animation = vi.hoisted(() => {
-  // Like Lottie, destroy() drops the listener table, so an unsubscribe called
-  // after destroy() throws.
-  let listeners: Set<() => void> | null = new Set();
-  const item = {
-    addEventListener: vi.fn((_name: string, listener: () => void) => {
-      listeners!.add(listener);
-      return () => listeners!.delete(listener);
-    }),
-    currentFrame: 0,
-    destroy: vi.fn(() => {
-      listeners = null;
-    }),
-    firstFrame: 0,
-    isPaused: true,
-    play: vi.fn(() => {
-      item.isPaused = false;
-    }),
-    playSegments: vi.fn(() => {
-      item.isPaused = false;
-    }),
-    resetSegments: vi.fn(),
-    setLoop: vi.fn(),
-    /** Lottie pauses on the last frame of a segment, then fires complete. */
-    complete() {
-      item.isPaused = true;
-      item.currentFrame = 83;
-      listeners?.forEach((listener) => listener());
-    },
-    /** A fresh item for each loadAnimation, as Lottie returns. */
-    reset() {
-      listeners = new Set();
-    },
-  };
-  return item;
-});
-const loadAnimation = vi.hoisted(() =>
-  vi.fn(() => {
-    animation.reset();
-    return animation;
-  }),
-);
-vi.mock("lottie-web/build/player/lottie_light", () => ({
-  default: { loadAnimation },
-}));
-
-let reducedMotion = false;
-beforeEach(() => {
-  reducedMotion = false;
-  animation.isPaused = true;
-  animation.currentFrame = 0;
-  vi.stubGlobal(
-    "matchMedia",
-    vi.fn(() => ({ matches: reducedMotion })),
-  );
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () =>
-      Response.json({
-        layers: [{ nm: "Fixed avatar frame" }, { nm: "Static background" }],
-      }),
-    ),
-  );
-});
 afterEach(() => {
-  // Unmount first so a test's own teardown does not count in the next one.
   cleanup();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
 
-function motionReady() {
-  return document.querySelector('.agent-avatar-motion[data-ready="true"]');
-}
+it("renders the animal SVG on its chosen background without fetching motion assets", () => {
+  const fetchSpy = vi.fn();
+  vi.stubGlobal("fetch", fetchSpy);
 
-it("loads a figure's motion when it moves and frees it once it rests", async () => {
-  const key = figureKey("fox");
-  const view = render(<AgentAvatarPortrait avatarKey={key} />);
-  expect(document.querySelector(".agent-avatar-motion")).toBeNull();
-  expect(fetch).not.toHaveBeenCalled();
-
-  view.rerender(<AgentAvatarPortrait animate avatarKey={key} />);
-  await waitFor(() => expect(motionReady()).not.toBeNull());
-  expect(fetch).toHaveBeenCalledWith(
-    expect.stringContaining("agent-avatar-motion/fox.json"),
+  const { container } = render(
+    <AgentAvatarPortrait
+      animate
+      avatarKey={figureKey("fox")}
+      blink={1}
+      cheer={1}
+      hold
+    />,
   );
-  // The tile's chosen color stays visible behind the figure.
-  expect(loadAnimation).toHaveBeenCalledWith(
-    expect.objectContaining({
-      animationData: { layers: [{ nm: "Fixed avatar frame" }] },
-    }),
+
+  const tile = container.querySelector<HTMLElement>(".agent-avatar-tile")!;
+  expect(tile).toHaveAttribute("data-kind", "figure");
+  expect(tile.style.backgroundColor).toBe("rgb(65, 103, 176)");
+  expect(tile.querySelector("img")).toHaveAttribute(
+    "src",
+    "/agent-avatars/fox.svg",
   );
-  // Playing starts in an effect after the ready render commits.
-  await waitFor(() => expect(animation.play).toHaveBeenCalledTimes(1));
-  expect(animation.setLoop).not.toHaveBeenCalledWith(true);
-
-  // Resting while the Agent still moves keeps the motion.
-  act(() => animation.complete());
-  expect(motionReady()).not.toBeNull();
-  expect(animation.destroy).not.toHaveBeenCalled();
-
-  // Once nothing moves it, the motion unmounts and the still portrait shows.
-  view.rerender(<AgentAvatarPortrait avatarKey={key} />);
-  expect(document.querySelector(".agent-avatar-motion")).toBeNull();
-  expect(animation.destroy).toHaveBeenCalledTimes(1);
-
-  // The next move loads it again and plays.
-  view.rerender(<AgentAvatarPortrait animate avatarKey={key} />);
-  await waitFor(() => expect(animation.play).toHaveBeenCalledTimes(2));
-  expect(fetch).toHaveBeenCalledTimes(2);
-  expect(animation.setLoop).not.toHaveBeenCalledWith(true);
+  expect(fetchSpy).not.toHaveBeenCalled();
 });
 
-it("lets a running motion finish before it unmounts", async () => {
-  const key = figureKey("fox");
-  const view = render(<AgentAvatarPortrait animate avatarKey={key} />);
-  await waitFor(() => expect(animation.play).toHaveBeenCalledTimes(1));
+it("renders an uploaded image on its chosen background", () => {
+  const { container } = render(
+    <AgentAvatarPortrait
+      avatarKey={imageKey("#12AB34")}
+      image="data:image/png;base64,AAAA"
+      presentation="hero"
+    />,
+  );
 
-  // Leaving mid-play does not cut the motion off.
-  view.rerender(<AgentAvatarPortrait avatarKey={key} />);
-  expect(motionReady()).not.toBeNull();
-  expect(animation.destroy).not.toHaveBeenCalled();
-
-  act(() => animation.complete());
-  expect(document.querySelector(".agent-avatar-motion")).toBeNull();
-  expect(animation.destroy).toHaveBeenCalledTimes(1);
-});
-
-it("keeps the motion through a held smile and its return", async () => {
-  const key = figureKey("fox");
-  const view = render(<AgentAvatarPortrait avatarKey={key} hold />);
-  await waitFor(() => expect(animation.playSegments).toHaveBeenCalledTimes(1));
-
-  // Reaching the smile completes the segment but the hold keeps it.
-  act(() => animation.complete());
-  animation.currentFrame = 40;
-  expect(motionReady()).not.toBeNull();
-
-  // Releasing plays the return; the motion unmounts once it rests.
-  view.rerender(<AgentAvatarPortrait avatarKey={key} />);
-  expect(animation.playSegments).toHaveBeenLastCalledWith([40, 83], true);
-  expect(motionReady()).not.toBeNull();
-  act(() => animation.complete());
-  expect(document.querySelector(".agent-avatar-motion")).toBeNull();
-  expect(animation.destroy).toHaveBeenCalledTimes(1);
-});
-
-it("stays still when the system asks for reduced motion", async () => {
-  reducedMotion = true;
-  render(<AgentAvatarPortrait animate avatarKey={figureKey("fox")} />);
-  await act(async () => {});
-  expect(document.querySelector(".agent-avatar-motion")).toBeNull();
-  expect(fetch).not.toHaveBeenCalled();
+  const tile = container.querySelector<HTMLElement>(".agent-avatar-tile")!;
+  expect(tile).toHaveAttribute("data-kind", "image");
+  expect(tile).toHaveAttribute("data-presentation", "hero");
+  expect(tile.style.backgroundColor).toBe("rgb(18, 171, 52)");
+  expect(tile.querySelector("img")).toHaveAttribute(
+    "src",
+    "data:image/png;base64,AAAA",
+  );
 });

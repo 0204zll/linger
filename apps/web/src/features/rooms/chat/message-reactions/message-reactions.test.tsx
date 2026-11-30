@@ -14,7 +14,7 @@ import {
 } from "@testing-library/react";
 import type { ComponentProps, ReactNode } from "react";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { translate } from "@/i18n/language";
 import { defineGlobalProperty } from "@/test/global-properties";
 
@@ -516,21 +516,39 @@ describe("message.reactions.changed projection", () => {
 });
 
 describe("Agent cheer on Reactions", () => {
+  beforeEach(() => {
+    const animate = vi.fn(function (this: HTMLElement) {
+      const isBurstPiece =
+        this.textContent === "✨" || this.textContent === "💗";
+      return {
+        cancel: vi.fn(),
+        // Keep cheer particles mounted while assertions inspect them, while
+        // letting Reaction chip exit transitions settle immediately.
+        finished: isBurstPiece
+          ? new Promise(() => undefined)
+          : Promise.resolve(),
+      };
+    });
+    defineGlobalProperty(HTMLElement.prototype, "animate", {
+      configurable: true,
+      value: animate,
+    });
+  });
+
   async function react(name: string) {
     fireEvent.click(screen.getByRole("button", { name: "Add reaction" }));
     fireEvent.click(await screen.findByRole("button", { name }));
   }
 
-  it("makes the Agent smile when a cheering Reaction is added to its Message", async () => {
-    // The animation stays loading, so its layer remains while the test looks.
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(() => new Promise(() => undefined)),
-    );
+  function floatingPieces(container: HTMLElement) {
+    return [...container.querySelectorAll(".room-message-avatar span")]
+      .map((piece) => piece.textContent)
+      .filter((text) => text === "✨" || text === "💗" || text === "👍");
+  }
+
+  it("floats sparkles or hearts, never the Reaction itself", async () => {
     const onToggleReaction = vi.fn().mockResolvedValue(undefined);
-    renderTimeline([message()], { onToggleReaction });
-    const motion = () => document.querySelector(".agent-avatar-motion");
-    expect(motion()).toBeNull();
+    const { container } = renderTimeline([message()], { onToggleReaction });
 
     await react("Thumbs Up");
 
@@ -538,49 +556,20 @@ describe("Agent cheer on Reactions", () => {
       expect.objectContaining({ id: "message-1" }),
       "+1",
     );
-    await waitFor(() => expect(motion()).not.toBeNull());
-    vi.unstubAllGlobals();
-  });
-
-  it("floats sparkles or hearts, never the Reaction itself", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(() => new Promise(() => undefined)),
-    );
-    const animate = vi.fn(() => ({
-      cancel: vi.fn(),
-      finished: new Promise(() => undefined),
-    }));
-    defineGlobalProperty(HTMLElement.prototype, "animate", {
-      configurable: true,
-      value: animate,
-    });
-    const onToggleReaction = vi.fn().mockResolvedValue(undefined);
-    const { container } = renderTimeline([message()], { onToggleReaction });
-    const floating = () =>
-      [...container.querySelectorAll(".room-message-avatar span")]
-        .map((piece) => piece.textContent)
-        .filter((text) => text === "✨" || text === "💗" || text === "👍");
-
-    await react("Thumbs Up");
-
-    expect(floating()).toEqual(["✨", "✨", "✨", "✨", "✨"]);
+    expect(floatingPieces(container)).toEqual(["✨", "✨", "✨", "✨", "✨"]);
   });
 
   it("stays still for other Reactions, removals, and people's Messages", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(() => new Promise(() => undefined)),
-    );
     const onToggleReaction = vi.fn().mockResolvedValue(undefined);
-    const motion = () => document.querySelector(".agent-avatar-motion");
-    const { unmount } = renderTimeline([message()], { onToggleReaction });
+    const { container, unmount } = renderTimeline([message()], {
+      onToggleReaction,
+    });
     await react("Ok Hand");
     expect(onToggleReaction).toHaveBeenLastCalledWith(
       expect.objectContaining({ id: "message-1" }),
       "ok_hand",
     );
-    expect(motion()).toBeNull();
+    expect(floatingPieces(container)).toEqual([]);
     unmount();
 
     const removal = renderTimeline(
@@ -588,14 +577,16 @@ describe("Agent cheer on Reactions", () => {
       { onToggleReaction },
     );
     fireEvent.click(screen.getByRole("button", { name: /^Thumbs Up 1/ }));
-    expect(onToggleReaction).toHaveBeenLastCalledWith(
-      expect.objectContaining({ id: "message-1" }),
-      "+1",
+    await waitFor(() =>
+      expect(onToggleReaction).toHaveBeenLastCalledWith(
+        expect.objectContaining({ id: "message-1" }),
+        "+1",
+      ),
     );
-    expect(motion()).toBeNull();
+    expect(floatingPieces(removal.container)).toEqual([]);
     removal.unmount();
 
-    renderTimeline(
+    const human = renderTimeline(
       [
         message({
           author: {
@@ -609,7 +600,6 @@ describe("Agent cheer on Reactions", () => {
       { onToggleReaction },
     );
     await react("Thumbs Up");
-    expect(motion()).toBeNull();
-    vi.unstubAllGlobals();
+    expect(floatingPieces(human.container)).toEqual([]);
   });
 });

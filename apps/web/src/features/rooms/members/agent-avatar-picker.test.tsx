@@ -38,14 +38,14 @@ describe("AgentAvatarEditor", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Choose avatar" }));
     const gallery = await screen.findByRole("radiogroup", { name: "Avatars" });
-    expect(within(gallery).getAllByRole("radio")).toHaveLength(150);
+    expect(within(gallery).getAllByRole("radio")).toHaveLength(45);
     expect(
       within(gallery).getByRole("radio", { name: "Avatar 3" }),
     ).toHaveAttribute("aria-checked", "true");
 
     // A character comes with the background it was drawn on.
     fireEvent.click(within(gallery).getByRole("radio", { name: "Avatar 6" }));
-    expect(avatarKey()).toBe("figure:panda:A1A572");
+    expect(avatarKey()).toBe("figure:elephant:A9A1CE");
     expect(
       screen.queryByRole("radiogroup", { name: "Avatars" }),
     ).not.toBeInTheDocument();
