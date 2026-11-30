@@ -13,7 +13,9 @@ set -euo pipefail
 #                                                 archives in LINGER_NATIVE_POSTGRES_DIR
 #   desktop-release.sh compile <target>           node build.mjs for the target (Node, pnpm, Go)
 #   desktop-release.sh package <target>           package.py for the target (Python, Docker)
-#   desktop-release.sh build <target>             fetch-native, compile and package
+#   desktop-release.sh fetch-kit <target>         put the pinned localmodels kit archive in
+#                                                 LINGER_BUNDLED_LOCALMODELS_KIT_DIR (when set)
+#   desktop-release.sh build <target>             fetch-native, fetch-kit, compile and package
 #   desktop-release.sh manifest <dir> <version>   write the signed update manifest
 #                                                 (manifest.json and .sig) into <dir>
 #   desktop-release.sh checksums <dir> <version>  write <dir>/SHA256SUMS.txt
@@ -39,10 +41,12 @@ set -euo pipefail
 #   LINGER_NATIVE_POSTGRES_DIR   where build.mjs reads the bundled archives
 #                                (~/.cache/linger-desktop)
 #   LINGER_BUNDLED_LOCALMODELS_KIT_DIR
-#                                optional directory holding a pre-built <target>.tgz
-#                                localmodels kit archive matching distribution/<target>.json;
-#                                when set, verified and staged as
-#                                dist/installer/bundled-localmodels-kit.tgz (unset by default)
+#                                optional directory holding the <target>.tgz localmodels kit
+#                                archive matching distribution/<target>.json; when set, `build`
+#                                downloads a missing archive from the pinned url or mirrors,
+#                                verifies it and stages it as
+#                                dist/installer/bundled-localmodels-kit.tgz, so first setup
+#                                does not download the kit (desktop-release.yml sets it)
 #   LINGER_NATIVE_DEPS_URL       folder serving those archives by file name; in a GitLab
 #                                CI job it defaults to the project's linger-native-deps package
 #   LINGER_DIAGNOSTICS_UPLOAD_URL
@@ -87,7 +91,7 @@ die() {
 }
 
 usage() {
-  echo "Usage: $0 version <tag> | fetch-native|compile|package|build <target>" \
+  echo "Usage: $0 version <tag> | fetch-native|fetch-kit|compile|package|build <target>" \
     "| manifest|checksums <dir> <version> | github-release <dir> <tag> <version>" \
     "| publish <tag> --notes-file <file> | gitlab-upload <dir> <version>" >&2
   exit 2
@@ -245,6 +249,38 @@ verify_bundled_localmodels_kit() {
   verify_bundled_localmodels_kit_file "$target" "$kit"
 }
 
+# Downloads the pinned kit into LINGER_BUNDLED_LOCALMODELS_KIT_DIR when it is
+# set and the archive is not already there, trying the url and then each
+# mirror; a download is kept only when it matches the pinned size and sha256.
+cmd_fetch_kit() {
+  local target="${1:-}" kit_dir="${LINGER_BUNDLED_LOCALMODELS_KIT_DIR:-}" kit part url urls
+  check_target "$target"
+  [[ -n "${kit_dir//[[:space:]]/}" ]] || return 0
+  kit="${kit_dir%/}/$target.tgz"
+  if [[ -f "$kit" && ! -L "$kit" ]] && (verify_bundled_localmodels_kit_file "$target" "$kit") 2>/dev/null; then
+    echo "desktop-release: localmodels kit for $target is cached"
+    return 0
+  fi
+  urls="$(node -e '
+    const t = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).localmodelsTool ?? {};
+    for (const u of [t.url, ...(t.mirrors ?? [])]) if (typeof u === "string" && u.startsWith("https://")) console.log(u);
+  ' "$desktop/distribution/$target.json")"
+  [[ -n "$urls" ]] || die "distribution/$target.json pins no https url for localmodelsTool"
+  mkdir -p "${kit_dir%/}"
+  rm -f "$kit"
+  part="$kit.part.$$"
+  while read -r url; do
+    [[ -n "$url" ]] || continue
+    echo "desktop-release: downloading localmodels kit for $target from $url"
+    if curl -fsSL --retry 3 -o "$part" "$url" && (verify_bundled_localmodels_kit_file "$target" "$part"); then
+      mv "$part" "$kit"
+      return 0
+    fi
+    rm -f "$part"
+  done <<<"$urls"
+  die "cannot download a localmodels kit matching distribution/$target.json"
+}
+
 stage_bundled_localmodels_kit() {
   local target="$1" kit_dir="${LINGER_BUNDLED_LOCALMODELS_KIT_DIR:-}" kit staged
   staged="$desktop/dist/installer/bundled-localmodels-kit.tgz"
@@ -381,6 +417,7 @@ cmd_package() {
 cmd_build() {
   local target="${1:-}"
   check_target "$target"
+  cmd_fetch_kit "$@"
   verify_bundled_localmodels_kit "$target"
   cmd_fetch_native "$@"
   cmd_compile "$@"
@@ -629,6 +666,7 @@ shift || true
 case "$command" in
   version) cmd_version "$@" ;;
   fetch-native) cmd_fetch_native "$@" ;;
+  fetch-kit) cmd_fetch_kit "$@" ;;
   compile) cmd_compile "$@" ;;
   package) cmd_package "$@" ;;
   build) cmd_build "$@" ;;

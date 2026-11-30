@@ -104,6 +104,7 @@ runs:
           ~/.cache/linger-desktop
           ~/.cache/linger-computer-tools
           ${{ env.LINGER_NATIVE_POSTGRES_DIR }}
+          .linger-runtime/localmodels-kit
           .linger-runtime/node-distributions
         key: desktop-downloads-${{ inputs.target }}-${{ env.APPLE_CODESIGN_VERSION }}-${{ hashFiles('apps/desktop/package.json', 'apps/desktop/distribution/*.json', 'apps/desktop/packaging/win/package.py', 'scripts/local-computer-node-distributions.mjs', 'apps/computer/scripts/bundle-computer-tools.mjs') }}
         restore-keys: |
