@@ -20,6 +20,7 @@ import { ZipFile } from "yazl";
 
 import type { ComputerDaemonModule } from "./computer-daemon.js";
 import type { DesktopConfig } from "./config.js";
+import { createProxiedFetch } from "./system-proxy.js";
 import { stubModule, tempDirectory, testHost } from "./test-support.js";
 import { updateFetch } from "./update-fetch.js";
 import {
@@ -2006,6 +2007,81 @@ describe("UpdaterModule deferred startup cleanup", () => {
     } finally {
       releaseCleanup?.();
       rmSpy?.mockRestore();
+    }
+  });
+
+  it("checks and downloads updates through createProxiedFetch for login-shell and system proxies", async () => {
+    const feed = release("0.17.0");
+    const requestedViaProxy: string[] = [];
+    const setProxy = vi.fn(async () => undefined);
+    const defaultFetch = vi.fn(async () => {
+      throw new Error("should not bypass login-shell proxy");
+    });
+    const proxiedFetch = createProxiedFetch({
+      env: {},
+      loginShellEnv: Promise.resolve({
+        HTTPS_PROXY: "http://127.0.0.1:7890",
+        NO_PROXY: "corp.example",
+      }),
+      defaultFetch,
+      createProxySession: () => ({
+        setProxy,
+        fetch: async (input) => {
+          expect(typeof input).toBe("string");
+          requestedViaProxy.push(String(input));
+          return feed.fetch(new URL(String(input)));
+        },
+      }),
+    });
+
+    const { updater, host } = await setup(feed, { fetch: proxiedFetch });
+    try {
+      await updater.check();
+      expect(updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
+      expect(defaultFetch).not.toHaveBeenCalled();
+      expect(setProxy).toHaveBeenCalledTimes(1);
+      expect(setProxy).toHaveBeenCalledWith({
+        mode: "fixed_servers",
+        proxyRules: "https=http://127.0.0.1:7890",
+        proxyBypassRules: "corp.example,localhost,127.0.0.1,[::1],<local>",
+      });
+      expect(requestedViaProxy).toEqual([
+        `${RELEASES}/latest/download/manifest.json`,
+        `${RELEASES}/latest/download/manifest.json.sig`,
+        `${RELEASES}/download/desktop-v0.17.0/Linger-0.17.0-macos-arm64.app.tar.gz`,
+      ]);
+    } finally {
+      await host.stop("quit");
+    }
+
+    const directFeed = release("0.17.1");
+    const requestedViaSystem: string[] = [];
+    const createProxySession = vi.fn();
+    const systemProxiedFetch = createProxiedFetch({
+      env: {},
+      loginShellEnv: Promise.resolve({}),
+      defaultFetch: async (input) => {
+        expect(typeof input).toBe("string");
+        requestedViaSystem.push(String(input));
+        return directFeed.fetch(new URL(String(input)));
+      },
+      createProxySession,
+    });
+    const second = await setup(directFeed, { fetch: systemProxiedFetch });
+    try {
+      await second.updater.check();
+      expect(second.updater.state()).toEqual({
+        kind: "ready",
+        version: "0.17.1",
+      });
+      expect(createProxySession).not.toHaveBeenCalled();
+      expect(requestedViaSystem).toEqual([
+        `${RELEASES}/latest/download/manifest.json`,
+        `${RELEASES}/latest/download/manifest.json.sig`,
+        `${RELEASES}/download/desktop-v0.17.1/Linger-0.17.1-macos-arm64.app.tar.gz`,
+      ]);
+    } finally {
+      await second.host.stop("quit");
     }
   });
 });

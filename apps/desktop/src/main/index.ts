@@ -8,6 +8,7 @@ import {
   app,
   desktopCapturer,
   dialog,
+  net,
   powerMonitor,
   powerSaveBlocker,
   session,
@@ -63,6 +64,7 @@ import { loginShellEnvironment, withLoginShell } from "./shell-env.js";
 import { markStartMenuShortcut } from "./start-menu-shortcut.js";
 import { StatusModule } from "./status.js";
 import { SystemPermissions } from "./system-permissions.js";
+import { createProxiedFetch } from "./system-proxy.js";
 import { TrayModule } from "./tray.js";
 import { updateNotice } from "./tray-menu.js";
 import { UpdaterModule, updateInstallFor } from "./updater.js";
@@ -219,6 +221,17 @@ async function main(): Promise<void> {
       : undefined;
   };
   const loginShell = resolveLoginShell(log);
+  const outboundFetch = createProxiedFetch({
+    env: process.env,
+    loginShellEnv: loginShell,
+    defaultFetch: (input, init) => net.fetch(input, init),
+    createProxySession: () =>
+      session.fromPartition("linger-outbound-proxy", { cache: false }),
+    onResolved: ({ source, ms }) =>
+      log.info("desktop.outbound_proxy", { source, ms }),
+    onError: (error) =>
+      log.warn("desktop.outbound_proxy_failed", { error: String(error) }),
+  });
   const daemonPath = daemonExecutable();
   const nodeBinaryName = process.platform === "win32" ? "node.exe" : "node";
   const localServer = new LocalServerModule({
@@ -255,6 +268,8 @@ async function main(): Promise<void> {
       process.platform === "linux" ? openWithXdg(url) : shell.openExternal(url),
     // The system proxy (fixed or PAC) the voice services reach Soniox with.
     resolveProxy: (url) => session.defaultSession.resolveProxy(url),
+    loginShellEnv: loginShell,
+    downloadFetch: outboundFetch,
   });
   // Until this computer is connected, the setup window comes first.
   const needsSetup = !config.get().computerId;
@@ -283,6 +298,7 @@ async function main(): Promise<void> {
       ? {
           directInstall: {
             downloadDirectory: path.join(userData, "driver-updates"),
+            fetch: outboundFetch,
             detectGpuName: detectWindowsNvidiaGpuName,
             verifyAuthenticode: verifyWindowsAuthenticode,
             runInstaller: runWindowsDriverInstaller,
@@ -337,6 +353,7 @@ async function main(): Promise<void> {
       : undefined,
     downloadDirectory: path.join(userData, "updates"),
     logDirectory: path.join(userData, "logs"),
+    fetch: outboundFetch,
     prepareUpdate: (stagedPath, signal) =>
       localServer.prepareUpdateTool(stagedPath, signal),
     announce: (state) => {

@@ -416,19 +416,31 @@ Gateway and runs Agents. The daemon exits with the app.
   only after digest and byte-count verification; Windows NSIS packaging stores
   pre-compressed archives (`.tar.gz`, `.tar.zst`, `.tgz`, `.zip`) with
   `SetCompress off`. Before it starts the installer
-  (`--resume`, or the installer that sets up) it asks
-  `session.resolveProxy` for the Soniox websocket URL (`system-proxy.ts`,
-  at most 1.5 s, alongside the Node runtime check) and passes an HTTP
-  proxy, the first choice of a fixed or PAC setting, as
-  `LINGER_SYSTEM_HTTPS_PROXY`; the installer gives it to TeamHub and
-  node-services only. `DIRECT`, SOCKS, a failure or a timeout pass none,
-  and an `HTTPS_PROXY` in the app's own environment wins. It logs
+  (`--resume`, or the installer that sets up) it resolves an HTTP(S) proxy
+  (`system-proxy.ts`, alongside the Node runtime check) in precedence order:
+  `HTTPS_PROXY`/`https_proxy` in `process.env` (`environment`, inherited as-is),
+  then the login shell's `HTTPS_PROXY`/`https_proxy` (`login shell`, waiting at
+  most 1.5 s on `loginShellEnv` and accepting `http://`/`https://` URLs only so
+  `socks5://` and hangs fall through), then Chromium's `session.resolveProxy`
+  for the Soniox websocket URL (`system`, at most 1.5 s, taking the first
+  choice of a fixed or PAC setting). It passes the resolved HTTP proxy as
+  `LINGER_SYSTEM_HTTPS_PROXY` and any login-shell `NO_PROXY`/`no_proxy` as
+  `LINGER_SYSTEM_NO_PROXY`; the installer gives them to TeamHub and
+  node-services only. `DIRECT`, SOCKS, a failure or a timeout pass none. It logs
   `local_server.system_proxy` (`source`, `ms`), never the address. A
   system proxy changed while the app runs applies at the next launch. A
   launch whose resolution fails (a PAC or WPAD lookup past the timeout, or a
   PAC server not up yet) passes none, so TeamHub and node-services restart
   without the proxy, and the next launch that resolves it restarts them with
-  it again. When another program took the web
+  it again. Desktop's own outbound HTTPS requests (`UpdaterModule`,
+  `LocalServerModule`'s `downloadFetch` for `localmodels` / runtime downloads,
+  and Windows `DriverUpdater` direct downloads) use `createProxiedFetch`
+  (`system-proxy.ts`), which routes through an isolated in-memory Electron
+  session (`linger-outbound-proxy`, `cache: false`) configured via `setProxy`
+  when `process.env` or `loginShellEnv` defines an HTTPS proxy (merging
+  `NO_PROXY` with loopback bypass rules) and otherwise uses `net.fetch` so
+  macOS/Windows/Linux system proxies (fixed, PAC, SOCKS) work automatically,
+  logging `desktop.outbound_proxy` (`source`, `ms`) once without the address. When another program took the web
   port, the installer moves the services to a free one and reports the new
   origin (`details.origin`, or the setup job's `origin`). The record, the
   window's `serverUrl` and the `savedEnrollments` entry follow it together

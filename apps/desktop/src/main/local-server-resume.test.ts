@@ -91,6 +91,7 @@ function setupResumeFixture(
     ) => Promise<LocalServerIdentity>;
     proveServer?: (server: LocalServerIdentity) => Promise<void>;
     resolveProxy?: (url: string) => Promise<string>;
+    loginShellEnv?: Promise<Readonly<Record<string, string>> | undefined>;
     watchMs?: number;
     unreachableGraceMs?: number;
     withRecord?: boolean;
@@ -161,6 +162,7 @@ function setupResumeFixture(
         throw new Error("offline");
       }) as typeof fetch),
     resolveProxy: options.resolveProxy,
+    ...(options.loginShellEnv ? { loginShellEnv: options.loginShellEnv } : {}),
     ...(options.watchMs ? { watchMs: options.watchMs } : {}),
     ...(options.unreachableGraceMs
       ? { unreachableGraceMs: options.unreachableGraceMs }
@@ -389,6 +391,88 @@ describe("LocalServerModule resume coordination", () => {
       }
     },
   );
+
+  it("passes login-shell HTTPS_PROXY and NO_PROXY to resume ahead of Chromium", async () => {
+    vi.stubEnv("HTTPS_PROXY", undefined);
+    vi.stubEnv("https_proxy", undefined);
+    const resolveProxy = vi.fn(async () => "PROXY 127.0.0.1:9999");
+    const f = setupResumeFixture(
+      `
+      require("node:fs").writeFileSync(
+        require("node:path").join(__dirname, "proxy.json"),
+        JSON.stringify({
+          proxy: process.env.LINGER_SYSTEM_HTTPS_PROXY ?? "",
+          noProxy: process.env.LINGER_SYSTEM_NO_PROXY ?? "",
+        }),
+      );
+      process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");
+    `,
+      {
+        resolveProxy,
+        loginShellEnv: Promise.resolve({
+          HTTPS_PROXY: "http://127.0.0.1:7890",
+          NO_PROXY: "corp.example, .internal",
+        }),
+      },
+    );
+    try {
+      await f.host.start();
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
+      expect(resolveProxy).not.toHaveBeenCalled();
+      expect(
+        JSON.parse(
+          readFileSync(path.join(f.installerDirectory, "proxy.json"), "utf8"),
+        ),
+      ).toEqual({
+        proxy: "http://127.0.0.1:7890",
+        noProxy: "corp.example,.internal",
+      });
+      expect(
+        f.logs.find((entry) => entry.event === "local_server.system_proxy")
+          ?.fields?.source,
+      ).toBe("login shell");
+      await f.host.stop("quit");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("falls back to Chromium resolveProxy when loginShellEnv hangs during resume", async () => {
+    vi.stubEnv("HTTPS_PROXY", undefined);
+    vi.stubEnv("https_proxy", undefined);
+    const resolveProxy = vi.fn(async () => "PROXY 127.0.0.1:7890");
+    const f = setupResumeFixture(
+      `
+      require("node:fs").writeFileSync(require("node:path").join(__dirname, "proxy.txt"), process.env.LINGER_SYSTEM_HTTPS_PROXY ?? "");
+      process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");
+    `,
+      {
+        resolveProxy,
+        loginShellEnv: new Promise(() => undefined),
+      },
+    );
+    try {
+      await f.host.start();
+      await vi.waitFor(() => expect(f.module.status().phase).toBe("ready"), {
+        timeout: 5_000,
+      });
+      expect(resolveProxy).toHaveBeenCalledWith(
+        "wss://stt-rt.soniox.com/transcribe-websocket",
+      );
+      expect(
+        readFileSync(path.join(f.installerDirectory, "proxy.txt"), "utf8"),
+      ).toBe("http://127.0.0.1:7890");
+      expect(
+        f.logs.find((entry) => entry.event === "local_server.system_proxy")
+          ?.fields?.source,
+      ).toBe("system");
+      await f.host.stop("quit");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   it("resumes without a proxy when resolving it hangs", async () => {
     vi.stubEnv("HTTPS_PROXY", undefined);

@@ -5318,9 +5318,9 @@ test("the system proxy reaches only TeamHub and node-services, and restarts them
         HTTPS_PROXY: "http://127.0.0.1:7890",
         NO_PROXY: "localhost,127.0.0.1,::1",
       });
-      expect(JSON.parse(proxied[name]!.settings!).proxy).toBe(
-        "http://127.0.0.1:7890",
-      );
+      const parsedSettings = JSON.parse(proxied[name]!.settings!);
+      expect(parsedSettings.proxy).toBe("http://127.0.0.1:7890");
+      expect(parsedSettings.noProxy).toBeUndefined();
       expect(proxied[name]!.settings).not.toBe(direct[name]!.settings);
     }
     expect(proxied.web!.env.HTTPS_PROXY).toBeUndefined();
@@ -5328,6 +5328,26 @@ test("the system proxy reaches only TeamHub and node-services, and restarts them
     // The installer's own commands (pnpm, migrations) connect as before.
     for (const [, , options] of vi.mocked(runProcess).mock.calls)
       expect(options?.env?.HTTPS_PROXY).toBeUndefined();
+
+    // Custom login-shell NO_PROXY merges with loopback and updates settings so
+    // TeamHub and node-services restart when bypass rules change.
+    vi.stubEnv("LINGER_SYSTEM_NO_PROXY", "corp.example, .internal");
+    const proxiedWithBypass = await install();
+    for (const name of ["teamhub", "node-services"]) {
+      expect(proxiedWithBypass[name]!.env).toMatchObject({
+        HTTPS_PROXY: "http://127.0.0.1:7890",
+        NO_PROXY: "corp.example,.internal,localhost,127.0.0.1,::1",
+      });
+      expect(JSON.parse(proxiedWithBypass[name]!.settings!)).toMatchObject({
+        proxy: "http://127.0.0.1:7890",
+        noProxy: "corp.example,.internal,localhost,127.0.0.1,::1",
+      });
+      expect(proxiedWithBypass[name]!.settings).not.toBe(
+        proxied[name]!.settings,
+      );
+    }
+    expect(proxiedWithBypass.web!.env.HTTPS_PROXY).toBeUndefined();
+    expect(proxiedWithBypass.web!.settings).toBe(direct.web!.settings);
   } finally {
     vi.unstubAllEnvs();
   }

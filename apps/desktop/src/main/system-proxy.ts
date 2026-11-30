@@ -1,11 +1,64 @@
 import { setTimeout as delay } from "node:timers/promises";
 
-import { SYSTEM_PROXY_VARIABLE } from "@linger/local-installation/service-proxy";
+import {
+  SYSTEM_NO_PROXY_VARIABLE,
+  SYSTEM_PROXY_VARIABLE,
+  httpProxyUrl,
+  noProxyEntries,
+  normalizeNoProxy,
+} from "@linger/local-installation/service-proxy";
 
 // The voice websocket the services open; a PAC script is evaluated for it.
 const SONIOX_URL = "wss://stt-rt.soniox.com/transcribe-websocket";
-// A PAC or WPAD lookup can take seconds; startup never waits longer.
+// A PAC, WPAD, or login-shell lookup can take seconds; startup never waits longer.
 const RESOLVE_TIMEOUT_MS = 1_500;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR = /[\u0000-\u001f\u007f]/;
+
+const CHROMIUM_PROXY_SCHEMES: Readonly<Record<string, string>> = {
+  "http:": "http:",
+  "https:": "https:",
+  "socks4:": "socks4:",
+  "socks5:": "socks5:",
+  "socks5h:": "socks5:",
+};
+
+const CHROMIUM_LOOPBACK_BYPASS = [
+  "localhost",
+  "127.0.0.1",
+  "[::1]",
+  "<local>",
+] as const;
+
+type BoundedOutcome<T> =
+  | { readonly status: "resolved"; readonly value: T }
+  | { readonly status: "rejected" }
+  | { readonly status: "timeout" };
+
+async function awaitBounded<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+): Promise<BoundedOutcome<T>> {
+  const timeout = new AbortController();
+  // Always observe rejections so a late failure after timeout never surfaces
+  // as an unhandled rejection.
+  const settled: Promise<BoundedOutcome<T>> = promise.then(
+    (value) => ({ status: "resolved", value }),
+    () => ({ status: "rejected" }),
+  );
+  try {
+    return await Promise.race([
+      settled,
+      delay(
+        timeoutMs,
+        { status: "timeout" as const },
+        { ref: false, signal: timeout.signal },
+      ),
+    ]);
+  } finally {
+    timeout.abort();
+  }
+}
 
 /**
  * The proxy URL for Chromium's first choice in a resolveProxy answer such as
@@ -26,36 +79,325 @@ export interface SystemProxy {
   /** Variables for the installer that starts the services. */
   readonly env: Record<string, string>;
   /** For the log only; never the address. */
-  readonly source: "environment" | "system" | "none" | "unavailable";
+  readonly source:
+    | "environment"
+    | "login shell"
+    | "system"
+    | "none"
+    | "unavailable";
+}
+
+export interface SystemProxyOptions {
+  /** Login shell environment resolved at startup, for Dock/Finder launches. */
+  readonly loginShellEnv?: Promise<
+    Readonly<Record<string, string>> | undefined
+  >;
+  /** Maximum wait for Chromium's `resolveProxy`. */
+  readonly timeoutMs?: number;
+  /** Maximum wait for `loginShellEnv` before falling back to Chromium. */
+  readonly loginShellTimeoutMs?: number;
 }
 
 /**
- * The system proxy for the installer, as `LINGER_SYSTEM_HTTPS_PROXY`, which
- * passes it only to TeamHub and node-services. A proxy the person set in the
- * app's environment wins and is inherited as it is.
+ * The proxy for the installer, as `LINGER_SYSTEM_HTTPS_PROXY` (and optional
+ * `LINGER_SYSTEM_NO_PROXY`), which passes it only to TeamHub and node-services.
+ * Precedence: app environment (`process.env`) -> login shell HTTP(S) proxy ->
+ * Chromium system proxy -> none.
  */
 export async function systemProxy(
   env: NodeJS.ProcessEnv,
   resolveProxy: ((url: string) => Promise<string>) | undefined,
-  timeoutMs = RESOLVE_TIMEOUT_MS,
+  options?: SystemProxyOptions,
 ): Promise<SystemProxy> {
   if (env.HTTPS_PROXY?.trim() || env.https_proxy?.trim())
     return { env: {}, source: "environment" };
+
+  const timeoutMs = options?.timeoutMs ?? RESOLVE_TIMEOUT_MS;
+  const loginShellTimeoutMs = options?.loginShellTimeoutMs ?? timeoutMs;
+
+  let shellEnv: Readonly<Record<string, string>> | undefined;
+  if (options?.loginShellEnv) {
+    const resolved = await awaitBounded(
+      options.loginShellEnv,
+      loginShellTimeoutMs,
+    );
+    if (resolved.status === "resolved") shellEnv = resolved.value;
+  }
+
+  const shellNoProxy =
+    normalizeNoProxy(shellEnv?.NO_PROXY) ??
+    normalizeNoProxy(shellEnv?.no_proxy);
+  const shellProxy =
+    httpProxyUrl(shellEnv?.HTTPS_PROXY) ?? httpProxyUrl(shellEnv?.https_proxy);
+  if (shellProxy) {
+    return {
+      env: {
+        [SYSTEM_PROXY_VARIABLE]: shellProxy,
+        ...(shellNoProxy ? { [SYSTEM_NO_PROXY_VARIABLE]: shellNoProxy } : {}),
+      },
+      source: "login shell",
+    };
+  }
+
   if (!resolveProxy) return { env: {}, source: "none" };
-  const timeout = new AbortController();
+  let resolutionPromise: Promise<string>;
   try {
-    const resolution = await Promise.race([
-      resolveProxy(SONIOX_URL),
-      delay(timeoutMs, undefined, { ref: false, signal: timeout.signal }),
-    ]);
-    if (resolution === undefined) return { env: {}, source: "unavailable" };
-    const proxy = proxyUrlFromResolution(resolution);
-    return proxy
-      ? { env: { [SYSTEM_PROXY_VARIABLE]: proxy }, source: "system" }
-      : { env: {}, source: "none" };
+    resolutionPromise = resolveProxy(SONIOX_URL);
   } catch {
     return { env: {}, source: "unavailable" };
-  } finally {
-    timeout.abort();
   }
+  const resolution = await awaitBounded(resolutionPromise, timeoutMs);
+  if (resolution.status !== "resolved")
+    return { env: {}, source: "unavailable" };
+  const proxy = proxyUrlFromResolution(resolution.value);
+  return proxy
+    ? {
+        env: {
+          [SYSTEM_PROXY_VARIABLE]: proxy,
+          ...(shellNoProxy ? { [SYSTEM_NO_PROXY_VARIABLE]: shellNoProxy } : {}),
+        },
+        source: "system",
+      }
+    : { env: {}, source: "none" };
+}
+
+function chromiumProxyServer(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  if (!trimmed || CONTROL_CHAR.test(trimmed)) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return undefined;
+  }
+  const scheme = CHROMIUM_PROXY_SCHEMES[parsed.protocol];
+  // Chromium ProxyConfig.proxyRules does not carry embedded credentials; fall
+  // back to the default session (which can use OS proxy auth) instead of
+  // sending unauthenticated fixed-server rules.
+  if (!scheme || !parsed.hostname || parsed.username || parsed.password)
+    return undefined;
+  if (
+    parsed.search ||
+    parsed.hash ||
+    (parsed.pathname !== "" && parsed.pathname !== "/")
+  )
+    return undefined;
+  return `${scheme}//${parsed.host}`;
+}
+
+function chromiumBypassRule(entry: string): string {
+  // Bare IPv6 literals such as `::1` need brackets in Chromium bypass rules,
+  // while CIDR ranges (`fd00::/8`) and `host:port` stay as written.
+  if (
+    !entry.startsWith("[") &&
+    !entry.includes("/") &&
+    entry.split(":").length > 2
+  )
+    return `[${entry}]`;
+  return entry;
+}
+
+function envNoProxyEntries(
+  env: Readonly<Record<string, string | undefined>> | undefined,
+): string[] {
+  if (!env) return [];
+  const upper = noProxyEntries(env.NO_PROXY);
+  return upper.length > 0 ? upper : noProxyEntries(env.no_proxy);
+}
+
+export interface ChromiumProxyConfig {
+  readonly mode: "fixed_servers";
+  readonly proxyRules: string;
+  readonly proxyBypassRules: string;
+}
+
+/**
+ * Builds an Electron/Chromium `ProxyConfig` from `HTTPS_PROXY`/`https_proxy`
+ * (and optional `HTTP_PROXY`/`http_proxy` and `NO_PROXY`/`no_proxy`). Returns
+ * undefined when no valid HTTPS proxy is set so the caller keeps the OS system
+ * proxy.
+ */
+export function chromiumProxyConfigFromEnv(
+  env: Readonly<Record<string, string | undefined>> | undefined,
+  fallbackNoProxyEnv?: Readonly<Record<string, string | undefined>>,
+): ChromiumProxyConfig | undefined {
+  if (!env) return undefined;
+  const httpsProxy =
+    chromiumProxyServer(env.HTTPS_PROXY) ??
+    chromiumProxyServer(env.https_proxy);
+  if (!httpsProxy) return undefined;
+  const httpProxy =
+    chromiumProxyServer(env.HTTP_PROXY) ?? chromiumProxyServer(env.http_proxy);
+  const proxyRules = httpProxy
+    ? `https=${httpsProxy};http=${httpProxy}`
+    : `https=${httpsProxy}`;
+  const bypass = [
+    ...envNoProxyEntries(fallbackNoProxyEnv),
+    ...envNoProxyEntries(env),
+  ].map(chromiumBypassRule);
+  return {
+    mode: "fixed_servers",
+    proxyRules,
+    proxyBypassRules: [
+      ...new Set([...bypass, ...CHROMIUM_LOOPBACK_BYPASS]),
+    ].join(","),
+  };
+}
+
+export interface ProxyFetchSession {
+  setProxy(config: ChromiumProxyConfig): Promise<void>;
+  fetch(input: string | Request, init?: RequestInit): Promise<Response>;
+}
+
+export interface ProxiedFetchOptions {
+  readonly env?: NodeJS.ProcessEnv;
+  readonly loginShellEnv?: Promise<
+    Readonly<Record<string, string>> | undefined
+  >;
+  readonly loginShellTimeoutMs?: number;
+  /** Chromium default-session fetch (e.g. `net.fetch`), honoring OS proxy. */
+  readonly defaultFetch: (
+    input: string | Request,
+    init?: RequestInit,
+  ) => Promise<Response>;
+  /** Lazily creates an isolated in-memory Session for explicit env/shell proxy. */
+  readonly createProxySession: () => ProxyFetchSession;
+  /** Logged once when proxy routing settles; never receives the proxy address. */
+  readonly onResolved?: (info: {
+    readonly source: "environment" | "login shell" | "system";
+    readonly ms: number;
+  }) => void;
+  /** Called if configuring the isolated proxy session fails before falling back. */
+  readonly onError?: (error: unknown) => void;
+}
+
+type ElectronFetch = (
+  input: string | Request,
+  init?: RequestInit,
+) => Promise<Response>;
+
+/**
+ * Returns a `typeof fetch` for Desktop outbound HTTPS calls (updater, release
+ * downloads) backed by Chromium's network stack. Honors `process.env` proxy,
+ * then bounded `loginShellEnv` proxy via an isolated in-memory Electron
+ * session, then the OS system proxy via `defaultFetch` (`net.fetch`).
+ */
+export function createProxiedFetch(options: ProxiedFetchOptions): typeof fetch {
+  const env = options.env ?? process.env;
+  const timeoutMs = options.loginShellTimeoutMs ?? RESOLVE_TIMEOUT_MS;
+  let settled:
+    | { readonly kind: "default" }
+    | {
+        readonly kind: "proxy";
+        readonly session: Promise<ProxyFetchSession | undefined>;
+      }
+    | undefined;
+  let initialShellWait: Promise<void> | undefined;
+  let shellTimedOut = false;
+  let reported = false;
+
+  const report = (
+    source: "environment" | "login shell" | "system",
+    ms: number,
+  ): void => {
+    if (reported) return;
+    reported = true;
+    options.onResolved?.({ source, ms });
+  };
+
+  const configureProxy = (
+    config: ChromiumProxyConfig,
+    source: "environment" | "login shell",
+    startedAt: number,
+  ): Promise<ProxyFetchSession | undefined> => {
+    let ses: ProxyFetchSession;
+    try {
+      ses = options.createProxySession();
+    } catch (error) {
+      options.onError?.(error);
+      return Promise.resolve(undefined);
+    }
+    return ses.setProxy(config).then(
+      () => {
+        report(source, Date.now() - startedAt);
+        return ses;
+      },
+      (error) => {
+        options.onError?.(error);
+        return undefined;
+      },
+    );
+  };
+
+  const resolveFetcher = async (): Promise<ElectronFetch> => {
+    if (!settled) {
+      const hasEnvHttpsProxy = Boolean(
+        env.HTTPS_PROXY?.trim() || env.https_proxy?.trim(),
+      );
+      const envConfig = chromiumProxyConfigFromEnv(env);
+      if (envConfig) {
+        settled = {
+          kind: "proxy",
+          session: configureProxy(envConfig, "environment", Date.now()),
+        };
+      } else if (hasEnvHttpsProxy || !options.loginShellEnv) {
+        settled = { kind: "default" };
+        report("system", 0);
+      } else if (shellTimedOut) {
+        // Yield one microtask so a loginShellEnv that already resolved in the
+        // current turn upgrades `settled` before falling back, without waiting
+        // another timeout window.
+        await Promise.resolve();
+      } else {
+        if (!initialShellWait) {
+          const startedAt = Date.now();
+          // Observe loginShellEnv once in the background so a slow shell still
+          // upgrades `settled` once it finishes without stalling later fetches.
+          const shellSettled = options.loginShellEnv.then(
+            (shellEnv) => {
+              const shellConfig = chromiumProxyConfigFromEnv(shellEnv, env);
+              if (shellConfig) {
+                settled = {
+                  kind: "proxy",
+                  session: configureProxy(
+                    shellConfig,
+                    "login shell",
+                    startedAt,
+                  ),
+                };
+              } else {
+                settled = { kind: "default" };
+                report("system", Date.now() - startedAt);
+              }
+            },
+            () => {
+              settled = { kind: "default" };
+              report("system", Date.now() - startedAt);
+            },
+          );
+          initialShellWait = awaitBounded(shellSettled, timeoutMs).then(
+            (outcome) => {
+              if (outcome.status === "timeout") shellTimedOut = true;
+            },
+          );
+        }
+        await initialShellWait;
+      }
+    }
+    if (settled?.kind === "proxy") {
+      const ses = await settled.session;
+      if (ses) return (input, init) => ses.fetch(input, init);
+    }
+    return options.defaultFetch;
+  };
+
+  return (async (input, init) => {
+    const fetcher = await resolveFetcher();
+    const target = input instanceof URL ? input.toString() : input;
+    const requestInit: RequestInit =
+      init?.credentials !== undefined
+        ? init
+        : { ...init, credentials: "omit" };
+    return fetcher(target, requestInit);
+  }) as typeof fetch;
 }

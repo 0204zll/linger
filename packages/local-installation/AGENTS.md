@@ -104,16 +104,20 @@ locks per artifact under `tools/native/components/.locks/<key>` with bounded
 The services' `voice`
 setting tracks only the tools, so a key change never restarts them through
 it. A native process restarts when its generated environment changes.
-The desktop passes the system proxy it resolved for Soniox as
-`LINGER_SYSTEM_HTTPS_PROXY` (`service-proxy.ts`). When the person set no
-`HTTPS_PROXY` themselves, Native gives only TeamHub and node-services
-`HTTPS_PROXY` with loopback added to `NO_PROXY`. TeamHub then sends every
+The desktop passes the HTTP(S) proxy it resolved from the login shell or OS
+system proxy as `LINGER_SYSTEM_HTTPS_PROXY` and any login-shell `NO_PROXY`
+entries as `LINGER_SYSTEM_NO_PROXY` (`service-proxy.ts`). When the person set
+no `HTTPS_PROXY` themselves and `LINGER_SYSTEM_HTTPS_PROXY` is a valid
+`http://`/`https://` URL, Native gives only TeamHub and node-services
+`HTTPS_PROXY` with `LINGER_SYSTEM_NO_PROXY` and loopback merged into `NO_PROXY`
+(under the existing `NO_PROXY`/`no_proxy` casing). TeamHub then sends every
 https call to the outside through it (voice key checks and file
 transcription, Composio, web search, connected-app file transfers), and the
-node-services voice workers tunnel Soniox and xAI through it. Native records the proxy in
-their settings, so a changed or removed system proxy restarts them on the
-next start; without one their settings are unchanged. The installer's own
-commands, LiveKit, the local models and the web server never get it.
+node-services voice workers tunnel Soniox and xAI through it. Native records
+the proxy (and any non-default `noProxy`) in their settings, so a changed or
+removed proxy or bypass list restarts them on the next start; without a proxy
+their settings are unchanged. The installer's own commands, LiveKit, the local
+models and the web server never get it.
 
 Adopting a legacy environment keeps nonempty values already set in `user.env`.
 Adoption and saved key updates recognize plain, exported and whitespace-formatted
