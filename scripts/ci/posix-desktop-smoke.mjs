@@ -11,9 +11,11 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { runPackagedInstallerPiSmoke } from "./desktop-smoke-helpers.mjs";
+import {
+  isDirectRun,
+  runPackagedInstallerPiSmoke,
+} from "./desktop-smoke-helpers.mjs";
 
 export function resolvePosixPackagePaths(target, packageRoot) {
   if (target === "darwin-arm64") {
@@ -341,10 +343,7 @@ async function main(argv = process.argv.slice(2)) {
   }
 }
 
-if (
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(resolve(process.argv[1])).href
-) {
+if (isDirectRun(import.meta.url)) {
   main().catch((error) => {
     console.error(error?.message ?? String(error));
     process.exitCode = 1;

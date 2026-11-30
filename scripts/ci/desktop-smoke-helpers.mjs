@@ -1,8 +1,42 @@
 import { spawn, spawnSync } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { access, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import path, { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+
+function resolveCanonicalPath(filePath) {
+  const resolved = path.resolve(filePath);
+  if (typeof realpathSync.native === "function") {
+    try {
+      return realpathSync.native(resolved);
+    } catch {
+      // Fall back to realpathSync below.
+    }
+  }
+  try {
+    return realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+export function isDirectRun(
+  metaUrl,
+  entryArg = process.argv[1],
+  platform = process.platform,
+) {
+  if (typeof entryArg !== "string" || entryArg.trim().length === 0) {
+    return false;
+  }
+  const modulePath = resolveCanonicalPath(fileURLToPath(metaUrl));
+  const entryPath = resolveCanonicalPath(entryArg);
+  if (platform === "win32") {
+    return modulePath.toLowerCase() === entryPath.toLowerCase();
+  }
+  return modulePath === entryPath;
+}
 
 export function probePi(executable, args, options, timeoutMs = 30_000) {
   return new Promise((resolve, reject) => {

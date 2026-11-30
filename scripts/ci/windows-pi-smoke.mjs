@@ -1,8 +1,10 @@
 import { spawn } from "node:child_process";
 import { access } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
-import { pathToFileURL } from "node:url";
-import { runPackagedInstallerPiSmoke } from "./desktop-smoke-helpers.mjs";
+import {
+  isDirectRun,
+  runPackagedInstallerPiSmoke,
+} from "./desktop-smoke-helpers.mjs";
 
 function runPowerShellCommand(executable, args, timeoutMs) {
   return new Promise((resolve, reject) => {
@@ -143,10 +145,7 @@ async function main() {
   });
 }
 
-if (
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
-) {
+if (isDirectRun(import.meta.url)) {
   main().catch((error) => {
     console.error(error.message);
     process.exitCode = 1;

@@ -3,9 +3,42 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { createReadStream, realpathSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+
+function resolveCanonicalPath(filePath) {
+  const resolved = path.resolve(filePath);
+  if (typeof realpathSync.native === "function") {
+    try {
+      return realpathSync.native(resolved);
+    } catch {
+      // Fall back to realpathSync below.
+    }
+  }
+  try {
+    return realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+export function isDirectRun(
+  metaUrl,
+  entryArg = process.argv[1],
+  platform = process.platform,
+) {
+  if (typeof entryArg !== "string" || entryArg.trim().length === 0) {
+    return false;
+  }
+  const modulePath = resolveCanonicalPath(fileURLToPath(metaUrl));
+  const entryPath = resolveCanonicalPath(entryArg);
+  if (platform === "win32") {
+    return modulePath.toLowerCase() === entryPath.toLowerCase();
+  }
+  return modulePath === entryPath;
+}
 
 function resolveWindowsSystemRoot(systemRoot = process.env.SystemRoot) {
   return (

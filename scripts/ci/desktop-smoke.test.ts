@@ -1,6 +1,5 @@
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import { existsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, realpathSync } from "node:fs";
 import {
   chmod,
   lstat,
@@ -11,13 +10,17 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parse as parseYaml } from "yaml";
 import {
   assertNoFreshHarnessPi,
   assertPidLoopbackOnly,
+  isDirectRun,
   isLoopbackHost,
   parsePidListeners,
   piToolsForPlatform,
@@ -931,5 +934,75 @@ describe("runPackagedInstallerPiSmoke", () => {
       (await readFile(installerPidFile, "utf8")).trim(),
     );
     expect(() => process.kill(installerPid, 0)).toThrow();
+  });
+});
+
+describe("isDirectRun", () => {
+  it("matches direct, relative, symlinked, and win32 case-insensitive paths while rejecting empty or non-matching args", async () => {
+    const dir = await makeTempDir("linger-direct-run-");
+    const realDir = join(dir, "real");
+    await mkdir(realDir, { recursive: true });
+    const entryFile = join(realDir, "entry.mjs");
+    await writeFile(entryFile, "export {};\n");
+    const metaUrl = pathToFileURL(realpathSync(entryFile)).href;
+
+    expect(isDirectRun(metaUrl, entryFile)).toBe(true);
+
+    const posixSmokePath = join(
+      dirname(fileURLToPath(import.meta.url)),
+      "posix-desktop-smoke.mjs",
+    );
+    const relativeSmokePath = relative(process.cwd(), posixSmokePath);
+    expect(isAbsolute(relativeSmokePath)).toBe(false);
+    expect(
+      isDirectRun(pathToFileURL(posixSmokePath).href, relativeSmokePath),
+    ).toBe(true);
+
+    if (process.platform !== "win32") {
+      const symlinkDir = join(dir, "linked");
+      await symlink(realDir, symlinkDir);
+      const symlinkEntry = join(symlinkDir, "entry.mjs");
+      expect(isDirectRun(metaUrl, symlinkEntry)).toBe(true);
+      expect(isDirectRun(pathToFileURL(symlinkEntry).href, entryFile)).toBe(
+        true,
+      );
+    }
+
+    expect(isDirectRun(metaUrl)).toBe(false);
+    expect(isDirectRun(metaUrl, null)).toBe(false);
+    expect(isDirectRun(metaUrl, "")).toBe(false);
+    expect(isDirectRun(metaUrl, "   ")).toBe(false);
+    expect(isDirectRun(metaUrl, join(realDir, "other.mjs"))).toBe(false);
+    expect(isDirectRun(metaUrl, join(dir, "nonexistent.mjs"))).toBe(false);
+
+    // Use a non-existent path so realpath falls back to path.resolve and keeps
+    // exact casing even on case-insensitive filesystems such as macOS APFS.
+    const syntheticPath = join(dir, "MixedCaseDir", "SmokeEntry.mjs");
+    const syntheticUrl = pathToFileURL(syntheticPath).href;
+    expect(
+      isDirectRun(syntheticUrl, syntheticPath.toLowerCase(), "win32"),
+    ).toBe(true);
+    expect(
+      isDirectRun(syntheticUrl, syntheticPath.toLowerCase(), "linux"),
+    ).toBe(false);
+  });
+
+  it("executes posix-desktop-smoke.mjs main() when invoked through a symlinked directory", async () => {
+    if (process.platform === "win32") return;
+    const dir = await makeTempDir("linger-posix-smoke-symlink-");
+    const symlinkDir = join(dir, "ci-link");
+    const ciDir = dirname(fileURLToPath(import.meta.url));
+    await symlink(ciDir, symlinkDir);
+
+    const result = spawnSync(
+      process.execPath,
+      [join(symlinkDir, "posix-desktop-smoke.mjs"), "--target", "invalid"],
+      { encoding: "utf8" },
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain(
+      "Expected --target darwin-arm64 or linux-x64, got invalid",
+    );
   });
 });

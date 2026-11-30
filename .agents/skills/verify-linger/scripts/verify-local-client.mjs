@@ -22,11 +22,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { inflateRawSync } from "node:zlib";
 
-import { listProcesses, listWindowsNetstatListeners } from "./host-helpers.mjs";
+import {
+  isDirectRun,
+  listProcesses,
+  listWindowsNetstatListeners,
+} from "./host-helpers.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptDir, "../../../..");
@@ -1262,6 +1266,6 @@ async function main() {
   process.exit(exitCode);
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+if (isDirectRun(import.meta.url)) {
   await main();
 }

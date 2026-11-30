@@ -23,11 +23,12 @@ import {
 import { writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import {
   alive,
+  isDirectRun,
   snapshotHostProcesses,
   verifySha256,
   waitFor,
@@ -1048,6 +1049,6 @@ async function main() {
   if (!allPassed && !process.exitCode) process.exitCode = 1;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+if (isDirectRun(import.meta.url)) {
   await main();
 }

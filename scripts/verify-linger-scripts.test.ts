@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -12,12 +13,13 @@ import {
 import net from "node:net";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { deflateRawSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
   buildWindowsProcessListScript,
+  isDirectRun,
   parseWindowsCimProcesses,
   parseWindowsNetstatListeners,
   snapshotHostProcesses,
@@ -888,6 +890,55 @@ describe("verify-linger host-helpers", () => {
     expect(script).toContain("rl <= 131072");
     expect(script).toContain("[Console]::OpenStandardOutput()");
   });
+
+  it("detects direct runs across direct, relative, symlinked, empty/non-matching, and win32 case-insensitive paths", () => {
+    const dir = makeTempDir("linger-direct-run-");
+    const realDir = path.join(dir, "real");
+    mkdirSync(realDir, { recursive: true });
+    const entryFile = path.join(realDir, "entry.mjs");
+    writeFileSync(entryFile, "export {};\n");
+    const metaUrl = pathToFileURL(realpathSync(entryFile)).href;
+
+    expect(isDirectRun(metaUrl, entryFile)).toBe(true);
+
+    const networkFaultsPath = path.join(
+      skillsScriptDir,
+      "verify-network-faults.mjs",
+    );
+    const relativeScriptPath = path.relative(process.cwd(), networkFaultsPath);
+    expect(path.isAbsolute(relativeScriptPath)).toBe(false);
+    expect(
+      isDirectRun(pathToFileURL(networkFaultsPath).href, relativeScriptPath),
+    ).toBe(true);
+
+    if (process.platform !== "win32") {
+      const symlinkDir = path.join(dir, "linked");
+      symlinkSync(realDir, symlinkDir);
+      const symlinkEntry = path.join(symlinkDir, "entry.mjs");
+      expect(isDirectRun(metaUrl, symlinkEntry)).toBe(true);
+      expect(isDirectRun(pathToFileURL(symlinkEntry).href, entryFile)).toBe(
+        true,
+      );
+    }
+
+    expect(isDirectRun(metaUrl)).toBe(false);
+    expect(isDirectRun(metaUrl, null)).toBe(false);
+    expect(isDirectRun(metaUrl, "")).toBe(false);
+    expect(isDirectRun(metaUrl, "   ")).toBe(false);
+    expect(isDirectRun(metaUrl, path.join(realDir, "other.mjs"))).toBe(false);
+    expect(isDirectRun(metaUrl, path.join(dir, "nonexistent.mjs"))).toBe(false);
+
+    // Use a non-existent path so realpath falls back to path.resolve and keeps
+    // exact casing even on case-insensitive filesystems such as macOS APFS.
+    const syntheticPath = path.join(dir, "MixedCaseDir", "VerifyEntry.mjs");
+    const syntheticUrl = pathToFileURL(syntheticPath).href;
+    expect(
+      isDirectRun(syntheticUrl, syntheticPath.toLowerCase(), "win32"),
+    ).toBe(true);
+    expect(
+      isDirectRun(syntheticUrl, syntheticPath.toLowerCase(), "linux"),
+    ).toBe(false);
+  });
 });
 
 describe("verify-local-client security & privacy audit helpers", () => {
@@ -1215,5 +1266,25 @@ describe("verify-linger CLI --help smoke", () => {
     );
     expect(res.status).toBe(2);
     expect(res.stderr).toContain("--confirm-disposable-host");
+  }, 10_000);
+
+  it("verify-network-faults.mjs --help executes main() through a symlinked directory on POSIX", () => {
+    if (process.platform === "win32") return;
+    const dir = makeTempDir("linger-verify-symlink-");
+    const symlinkDir = path.join(dir, "scripts-link");
+    symlinkSync(skillsScriptDir, symlinkDir);
+
+    const res = spawnSync(
+      process.execPath,
+      [path.join(symlinkDir, "verify-network-faults.mjs"), "--help"],
+      {
+        cwd: repoRoot,
+        encoding: "utf8",
+        windowsHide: true,
+      },
+    );
+    expect(res.error).toBeUndefined();
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain("Usage:");
   }, 10_000);
 });
