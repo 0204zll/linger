@@ -336,4 +336,49 @@ func TestStartSettlingFastPathAndPostBusyRefresh(t *testing.T) {
 			t.Fatalf("ran the tool after post-lock refresh: %v", fake.calls()[before:])
 		}
 	})
+
+	t.Run("inflight_prelock_refresh_does_not_trust_snapshot", func(t *testing.T) {
+		fake := newFakeTool(t)
+		fake.write("status.json", status(model(testModel, "loaded")))
+		release := holdInstallerLock(t, installerLockPath(&fake.tool))
+		fake.script("load", fakeScript{
+			Lines:       []fakeLine{{Line: progressLine(testModel, "load", 0, 2)}, {Line: resultLine(testModel)}},
+			StatusAfter: statusJSON(model(testModel, "loaded")),
+		})
+		library := newEnsureLibrary(t, fake, 0)
+		quickLockRetry(library)
+		probes := busyProbes(library)
+		waitGate := filepath.Join(fake.state, "status-wait")
+		if err := os.WriteFile(waitGate, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(waitGate) })
+		refreshDone := make(chan struct{})
+		go func() {
+			library.Refresh(context.Background())
+			close(refreshDone)
+		}()
+		enteredGate := filepath.Join(fake.state, "status-entered")
+		waitFor(t, "pre-lock refresh enters status", func() bool {
+			_, err := os.Stat(enteredGate)
+			return err == nil
+		})
+		library.StartSettling()
+		drainAndAwait(t, probes)
+		release()
+		waitFor(t, "settled after busy lock release", library.settled)
+		_ = os.Remove(waitGate)
+		<-refreshDone
+		fake.write("status.json", status(model(testModel, "idle")))
+		statusReads := len(callsWithPrefix(fake, "status "))
+		if err := library.EnsureLoaded(context.Background(), testPiModel); err != nil {
+			t.Fatal(err)
+		}
+		if len(callsWithPrefix(fake, "status ")) <= statusReads {
+			t.Fatal("expected status refresh after in-flight pre-lock refresh committed")
+		}
+		if load := callsWithPrefix(fake, "load "); len(load) != 1 {
+			t.Fatalf("loads = %v, want 1", load)
+		}
+	})
 }

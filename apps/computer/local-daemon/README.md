@@ -292,7 +292,7 @@ downloaded model that Run's Agent names.
   that lock (`BEGIN EXCLUSIVE` with no busy wait, then `ROLLBACK`), retrying
   every second while it is busy, for at most 3 minutes. `EnsureLoaded`
   forces a fresh status read after settling only when the probe found the
-  lock busy and no post-lock refresh has committed yet; when the lock was
+  lock busy and no status read started after settling has committed yet; when the lock was
   already idle and the cached loaded model passes health checks, it takes
   the fast path without invoking `library status`. A Run that arrives during
   a restore therefore waits for it, and the restore's load then shows as

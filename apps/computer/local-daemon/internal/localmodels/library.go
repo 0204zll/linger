@@ -212,10 +212,10 @@ type Library struct {
 	settleOnce sync.Once
 	settledCh  chan struct{}
 	// settleWaited reports whether the installer lock probe found the lock
-	// busy before settling; settledAtCommit holds commits when a busy probe
-	// finished so pre-lock snapshots are not trusted on the fast path.
+	// busy before settling; postSettleSnapshot reports whether current came
+	// from an available status read that started after settling ended.
 	settleWaited       bool
-	settledAtCommit    uint64
+	postSettleSnapshot bool
 	installerLockWait  time.Duration
 	installerLockRetry time.Duration
 }
@@ -441,6 +441,7 @@ func (l *Library) scheduleEnsurePi() {
 // Refresh reads the library now, publishes the snapshot and returns it.
 func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 	l.refreshMu.Lock()
+	readAfterSettle := l.settled()
 	snapshot := l.read(ctx)
 	if ctx.Err() != nil {
 		// A read cut short by its caller says nothing about the library.
@@ -475,7 +476,7 @@ func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 	}
 	l.unreadable = !snapshot.Available
 	l.mu.Unlock()
-	committed := l.commit(snapshot)
+	committed := l.commit(snapshot, readAfterSettle)
 	if committed.Available {
 		l.syncPiCompactionSettings(committed)
 	}
@@ -672,11 +673,14 @@ func loadedKey(snapshot wire.LocalModelsSnapshot) string {
 	return strings.Join(loaded, "\x01")
 }
 
-func (l *Library) commit(snapshot wire.LocalModelsSnapshot) wire.LocalModelsSnapshot {
+func (l *Library) commit(snapshot wire.LocalModelsSnapshot, postSettle bool) wire.LocalModelsSnapshot {
 	l.publishMu.Lock()
 	defer l.publishMu.Unlock()
 	l.mu.Lock()
 	l.current = &snapshot
+	if postSettle && snapshot.Available {
+		l.postSettleSnapshot = true
+	}
 	l.signalLocked()
 	// Progress lines edit current in place; receivers get their own copy
 	// cloned before mu is released.
@@ -1126,6 +1130,7 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 // minutes, so recovery must not wait for its next phase.
 func (l *Library) phaseStarted(event libraryEvent) {
 	l.refreshMu.Lock()
+	readAfterSettle := l.settled()
 	snapshot := l.read(l.ctx)
 	if l.ctx.Err() != nil {
 		l.refreshMu.Unlock()
@@ -1145,6 +1150,9 @@ func (l *Library) phaseStarted(event libraryEvent) {
 	changed := l.loaded != nil && *l.loaded != key
 	l.loaded = &key
 	l.current = &snapshot
+	if readAfterSettle {
+		l.postSettleSnapshot = true
+	}
 	l.signalLocked()
 	l.publishThrottledLocked()
 	l.mu.Unlock()
@@ -1383,7 +1391,7 @@ func (l *Library) EnsureLoaded(ctx context.Context, piModel string) error {
 	known = read && l.current.Available
 	cached = l.rowLocked(func(model wire.LocalModel) bool { return model.PiModel == piModel })
 	unloading := cached != nil && l.isUnloadingLocked(cached.ID)
-	snapshotTrusted := !l.settleWaited || l.commits > l.settledAtCommit
+	snapshotTrusted := !l.settleWaited || l.postSettleSnapshot
 	l.mu.Unlock()
 	if known && cached == nil {
 		return nil

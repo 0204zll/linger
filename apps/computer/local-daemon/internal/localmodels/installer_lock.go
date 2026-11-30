@@ -61,9 +61,6 @@ func (l *Library) startSettle() {
 			waited := l.awaitInstallerIdle(l.ctx)
 			l.mu.Lock()
 			l.settleWaited = waited
-			if waited {
-				l.settledAtCommit = l.commits
-			}
 			l.mu.Unlock()
 		}()
 	})
