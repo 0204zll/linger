@@ -1,13 +1,18 @@
 package localmodels
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
@@ -282,6 +287,144 @@ func TestIdleSweeperSkipsWhenEnsureTurnIsHeld(t *testing.T) {
 		t.Fatalf("sweeper unloaded while ensure.turn was held: %v", calls)
 	}
 	<-ensure.turn
+}
+
+func TestIdleUnloadFailureLogsRedactedDetail(t *testing.T) {
+	findIdleUnloadFailedRecord := func(t *testing.T, logOutput string) map[string]any {
+		t.Helper()
+		for _, line := range strings.Split(strings.TrimSpace(logOutput), "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			var entry map[string]any
+			if err := json.Unmarshal([]byte(line), &entry); err != nil {
+				continue
+			}
+			if entry["msg"] == "local_models.idle_unload_failed" {
+				return entry
+			}
+		}
+		t.Fatalf("missing local_models.idle_unload_failed log entry in:\n%s", logOutput)
+		return nil
+	}
+
+	t.Run("includes redacted detail when present", func(t *testing.T) {
+		var logs bytes.Buffer
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+		t.Cleanup(func() { slog.SetDefault(prev) })
+
+		fake := newFakeTool(t)
+		fake.write("status.json", status(model(testModel, "loaded")))
+		const rawSecret = "secret-unload-token-123"
+		detailLine := json.RawMessage(fmt.Sprintf(
+			`{"schema":"localmodels.library-event/v1","event":"error","ok":false,"code":"JOB_RUNNING","detail":%q,"model":%q}`,
+			"  unload failed: Bearer "+rawSecret+"  ",
+			testModel,
+		))
+		fake.script("unload", fakeScript{
+			Lines: []fakeLine{{Line: detailLine}},
+			Exit:  2,
+		})
+
+		record := &recorder{}
+		clock := newTestClock(time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC))
+		library := newIdleTestLibrary(t, fake, record, clock, 15*time.Minute, time.Hour)
+		library.Refresh(context.Background())
+
+		clock.Advance(20 * time.Minute)
+		library.sweepIdleModels()
+
+		logOutput := logs.String()
+		if strings.Contains(logOutput, rawSecret) {
+			t.Fatalf("logs leaked raw secret:\n%s", logOutput)
+		}
+		entry := findIdleUnloadFailedRecord(t, logOutput)
+		if entry["model"] != testModel || entry["code"] != "JOB_RUNNING" || entry["exit_code"] != float64(2) {
+			t.Fatalf("unexpected idle_unload_failed fields: %+v", entry)
+		}
+		if got, ok := entry["detail"].(string); !ok || got != "unload failed: Bearer [REDACTED]" {
+			t.Fatalf("detail = %#v, want %q", entry["detail"], "unload failed: Bearer [REDACTED]")
+		}
+	})
+
+	t.Run("omits detail when empty", func(t *testing.T) {
+		var logs bytes.Buffer
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+		t.Cleanup(func() { slog.SetDefault(prev) })
+
+		fake := newFakeTool(t)
+		fake.write("status.json", status(model(testModel, "loaded")))
+		emptyDetailLine := json.RawMessage(fmt.Sprintf(
+			`{"schema":"localmodels.library-event/v1","event":"error","ok":false,"code":"JOB_RUNNING","detail":"   ","model":%q}`,
+			testModel,
+		))
+		fake.script("unload", fakeScript{
+			Lines: []fakeLine{{Line: emptyDetailLine}},
+			Exit:  2,
+		})
+
+		record := &recorder{}
+		clock := newTestClock(time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC))
+		library := newIdleTestLibrary(t, fake, record, clock, 15*time.Minute, time.Hour)
+		library.Refresh(context.Background())
+
+		clock.Advance(20 * time.Minute)
+		library.sweepIdleModels()
+
+		entry := findIdleUnloadFailedRecord(t, logs.String())
+		if _, hasDetail := entry["detail"]; hasDetail {
+			t.Fatalf("expected empty detail to be omitted, got %+v", entry)
+		}
+	})
+
+	t.Run("redacts credential straddling the 500-rune clip boundary", func(t *testing.T) {
+		var logs bytes.Buffer
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+		t.Cleanup(func() { slog.SetDefault(prev) })
+
+		fake := newFakeTool(t)
+		fake.write("status.json", status(model(testModel, "loaded")))
+		prefix := strings.Repeat("a", 480) + " "
+		const boundarySecret = "sk-1234567890abcdefghijklmno"
+		rawDetail := prefix + boundarySecret + " " + strings.Repeat("b", 50)
+		detailLine := json.RawMessage(fmt.Sprintf(
+			`{"schema":"localmodels.library-event/v1","event":"error","ok":false,"code":"JOB_RUNNING","detail":%q,"model":%q}`,
+			rawDetail,
+			testModel,
+		))
+		fake.script("unload", fakeScript{
+			Lines: []fakeLine{{Line: detailLine}},
+			Exit:  2,
+		})
+
+		record := &recorder{}
+		clock := newTestClock(time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC))
+		library := newIdleTestLibrary(t, fake, record, clock, 15*time.Minute, time.Hour)
+		library.Refresh(context.Background())
+
+		clock.Advance(20 * time.Minute)
+		library.sweepIdleModels()
+
+		logOutput := logs.String()
+		if strings.Contains(logOutput, "sk-1234") {
+			t.Fatalf("logs leaked truncated secret across clip boundary:\n%s", logOutput)
+		}
+		entry := findIdleUnloadFailedRecord(t, logOutput)
+		got, ok := entry["detail"].(string)
+		if !ok {
+			t.Fatalf("missing string detail in %+v", entry)
+		}
+		if utf8.RuneCountInString(got) != 500 {
+			t.Fatalf("rune count of clipped detail = %d, want 500", utf8.RuneCountInString(got))
+		}
+		want := prefix + "[REDACTED API KEY] "
+		if got != want {
+			t.Fatalf("detail mismatch: suffix = %q, want %q", got[475:], want[475:])
+		}
+	})
 }
 
 func TestStandbyAndLoadedHealthyChecksNeverWakeModel(t *testing.T) {

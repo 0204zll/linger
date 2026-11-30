@@ -1984,7 +1984,12 @@ func (l *Library) idleUnloadOne(id string, ensure *ensureLoad) {
 	}
 	refusal := documentRefusal(stdout, exitCode, err)
 	if refusal != nil {
-		slog.Warn("local_models.idle_unload_failed", "model", id, "code", refusal.Code, "exit_code", exitCode)
+		attrs := []any{"model", id, "code", refusal.Code, "exit_code", exitCode}
+		if detail := strings.TrimSpace(refusal.Detail); detail != "" {
+			// Redact before clipping so credentials straddling the 500-rune boundary are scrubbed.
+			attrs = append(attrs, "detail", clip(redact.Text(detail), 500))
+		}
+		slog.Warn("local_models.idle_unload_failed", attrs...)
 		l.Refresh(l.ctx)
 		return
 	}

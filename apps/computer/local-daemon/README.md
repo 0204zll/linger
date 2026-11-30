@@ -374,8 +374,8 @@ downloaded model that Run's Agent names.
   `concurrency > 1`, the Daemon runs a one-time loopback concurrency probe
   (persisting only measured results atomically in `concurrency-probes.json`
   under the local models cache directory, keyed by model ID, engine, engine
-  label, pool, context tokens, configured concurrency, and tool version;
-  looking up deploy auth bearer tokens and endpoint model names in
+  label, pool, context tokens, configured concurrency, tool version, and probe
+  version; looking up deploy auth bearer tokens and endpoint model names in
   `<LOCALMODELS_STATE>/library/models/*.json` + `<deploy_dir>/api-key`). While
   probing runs, the row is overlaid as `state: "loading"` with
   `concurrency_probing: true` (sent only when `runner.welcome`'s

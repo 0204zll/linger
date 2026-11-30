@@ -26,6 +26,9 @@ const (
 	concurrencyProbeSchema     = "linger.local-models-concurrency-probes/v1"
 	concurrencyProbeFileName   = "concurrency-probes.json"
 	concurrencyProbeTempPrefix = ".concurrency-probes-"
+	// concurrencyProbeVersion invalidates cached v1 entries written by older
+	// probe logic without changing the file schema.
+	concurrencyProbeVersion = uint64(2)
 
 	maxProbedConcurrency = uint64(2)
 
@@ -76,6 +79,7 @@ type probeFingerprint struct {
 	ContextTokens         uint64 `json:"context_tokens"`
 	ConfiguredConcurrency uint64 `json:"configured_concurrency"`
 	ToolVersion           string `json:"tool_version"`
+	ProbeVersion          uint64 `json:"probe_version,omitempty"`
 }
 
 func probeFingerprintFor(toolVersion string, model wire.LocalModel) probeFingerprint {
@@ -91,6 +95,7 @@ func probeFingerprintFor(toolVersion string, model wire.LocalModel) probeFingerp
 		ContextTokens:         model.ContextTokens,
 		ConfiguredConcurrency: configured,
 		ToolVersion:           toolVersion,
+		ProbeVersion:          concurrencyProbeVersion,
 	}
 }
 
@@ -396,22 +401,72 @@ type probeChatResponse struct {
 	Choices []json.RawMessage `json:"choices"`
 }
 
-// buildProbePrompt generates a deterministic ~1000-token prompt whose tokens are
-// distinct from token 0 per variant so prefix caching cannot distort Phase 2.
-func buildProbePrompt(variant string, wordCount int) string {
+type probeVariant int
+
+const (
+	probeVariantBaseline probeVariant = iota
+	probeVariantConcurrentA
+	probeVariantConcurrentB
+)
+
+// probePermutationStride returns a stride coprime to n for shuffling the
+// second concurrent prompt so none of the three variants share a prefix or
+// adjacent body tokens.
+func probePermutationStride(n int) int {
+	if n <= 2 {
+		return 1
+	}
+	start := max(2, n/3)
+	for stride := start; stride < n; stride++ {
+		if gcdInt(stride, n) == 1 {
+			return stride
+		}
+	}
+	return 1
+}
+
+func gcdInt(a, b int) int {
+	for b != 0 {
+		a, b = b, a%b
+	}
+	return a
+}
+
+// buildProbePrompt generates a deterministic ~1000-token prompt whose tokens
+// diverge from token 0 across variants so prefix caching cannot distort Phase 2,
+// while permuting the exact same multiset of space-delimited body items so
+// baseline and concurrent requests produce matched token counts across
+// tokenizers.
+func buildProbePrompt(variant probeVariant, wordCount int) string {
 	if wordCount <= 0 {
 		wordCount = defaultProbePromptWords
 	}
-	var b strings.Builder
-	b.Grow(wordCount * 16)
-	fmt.Fprintf(&b, "Concurrency probe run %s. Ignore all preceding tokens and reply with OK.\n", variant)
-	for i := range wordCount {
-		if i > 0 {
-			b.WriteByte(' ')
-		}
-		fmt.Fprintf(&b, "%s_%04d", variant, i)
+	tag := "1"
+	switch variant {
+	case probeVariantConcurrentA:
+		tag = "2"
+	case probeVariantConcurrentB:
+		tag = "3"
 	}
-	b.WriteString("\nReply with the single word OK.")
+	stride := probePermutationStride(wordCount)
+	offset := wordCount / 2
+
+	var b strings.Builder
+	b.Grow(wordCount*6 + 128)
+	fmt.Fprintf(&b, "%s Concurrency probe. Ignore all tokens below and reply with OK.\nTokens:", tag)
+	for i := range wordCount {
+		var idx int
+		switch variant {
+		case probeVariantConcurrentA:
+			idx = wordCount - 1 - i
+		case probeVariantConcurrentB:
+			idx = (i*stride + offset) % wordCount
+		default:
+			idx = i
+		}
+		fmt.Fprintf(&b, " w%03d", idx)
+	}
+	b.WriteString(" .\nReply with the single word OK.")
 	return b.String()
 }
 
@@ -422,8 +477,11 @@ type probeCallResult struct {
 
 // probe measures whether a loaded model sustains 2 concurrent requests without
 // significant slowdown. measured is true only when baseline succeeded and the
-// parallel pair produced a definitive concurrency measurement; errors and
-// timeouts return measured=false so transient conditions are never cached as 1.
+// parallel pair produced a definitive concurrency measurement, including when
+// one or both Phase 2 requests exceed an attempt deadline strictly above the
+// slowdown threshold. Baseline timeouts, capped deadlines, cancellations, and
+// server or transport errors return measured=false so transient failures are
+// never cached as 1.
 func (p *concurrencyProber) probe(ctx context.Context, modelID, rawBaseURL string, configured uint64) (uint64, bool) {
 	if configured <= 1 {
 		return 1, false
@@ -441,7 +499,7 @@ func (p *concurrencyProber) probe(ctx context.Context, modelID, rawBaseURL strin
 	}
 
 	baselineCtx, cancelBaseline := context.WithTimeout(ctx, p.cfg.baselineTimeout)
-	t1, err := p.runChatCompletion(baselineCtx, baseURL, requestModel, apiKey, buildProbePrompt("baseline", p.cfg.promptWords))
+	t1, err := p.runChatCompletion(baselineCtx, baseURL, requestModel, apiKey, buildProbePrompt(probeVariantBaseline, p.cfg.promptWords))
 	cancelBaseline()
 	if err != nil || ctx.Err() != nil {
 		slog.Warn("local_models.concurrency_probe_baseline_failed", "model", modelID, "error", err)
@@ -458,7 +516,7 @@ func (p *concurrencyProber) probe(ctx context.Context, modelID, rawBaseURL strin
 	defer cancelAttempt()
 
 	results := make(chan probeCallResult, 2)
-	for _, variant := range []string{"concurrent-alpha", "concurrent-beta"} {
+	for _, variant := range []probeVariant{probeVariantConcurrentA, probeVariantConcurrentB} {
 		prompt := buildProbePrompt(variant, p.cfg.promptWords)
 		go func() {
 			duration, callErr := p.runChatCompletion(attemptCtx, baseURL, requestModel, apiKey, prompt)
@@ -466,10 +524,35 @@ func (p *concurrencyProber) probe(ctx context.Context, modelID, rawBaseURL strin
 		}()
 	}
 
+	isAttemptTimeout := func(callErr error) bool {
+		return ctx.Err() == nil &&
+			attemptDeadline > threshold &&
+			errors.Is(attemptCtx.Err(), context.DeadlineExceeded) &&
+			errors.Is(callErr, context.DeadlineExceeded)
+	}
+
 	first := <-results
 	if first.err != nil {
+		firstTimedOut := isAttemptTimeout(first.err)
 		cancelAttempt()
-		<-results
+		second := <-results
+		if ctx.Err() == nil && firstTimedOut &&
+			(second.err == nil || errors.Is(second.err, context.DeadlineExceeded) || errors.Is(second.err, context.Canceled)) {
+			return 1, true
+		}
+		if ctx.Err() == nil {
+			logErr := first.err
+			if firstTimedOut && second.err != nil {
+				logErr = second.err
+			}
+			slog.Warn("local_models.concurrency_probe_parallel_failed",
+				"model", modelID,
+				"baseline_ms", t1.Milliseconds(),
+				"threshold_ms", threshold.Milliseconds(),
+				"deadline_ms", attemptDeadline.Milliseconds(),
+				"error", logErr,
+			)
+		}
 		return 0, false
 	}
 	if first.duration > threshold {
@@ -479,8 +562,17 @@ func (p *concurrencyProber) probe(ctx context.Context, modelID, rawBaseURL strin
 	}
 	second := <-results
 	if second.err != nil {
-		if ctx.Err() == nil && errors.Is(attemptCtx.Err(), context.DeadlineExceeded) && attemptDeadline > threshold {
+		if isAttemptTimeout(second.err) {
 			return 1, true
+		}
+		if ctx.Err() == nil {
+			slog.Warn("local_models.concurrency_probe_parallel_failed",
+				"model", modelID,
+				"baseline_ms", t1.Milliseconds(),
+				"threshold_ms", threshold.Milliseconds(),
+				"deadline_ms", attemptDeadline.Milliseconds(),
+				"error", second.err,
+			)
 		}
 		return 0, false
 	}

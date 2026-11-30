@@ -3,19 +3,137 @@ package localmodels
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
 func uint64Ptr(v uint64) *uint64 { return &v }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+type closeNotifyReadCloser struct {
+	io.ReadCloser
+	once    sync.Once
+	onClose func()
+}
+
+func (c *closeNotifyReadCloser) Close() error {
+	err := c.ReadCloser.Close()
+	c.once.Do(c.onClose)
+	return err
+}
+
+func TestBuildProbePromptSymmetryAndDistinctness(t *testing.T) {
+	variants := []probeVariant{
+		probeVariantBaseline,
+		probeVariantConcurrentA,
+		probeVariantConcurrentB,
+	}
+
+	extractBodyTokens := func(t *testing.T, prompt string) []string {
+		t.Helper()
+		lines := strings.Split(prompt, "\n")
+		if len(lines) != 3 {
+			t.Fatalf("expected 3 lines in probe prompt, got %d", len(lines))
+		}
+		fields := strings.Fields(lines[1])
+		if len(fields) < 3 || fields[0] != "Tokens:" || fields[len(fields)-1] != "." {
+			t.Fatalf("unexpected body line framing: %q", lines[1])
+		}
+		return fields[1 : len(fields)-1]
+	}
+
+	for _, tc := range []struct {
+		name      string
+		wordCount int
+		wantWords int
+	}{
+		{name: "default", wordCount: 0, wantWords: defaultProbePromptWords},
+		{name: "default explicit", wordCount: defaultProbePromptWords, wantWords: defaultProbePromptWords},
+		{name: "small 3", wordCount: 3, wantWords: 3},
+		{name: "small 4", wordCount: 4, wantWords: 4},
+		{name: "small 8", wordCount: 8, wantWords: 8},
+		{name: "medium 64", wordCount: 64, wantWords: 64},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prompts := make([]string, len(variants))
+			bodies := make([][]string, len(variants))
+			for i, v := range variants {
+				prompts[i] = buildProbePrompt(v, tc.wordCount)
+				bodies[i] = extractBodyTokens(t, prompts[i])
+			}
+
+			expectedSorted := make([]string, tc.wantWords)
+			for i := range tc.wantWords {
+				expectedSorted[i] = fmt.Sprintf("w%03d", i)
+			}
+
+			for i := range variants {
+				if len(prompts[i]) != len(prompts[0]) {
+					t.Fatalf("variant %d byte length = %d, want %d (baseline)", i, len(prompts[i]), len(prompts[0]))
+				}
+				if len(strings.Fields(prompts[i])) != len(strings.Fields(prompts[0])) {
+					t.Fatalf("variant %d field count = %d, want %d", i, len(strings.Fields(prompts[i])), len(strings.Fields(prompts[0])))
+				}
+				if len(bodies[i]) != tc.wantWords {
+					t.Fatalf("variant %d body token count = %d, want %d", i, len(bodies[i]), tc.wantWords)
+				}
+				sorted := slices.Clone(bodies[i])
+				slices.Sort(sorted)
+				if !slices.Equal(sorted, expectedSorted) {
+					t.Fatalf("variant %d body token multiset does not match expected set", i)
+				}
+			}
+
+			for i := 0; i < len(variants); i++ {
+				for j := i + 1; j < len(variants); j++ {
+					if prompts[i] == prompts[j] {
+						t.Fatalf("variants %d and %d produced identical prompts", i, j)
+					}
+					if prompts[i][0] == prompts[j][0] {
+						t.Fatalf("variants %d and %d share token-0 byte %q", i, j, prompts[i][0])
+					}
+					if bodies[i][0] == bodies[j][0] {
+						t.Fatalf("variants %d and %d share first body token %q", i, j, bodies[i][0])
+					}
+				}
+			}
+
+			if tc.wantWords == defaultProbePromptWords {
+				for i := 0; i < len(variants); i++ {
+					pairs := make(map[string]struct{}, tc.wantWords-1)
+					for k := 0; k+1 < len(bodies[i]); k++ {
+						pairs[bodies[i][k]+" "+bodies[i][k+1]] = struct{}{}
+					}
+					for j := i + 1; j < len(variants); j++ {
+						for k := 0; k+1 < len(bodies[j]); k++ {
+							pair := bodies[j][k] + " " + bodies[j][k+1]
+							if _, overlap := pairs[pair]; overlap {
+								t.Fatalf("variants %d and %d share adjacent body pair %q", i, j, pair)
+							}
+						}
+					}
+				}
+			}
+		})
+	}
+}
 
 func TestConcurrencyProbePromotesParallelAndFallsBackWhenSerialized(t *testing.T) {
 	t.Run("parallel requests promote to 2", func(t *testing.T) {
@@ -85,6 +203,14 @@ func TestConcurrencyProbePromotesParallelAndFallsBackWhenSerialized(t *testing.T
 		}
 		if prompts[0] == prompts[1] || prompts[0] == prompts[2] || prompts[1] == prompts[2] {
 			t.Fatal("expected distinct prompts across baseline and Phase 2 calls")
+		}
+		if len(prompts[0]) != len(prompts[1]) || len(prompts[0]) != len(prompts[2]) {
+			t.Fatalf("expected equal prompt lengths across baseline and Phase 2 calls, got %d, %d, %d",
+				len(prompts[0]), len(prompts[1]), len(prompts[2]))
+		}
+		if prompts[0][0] == prompts[1][0] || prompts[0][0] == prompts[2][0] || prompts[1][0] == prompts[2][0] {
+			t.Fatalf("expected distinct leading bytes across prompts, got %q, %q, %q",
+				prompts[0][0], prompts[1][0], prompts[2][0])
 		}
 	})
 
@@ -166,6 +292,147 @@ func TestConcurrencyProbePromotesParallelAndFallsBackWhenSerialized(t *testing.T
 		case <-secondCanceled:
 		case <-time.After(time.Second):
 			t.Fatal("expected slower Phase 2 HTTP request context to be canceled")
+		}
+	})
+
+	t.Run("both slow concurrent requests hit deadline and fall back to 1", func(t *testing.T) {
+		var completions atomic.Int32
+		var canceled atomic.Int32
+		bothCanceled := make(chan struct{})
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/models":
+				w.WriteHeader(http.StatusOK)
+			case "/v1/chat/completions":
+				_, _ = io.Copy(io.Discard, r.Body)
+				if completions.Add(1) == 1 {
+					time.Sleep(20 * time.Millisecond)
+					_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+					return
+				}
+				select {
+				case <-r.Context().Done():
+					if canceled.Add(1) == 2 {
+						close(bothCanceled)
+					}
+				case <-time.After(3 * time.Second):
+					_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+				}
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+		defer server.CloseClientConnections()
+
+		prober := newConcurrencyProber("", "")
+		prober.cfg.promptWords = 16
+		prober.cfg.baselineTimeout = 2 * time.Second
+		prober.cfg.minOverheadMargin = 40 * time.Millisecond
+		prober.cfg.noiseAllowance = 5 * time.Millisecond
+
+		started := time.Now()
+		detected, measured := prober.probe(context.Background(), testModel, server.URL+"/v1", 2)
+		elapsed := time.Since(started)
+		if detected != 1 || !measured {
+			t.Fatalf("probe = (%d, %t), want (1, true)", detected, measured)
+		}
+		if elapsed > time.Second {
+			t.Fatalf("probe took %s, expected early cancellation", elapsed)
+		}
+		select {
+		case <-bothCanceled:
+		case <-time.After(time.Second):
+			t.Fatalf("expected both Phase 2 HTTP request contexts to be canceled, got %d", canceled.Load())
+		}
+	})
+
+	t.Run("phase 2 server error returns unmeasured", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			failOnFirst bool
+		}{
+			{name: "first parallel request fails", failOnFirst: true},
+			{name: "second parallel request fails", failOnFirst: false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var completions atomic.Int32
+				firstDone := make(chan struct{})
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/v1/models":
+						w.WriteHeader(http.StatusOK)
+					case "/v1/chat/completions":
+						_, _ = io.Copy(io.Discard, r.Body)
+						n := completions.Add(1)
+						if n == 1 {
+							time.Sleep(20 * time.Millisecond)
+							_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+							return
+						}
+						if tc.failOnFirst {
+							if n == 2 {
+								http.Error(w, "internal error", http.StatusInternalServerError)
+								return
+							}
+							select {
+							case <-r.Context().Done():
+							case <-time.After(time.Second):
+								_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+							}
+							return
+						}
+						if n == 2 {
+							w.Header().Set("Content-Type", "application/json")
+							_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+							return
+						}
+						select {
+						case <-firstDone:
+							http.Error(w, "internal error", http.StatusInternalServerError)
+						case <-r.Context().Done():
+						}
+					default:
+						http.NotFound(w, r)
+					}
+				}))
+				defer server.Close()
+				defer server.CloseClientConnections()
+
+				prober := newConcurrencyProber("", "")
+				prober.cfg.promptWords = 16
+				prober.cfg.baselineTimeout = 2 * time.Second
+				prober.cfg.minOverheadMargin = 500 * time.Millisecond
+				prober.cfg.noiseAllowance = 200 * time.Millisecond
+				if !tc.failOnFirst {
+					var chatResponses atomic.Int32
+					baseTransport := prober.client.Transport
+					prober.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+						resp, err := baseTransport.RoundTrip(req)
+						if err != nil || req.URL.Path != "/v1/chat/completions" {
+							return resp, err
+						}
+						if chatResponses.Add(1) == 2 {
+							resp.Body = &closeNotifyReadCloser{
+								ReadCloser: resp.Body,
+								onClose:    func() { close(firstDone) },
+							}
+						}
+						return resp, nil
+					})
+				}
+
+				if detected, measured := prober.probe(context.Background(), testModel, server.URL+"/v1", 2); detected != 0 || measured {
+					t.Fatalf("probe = (%d, %t), want (0, false)", detected, measured)
+				}
+				if !tc.failOnFirst {
+					select {
+					case <-firstDone:
+					default:
+						t.Fatal("expected first Phase 2 response body to close before second returned 500")
+					}
+				}
+			})
 		}
 	})
 }
@@ -330,14 +597,16 @@ func TestConcurrencyProbeDeployAuthAndFallbacks(t *testing.T) {
 
 func TestProbeCachePersistenceAndInvalidation(t *testing.T) {
 	dir := t.TempDir()
-	base := probeFingerprint{
-		ModelID:               testModel,
-		Engine:                "llamacpp",
-		EngineLabel:           "llama.cpp b11370",
-		Pool:                  "gpu:0",
-		ContextTokens:         32768,
-		ConfiguredConcurrency: 4,
-		ToolVersion:           "0.9.0",
+	base := probeFingerprintFor("0.9.0", wire.LocalModel{
+		ID:            testModel,
+		Engine:        "llamacpp",
+		EngineLabel:   "llama.cpp b11370",
+		Pool:          "gpu:0",
+		ContextTokens: 32768,
+		Concurrency:   uint64Ptr(4),
+	})
+	if base.ProbeVersion != concurrencyProbeVersion {
+		t.Fatalf("base.ProbeVersion = %d, want %d", base.ProbeVersion, concurrencyProbeVersion)
 	}
 
 	cache := newProbeCache(dir)
@@ -355,11 +624,35 @@ func TestProbeCachePersistenceAndInvalidation(t *testing.T) {
 		func() probeFingerprint { f := base; f.ContextTokens = 65536; return f }(),
 		func() probeFingerprint { f := base; f.ConfiguredConcurrency = 2; return f }(),
 		func() probeFingerprint { f := base; f.ToolVersion = "0.9.1"; return f }(),
+		func() probeFingerprint { f := base; f.ProbeVersion = 0; return f }(),
+		func() probeFingerprint { f := base; f.ProbeVersion = concurrencyProbeVersion - 1; return f }(),
 	}
 	for i, mutated := range mutations {
 		if detected, ok := reloaded.get(mutated); ok {
 			t.Fatalf("mutation %d unexpectedly hit cache with detected=%d", i, detected)
 		}
+	}
+
+	// Legacy v1 cache entries written without probe_version miss cleanly so the
+	// equalized probe re-runs once without invalidating the file schema.
+	legacyDir := t.TempDir()
+	legacyJSON := `{"schema":"` + concurrencyProbeSchema + `","entries":{"` + testModel + `":{"fingerprint":{"model_id":"` + testModel + `","engine":"llamacpp","engine_label":"llama.cpp b11370","pool":"gpu:0","context_tokens":32768,"configured_concurrency":4,"tool_version":"0.9.0"},"detected":1,"probed_at":"2026-11-24T00:00:00Z"}}}`
+	if err := os.WriteFile(filepath.Join(legacyDir, concurrencyProbeFileName), []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacyCache := newProbeCache(legacyDir)
+	if detected, ok := legacyCache.get(base); ok {
+		t.Fatalf("legacyCache.get(base) = (%d, true), want miss for unversioned entry", detected)
+	}
+	legacyFP := base
+	legacyFP.ProbeVersion = 0
+	if detected, ok := legacyCache.get(legacyFP); !ok || detected != 1 {
+		t.Fatalf("legacyCache.get(legacyFP) = (%d, %t), want (1, true)", detected, ok)
+	}
+	legacyCache.put(base, 2, time.Unix(1700000100, 0).UTC())
+	upgraded := newProbeCache(legacyDir)
+	if detected, ok := upgraded.get(base); !ok || detected != 2 {
+		t.Fatalf("upgraded.get(base) = (%d, %t), want (2, true)", detected, ok)
 	}
 }
 
@@ -680,42 +973,51 @@ func TestLibraryProbeSkipsLowOrUnsetConcurrencyAndCancelsOnUnload(t *testing.T) 
 }
 
 func TestConcurrencyProbeCappedDeadlineBelowThresholdIsUnmeasured(t *testing.T) {
-	var completions atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v1/models":
-			w.WriteHeader(http.StatusOK)
-		case "/v1/chat/completions":
-			_, _ = io.Copy(io.Discard, r.Body)
-			n := completions.Add(1)
-			switch n {
-			case 1, 2:
-				time.Sleep(80 * time.Millisecond)
-				_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
-			default:
-				select {
-				case <-r.Context().Done():
-				case <-time.After(time.Second):
-					_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+	for _, tc := range []struct {
+		name      string
+		fastCalls int32
+	}{
+		{name: "second parallel request hits capped deadline", fastCalls: 2},
+		{name: "both parallel requests hit capped deadline", fastCalls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var completions atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/models":
+					w.WriteHeader(http.StatusOK)
+				case "/v1/chat/completions":
+					_, _ = io.Copy(io.Discard, r.Body)
+					n := completions.Add(1)
+					if n <= tc.fastCalls {
+						time.Sleep(80 * time.Millisecond)
+						_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+						return
+					}
+					select {
+					case <-r.Context().Done():
+					case <-time.After(time.Second):
+						_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+					}
+				default:
+					http.NotFound(w, r)
 				}
+			}))
+			defer server.Close()
+			defer server.CloseClientConnections()
+
+			prober := newConcurrencyProber("", "")
+			prober.cfg.promptWords = 8
+			prober.cfg.baselineTimeout = 110 * time.Millisecond
+			prober.cfg.maxSlowdownRatio = 1.6
+			prober.cfg.noiseAllowance = 5 * time.Millisecond
+			prober.cfg.minOverheadMargin = 10 * time.Millisecond
+
+			detected, measured := prober.probe(context.Background(), testModel, server.URL+"/v1", 4)
+			if detected != 0 || measured {
+				t.Fatalf("probe = (%d, %t), want (0, false)", detected, measured)
 			}
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-	defer server.CloseClientConnections()
-
-	prober := newConcurrencyProber("", "")
-	prober.cfg.promptWords = 8
-	prober.cfg.baselineTimeout = 110 * time.Millisecond
-	prober.cfg.maxSlowdownRatio = 1.6
-	prober.cfg.noiseAllowance = 5 * time.Millisecond
-	prober.cfg.minOverheadMargin = 10 * time.Millisecond
-
-	detected, measured := prober.probe(context.Background(), testModel, server.URL+"/v1", 4)
-	if detected != 0 || measured {
-		t.Fatalf("probe = (%d, %t), want (0, false)", detected, measured)
+		})
 	}
 }
 
