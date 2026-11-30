@@ -338,6 +338,7 @@ class LocalASRStream implements ASRStream {
   private partialToken = 0;
   private partialFailures = 0;
   private partialInFlight?: Promise<void>;
+  private partialController?: AbortController;
 
   private maxFinalEndMs = 0;
   private lastProgressMs = -1;
@@ -429,6 +430,7 @@ class LocalASRStream implements ASRStream {
     if (this.failure) throw asError(this.failure);
     this.controller.signal.throwIfAborted();
 
+    this.abortPartial();
     this.flushVadPendingIntoActiveSegment();
     if (this.inSpeech && this.segmentSampleCount > 0) {
       this.closeActiveSegment(this.processedSamples, {
@@ -459,6 +461,7 @@ class LocalASRStream implements ASRStream {
     this.finishing = true;
     this.finishTask = (async () => {
       if (this.closed) return;
+      this.abortPartial();
       this.flushVadPendingIntoActiveSegment();
       if (this.inSpeech && this.segmentSampleCount > 0) {
         this.closeActiveSegment(this.processedSamples, {
@@ -495,6 +498,7 @@ class LocalASRStream implements ASRStream {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.abortPartial();
     this.callerSignal.removeEventListener("abort", this.onCallerAbort);
     this.controller.abort();
     this.vad.close();
@@ -672,6 +676,11 @@ class LocalASRStream implements ASRStream {
     }).catch(() => undefined);
   }
 
+  private abortPartial(): void {
+    this.partialController?.abort();
+    this.partialController = undefined;
+  }
+
   private schedulePartial(snapshotEndSample: number): void {
     // At most one partial decode in flight; drop stale ticks instead of queueing.
     if (this.partialInFlight || this.closed || this.finishing) return;
@@ -686,6 +695,12 @@ class LocalASRStream implements ASRStream {
     const wav = encodePcm16Wav(pcmSnapshot);
 
     const token = ++this.partialToken;
+    const partialController = new AbortController();
+    this.partialController = partialController;
+    const partialSignal = AbortSignal.any([
+      this.controller.signal,
+      partialController.signal,
+    ]);
     this.partialInFlight = (async () => {
       try {
         const result = await this.transcribeFn({
@@ -695,7 +710,7 @@ class LocalASRStream implements ASRStream {
           useGpu: this.options.useGpu,
           keepLoadedSeconds: this.options.keepLoadedSeconds,
           partial: true,
-          signal: this.controller.signal,
+          signal: partialSignal,
         });
         this.partialFailures = 0;
         if (
@@ -730,6 +745,9 @@ class LocalASRStream implements ASRStream {
       } finally {
         if (this.partialToken === token) {
           this.partialInFlight = undefined;
+          if (this.partialController === partialController) {
+            this.partialController = undefined;
+          }
         }
       }
     })();
@@ -758,6 +776,8 @@ class LocalASRStream implements ASRStream {
       readonly windowEndSample?: number;
     },
   ): void {
+    // Cancel any stale in-flight partial so the final decode is not queued behind it.
+    this.abortPartial();
     // Audio without enough detected speech is never decoded: its range only
     // advances coverage, and the turn it closes ends as it would have.
     const decode = options.speechSamples >= MINIMUM_SPEECH_SAMPLES;

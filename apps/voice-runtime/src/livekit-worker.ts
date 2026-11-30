@@ -18,13 +18,18 @@ import {
 import type { components as PublicComponents } from "@linger/wire-contracts/teamhub-public/types";
 
 import type { ASRProvider, ASRStream } from "./asr.js";
-import { DictationASRStream } from "./dictation-asr.js";
+import {
+  defaultDictationFlushTimeoutMs,
+  DictationASRStream,
+} from "./dictation-asr.js";
 import { asError } from "@linger/service-kit";
 import { VoiceFailure } from "./voice-failure.js";
 import { isLocalModelFailure } from "./local-asr.js";
 
 const defaultAsrFlushTimeoutMs = 5_000;
 export const localAsrFlushTimeoutMs = 20_000;
+const dictationOuterFlushFloorMs = 20_000;
+const dictationOuterFlushHeadroomMs = 2_000;
 const teamHubCallbackBudgetMs = 8_000;
 export const teamHubCallbackRetryDelaysMs = [
   100, 250, 500, 1_000, 2_000, 4_000,
@@ -67,6 +72,7 @@ export class VoiceTrackWorker {
   private readonly dictationCommitIds = new Set<string>();
 
   private readonly asrFlushTimeoutMs: number;
+  private readonly dictationFlushTimeoutMs?: number;
 
   constructor(
     private readonly client: TeamHubVoiceRuntimeClient,
@@ -78,6 +84,7 @@ export class VoiceTrackWorker {
   ) {
     this.asrFlushTimeoutMs =
       options?.asrFlushTimeoutMs ?? defaultAsrFlushTimeoutMs;
+    this.dictationFlushTimeoutMs = options?.asrFlushTimeoutMs;
   }
 
   async run(ctx: JobContext): Promise<void> {
@@ -324,7 +331,11 @@ export class VoiceTrackWorker {
     try {
       const opened = await withTimeout<ASRStream>(
         this.dictation
-          ? DictationASRStream.open(this.asr, controller.signal)
+          ? DictationASRStream.open(
+              this.asr,
+              controller.signal,
+              this.dictationFlushTimeoutMs,
+            )
           : this.asr.open(controller.signal),
         5_000,
         "ASR connection timed out",
@@ -392,7 +403,13 @@ export class VoiceTrackWorker {
       await waitForASRFlush(
         opened,
         eventTask,
-        this.dictation ? 20_000 : this.asrFlushTimeoutMs,
+        this.dictation
+          ? Math.max(
+              dictationOuterFlushFloorMs,
+              (this.dictationFlushTimeoutMs ?? defaultDictationFlushTimeoutMs) +
+                dictationOuterFlushHeadroomMs,
+            )
+          : this.asrFlushTimeoutMs,
         30_000,
       );
       await this.reportTrackEnded(
@@ -1021,17 +1038,29 @@ function waitForAbortableDelay(delayMs: number, signal: AbortSignal) {
   });
 }
 
-export function voiceTrackFailureCode(error: unknown): string {
+export function voiceTrackFailureCode(error: unknown, depth = 0): string {
+  if (depth > 4) return "unknown";
   if (error instanceof TeamHubVoiceRuntimeError)
     return `teamhub_http_${error.status}`;
   if (!(error instanceof Error)) return "unknown";
   if (error instanceof VoiceFailure) return error.code;
+  if (error instanceof AggregateError) {
+    for (const nested of error.errors) {
+      const nestedCode = voiceTrackFailureCode(nested, depth + 1);
+      if (nestedCode !== "unknown") return nestedCode;
+    }
+  }
   const code = "code" in error ? error.code : undefined;
-  if (typeof code !== "string") return "unknown";
-  return (
-    networkFailureCodes[code] ??
-    (tlsErrorCode.test(code) ? "network_tls" : "unknown")
-  );
+  if (typeof code === "string") {
+    return (
+      networkFailureCodes[code] ??
+      (tlsErrorCode.test(code) ? "network_tls" : "unknown")
+    );
+  }
+  if ("cause" in error && error.cause !== undefined) {
+    return voiceTrackFailureCode(error.cause, depth + 1);
+  }
+  return "unknown";
 }
 
 // Node's system error codes for a connection that never reached the provider.

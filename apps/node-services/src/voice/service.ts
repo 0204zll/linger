@@ -238,6 +238,7 @@ export async function startVoiceService(options: {
         env: spec.env,
         stdio: ["ignore", "inherit", "inherit", "ipc"],
         detached: process.platform !== "win32",
+        windowsHide: true,
       }));
   const killGroup = (child: ChildProcess) => {
     if (!child.pid) return;
@@ -254,7 +255,15 @@ export async function startVoiceService(options: {
     exited: Promise<void> | undefined,
   ) => {
     const timer = setTimeout(() => killGroup(child), VOICE_DRAIN_MS);
-    child.kill("SIGTERM");
+    if (process.platform === "win32" && child.connected) {
+      try {
+        child.send({ type: "linger.drain" });
+      } catch {
+        child.kill("SIGTERM");
+      }
+    } else {
+      child.kill("SIGTERM");
+    }
     try {
       await exited;
     } finally {

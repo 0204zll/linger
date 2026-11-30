@@ -9,7 +9,10 @@ import {
   RmsSpeechActivityDetector,
   type LocalASRTranscribeInput,
 } from "./local-asr.js";
-import { voiceSpeechFromMetadata } from "./livekit-worker.js";
+import {
+  voiceSpeechFromMetadata,
+  voiceTrackFailureCode,
+} from "./livekit-worker.js";
 import { VoiceFailure } from "./voice-failure.js";
 import type {
   SpeechActivity,
@@ -866,5 +869,65 @@ describe("LocalASRProvider", () => {
       tenantId: "tenant-1",
       ownerActorId: "actor-1",
     });
+  });
+
+  it("aborts a stale in-flight partial request as soon as the segment closes", async () => {
+    let partialSignal: AbortSignal | undefined;
+    let finalStarted = false;
+    const provider = new LocalASRProvider({
+      mode: "chat_dictation",
+      partialIntervalMs: 100,
+      segmentCloseMs: 200,
+      createVad: async () => new ScriptedVad(),
+      transcribe: async (input) => {
+        if (input.partial) {
+          partialSignal = input.signal;
+          return await new Promise((_resolve, reject) => {
+            input.signal.addEventListener("abort", () =>
+              reject(new Error("aborted")),
+            );
+          });
+        }
+        finalStarted = true;
+        return { text: "final transcript" };
+      },
+    });
+    const stream = await provider.open(new AbortController().signal);
+    const events: ASREvent[] = [];
+    const reading = (async () => {
+      for await (const event of stream.events()) events.push(event);
+    })();
+
+    // Send 250ms speech to trigger an in-flight partial, then finalize.
+    await sendChunked(stream, makePcm(250, 8_000));
+    expect(partialSignal).toBeDefined();
+    expect(partialSignal!.aborted).toBe(false);
+
+    await stream.finalize!();
+    expect(partialSignal!.aborted).toBe(true);
+
+    await stream.finish();
+    await reading;
+    await stream.close();
+    expect(finalStarted).toBe(true);
+    expect(events.find((e) => e.kind === "final")?.text).toBe(
+      "final transcript",
+    );
+  });
+
+  it("maps AggregateError and nested cause network codes in voiceTrackFailureCode", () => {
+    const refusedV6 = Object.assign(new Error("connect ECONNREFUSED ::1"), {
+      code: "ECONNREFUSED",
+    });
+    const refusedV4 = Object.assign(
+      new Error("connect ECONNREFUSED 127.0.0.1"),
+      { code: "ECONNREFUSED" },
+    );
+    expect(
+      voiceTrackFailureCode(new AggregateError([refusedV6, refusedV4], "")),
+    ).toBe("network_refused");
+    expect(
+      voiceTrackFailureCode(new Error("wrapped", { cause: refusedV4 })),
+    ).toBe("network_refused");
   });
 });

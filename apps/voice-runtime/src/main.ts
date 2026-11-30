@@ -24,10 +24,36 @@ if ([recorder, live, bridge].filter(Boolean).length > 1)
 const production = process.env.NODE_ENV === "production";
 const entry = process.argv[1] === fileURLToPath(import.meta.url);
 
+if (entry) {
+  let shuttingDown = false;
+  const requestGracefulShutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    if (process.platform === "win32") {
+      // Windows lacks POSIX SIGTERM delivery to JS listeners; emit in-process
+      // so the Bridge server and @livekit/agents drain before exiting.
+      if (!process.emit("SIGTERM", "SIGTERM")) process.exit(143);
+      return;
+    }
+    process.kill(process.pid, "SIGTERM");
+  };
+  // A supervisor crash closes IPC; flush active sessions before replacement starts.
+  if (process.connected) {
+    process.once("disconnect", requestGracefulShutdown);
+    process.on("message", (message) => {
+      if (
+        typeof message === "object" &&
+        message !== null &&
+        (message as { type?: unknown }).type === "linger.drain"
+      ) {
+        requestGracefulShutdown();
+      }
+    });
+  }
+}
+
 if (entry && bridge) {
   // The Bridge is no LiveKit agent: it joins Rooms with phones' grants.
-  if (process.connected)
-    process.once("disconnect", () => process.kill(process.pid, "SIGTERM"));
   const bridgeConfig = loadBridgeConfig();
   const logger = createJsonLogger({ service: "voice-bridge" });
   const server = await startBridgeServer({
@@ -44,9 +70,6 @@ if (entry && bridge) {
   process.once("SIGINT", stop);
 } else if (entry) {
   const config = loadConfig();
-  // A supervisor crash closes IPC; flush recording before the replacement starts.
-  if (process.connected)
-    process.once("disconnect", () => process.kill(process.pid, "SIGTERM"));
   // The LiveKit CLI rejects options it does not define.
   process.argv = process.argv.filter(
     (argument) => argument !== "--recorder" && argument !== "--live",

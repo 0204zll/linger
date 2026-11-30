@@ -6,6 +6,7 @@ import {
   claimVoiceMediaEpochWithRetry,
   eventId,
   giveUpOnLocalAsrFailure,
+  localAsrFlushTimeoutMs,
   publisherAbsence,
   reportVoiceObservationWithRetry,
   retryVoiceTrackConsumer,
@@ -675,5 +676,178 @@ describe("VoiceTrackWorker identities", () => {
     expect(
       observations.slice(beforeRestart).map((event) => event.media_epoch),
     ).toEqual(observations.slice(beforeRestart).map(() => 1));
+  });
+
+  const runDictationConsume = (options: {
+    asrFlushTimeoutMs?: number;
+    finishDelayMs?: number;
+    closeDelayMs?: number;
+  }) => {
+    const observations: { kind: string; failure_code?: string }[] = [];
+    const client = {
+      claimMediaEpoch: vi.fn(async () => ({ media_epoch: 0 })),
+      reportObservation: vi.fn(
+        async (obs: { kind: string; failure_code?: string }) => {
+          observations.push(obs);
+          return { accepted: true, voice_session_status: "active" };
+        },
+      ),
+    };
+    const provider = {
+      open: async (signal: AbortSignal) => {
+        let end!: () => void;
+        const done = new Promise<void>((resolve) => {
+          end = resolve;
+        });
+        signal.addEventListener("abort", () => end(), { once: true });
+        return {
+          sendPCM: async () => undefined,
+          finalize: async () => undefined,
+          finish: async () => {
+            if (options.finishDelayMs === undefined) {
+              await new Promise<void>((resolve) => {
+                signal.addEventListener("abort", () => resolve(), {
+                  once: true,
+                });
+              });
+              return;
+            }
+            await new Promise<void>((resolve) => {
+              const timer = setTimeout(() => {
+                end();
+                resolve();
+              }, options.finishDelayMs);
+              signal.addEventListener(
+                "abort",
+                () => {
+                  clearTimeout(timer);
+                  resolve();
+                },
+                { once: true },
+              );
+            });
+          },
+          close: async () => {
+            if (options.closeDelayMs) {
+              await new Promise<void>((resolve) =>
+                setTimeout(resolve, options.closeDelayMs),
+              );
+            }
+            end();
+          },
+          async *events() {
+            await done;
+            yield* [];
+          },
+        };
+      },
+    };
+    const worker = new VoiceTrackWorker(
+      client as never,
+      provider,
+      undefined,
+      options.asrFlushTimeoutMs === undefined
+        ? undefined
+        : { asrFlushTimeoutMs: options.asrFlushTimeoutMs },
+    );
+    (worker as unknown as { dictation: boolean }).dictation = true;
+    let sent = false;
+    const input = {
+      waitForFirstFrame: async () => undefined,
+      oldestRetainedAtMs: () => 1000,
+      firstFrameAtMs: () => 1000,
+      takeDroppedSamples: () => 0,
+      next: async () => {
+        if (sent) return undefined;
+        sent = true;
+        return {
+          data: new Int16Array(1600),
+          samplesPerChannel: 1600,
+          sampleRate: 16000,
+        };
+      },
+      stop: () => undefined,
+    };
+    const controller = new AbortController();
+    const promise = (
+      worker as unknown as { consume(...args: unknown[]): Promise<void> }
+    ).consume(
+      { room: {} },
+      "voice_session_dictation_timeout",
+      {},
+      input,
+      { attributes: {} },
+      controller.signal,
+      { input, controller, track: {}, commits: [] },
+    );
+    return { promise, observations };
+  };
+
+  it("propagates an explicit asrFlushTimeoutMs to DictationASRStream", async () => {
+    const startedAt = Date.now();
+    const { promise } = runDictationConsume({ asrFlushTimeoutMs: 60 });
+    await expect(promise).rejects.toMatchObject({
+      code: "dictation_unconfirmed",
+    });
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
+  });
+
+  it("keeps the 12s dictation flush timeout for Cloud jobs when asrFlushTimeoutMs is unset", async () => {
+    vi.useFakeTimers();
+    try {
+      // A 6s Soniox dictation flush must not fail at the 5s non-dictation default.
+      const succeeding = runDictationConsume({ finishDelayMs: 6_000 });
+      await vi.advanceTimersByTimeAsync(6_000);
+      await expect(succeeding.promise).resolves.toBeUndefined();
+
+      // A stalled cloud flush stays pending past 11.5s and fails at 12s.
+      const stalled = runDictationConsume({});
+      let settled = false;
+      stalled.promise.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        },
+      );
+      const expectation = expect(stalled.promise).rejects.toMatchObject({
+        code: "dictation_unconfirmed",
+      });
+      await vi.advanceTimersByTimeAsync(11_500);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(600);
+      await expectation;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives waitForASRFlush headroom above localAsrFlushTimeoutMs for local dictation", async () => {
+    vi.useFakeTimers();
+    try {
+      // A 19.5s local drain plus 600ms close exceeds 20s total wall time and
+      // must finish cleanly instead of hitting asr_finish_timeout at 20s.
+      const slowLocal = runDictationConsume({
+        asrFlushTimeoutMs: localAsrFlushTimeoutMs,
+        finishDelayMs: 19_500,
+        closeDelayMs: 600,
+      });
+      await vi.advanceTimersByTimeAsync(20_200);
+      await expect(slowLocal.promise).resolves.toBeUndefined();
+
+      // A stalled local flush fails with dictation_unconfirmed at 20s rather
+      // than racing into asr_finish_timeout.
+      const stalledLocal = runDictationConsume({
+        asrFlushTimeoutMs: localAsrFlushTimeoutMs,
+      });
+      const expectation = expect(stalledLocal.promise).rejects.toMatchObject({
+        code: "dictation_unconfirmed",
+      });
+      await vi.advanceTimersByTimeAsync(20_100);
+      await expectation;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -534,4 +534,27 @@ describe("voice worker reconcile", () => {
     expect(of("recorder")).toHaveLength(1);
     await shutdown();
   });
+
+  it("sends IPC linger.drain on Windows when the worker IPC channel is connected", async () => {
+    const { of, teamHub, service, shutdown } = await harness({
+      keys: { soniox_api_key: SONIOX },
+    });
+    const asrChild = of("asr")[0]!.child as Worker & {
+      connected?: boolean;
+      send?: ReturnType<typeof vi.fn>;
+    };
+    const send = vi.fn(() => true);
+    asrChild.connected = true;
+    asrChild.send = send;
+
+    teamHub.keys = {};
+    await service.reconcile();
+    if (process.platform === "win32") {
+      expect(send).toHaveBeenCalledWith({ type: "linger.drain" });
+      expect(asrChild.kill).not.toHaveBeenCalledWith("SIGTERM");
+    } else {
+      expect(asrChild.kill).toHaveBeenCalledWith("SIGTERM");
+    }
+    await shutdown();
+  });
 });
