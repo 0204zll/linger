@@ -30,6 +30,27 @@ export function subscribeVoiceMediaPolicy(listener: VoiceMediaPolicyListener) {
   };
 }
 
+type SpeechConfigChangedListener = (tenantId: string) => void;
+const speechConfigListeners = new Set<SpeechConfigChangedListener>();
+
+/**
+ * Notifies active in-tab voice controllers when the caller switches speech
+ * provider, local model, language, or GPU settings so an idle VoiceSession
+ * closes and reopens with the updated speech configuration.
+ */
+export function publishSpeechConfigChanged(tenantId: string) {
+  for (const listener of speechConfigListeners) listener(tenantId);
+}
+
+export function subscribeSpeechConfigChanged(
+  listener: SpeechConfigChangedListener,
+) {
+  speechConfigListeners.add(listener);
+  return () => {
+    speechConfigListeners.delete(listener);
+  };
+}
+
 // The policy follows its Tenant's Computers and their local speech reports: a
 // Computer that reconnects after Linger starts turns local speech on.
 const policyResources = new Set(["computers", "local-speech"]);

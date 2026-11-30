@@ -1,12 +1,14 @@
-import { Mic01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-  type KeyboardEvent,
-} from "react";
+  ArrowDown01Icon,
+  CloudIcon,
+  InformationCircleIcon,
+  LinkSquare02Icon,
+  Mic01Icon,
+  RefreshIcon,
+  Tick02Icon,
+} from "@hugeicons/core-free-icons";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams, useSearchParams } from "react-router";
 
 import { AutoHeight } from "@/components/ui/auto-height";
@@ -14,18 +16,21 @@ import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
 import { Icon } from "@/components/ui/icon";
 import { Select, SelectItem } from "@/components/ui/select";
-import { StatusPill } from "@/components/ui/status-pill";
-import { useTabIndicator } from "@/components/ui/tab-indicator";
 import {
   ProviderKeyLink,
   useProviderKeyForm,
 } from "@/features/apps/provider-key-form";
+import { Hint } from "@/features/local-computer/computer-hint";
 import { useDesktopComputer } from "@/features/local-computer/desktop-computer";
 import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
 import {
   ComputerPicker,
   type ComputerPickerOption,
 } from "@/features/local-models/computer-picker";
+import {
+  MetaItem,
+  SpecTile,
+} from "@/features/local-models/local-model-details";
 import { requireRoomRouteParam } from "@/features/rooms/room-route-params";
 import {
   describeVoiceMediaError,
@@ -54,6 +59,7 @@ import type {
 } from "@/features/teamhub/teamhub-types";
 import type { Translate } from "@/i18n/language";
 import { RichMessage, useT } from "@/i18n/use-translation";
+import { cn } from "@/lib/cn";
 
 import { useMicrophoneTest } from "./use-microphone-test";
 import { VoiceLocalModelsSection } from "./voice-local-models-section";
@@ -61,7 +67,9 @@ import { voiceSettingsMessages as m } from "./voice-settings.messages";
 import {
   configureLocalComputerSpeech,
   DEFAULT_VOICE_SETTINGS,
+  localSpeechQueryKey,
   localSpeechQueryOptions,
+  refreshLocalComputerSpeech,
   refreshVoiceMediaPolicy,
   resolveSpeechComputer,
   updateVoiceSettings,
@@ -69,12 +77,9 @@ import {
   voiceSettingsQueryOptions,
 } from "./voice-settings-queries";
 import {
-  keepLoadedOptions,
-  silenceTimeoutOptions,
+  speechActionErrorCopy,
   speechLanguageOptions,
 } from "./voice-speech-copy";
-
-type SpeechTab = "local" | "cloud";
 
 const SYSTEM_DEFAULT_DEVICE_VALUE = "__system_default__";
 const SONIOX_CONSOLE_URL = "https://console.soniox.com/";
@@ -110,17 +115,18 @@ function describeSonioxSaveError(error: Error, t: Translate): string {
 
 /**
  * Top-level Settings → Voice page (`/t/:tenantId/settings/voice`).
- * Combines local/cloud speech model management, browser-local microphone
- * selection with live level testing, dictation silence auto-stop, and
- * local execution controls (GPU + keep-loaded TTL). Where the deployment does
- * not offer local speech (`local_speech_enabled`), only the cloud parts show.
+ * Combines local/cloud speech model management, GPU acceleration toggle,
+ * and browser-local microphone selection with live level testing. Where the
+ * deployment does not offer local speech (`local_speech_enabled`), only the
+ * cloud parts show.
  */
 export function VoiceSettingsPage() {
   const t = useT();
   const { client } = useTeamHubRuntime();
   const queryClient = useQueryClient();
   const tenantId = requireRoomRouteParam(useParams().tenantId, "Tenant");
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams] = useSearchParams();
+  const requestedCloud = searchParams.get("tab") === "cloud";
   const desktop = useDesktopComputer();
 
   const policy = useVoiceMediaPolicy(tenantId, true);
@@ -137,23 +143,6 @@ export function VoiceSettingsPage() {
     () => computersQuery.data?.items ?? [],
     [computersQuery.data?.items],
   );
-
-  const requestedTab = searchParams.get("tab");
-  const [tabOverride, setTabOverride] = useState<SpeechTab | null>(() =>
-    requestedTab === "cloud" || requestedTab === "local" ? requestedTab : null,
-  );
-  const defaultTab: SpeechTab =
-    requestedTab === "cloud"
-      ? "cloud"
-      : requestedTab === "local"
-        ? "local"
-        : settings.speech_provider === "cloud" ||
-            policy?.active_speech_provider === "cloud"
-          ? "cloud"
-          : "local";
-  const activeTab: SpeechTab = localSpeech
-    ? (tabOverride ?? defaultTab)
-    : "cloud";
 
   const [selectedComputerOverride, setSelectedComputerOverride] = useState<
     string | null
@@ -216,17 +205,24 @@ export function VoiceSettingsPage() {
     },
   });
 
-  function changeTab(next: SpeechTab) {
-    setTabOverride(next);
-    setSearchParams(
-      (current) => {
-        const updated = new URLSearchParams(current);
-        updated.set("tab", next);
-        return updated;
-      },
-      { replace: true },
-    );
-  }
+  const refreshSpeechMutation = useMutation({
+    mutationFn: async () => {
+      if (!computerId) throw new Error("No computer selected");
+      return refreshLocalComputerSpeech(client, tenantId, computerId);
+    },
+    onError: (error) => {
+      const code = error instanceof TeamHubError ? error.code : undefined;
+      setSaveError(speechActionErrorCopy(code, t));
+    },
+    onMutate: () => setSaveError(null),
+    onSettled: () => {
+      if (computerId) {
+        void queryClient.invalidateQueries({
+          queryKey: localSpeechQueryKey(tenantId, computerId),
+        });
+      }
+    },
+  });
 
   function handleSelectComputer(nextComputerId: string) {
     setSelectedComputerOverride(nextComputerId);
@@ -234,6 +230,14 @@ export function VoiceSettingsPage() {
       patch: { local_computer_id: nextComputerId },
     });
   }
+
+  const canRefreshLocalSpeech = Boolean(
+    localSpeech &&
+    computerId &&
+    resolvedComputer?.status === "online" &&
+    speechQuery.data?.available &&
+    speechQuery.data.viewer_is_owner,
+  );
 
   const computerPickerOptions: ComputerPickerOption[] = useMemo(
     () =>
@@ -245,33 +249,49 @@ export function VoiceSettingsPage() {
     [computers],
   );
 
-  // TeamHub counts an installed model as ready even while the runtime cannot
-  // load it, so the local tab reads the Computer's runtime before In use.
-  const localFailed =
-    policy?.active_speech_provider === "local" &&
-    Boolean(speechQuery.data?.available) &&
-    speechQuery.data?.runtime?.state === "error";
-  const localActive =
-    !localFailed &&
-    policy?.active_speech_provider === "local" &&
-    Boolean(policy.local_speech_ready);
+  const sonioxConfigured = Boolean(
+    policy?.soniox_key && policy.soniox_key.source !== "none",
+  );
   const cloudActive =
-    policy?.active_speech_provider === "cloud" &&
-    Boolean(policy.soniox_key && policy.soniox_key.source !== "none");
+    policy?.active_speech_provider === "cloud" && sonioxConfigured;
 
   const languageList = useMemo(() => speechLanguageOptions(t), [t]);
-  const silenceList = useMemo(() => silenceTimeoutOptions(t), [t]);
-  const keepLoadedList = useMemo(() => keepLoadedOptions(t), [t]);
 
   const noSupportedGpu =
     speechQuery.data?.runtime?.fallback_reason === "no_supported_gpu";
 
+  const [cloudKeySaved, setCloudKeySaved] = useState(false);
+  const [cloudExpandedOverride, setCloudExpandedOverride] = useState<
+    boolean | undefined
+  >(undefined);
+  const cloudExpanded =
+    cloudExpandedOverride ??
+    (requestedCloud ||
+      (policy !== undefined && !localSpeech && !sonioxConfigured));
+
+  const cloudRow = (
+    <CloudSpeechRow
+      cloudActive={cloudActive}
+      expanded={cloudExpanded}
+      onClearSavedNotice={() => setCloudKeySaved(false)}
+      onExpandedChange={setCloudExpandedOverride}
+      onKeySaved={() => {
+        setCloudKeySaved(true);
+        setCloudExpandedOverride(true);
+      }}
+      onUseCloud={() =>
+        settingsMutation.mutate({ patch: { speech_provider: "cloud" } })
+      }
+      savedNotice={cloudKeySaved}
+      savingProvider={settingsMutation.isPending}
+      sonioxKey={policy?.soniox_key}
+      tenantId={tenantId}
+    />
+  );
+
   return (
     <main className="mx-auto flex min-h-0 w-full max-w-(--app-settings-width) flex-col gap-8 pb-6">
-      <SettingsPageHeading
-        description={t(localSpeech ? m.description : m.descriptionCloud)}
-        title={t(m.title)}
-      />
+      <SettingsPageHeading title={t(m.title)} />
 
       {saveError ? (
         <FormFeedback tone="danger">{saveError}</FormFeedback>
@@ -280,7 +300,7 @@ export function VoiceSettingsPage() {
       {/* Section 1: Speech model */}
       <section
         aria-labelledby="voice-speech-model-heading"
-        className="space-y-4"
+        className="space-y-3"
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2
@@ -289,59 +309,56 @@ export function VoiceSettingsPage() {
           >
             {t(m.speechModelHeading)}
           </h2>
-          {activeTab === "local" && computers.length > 1 && computerId ? (
-            <ComputerPicker
-              onSelect={handleSelectComputer}
-              options={computerPickerOptions}
-              value={computerId}
-            />
-          ) : null}
+          <div className="flex items-center gap-2">
+            {localSpeech && computers.length > 1 && computerId ? (
+              <ComputerPicker
+                onSelect={handleSelectComputer}
+                options={computerPickerOptions}
+                value={computerId}
+              />
+            ) : null}
+            {canRefreshLocalSpeech ? (
+              <Button
+                aria-label={t(m.actionRefresh)}
+                loading={refreshSpeechMutation.isPending}
+                onClick={() => refreshSpeechMutation.mutate()}
+                size="compact"
+                title={t(m.actionRefresh)}
+                tone="ghost"
+              >
+                {refreshSpeechMutation.isPending ? null : (
+                  <Icon icon={RefreshIcon} size={14} />
+                )}
+              </Button>
+            ) : null}
+          </div>
         </div>
 
         {localSpeech ? (
-          <SpeechProviderTabs
-            cloudActive={cloudActive}
-            localActive={localActive}
-            localFailed={localFailed}
-            onChange={changeTab}
-            value={activeTab}
-          />
-        ) : null}
-
-        {activeTab === "local" ? (
           <VoiceLocalModelsSection
             computerId={computerId}
             computerName={resolvedComputer?.display_name}
             computerOffline={resolvedComputer?.status === "offline"}
-            onSwitchToCloud={() => changeTab("cloud")}
+            hideRefreshButton
+            leadingRow={sonioxConfigured ? cloudRow : undefined}
             tenantId={tenantId}
+            trailingRow={sonioxConfigured ? undefined : cloudRow}
           />
         ) : (
-          <CloudSpeechSection
-            cloudActive={cloudActive}
-            localReady={Boolean(policy?.local_speech_ready)}
-            onSelectProvider={(provider) =>
-              settingsMutation.mutate({ patch: { speech_provider: provider } })
-            }
-            savingProvider={settingsMutation.isPending}
-            sonioxKey={policy?.soniox_key}
-            tenantId={tenantId}
-          />
+          <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
+            {cloudRow}
+          </div>
         )}
 
-        {/* Shared Language row (applies to both local & cloud) */}
-        <div className="rounded-xl border border-border bg-card px-5 py-4">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        {/* Shared Language and GPU rows */}
+        <div className="divide-y divide-border/50 rounded-2xl bg-card shadow-sm">
+          <div className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0 flex-1">
               <p className="text-sm font-medium text-foreground">
                 {t(m.languageLabel)}
               </p>
               <p className="mt-0.5 text-xs text-muted-foreground">
-                {t(
-                  localSpeech
-                    ? m.languageDescription
-                    : m.languageDescriptionCloud,
-                )}
+                {t(m.languageDescription)}
               </p>
             </div>
             <div className="shrink-0 sm:w-48">
@@ -365,62 +382,9 @@ export function VoiceSettingsPage() {
               </Select>
             </div>
           </div>
-        </div>
-      </section>
 
-      {/* Section 2: Microphone */}
-      <section aria-labelledby="voice-microphone-heading" className="space-y-3">
-        <h2
-          className="text-base font-medium text-foreground"
-          id="voice-microphone-heading"
-        >
-          {t(m.microphoneHeading)}
-        </h2>
-        <div className="divide-y divide-border rounded-xl border border-border bg-card">
-          <MicrophoneInputRow tenantId={tenantId} />
-          <div className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="min-w-0 flex-1">
-              <p className="text-sm font-medium text-foreground">
-                {t(m.silenceTimeoutLabel)}
-              </p>
-              <p className="mt-0.5 text-xs text-muted-foreground">
-                {t(m.silenceTimeoutDescription)}
-              </p>
-            </div>
-            <div className="shrink-0 sm:w-48">
-              <Select
-                aria-label={t(m.silenceTimeoutLabel)}
-                className="w-full"
-                disabled={settingsMutation.isPending}
-                onValueChange={(nextValue) =>
-                  settingsMutation.mutate({
-                    patch: { silence_timeout_seconds: Number(nextValue) },
-                  })
-                }
-                value={String(settings.silence_timeout_seconds)}
-              >
-                {silenceList.map((option) => (
-                  <SelectItem key={option.value} value={String(option.value)}>
-                    {option.label}
-                  </SelectItem>
-                ))}
-              </Select>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Section 3: Advanced (local speech only) */}
-      {localSpeech ? (
-        <section aria-labelledby="voice-advanced-heading" className="space-y-3">
-          <h2
-            className="text-base font-medium text-foreground"
-            id="voice-advanced-heading"
-          >
-            {t(m.advancedHeading)}
-          </h2>
-          <div className="divide-y divide-border rounded-xl border border-border bg-card">
-            <div className="px-5 py-4">
+          {localSpeech ? (
+            <div className="px-4 py-3.5">
               <label className="flex cursor-pointer items-center justify-between gap-4">
                 <span className="min-w-0 flex-1">
                   <span className="block text-sm font-medium text-foreground">
@@ -451,147 +415,45 @@ export function VoiceSettingsPage() {
                 </p>
               ) : null}
             </div>
+          ) : null}
+        </div>
+      </section>
 
-            <div className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-              <div className="min-w-0 flex-1">
-                <p className="text-sm font-medium text-foreground">
-                  {t(m.keepLoadedLabel)}
-                </p>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  {t(m.keepLoadedDescription)}
-                </p>
-              </div>
-              <div className="shrink-0 sm:w-48">
-                <Select
-                  aria-label={t(m.keepLoadedLabel)}
-                  className="w-full"
-                  disabled={settingsMutation.isPending}
-                  onValueChange={(nextValue) =>
-                    settingsMutation.mutate({
-                      forwardConfigure: true,
-                      patch: { keep_loaded_seconds: Number(nextValue) },
-                    })
-                  }
-                  value={String(settings.keep_loaded_seconds)}
-                >
-                  {keepLoadedList.map((option) => (
-                    <SelectItem key={option.value} value={String(option.value)}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </Select>
-              </div>
-            </div>
-          </div>
-        </section>
-      ) : null}
+      {/* Section 2: Microphone */}
+      <section aria-labelledby="voice-microphone-heading" className="space-y-3">
+        <h2
+          className="text-base font-medium text-foreground"
+          id="voice-microphone-heading"
+        >
+          {t(m.microphoneHeading)}
+        </h2>
+        <div className="rounded-2xl bg-card shadow-sm">
+          <MicrophoneInputRow tenantId={tenantId} />
+        </div>
+      </section>
     </main>
   );
 }
 
-function SpeechProviderTabs({
+function CloudSpeechRow({
   cloudActive,
-  localActive,
-  localFailed,
-  onChange,
-  value,
-}: {
-  cloudActive: boolean;
-  localActive: boolean;
-  /** The selected local model failed to load. */
-  localFailed: boolean;
-  onChange: (tab: SpeechTab) => void;
-  value: SpeechTab;
-}) {
-  const t = useT();
-  const tabs: readonly {
-    active: boolean;
-    failed?: boolean;
-    id: SpeechTab;
-    label: string;
-  }[] = [
-    {
-      active: localActive,
-      failed: localFailed,
-      id: "local",
-      label: t(m.tabLocal),
-    },
-    { active: cloudActive, id: "cloud", label: t(m.tabCloud) },
-  ];
-  const dots = `${localActive ? "1" : localFailed ? "x" : "0"}:${cloudActive ? "1" : "0"}`;
-  const indicatorKey = `${value}:${dots}`;
-  const { indicator, tabRef } = useTabIndicator(indicatorKey);
-
-  function handleKeyDown(
-    event: KeyboardEvent<HTMLButtonElement>,
-    index: number,
-  ) {
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-    event.preventDefault();
-    const step = event.key === "ArrowRight" ? 1 : -1;
-    const nextIndex = (index + step + tabs.length) % tabs.length;
-    const nextTab = tabs[nextIndex];
-    if (!nextTab) return;
-    onChange(nextTab.id);
-    const buttons = event.currentTarget
-      .closest('[role="tablist"]')
-      ?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
-    buttons?.[nextIndex]?.focus();
-  }
-
-  return (
-    <div
-      aria-label={t(m.speechProviderTabs)}
-      className="relative -ml-3 inline-flex max-w-full self-start gap-1"
-      role="tablist"
-    >
-      {tabs.map((tab, index) => (
-        <span
-          className="inline-flex shrink-0"
-          key={tab.id}
-          ref={tabRef(`${tab.id}:${dots}`)}
-        >
-          <button
-            aria-selected={tab.id === value}
-            className="workspace-view-tab inline-flex h-9 shrink-0 items-center gap-1.5 rounded-t-md px-3 text-sm font-medium text-muted-foreground transition-colors duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
-            onClick={() => onChange(tab.id)}
-            onKeyDown={(event) => handleKeyDown(event, index)}
-            role="tab"
-            type="button"
-          >
-            {tab.active ? (
-              <span
-                aria-label={t(m.tabInUse)}
-                className="size-1.5 rounded-full bg-app-success"
-                role="img"
-              />
-            ) : tab.failed ? (
-              <span
-                aria-label={t(m.statusLoadFailed)}
-                className="size-1.5 rounded-full bg-app-danger"
-                role="img"
-              />
-            ) : null}
-            {tab.label}
-          </button>
-        </span>
-      ))}
-      {indicator}
-    </div>
-  );
-}
-
-function CloudSpeechSection({
-  cloudActive,
-  localReady,
-  onSelectProvider,
+  expanded,
+  onClearSavedNotice,
+  onExpandedChange,
+  onKeySaved,
+  onUseCloud,
+  savedNotice,
   savingProvider,
   sonioxKey,
   tenantId,
 }: {
   cloudActive: boolean;
-  localReady: boolean;
-  onSelectProvider: (provider: "cloud" | "local") => void;
+  expanded: boolean;
+  onClearSavedNotice: () => void;
+  onExpandedChange: (next: boolean) => void;
+  onKeySaved: () => void;
+  onUseCloud: () => void;
+  savedNotice: boolean;
   savingProvider: boolean;
   sonioxKey: TeamHubVoiceProviderKeyStatus | undefined;
   tenantId: string;
@@ -600,7 +462,6 @@ function CloudSpeechSection({
   const { client } = useTeamHubRuntime();
   const configured = Boolean(sonioxKey && sonioxKey.source !== "none");
   const [editingKey, setEditingKey] = useState(false);
-  const [savedNotice, setSavedNotice] = useState(false);
 
   const showKeyForm =
     sonioxKey?.source !== "environment" &&
@@ -623,132 +484,280 @@ function CloudSpeechSection({
       );
       await refreshVoiceMediaPolicy(client, tenantId);
       setEditingKey(false);
-      setSavedNotice(true);
+      onKeySaved();
     },
   });
 
-  return (
-    <div className="space-y-4 rounded-xl border border-border bg-card p-5">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-sm font-medium text-foreground">
-              {t(m.cloudHeading)}
-            </h3>
-            {sonioxKey ? (
-              <CloudKeySourcePill source={sonioxKey.source} />
-            ) : null}
-            {cloudActive ? (
-              <StatusPill tone="success">{t(m.cloudUsingBadge)}</StatusPill>
-            ) : null}
-          </div>
-          <p className="text-xs text-muted-foreground">
-            {t(m.cloudDescription)}
-          </p>
-        </div>
+  const sourceLabel =
+    sonioxKey?.source === "environment"
+      ? t(accountSettingsMessages.keySetByServer)
+      : sonioxKey?.source === "stored"
+        ? t(accountSettingsMessages.keyActive)
+        : t(accountSettingsMessages.keyNotSet);
 
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
+  const detailsOpen = expanded || editingKey;
+  const hasKeySection =
+    savedNotice ||
+    sonioxKey?.source === "environment" ||
+    sonioxKey?.can_save === false ||
+    showKeyForm;
+
+  function toggleDetails() {
+    if (editingKey) {
+      setEditingKey(false);
+      onExpandedChange(false);
+    } else {
+      onExpandedChange(!expanded);
+    }
+  }
+
+  return (
+    <article
+      className={cn(
+        "@container overflow-hidden transition-colors duration-150 motion-reduce:transition-none has-[button:focus-visible]:bg-muted/35",
+        detailsOpen ? "bg-muted/[0.14]" : "bg-card hover:bg-muted/30",
+      )}
+      data-speech-model="soniox-cloud"
+    >
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 py-3">
+        <button
+          aria-expanded={detailsOpen}
+          className="flex min-w-0 items-center gap-3 rounded-md text-left focus-visible:outline-none"
+          onClick={toggleDetails}
+          type="button"
+        >
+          <span
+            aria-hidden="true"
+            className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted/35 text-foreground/75 ring-1 ring-inset ring-border/45"
+          >
+            <Icon icon={CloudIcon} size={15} />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate text-sm font-medium text-foreground">
+                {t(m.cloudHeading)}
+              </span>
+              <Hint
+                align="start"
+                floating
+                placement="top"
+                text={t(m.cloudDescription)}
+              >
+                <span
+                  aria-hidden
+                  className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground/50 transition-colors hover:text-muted-foreground"
+                >
+                  <Icon icon={InformationCircleIcon} size={13} />
+                </span>
+              </Hint>
+            </span>
+            <span className="mt-0.5 flex items-center gap-1.5 text-xs leading-snug text-muted-foreground">
+              {cloudActive ? (
+                <span
+                  aria-hidden="true"
+                  className="size-1.5 shrink-0 rounded-full bg-app-success"
+                />
+              ) : configured ? (
+                <span
+                  aria-hidden="true"
+                  className="size-1.5 shrink-0 rounded-full bg-muted-foreground/60"
+                />
+              ) : null}
+              {cloudActive ? (
+                <>
+                  <span className="font-medium text-app-success">
+                    {t(m.cloudUsingBadge)}
+                  </span>
+                  <span>{"·"}</span>
+                </>
+              ) : null}
+              <span>{sourceLabel}</span>
+            </span>
+          </span>
+        </button>
+
+        <div className="flex shrink-0 items-center gap-1.5">
           {configured && !cloudActive ? (
             <Button
               loading={savingProvider}
-              onClick={() => onSelectProvider("cloud")}
+              onClick={onUseCloud}
               size="compact"
               tone="primary"
             >
               {t(m.cloudUseButton)}
             </Button>
           ) : null}
-          {cloudActive && localReady ? (
-            <Button
-              loading={savingProvider}
-              onClick={() => onSelectProvider("local")}
-              size="compact"
-              tone="secondary"
-            >
-              {t(m.cloudSwitchToLocalButton)}
-            </Button>
-          ) : null}
           {configured && sonioxKey?.can_save && !editingKey ? (
             <Button
               onClick={() => {
-                setSavedNotice(false);
+                onClearSavedNotice();
                 setEditingKey(true);
+                onExpandedChange(true);
               }}
               size="compact"
-              tone="secondary"
+              tone="ghost"
             >
               {t(m.cloudKeyReplace)}
             </Button>
           ) : null}
+          {!configured && sonioxKey?.can_save !== false && !detailsOpen ? (
+            <Button
+              onClick={() => onExpandedChange(true)}
+              size="compact"
+              tone="subtle"
+            >
+              {t(m.cloudKeyAdd)}
+            </Button>
+          ) : null}
+          <button
+            aria-expanded={detailsOpen}
+            aria-label={t(m.cloudHeading)}
+            className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground/60 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={toggleDetails}
+            type="button"
+          >
+            <Icon
+              className={cn(
+                "transition-transform duration-150",
+                detailsOpen ? "rotate-0" : "-rotate-90",
+              )}
+              icon={ArrowDown01Icon}
+              size={14}
+            />
+          </button>
         </div>
       </div>
 
-      {savedNotice ? (
-        <p
-          className="flex items-center gap-2 text-xs text-app-success"
-          role="status"
-        >
-          <Icon icon={Tick02Icon} size={14} />
-          {t(m.cloudKeySaved)}
-        </p>
-      ) : null}
+      <AutoHeight open={detailsOpen}>
+        <div className="border-t border-border/40 bg-muted/20 px-5 py-4">
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-x-6 gap-y-4 @lg:grid-cols-4">
+              <SpecTile
+                label={t(m.factDeployment)}
+                subline={t(m.factDeploymentStreaming)}
+                value={t(m.factDeploymentCloud)}
+              />
+              <SpecTile
+                label={t(m.factSpeakers)}
+                subline={t(m.factSpeakersSeparation)}
+                value={t(m.factSpeakersDiarization)}
+              />
+              <SpecTile
+                label={t(m.factOnDisk)}
+                subline={t(m.factNoLocalStorage)}
+                value="0 MB"
+              />
+              <SpecTile
+                label={t(m.factLanguages)}
+                subline={t(m.factLanguagesMultilingual)}
+                value={t(m.factLanguagesCloud)}
+              />
+            </div>
 
-      {sonioxKey?.source === "environment" ? (
-        <p className="text-xs text-muted-foreground">
-          <RichMessage
-            message={voiceKeyMessages.keyFromEnvironmentNotice}
-            tags={{
-              code: (text) => <code className="font-mono">{text}</code>,
-            }}
-            values={{
-              provider: "Soniox",
-              variable: "SONIOX_API_KEY",
-            }}
-          />
-        </p>
-      ) : sonioxKey?.can_save === false ? (
-        <p className="text-xs text-muted-foreground">
-          <RichMessage
-            message={voiceKeyMessages.cannotSaveHere}
-            tags={{
-              code: (text) => <code className="font-mono">{text}</code>,
-            }}
-            values={{
-              provider: "Soniox",
-              storageVariable: STORAGE_VARIABLE,
-              variable: "SONIOX_API_KEY",
-            }}
-          />
-        </p>
-      ) : showKeyForm ? (
-        <div className="space-y-4 border-t border-border/70 pt-4 text-sm text-app-body">
-          {!configured ? (
-            <p className="text-xs text-muted-foreground">
-              {t(m.cloudNotConfiguredHint)}
-            </p>
-          ) : null}
-          {keyForm.fields}
-          <div className="flex justify-end gap-2">{keyForm.actions}</div>
+            <div className="grid grid-cols-2 gap-x-6 gap-y-3 border-t border-border/40 pt-3.5 @lg:grid-cols-4">
+              <MetaItem label={t(m.factProvider)} value="Soniox" />
+              <MetaItem label={t(m.factEngine)} value="Soniox STT" />
+              <MetaItem
+                label={t(m.factApiKey)}
+                subline={
+                  sonioxKey?.source === "environment" ? sourceLabel : undefined
+                }
+                value={
+                  sonioxKey?.source === "environment" ? (
+                    <code className="font-mono">SONIOX_API_KEY</code>
+                  ) : (
+                    sourceLabel
+                  )
+                }
+              />
+              <MetaItem
+                label={t(m.factPrivacy)}
+                value={t(m.factPrivacyCloudAudio)}
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-t border-border/40 pt-3 text-xs">
+              <a
+                className="inline-flex max-w-full items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                href={SONIOX_CONSOLE_URL}
+                rel="noopener noreferrer"
+                target="_blank"
+              >
+                <span className="truncate">console.soniox.com</span>
+                <Icon className="shrink-0" icon={LinkSquare02Icon} size={12} />
+              </a>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="inline-flex h-5 items-center rounded-md bg-muted/75 px-2 text-[11px] font-medium text-muted-foreground">
+                  {t(m.capabilityCloud)}
+                </span>
+                <span className="inline-flex h-5 items-center rounded-md bg-muted/75 px-2 text-[11px] font-medium text-muted-foreground">
+                  {t(m.capabilityDiarization)}
+                </span>
+              </div>
+            </div>
+
+            {hasKeySection ? (
+              <div className="space-y-3 border-t border-border/40 pt-3 text-xs text-muted-foreground">
+                {savedNotice ? (
+                  <p
+                    className="flex items-center gap-2 text-xs text-app-success"
+                    role="status"
+                  >
+                    <Icon icon={Tick02Icon} size={14} />
+                    {t(m.cloudKeySaved)}
+                  </p>
+                ) : null}
+
+                {sonioxKey?.source === "environment" ? (
+                  <p>
+                    <RichMessage
+                      message={voiceKeyMessages.keyFromEnvironmentNotice}
+                      tags={{
+                        code: (text) => (
+                          <code className="font-mono">{text}</code>
+                        ),
+                      }}
+                      values={{
+                        provider: "Soniox",
+                        variable: "SONIOX_API_KEY",
+                      }}
+                    />
+                  </p>
+                ) : sonioxKey?.can_save === false ? (
+                  <p>
+                    <RichMessage
+                      message={voiceKeyMessages.cannotSaveHere}
+                      tags={{
+                        code: (text) => (
+                          <code className="font-mono">{text}</code>
+                        ),
+                      }}
+                      values={{
+                        provider: "Soniox",
+                        storageVariable: STORAGE_VARIABLE,
+                        variable: "SONIOX_API_KEY",
+                      }}
+                    />
+                  </p>
+                ) : showKeyForm ? (
+                  <div className="space-y-4 pt-1 text-sm text-app-body">
+                    {!configured ? (
+                      <p className="text-xs text-muted-foreground">
+                        {t(m.cloudNotConfiguredHint)}
+                      </p>
+                    ) : null}
+                    {keyForm.fields}
+                    <div className="flex justify-end gap-2">
+                      {keyForm.actions}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
         </div>
-      ) : null}
-    </div>
-  );
-}
-
-function CloudKeySourcePill({
-  source,
-}: {
-  source: TeamHubVoiceProviderKeyStatus["source"];
-}) {
-  const t = useT();
-  return source === "environment" ? (
-    <StatusPill>{t(accountSettingsMessages.keySetByServer)}</StatusPill>
-  ) : source === "stored" ? (
-    <StatusPill tone="success">
-      {t(accountSettingsMessages.keyActive)}
-    </StatusPill>
-  ) : (
-    <StatusPill>{t(accountSettingsMessages.keyNotSet)}</StatusPill>
+      </AutoHeight>
+    </article>
   );
 }
 
@@ -866,7 +875,7 @@ function MicrophoneInputRow({ tenantId }: { tenantId: string }) {
   );
 
   return (
-    <div className="px-5 py-4">
+    <div className="px-4 py-3.5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0 flex-1">
           <p className="text-sm font-medium text-foreground">

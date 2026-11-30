@@ -16,6 +16,7 @@ import openaiLogo from "./logos/openai.svg";
 import ornithLogo from "./logos/ornith.png";
 import phiLogo from "./logos/phi.svg";
 import qwenLogo from "./logos/qwen.svg";
+import senseVoiceLogo from "./logos/sensevoice.svg";
 import thinkingMachinesLogo from "./logos/thinkingmachines.png";
 import xhtokenLogo from "./logos/xhtoken.png";
 
@@ -23,8 +24,6 @@ interface ModelBrandAsset {
   /** Whether the logo is a full-bleed square badge/avatar vs a transparent mark. */
   readonly fullBleed?: boolean;
   readonly id: string;
-  /** Pure black vector marks that should invert on dark surfaces. */
-  readonly invertInDark?: boolean;
   readonly src: string;
 }
 
@@ -35,11 +34,11 @@ const familyBrands: Partial<
   deepseek: { id: "deepseek", src: deepseekLogo },
   gemma: { id: "gemma", src: gemmaLogo },
   glm: { id: "glm", src: glmLogo },
-  grok: { id: "grok", invertInDark: true, src: grokLogo },
+  grok: { id: "grok", src: grokLogo },
   kimi: { fullBleed: true, id: "kimi", src: kimiLogo },
   llama: { id: "meta", src: metaLogo },
   mistral: { id: "mistral", src: mistralLogo },
-  openai: { id: "openai", invertInDark: true, src: openaiLogo },
+  openai: { id: "openai", src: openaiLogo },
   phi: { id: "phi", src: phiLogo },
   qwen: { id: "qwen", src: qwenLogo },
 };
@@ -62,6 +61,30 @@ const modelIdPrefixBrands: readonly (readonly [string, ModelBrandAsset])[] = [
   ["spark-", sourceOrgBrands.xhtoken!],
   ["ling-", sourceOrgBrands.inclusionai!],
 ];
+
+const senseVoiceBrand: ModelBrandAsset = {
+  id: "sensevoice",
+  src: senseVoiceLogo,
+};
+
+const speechModelIdPrefixBrands: readonly (readonly [
+  string,
+  ModelBrandAsset,
+])[] = [
+  ["whisper", familyBrands.openai!],
+  ["sensevoice", senseVoiceBrand],
+  ["qwen", familyBrands.qwen!],
+  ["funasr", senseVoiceBrand],
+  ["fun-asr", senseVoiceBrand],
+];
+
+function resolveSpeechModelBrand(modelId: string): ModelBrandAsset | undefined {
+  const lowerId = modelId.toLowerCase();
+  for (const [prefix, brand] of speechModelIdPrefixBrands) {
+    if (lowerId.startsWith(prefix)) return brand;
+  }
+  return undefined;
+}
 
 function huggingFaceOrgSlug(sourceUrl: string | undefined): string | undefined {
   if (!sourceUrl) return undefined;
@@ -126,15 +149,15 @@ function DefaultModelMark() {
   );
 }
 
-/** Official brand or publisher icon for a local model row. */
-export function ModelBrandIcon({
-  model,
-  muted = false,
+function BrandIconTile({
+  brand,
+  dataFamily,
+  muted,
 }: {
-  model: LocalModel;
-  muted?: boolean;
+  brand: ModelBrandAsset | undefined;
+  dataFamily?: string;
+  muted: boolean;
 }) {
-  const brand = resolveModelBrand(model);
   return (
     <span
       aria-hidden
@@ -143,7 +166,7 @@ export function ModelBrandIcon({
         brand?.fullBleed ? "bg-card" : "bg-muted/35 text-foreground/65",
       )}
       data-brand={brand?.id ?? "default"}
-      data-family={model.family ?? "other"}
+      data-family={dataFamily}
     >
       {brand ? (
         <img
@@ -154,7 +177,6 @@ export function ModelBrandIcon({
             brand.fullBleed
               ? "size-full object-cover"
               : "size-[19px] object-contain",
-            brand.invertInDark && "dark:invert",
             muted && "opacity-75 grayscale",
           )}
           src={brand.src}
@@ -163,6 +185,36 @@ export function ModelBrandIcon({
         <DefaultModelMark />
       )}
     </span>
+  );
+}
+
+/** Official brand or publisher icon for a local model row. */
+export function ModelBrandIcon({
+  model,
+  muted = false,
+}: {
+  model: LocalModel;
+  muted?: boolean;
+}) {
+  return (
+    <BrandIconTile
+      brand={resolveModelBrand(model)}
+      dataFamily={model.family ?? "other"}
+      muted={muted}
+    />
+  );
+}
+
+/** Official brand or publisher icon for a local speech model row. */
+export function SpeechModelBrandIcon({
+  modelId,
+  muted = false,
+}: {
+  modelId: string;
+  muted?: boolean;
+}) {
+  return (
+    <BrandIconTile brand={resolveSpeechModelBrand(modelId)} muted={muted} />
   );
 }
 

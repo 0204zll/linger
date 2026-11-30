@@ -30,17 +30,6 @@ const fallbackMessages: Record<
   yielded_to_llm: m.fallbackYieldedToLlm,
 };
 
-const deviceMessages: Record<
-  TeamHubLocalSpeechEffectiveDevice,
-  Message<string>
-> = {
-  cpu: m.deviceCpu,
-  cuda: m.deviceCuda,
-  directml: m.deviceDirectml,
-  metal: m.deviceMetal,
-  vulkan: m.deviceVulkan,
-};
-
 const actionErrorMessages: Record<
   TeamHubLocalSpeechErrorCode,
   Message<string>
@@ -73,19 +62,6 @@ export function fallbackReasonCopy(
   t: Translate,
 ): string {
   return t(fallbackMessages[reason]);
-}
-
-export function fallbackBannerTone(
-  reason: TeamHubLocalSpeechFallbackReason,
-): "info" | "warning" {
-  return reason === "cpu_optimal_for_int8" ? "info" : "warning";
-}
-
-export function effectiveDeviceLabel(
-  device: TeamHubLocalSpeechEffectiveDevice,
-  t: Translate,
-): string {
-  return t(deviceMessages[device]);
 }
 
 export function isGpuDevice(
@@ -200,6 +176,60 @@ export function speechModelQualityLabel(
     : t(m.qualityHighAccuracy);
 }
 
+export interface SpeechModelDetailsMeta {
+  readonly parameters?: string;
+  readonly publisher?: string;
+  readonly quant?: string;
+  readonly sourceLabel?: string;
+  readonly sourceUrl?: string;
+}
+
+const knownSpeechModelMeta: Readonly<Record<string, SpeechModelDetailsMeta>> = {
+  "qwen3-asr-0.6b": {
+    parameters: "600M",
+    publisher: "Qwen",
+    quant: "INT8",
+    sourceLabel: "huggingface.co/Qwen/Qwen3-ASR-0.6B",
+    sourceUrl: "https://huggingface.co/Qwen/Qwen3-ASR-0.6B",
+  },
+  "sensevoice-small": {
+    parameters: "234M",
+    publisher: "FunAudioLLM",
+    quant: "INT8",
+    sourceLabel: "huggingface.co/FunAudioLLM/SenseVoiceSmall",
+    sourceUrl: "https://huggingface.co/FunAudioLLM/SenseVoiceSmall",
+  },
+  "whisper-large-v3-turbo": {
+    parameters: "809M",
+    publisher: "OpenAI",
+    quant: "Q5_0",
+    sourceLabel: "huggingface.co/openai/whisper-large-v3-turbo",
+    sourceUrl: "https://huggingface.co/openai/whisper-large-v3-turbo",
+  },
+};
+
+function extractQuantFromModelName(name: string): string | undefined {
+  const match = /\(([A-Za-z0-9_.-]+)\)\s*$/u.exec(name.trim());
+  return match?.[1];
+}
+
+/** Strips trailing parenthesized quantization tags so titles match Main models. */
+export function speechModelDisplayName(name: string): string {
+  const cleaned = name.replace(/\s*\([A-Za-z0-9_.-]+\)\s*$/u, "").trim();
+  return cleaned || name;
+}
+
+export function speechModelDetailsMeta(
+  model: TeamHubLocalSpeechModel,
+): SpeechModelDetailsMeta {
+  if (Object.hasOwn(knownSpeechModelMeta, model.id)) {
+    return knownSpeechModelMeta[model.id]!;
+  }
+  return {
+    quant: extractQuantFromModelName(model.name),
+  };
+}
+
 /** Formats canonical license identifiers into human-readable display names. */
 export function formatLicenseDisplayName(license: string): string {
   if (license === "FunASR-MODEL-LICENSE-1.1") {
@@ -240,30 +270,5 @@ export function speechLanguageOptions(t: Translate): readonly SelectOption[] {
     { label: t(m.languageRu), value: "ru" },
     { label: t(m.languageAr), value: "ar" },
     { label: t(m.languageHi), value: "hi" },
-  ];
-}
-
-export function silenceTimeoutOptions(
-  t: Translate,
-): readonly SelectOption<number>[] {
-  return [
-    { label: t(m.silenceNever), value: 0 },
-    { label: t(m.silence3s), value: 3 },
-    { label: t(m.silence5s), value: 5 },
-    { label: t(m.silence10s), value: 10 },
-    { label: t(m.silence30s), value: 30 },
-    { label: t(m.silence60s), value: 60 },
-  ];
-}
-
-export function keepLoadedOptions(
-  t: Translate,
-): readonly SelectOption<number>[] {
-  return [
-    { label: t(m.keepLoadedImmediate), value: 0 },
-    { label: t(m.keepLoaded5m), value: 300 },
-    { label: t(m.keepLoaded15m), value: 900 },
-    { label: t(m.keepLoaded30m), value: 1800 },
-    { label: t(m.keepLoadedNever), value: -1 },
   ];
 }

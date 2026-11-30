@@ -1,5 +1,11 @@
 /* oxlint-disable react-doctor/only-export-components -- Provider and lifecycle hook share one boundary. */
-import { type ReactNode, useMemo } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 import { useNavigate } from "react-router";
 
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
@@ -8,6 +14,11 @@ import {
   VoiceControlContext,
   type VoiceControlContextValue,
 } from "./voice-control-context";
+import { isActiveCapture } from "./voice-control-helpers";
+import {
+  subscribeSpeechConfigChanged,
+  subscribeVoiceMediaPolicy,
+} from "./use-voice-media-policy";
 import { useComposerMicrophone } from "./use-composer-microphone";
 import { useVoiceCaptureCommands } from "./use-voice-capture-commands";
 import { useVoiceCapturePolling } from "./use-voice-capture-polling";
@@ -26,12 +37,18 @@ export function LiveKitVoiceControlProvider({
   children,
   tenantId,
   activeRoomId,
+  initialSpeechProvider,
 }: {
   children: ReactNode;
   tenantId: string;
   activeRoomId?: string;
+  initialSpeechProvider?: string;
 }) {
-  const value = useVoiceControlProviderValue(tenantId, activeRoomId);
+  const value = useVoiceControlProviderValue(
+    tenantId,
+    activeRoomId,
+    initialSpeechProvider,
+  );
   return <VoiceControlContext value={value}>{children}</VoiceControlContext>;
 }
 
@@ -41,6 +58,7 @@ export function LiveKitVoiceControlProvider({
 function useVoiceControlProviderValue(
   tenantId: string,
   activeRoomId?: string,
+  initialSpeechProvider?: string,
 ): VoiceControlContextValue {
   const runtime = useTeamHubRuntime();
   const navigate = useNavigate();
@@ -122,6 +140,109 @@ function useVoiceControlProviderValue(
   );
   useVoiceMountLifecycle(state, cleanupMedia, ensureTarget);
   useVoiceDeviceChange(state, connectDevice, failMedia);
+
+  const lastActiveSpeechProviderRef = useRef<string | undefined>(
+    initialSpeechProvider,
+  );
+  const pendingSpeechRetirementRef = useRef(false);
+  const watchedBusyPromiseRef = useRef<Promise<unknown> | undefined>(undefined);
+  const enableRef = useRef(enable);
+  useLayoutEffect(() => {
+    enableRef.current = enable;
+  }, [enable]);
+  useEffect(() => {
+    if (
+      lastActiveSpeechProviderRef.current === undefined &&
+      initialSpeechProvider !== undefined
+    ) {
+      lastActiveSpeechProviderRef.current = initialSpeechProvider;
+    }
+  }, [initialSpeechProvider]);
+
+  const retireOrDeferRef = useRef<() => void>(() => undefined);
+  useLayoutEffect(() => {
+    retireOrDeferRef.current = () => {
+      const busyPromise =
+        state.refs.startPromiseRef.current ??
+        state.refs.enablePromiseRef.current ??
+        state.refs.leavePromiseRef.current;
+      if (
+        isActiveCapture(state.refs.captureRef.current) ||
+        state.refs.composerLeaseRef.current ||
+        busyPromise
+      ) {
+        pendingSpeechRetirementRef.current = true;
+        if (busyPromise && watchedBusyPromiseRef.current !== busyPromise) {
+          watchedBusyPromiseRef.current = busyPromise;
+          void busyPromise
+            .catch(() => undefined)
+            .finally(() => {
+              if (watchedBusyPromiseRef.current === busyPromise) {
+                watchedBusyPromiseRef.current = undefined;
+              }
+              if (
+                pendingSpeechRetirementRef.current &&
+                state.refs.mountedRef.current
+              ) {
+                queueMicrotask(() => retireOrDeferRef.current());
+              }
+            });
+        }
+        return;
+      }
+      if (!state.refs.voiceSessionRef.current) {
+        pendingSpeechRetirementRef.current = false;
+        return;
+      }
+      pendingSpeechRetirementRef.current = false;
+      const shouldReopen = !state.refs.manuallyDisabledRef.current;
+      const leaveOperation = state.refs.leavePageRef.current();
+      const retirementGeneration = state.refs.voiceSessionGenerationRef.current;
+      const retirementPollGeneration =
+        state.refs.capturePollGenerationRef.current;
+      void leaveOperation
+        .catch(() => undefined)
+        .finally(() => {
+          if (
+            !shouldReopen ||
+            !state.refs.mountedRef.current ||
+            state.refs.voiceSessionGenerationRef.current !==
+              retirementGeneration ||
+            state.refs.capturePollGenerationRef.current !==
+              retirementPollGeneration
+          ) {
+            return;
+          }
+          state.refs.manuallyDisabledRef.current = false;
+          void enableRef.current(true).catch(() => undefined);
+        });
+    };
+  });
+
+  useEffect(() => {
+    const unsubscribeConfig = subscribeSpeechConfigChanged((changedTenant) => {
+      if (changedTenant === tenantId) retireOrDeferRef.current();
+    });
+    const unsubscribePolicy = subscribeVoiceMediaPolicy(
+      (publishedTenant, policy) => {
+        if (publishedTenant !== tenantId) return;
+        const previous = lastActiveSpeechProviderRef.current;
+        lastActiveSpeechProviderRef.current = policy.active_speech_provider;
+        if (previous && previous !== policy.active_speech_provider) {
+          retireOrDeferRef.current();
+        }
+      },
+    );
+    return () => {
+      unsubscribeConfig();
+      unsubscribePolicy();
+    };
+  }, [tenantId]);
+
+  useEffect(() => {
+    if (!pendingSpeechRetirementRef.current) return;
+    retireOrDeferRef.current();
+  }, [captureState.status, composerMicrophoneActive, listenerStatus]);
 
   const currentCapture =
     "capture" in captureState ? captureState.capture : undefined;

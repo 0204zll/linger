@@ -138,6 +138,7 @@ export function VoiceBackendController({
         <LiveKitProvider
           tenantId={tenantId}
           activeRoomId={backend.active_room_id}
+          initialSpeechProvider={backend.active_speech_provider}
         >
           <VoiceContextBridge onChange={onChange} />
         </LiveKitProvider>

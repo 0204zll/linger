@@ -2,28 +2,14 @@ import { defineMessages } from "@/i18n/messages";
 
 export const voiceSettingsMessages = defineMessages("voiceSettings", {
   title: "Voice",
-  description:
-    "Choose where speech transcription runs, configure your microphone, and tune local performance.",
-  descriptionCloud:
-    "Set up cloud speech transcription and configure your microphone.",
   speechModelHeading: "Speech model",
-  speechProviderTabs: "Speech model source",
   tabLocal: "On this computer",
-  tabCloud: "Cloud",
-  tabInUse: "In use",
   voiceSettingsLink: "Voice settings",
   openVoiceSettings: "More voice settings",
   modelsTabVoice: "Voice",
 
-  runtimeDeviceLabel: "Execution device",
-  deviceCuda: "GPU · CUDA",
-  deviceMetal: "GPU · Metal",
-  deviceVulkan: "GPU · Vulkan",
-  deviceDirectml: "GPU · DirectML",
-  deviceCpu: "CPU",
   badgeGpu: "GPU",
   badgeCpu: "CPU",
-  runtimeStandby: "Standby",
   runtimeLoading: "Loading…",
   runtimeError: "Runtime error",
 
@@ -56,16 +42,45 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
 
   qualityFast: "Fast",
   qualityHighAccuracy: "High accuracy",
-  modelSensevoiceDescription:
-    "Fast recognition for Chinese, English, Japanese, Korean, and Cantonese.",
+  modelSensevoiceDescription: "Chinese, English, Japanese, Korean, Cantonese.",
   modelQwen3AsrDescription:
     "High-accuracy recognition across ~30 languages and 20+ Chinese dialects. Runs on CPU with no GPU needed.",
-  modelWhisperDescription:
-    "High multilingual accuracy across ~99 languages. Faster with a GPU.",
+  modelWhisperDescription: "~99 languages. Supports GPU and CPU.",
   modelLanguagesCount: "~{count} languages",
-  modelLicensePrefix: "License:",
-  modelLicenseOptInNotice:
-    "Custom license — opt-in download only. Review the license before downloading.",
+  modelLicenseOptInNotice: "Custom license — opt-in download.",
+  factParameters: "Parameters",
+  factMemory: "Memory",
+  factMemoryCpu: "System memory",
+  factMemoryGpuOrCpu: "GPU / CPU memory",
+  factDownload: "Download",
+  factOnDisk: "On disk",
+  factDiskSpace: "Disk space",
+  factLanguages: "Languages",
+  factLanguagesExact: "{count} languages",
+  factLanguagesSensevoice: "CN, EN, JA, KO, YUE",
+  factLanguagesQwen3Asr: "20+ Chinese dialects",
+  factLanguagesMultilingual: "Multilingual",
+  factPublisher: "Publisher",
+  factEngine: "Engine",
+  factDevice: "Acceleration",
+  factDeviceCpuOnly: "CPU only",
+  factDeviceGpuOrCpu: "GPU / CPU",
+  factLicense: "License",
+  factDeployment: "Deployment",
+  factDeploymentCloud: "Cloud API",
+  factDeploymentStreaming: "Real-time streaming",
+  factSpeakers: "Speakers",
+  factSpeakersDiarization: "Diarization",
+  factSpeakersSeparation: "Speaker separation",
+  factNoLocalStorage: "No local storage",
+  factLanguagesCloud: "60+ languages",
+  factProvider: "Provider",
+  factApiKey: "API key",
+  factPrivacy: "Privacy",
+  factPrivacyCloudAudio: "Cloud audio",
+  capabilitySpeech: "Speech",
+  capabilityCloud: "Cloud",
+  capabilityDiarization: "Diarization",
   sizeKb: "{kb} KB",
   sizeMb: "{mb} MB",
   sizeGb: "{gb} GB",
@@ -80,7 +95,6 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   downloadProgressStatsWithTimeLeft:
     "{percent}% · {done} / {total} · {speed}/s · {left}",
 
-  statusNotDownloaded: "Not downloaded",
   statusDownloaded: "Downloaded",
   statusDownloading: "Downloading…",
   statusLoading: "Loading…",
@@ -93,7 +107,7 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   actionDownload: "Download",
   actionCancel: "Cancel",
   actionUse: "Use",
-  actionDelete: "Delete",
+  actionRemoveFromComputer: "Remove from Computer",
   actionRetry: "Retry",
   actionRefresh: "Refresh",
   actionSwitchToCloud: "Switch to Cloud",
@@ -104,6 +118,12 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   runtimeFailedBody:
     "Voice input on this computer will not work until the model loads. Try again, use another speech model or cloud speech, or save diagnostics for support.",
   runtimeFailedDetails: "Technical details",
+
+  licenseDialogTitle: "Review model license",
+  licenseDialogBody:
+    "Before downloading {name}, review and accept its custom license ({license}).",
+  licenseDialogViewLink: "View {license}",
+  licenseDialogConfirm: "Agree & download",
 
   deleteDialogTitle: "Delete speech model?",
   deleteDialogBody:
@@ -152,9 +172,7 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   errorSettingsSave: "Could not save voice settings. Try again.",
 
   languageLabel: "Language",
-  languageDescription:
-    "The language you speak. Applies to both local and cloud transcription.",
-  languageDescriptionCloud: "The language you speak.",
+  languageDescription: "Spoken language for transcription.",
   languageAuto: "Auto-detect",
   languageZh: "Chinese",
   languageEn: "English",
@@ -170,57 +188,32 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   languageHi: "Hindi",
 
   cloudHeading: "Soniox Cloud",
-  cloudDescription:
-    "Cloud speech transcription powered by Soniox, including automatic speaker separation in Meeting Recordings.",
-  cloudUseButton: "Use Cloud for transcription",
-  cloudUsingBadge: "Using Cloud",
-  cloudSwitchToLocalButton: "Use On this computer",
+  cloudDescription: "Cloud transcription with speaker separation.",
+  cloudUseButton: "Use",
+  cloudUsingBadge: "In use",
   cloudKeyReplace: "Replace key",
   cloudKeyAdd: "Add key",
   cloudKeySaved: "Soniox key saved.",
-  cloudNotConfiguredHint:
-    "Add a Soniox API key below to transcribe meetings and dictation in the cloud.",
+  cloudNotConfiguredHint: "Add a Soniox API key to enable cloud transcription.",
 
   microphoneHeading: "Microphone",
   inputLabel: "Input",
-  inputDescription:
-    "Follows your system setting unless you pick one. Saved only in this browser.",
+  inputDescription: "Browser-only microphone choice.",
   inputSystemDefault: "System default",
   inputGrantAccess: "Grant microphone access",
-  inputTest: "Test level",
+  inputTest: "Test",
   inputStopTest: "Stop test",
   inputActiveSessionHint:
     "Microphone is currently in use by an active recording or Voice Mode session.",
   inputLevelLabel: "Microphone input level",
   inputTestingHint:
-    "Speak to check the input level. This tests the microphone only, not speech recognition.",
+    "Speak to check your microphone input level (input level check only, not transcription).",
   inputTestTimedOut: "Microphone test stopped automatically after 60 seconds.",
   inputNoDevices: "No microphone found.",
 
-  silenceTimeoutLabel: "Stop after silence",
-  silenceTimeoutDescription:
-    "Automatically stop dictation after a pause in speech. Does not affect meeting recordings.",
-  silenceNever: "Never",
-  silence3s: "3 seconds",
-  silence5s: "5 seconds",
-  silence10s: "10 seconds",
-  silence30s: "30 seconds",
-  silence60s: "1 minute",
-
-  advancedHeading: "Advanced",
   useGpuLabel: "Use GPU",
-  useGpuDescription:
-    "Accelerate local speech models on GPU when available; falls back to CPU automatically.",
-  useGpuNoGpuCaption:
-    "No supported GPU detected on the selected Computer. Local models will run on CPU.",
-  keepLoadedLabel: "Keep model loaded",
-  keepLoadedDescription:
-    "Keep the local speech model in memory so dictation starts immediately.",
-  keepLoadedImmediate: "Unload immediately",
-  keepLoaded5m: "5 minutes",
-  keepLoaded15m: "15 minutes",
-  keepLoaded30m: "30 minutes",
-  keepLoadedNever: "Never unload",
+  useGpuDescription: "Use GPU when available; falls back to CPU.",
+  useGpuNoGpuCaption: "No supported GPU detected; running on CPU.",
 
   quickSetupLocalTab: "On this computer",
   quickSetupRecommended: "Recommended",

@@ -28,6 +28,10 @@ import type {
 } from "@/features/teamhub/teamhub-types";
 import * as publisherLease from "./voice-publisher-lease";
 import {
+  publishSpeechConfigChanged,
+  publishVoiceMediaPolicy,
+} from "./use-voice-media-policy";
+import {
   useVoiceControl,
   type VoiceControlContextValue,
 } from "./voice-control-context";
@@ -1791,5 +1795,133 @@ describe("LiveKit voice input lifecycle", () => {
 
     view.unmount();
     await waitFor(() => expect(media.stop).toHaveBeenCalledOnce());
+  });
+
+  it("retires and reopens an idle session on speech config change and first active_speech_provider switch, defers retirement during active captures, and cleans up on unmount", async () => {
+    const runtime = createTestTeamHubRuntime();
+    acceptVoice(runtime);
+
+    // 1. Retires an idle listening session when speech config changes and reopens automatically.
+    const view = render(
+      <TeamHubRuntimeProvider runtime={runtime}>
+        <MemoryRouter>
+          <LiveKitVoiceControlProvider
+            initialSpeechProvider="local"
+            tenantId="tenant-northstar"
+          >
+            <ListenerState />
+          </LiveKitVoiceControlProvider>
+        </MemoryRouter>
+      </TeamHubRuntimeProvider>,
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent("listening"),
+    );
+    expect(
+      runtime.server.requestsTo("POST", "/v0/rooms/{roomId}/voice-sessions"),
+    ).toHaveLength(1);
+
+    act(() => publishSpeechConfigChanged("tenant-northstar"));
+    await waitFor(() =>
+      expect(
+        runtime.server.requestsTo("POST", "/v0/rooms/{roomId}/voice-sessions"),
+      ).toHaveLength(2),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent("listening"),
+    );
+
+    // 2. First active_speech_provider switch retires the idle session and reopens on a fresh session.
+    act(() =>
+      publishVoiceMediaPolicy("tenant-northstar", {
+        active_speech_provider: "cloud",
+        voice_available: true,
+        voice_media_supported: true,
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        runtime.server.requestsTo("POST", "/v0/rooms/{roomId}/voice-sessions"),
+      ).toHaveLength(3),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent("listening"),
+    );
+
+    // 3. Defers retirement during an active capture and executes it once the capture finishes.
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() =>
+      expect(screen.getByLabelText("capture")).toHaveTextContent("recording:"),
+    );
+    const sessionsBefore = runtime.server.requestsTo(
+      "POST",
+      "/v0/rooms/{roomId}/voice-sessions",
+    ).length;
+    const deletesBefore = runtime.server.requestsTo(
+      "DELETE",
+      "/v0/voice-sessions/{voiceSessionId}",
+    ).length;
+    const disconnectsBefore = media.disconnect.mock.calls.length;
+
+    act(() => {
+      publishVoiceMediaPolicy("tenant-northstar", {
+        active_speech_provider: "local",
+        voice_available: true,
+        voice_media_supported: true,
+      });
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("listening");
+    expect(media.disconnect).toHaveBeenCalledTimes(disconnectsBefore);
+    expect(
+      runtime.server.requestsTo(
+        "DELETE",
+        "/v0/voice-sessions/{voiceSessionId}",
+      ),
+    ).toHaveLength(deletesBefore);
+    expect(
+      runtime.server.requestsTo("POST", "/v0/rooms/{roomId}/voice-sessions"),
+    ).toHaveLength(sessionsBefore);
+
+    // Stopping the capture flushes the deferred retirement without re-enabling after Stop,
+    // so the next Start new opens a fresh VoiceSession with the new config.
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    await waitFor(() =>
+      expect(
+        runtime.server.requestsTo(
+          "DELETE",
+          "/v0/voice-sessions/{voiceSessionId}",
+        ),
+      ).toHaveLength(deletesBefore + 1),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Start new" }));
+    await waitFor(() =>
+      expect(
+        runtime.server.requestsTo("POST", "/v0/rooms/{roomId}/voice-sessions"),
+      ).toHaveLength(sessionsBefore + 1),
+    );
+    await waitFor(() =>
+      expect(screen.getByLabelText("capture")).toHaveTextContent("recording:"),
+    );
+
+    // 4. Unmounting cleans up both subscriptions so later publications do not trigger leave or reopen.
+    view.unmount();
+    await waitFor(() => expect(media.stop).toHaveBeenCalled());
+    const disconnectsAfterUnmount = media.disconnect.mock.calls.length;
+    const sessionsAfterUnmount = runtime.server.requestsTo(
+      "POST",
+      "/v0/rooms/{roomId}/voice-sessions",
+    ).length;
+    act(() => {
+      publishSpeechConfigChanged("tenant-northstar");
+      publishVoiceMediaPolicy("tenant-northstar", {
+        active_speech_provider: "cloud",
+        voice_available: true,
+        voice_media_supported: true,
+      });
+    });
+    expect(media.disconnect).toHaveBeenCalledTimes(disconnectsAfterUnmount);
+    expect(
+      runtime.server.requestsTo("POST", "/v0/rooms/{roomId}/voice-sessions"),
+    ).toHaveLength(sessionsAfterUnmount);
   });
 });

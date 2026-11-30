@@ -773,11 +773,15 @@ function ComputerModels({
             offline={offline}
             onRefresh={recheckMemory}
             onSwitchToByok={status ? () => changeTab("byok") : undefined}
+            onSwitchToCloud={() =>
+              void navigate(`/t/${tenantId}/settings/voice?tab=cloud`)
+            }
             onUseForAgents={(modelId) =>
               switcher.request({ local_model_id: modelId, mode: "local" })
             }
             rechecking={refresh.isPending}
             setDialog={setDialog}
+            showVoiceModels={voicePolicy?.local_speech_enabled === true}
             status={status}
             switchingModelId={
               switcher.pending?.mode === "local"
@@ -870,9 +874,11 @@ function Library({
   offline: computerOffline,
   onRefresh,
   onSwitchToByok,
+  onSwitchToCloud,
   onUseForAgents,
   rechecking,
   setDialog,
+  showVoiceModels = false,
   status,
   switching,
   switchingModelId,
@@ -886,9 +892,11 @@ function Library({
   offline: boolean;
   onRefresh: () => void;
   onSwitchToByok?: () => void;
+  onSwitchToCloud?: () => void;
   onUseForAgents: (modelId: string) => void;
   rechecking: boolean;
   setDialog: (dialog: Dialog | null) => void;
+  showVoiceModels?: boolean;
   status: ModelSourceStatus | undefined;
   switching: boolean;
   switchingModelId: string | undefined;
@@ -1778,6 +1786,23 @@ function Library({
               <EmptyState title={t(m.noModelsTitle)}>
                 {t(m.noModelsBody, { name })}
               </EmptyState>
+              {showVoiceModels ? (
+                <section
+                  aria-label={t(m.sectionVoiceModel)}
+                  className="mt-6 grid gap-2"
+                >
+                  <VoiceLocalModelsSection
+                    compact
+                    computerId={computerId}
+                    computerName={name}
+                    computerOffline={offline}
+                    heading={t(m.sectionVoiceModel)}
+                    headingLevel="h2"
+                    onSwitchToCloud={onSwitchToCloud}
+                    tenantId={tenantId}
+                  />
+                </section>
+              ) : null}
             </>
           ) : (
             <section aria-label={t(m.title)} className="mt-6 grid gap-6">
@@ -1794,14 +1819,43 @@ function Library({
                   </div>
                 </div>
               ) : null}
-              {availableCatalog.length > 0 ? (
-                <div className="grid gap-2">
+              {availableCatalog.length > 0 || showVoiceModels ? (
+                <div className="grid gap-4">
                   <h2 className="px-1 text-xs font-medium text-muted-foreground">
                     {t(m.sectionAvailable)}
                   </h2>
-                  <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
-                    {availableCatalog.map((group) => renderModelGroup(group))}
-                  </div>
+                  {showVoiceModels ? (
+                    <>
+                      {availableCatalog.length > 0 ? (
+                        <div className="grid gap-2">
+                          <h3 className="px-1 text-xs font-medium text-muted-foreground">
+                            {t(m.sectionMainModel)}
+                          </h3>
+                          <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
+                            {availableCatalog.map((group) =>
+                              renderModelGroup(group),
+                            )}
+                          </div>
+                        </div>
+                      ) : null}
+                      <div className="grid gap-2">
+                        <VoiceLocalModelsSection
+                          compact
+                          computerId={computerId}
+                          computerName={name}
+                          computerOffline={offline}
+                          heading={t(m.sectionVoiceModel)}
+                          headingLevel="h3"
+                          onSwitchToCloud={onSwitchToCloud}
+                          tenantId={tenantId}
+                        />
+                      </div>
+                    </>
+                  ) : (
+                    <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
+                      {availableCatalog.map((group) => renderModelGroup(group))}
+                    </div>
+                  )}
                 </div>
               ) : null}
               {sections.spotlightPosition === "afterAvailable"

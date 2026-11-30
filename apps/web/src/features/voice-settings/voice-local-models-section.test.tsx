@@ -75,9 +75,14 @@ function setup(
   model = senseVoice(),
   view: TeamHubLocalSpeechView = speechView(model, "2026-11-28T10:00:00Z"),
   actionError?: { code: string; status: number },
+  settingsOverrides?: {
+    local_computer_id?: string;
+    local_model_id?: string;
+  },
 ) {
   const runtime = createTestTeamHubRuntime();
   const state = { view };
+  const settingsUpdates: unknown[] = [];
   runtime.server
     .on("GET", voicePolicyPath, () => ({
       active_speech_provider: "local" as const,
@@ -92,7 +97,12 @@ function setup(
       silence_timeout_seconds: 0,
       speech_provider: "local" as const,
       use_gpu: true,
+      ...settingsOverrides,
     }))
+    .on("PUT", voiceSettingsPath, ({ body }) => {
+      settingsUpdates.push(body);
+      return body;
+    })
     .on("GET", localSpeechPath, () => state.view)
     .on("POST", localSpeechActionPath, ({ body }) =>
       actionError
@@ -134,19 +144,18 @@ function setup(
       </TeamHubRuntimeProvider>
     </QueryClientProvider>,
   );
-  return { runtime, state };
+  return { runtime, settingsUpdates, state };
 }
 
 async function requestDownload(runtime: TestTeamHubRuntime) {
-  const row = (await screen.findByText("SenseVoice Small (INT8)")).closest(
+  const row = (await screen.findByText("SenseVoice Small")).closest(
     "[data-speech-model]",
   ) as HTMLElement;
-  expect(within(row).getByText("Not downloaded")).toBeInTheDocument();
-  fireEvent.click(
-    within(row).getByRole("button", {
-      name: "Download SenseVoice Small (INT8)",
-    }),
-  );
+  const downloadButton = within(row).getByRole("button", {
+    name: "Download SenseVoice Small",
+  });
+  expect(downloadButton).toBeInTheDocument();
+  fireEvent.click(downloadButton);
   // The read after TeamHub accepts the action still returns the snapshot the
   // Computer reported before the download started.
   await waitFor(() =>
@@ -168,7 +177,7 @@ describe("VoiceLocalModelsSection", () => {
     expect(within(row).getByText("Downloading…")).toBeInTheDocument();
     expect(
       within(row).getByRole("button", {
-        name: "Cancel SenseVoice Small (INT8)",
+        name: "Cancel SenseVoice Small",
       }),
     ).toBeEnabled();
 
@@ -182,7 +191,7 @@ describe("VoiceLocalModelsSection", () => {
     ).toBeInTheDocument();
     expect(
       within(row).getByRole("button", {
-        name: "Use SenseVoice Small (INT8)",
+        name: "Use SenseVoice Small",
       }),
     ).toBeEnabled();
   });
@@ -285,7 +294,7 @@ describe("VoiceLocalModelsSection", () => {
         state: "downloading",
       }),
     );
-    const row = (await screen.findByText("SenseVoice Small (INT8)")).closest(
+    const row = (await screen.findByText("SenseVoice Small")).closest(
       "[data-speech-model]",
     ) as HTMLElement;
     expect(
@@ -308,7 +317,7 @@ describe("VoiceLocalModelsSection", () => {
         state: "downloading",
       }),
     );
-    const row = (await screen.findByText("SenseVoice Small (INT8)")).closest(
+    const row = (await screen.findByText("SenseVoice Small")).closest(
       "[data-speech-model]",
     ) as HTMLElement;
     expect(within(row).getByText("Verifying…")).toBeInTheDocument();
@@ -372,9 +381,7 @@ describe("VoiceLocalModelsSection", () => {
       },
     });
 
-    const alert = await screen.findByText(
-      "SenseVoice Small (INT8) failed to load",
-    );
+    const alert = await screen.findByText("SenseVoice Small failed to load");
     const card = alert.closest("[data-speech-runtime-error]") as HTMLElement;
     // The engine's own output is folded under Technical details.
     const details = within(card)
@@ -385,7 +392,7 @@ describe("VoiceLocalModelsSection", () => {
     expect(screen.getByText("Runtime error")).toBeInTheDocument();
 
     const row = screen
-      .getAllByText("SenseVoice Small (INT8)")
+      .getAllByText("SenseVoice Small")
       .map((node) => node.closest("[data-speech-model]"))
       .find(Boolean) as HTMLElement;
     expect(within(row).getByText("Failed to load")).toBeInTheDocument();
@@ -409,12 +416,17 @@ describe("VoiceLocalModelsSection", () => {
 
   it("keeps a removed model deleting until the Computer reports it gone, even within the same observed second", async () => {
     const { runtime, state } = setup(senseVoice({ state: "idle" }));
-    const row = (await screen.findByText("SenseVoice Small (INT8)")).closest(
+    const row = (await screen.findByText("SenseVoice Small")).closest(
       "[data-speech-model]",
     ) as HTMLElement;
     fireEvent.click(
       within(row).getByRole("button", {
-        name: "Delete SenseVoice Small (INT8)",
+        name: "SenseVoice Small",
+      }),
+    );
+    fireEvent.click(
+      within(row).getByRole("button", {
+        name: "Remove from Computer SenseVoice Small",
       }),
     );
     fireEvent.click(
@@ -433,13 +445,15 @@ describe("VoiceLocalModelsSection", () => {
     // the model's state change still ends the wait.
     state.view = speechView(senseVoice(), "2026-11-28T10:00:00Z");
     expect(
-      await within(row).findByText("Not downloaded", undefined, {
-        timeout: 4000,
-      }),
+      await within(row).findByRole(
+        "button",
+        { name: "Download SenseVoice Small" },
+        { timeout: 4000 },
+      ),
     ).toBeInTheDocument();
   });
 
-  it("renders Qwen3-ASR 0.6B with its CPU description and without custom-license disclosure", async () => {
+  it("renders Qwen3-ASR 0.6B with Qwen brand icon, unified CPU details, and Apache-2.0 license without opt-in disclosure", async () => {
     const qwen3Asr: TeamHubLocalSpeechModel = {
       active: false,
       commercial_notice: null,
@@ -459,16 +473,72 @@ describe("VoiceLocalModelsSection", () => {
     };
     setup(qwen3Asr);
 
-    const row = (await screen.findByText("Qwen3-ASR 0.6B (INT8)")).closest(
+    const row = (await screen.findByText("Qwen3-ASR 0.6B")).closest(
       "[data-speech-model]",
     ) as HTMLElement;
+    expect(row.querySelector('[data-brand="qwen"]')).toBeInTheDocument();
+
+    fireEvent.click(
+      within(row).getByRole("button", { name: "Qwen3-ASR 0.6B" }),
+    );
+    expect(within(row).getByText("600M")).toBeInTheDocument();
+    expect(within(row).getByText("2.0 GB")).toBeInTheDocument();
+    expect(within(row).getByText("~30 languages")).toBeInTheDocument();
+    expect(within(row).getByText("20+ Chinese dialects")).toBeInTheDocument();
+    expect(within(row).getByText("Qwen")).toBeInTheDocument();
+    expect(within(row).getByText("sherpa-onnx")).toBeInTheDocument();
+    expect(within(row).getByText("CPU only")).toBeInTheDocument();
+    expect(within(row).getByText("INT8")).toBeInTheDocument();
+    expect(within(row).getByText("Speech")).toBeInTheDocument();
     expect(
-      within(row).getByText(
-        "High-accuracy recognition across ~30 languages and 20+ Chinese dialects. Runs on CPU with no GPU needed.",
-      ),
-    ).toBeInTheDocument();
+      within(row).getByRole("link", { name: /Apache-2\.0/u }),
+    ).toHaveAttribute(
+      "href",
+      "https://github.com/QwenLM/Qwen3-ASR/blob/main/LICENSE",
+    );
     expect(
-      within(row).queryByText(/opt-in download only/i),
+      within(row).getByRole("link", {
+        name: /huggingface\.co\/Qwen\/Qwen3-ASR-0\.6B/u,
+      }),
+    ).toHaveAttribute("href", "https://huggingface.co/Qwen/Qwen3-ASR-0.6B");
+    expect(
+      within(row).queryByText(/Custom license — opt-in download/u),
     ).not.toBeInTheDocument();
+  });
+
+  it("does not clear active voice settings when deleting a model on a different Computer", async () => {
+    const { runtime, settingsUpdates } = setup(
+      senseVoice({ active: true, state: "idle" }),
+      undefined,
+      undefined,
+      {
+        local_computer_id: "comp-other",
+        local_model_id: "sensevoice-small",
+      },
+    );
+
+    const row = (await screen.findByText("SenseVoice Small")).closest(
+      "[data-speech-model]",
+    ) as HTMLElement;
+    fireEvent.click(
+      within(row).getByRole("button", { name: "SenseVoice Small" }),
+    );
+    fireEvent.click(
+      within(row).getByRole("button", {
+        name: "Remove from Computer SenseVoice Small",
+      }),
+    );
+    fireEvent.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "Delete",
+      }),
+    );
+
+    await waitFor(() =>
+      expect(
+        runtime.server.requestsTo("POST", localSpeechActionPath),
+      ).toHaveLength(1),
+    );
+    expect(settingsUpdates).toEqual([]);
   });
 });

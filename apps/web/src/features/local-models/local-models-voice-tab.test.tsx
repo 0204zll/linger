@@ -200,9 +200,7 @@ describe("ModelsPage Voice tab", () => {
 
     // Click Voice tab -> renders shared VoiceLocalModelsSection + Voice settings link
     fireEvent.click(voiceTab);
-    expect(
-      await screen.findByText("SenseVoice Small (INT8)"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("SenseVoice Small")).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: /Voice settings/u }),
     ).toHaveAttribute("href", `/t/${tenantId}/settings/voice`);
@@ -231,7 +229,7 @@ describe("ModelsPage Voice tab", () => {
 
     expect(
       await screen.findByRole("progressbar", {
-        name: /SenseVoice Small \(INT8\) download progress/u,
+        name: /SenseVoice Small download progress/u,
       }),
     ).toHaveAttribute("aria-valuenow", "80");
   });
@@ -275,6 +273,24 @@ describe("ModelsPage Voice tab", () => {
     expect(
       await screen.findByText("Voice settings page ?tab=cloud"),
     ).toBeInTheDocument();
+  });
+
+  it("splits Available into Main model and Voice model under the Local model tab", async () => {
+    renderModelsPage({ local_speech_enabled: true });
+
+    const localTab = await screen.findByRole("tab", { name: /Local model/u });
+    fireEvent.click(localTab);
+
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Available" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { level: 3, name: "Main model" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { level: 3, name: "Voice model" }),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("SenseVoice Small")).toBeInTheDocument();
   });
 
   it("offers no Voice tab when the deployment does not offer local speech", async () => {

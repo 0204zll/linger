@@ -16,14 +16,15 @@ import (
 )
 
 const (
-	// SpeechProviderAuto prefers a ready local speech model and falls back to cloud Soniox.
+	// SpeechProviderAuto uses cloud Soniox when configured unless a local speech
+	// model is explicitly selected; otherwise it uses any ready local model.
 	SpeechProviderAuto = "auto"
 	// SpeechProviderLocal requires local speech transcription.
 	SpeechProviderLocal = "local"
 	// SpeechProviderCloud requires cloud Soniox transcription.
 	SpeechProviderCloud = "cloud"
 
-	// DefaultVoiceKeepLoadedSeconds is the unified 15-minute idle unload default.
+	// DefaultVoiceKeepLoadedSeconds is the fixed 15-minute idle unload default.
 	DefaultVoiceKeepLoadedSeconds = 900
 	// DefaultVoiceLanguage auto-detects spoken language.
 	DefaultVoiceLanguage = "auto"
@@ -44,8 +45,9 @@ type Settings struct {
 	LocalComputerID *string
 	LocalModelID    *string
 	Language        string
-	// SilenceTimeoutSeconds is enforced client-side by the Web dictation client
-	// so auto-stop behaves identically across local STT and cloud Soniox.
+	// SilenceTimeoutSeconds and KeepLoadedSeconds are kept in the wire schema
+	// for backward compatibility and normalized to canonical defaults (0 and
+	// DefaultVoiceKeepLoadedSeconds) so legacy rows cannot trap users.
 	SilenceTimeoutSeconds int
 	UseGPU                bool
 	KeepLoadedSeconds     int
@@ -101,9 +103,9 @@ func settingsFromRow(row store.VoiceSetting) Settings {
 	settings := Settings{
 		SpeechProvider:        row.SpeechProvider,
 		Language:              row.Language,
-		SilenceTimeoutSeconds: int(row.SilenceTimeoutSeconds),
+		SilenceTimeoutSeconds: 0,
 		UseGPU:                row.UseGpu,
-		KeepLoadedSeconds:     int(row.KeepLoadedSeconds),
+		KeepLoadedSeconds:     DefaultVoiceKeepLoadedSeconds,
 	}
 	if row.LocalComputerID.Valid && row.LocalComputerID.String != "" {
 		v := row.LocalComputerID.String
@@ -178,14 +180,14 @@ func (s *Service) UpdateVoiceSettings(ctx context.Context, accountID, tenantID s
 		}
 		current.Language = lang
 	}
-	// Enforced client-side by the Web dictation client across both local and
-	// cloud transcription; 0 disables auto-stop.
+	// Validate legacy request fields for backward compatibility, but normalize
+	// persisted values to canonical defaults (no silence auto-stop, 15m TTL).
 	if update.SilenceTimeoutSeconds != nil {
 		if *update.SilenceTimeoutSeconds < 0 || *update.SilenceTimeoutSeconds > 300 {
 			return Settings{}, ErrInvalidVoiceSettings
 		}
-		current.SilenceTimeoutSeconds = *update.SilenceTimeoutSeconds
 	}
+	current.SilenceTimeoutSeconds = 0
 	if update.UseGPU != nil {
 		current.UseGPU = *update.UseGPU
 	}
@@ -193,8 +195,8 @@ func (s *Service) UpdateVoiceSettings(ctx context.Context, accountID, tenantID s
 		if *update.KeepLoadedSeconds < -1 || *update.KeepLoadedSeconds > 86400 {
 			return Settings{}, ErrInvalidVoiceSettings
 		}
-		current.KeepLoadedSeconds = *update.KeepLoadedSeconds
 	}
+	current.KeepLoadedSeconds = DefaultVoiceKeepLoadedSeconds
 
 	var localComputerID pgtype.Text
 	if current.LocalComputerID != nil {
@@ -345,6 +347,7 @@ func evaluateSpeechResolution(
 		}
 	}
 
+	explicitLocalModel := preferredModelID != ""
 	switch settings.SpeechProvider {
 	case SpeechProviderLocal:
 		if res.LocalSpeechReady {
@@ -355,7 +358,9 @@ func evaluateSpeechResolution(
 			res.ActiveSpeechProvider = "cloud"
 		}
 	default:
-		if res.LocalSpeechReady {
+		// Downloading a local speech model must not silently take over from a
+		// configured Soniox key until the user explicitly selects a local model.
+		if res.LocalSpeechReady && (!sonioxConfigured || explicitLocalModel) {
 			res.ActiveSpeechProvider = "local"
 		} else if sonioxConfigured {
 			res.ActiveSpeechProvider = "cloud"
@@ -363,7 +368,7 @@ func evaluateSpeechResolution(
 	}
 
 	useGPU := settings.UseGPU
-	keepLoaded := settings.KeepLoadedSeconds
+	keepLoaded := DefaultVoiceKeepLoadedSeconds
 	switch res.ActiveSpeechProvider {
 	case "local":
 		res.Dispatch = &voicemedia.SpeechDispatchConfig{

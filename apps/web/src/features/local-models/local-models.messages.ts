@@ -115,6 +115,8 @@ export const localModelsMessages = defineMessages("localModels", {
   loadedMemoryHybrid: "{vram} VRAM + {ram} RAM",
   sectionOnComputer: "Installed",
   sectionAvailable: "Available",
+  sectionMainModel: "Main model",
+  sectionVoiceModel: "Voice model",
   chooseVersion: "Choose version for {name}",
   variantLabelWithEngine: "{quant} · {engine}",
   variantOptionDetail: "{label} · {detail}",

@@ -18,10 +18,22 @@ func TestEvaluateSpeechResolution(t *testing.T) {
 	absentSnap := json.RawMessage(`{"available":true,"models":[{"id":"sensevoice-small","state":"absent"}]}`)
 	unsupportedSnap := json.RawMessage(`{"available":false,"models":[]}`)
 
-	t.Run("auto prefers ready local model over cloud soniox", func(t *testing.T) {
+	t.Run("auto keeps cloud soniox when local model is downloaded but not explicitly selected", func(t *testing.T) {
 		res := evaluateSpeechResolution(defaultVoiceSettings(), []store.ListOwnedLocalSpeechComputersRow{
 			{ComputerID: "comp_1", Status: "online", LastSeenAt: fresh, SpeechSnapshot: readySnap},
 		}, "ten_1", "act_1", true, true, "", now)
+		if !res.LocalSpeechAvailable || !res.LocalSpeechReady || res.ActiveSpeechProvider != "cloud" {
+			t.Fatalf("expected cloud until a local model is selected, got: %+v", res)
+		}
+		if res.Dispatch == nil || res.Dispatch.Provider != "cloud" {
+			t.Fatalf("unexpected dispatch: %+v", res.Dispatch)
+		}
+	})
+
+	t.Run("auto uses ready local model when no soniox key is configured", func(t *testing.T) {
+		res := evaluateSpeechResolution(defaultVoiceSettings(), []store.ListOwnedLocalSpeechComputersRow{
+			{ComputerID: "comp_1", Status: "online", LastSeenAt: fresh, SpeechSnapshot: readySnap},
+		}, "ten_1", "act_1", false, true, "", now)
 		if !res.LocalSpeechAvailable || !res.LocalSpeechReady || res.ActiveSpeechProvider != "local" {
 			t.Fatalf("unexpected resolution: %+v", res)
 		}
@@ -30,6 +42,32 @@ func TestEvaluateSpeechResolution(t *testing.T) {
 		}
 		if res.Dispatch.KeepLoadedSeconds == nil || *res.Dispatch.KeepLoadedSeconds != 900 {
 			t.Fatalf("expected default keep_loaded_seconds=900, got %+v", res.Dispatch)
+		}
+		if res.Dispatch.UseGPU == nil || !*res.Dispatch.UseGPU {
+			t.Fatalf("expected default use_gpu=true, got %+v", res.Dispatch)
+		}
+	})
+
+	t.Run("explicitly selected local model replaces configured cloud soniox", func(t *testing.T) {
+		modelID := "sensevoice-small"
+		settings := defaultVoiceSettings()
+		settings.LocalModelID = &modelID
+		res := evaluateSpeechResolution(settings, []store.ListOwnedLocalSpeechComputersRow{
+			{ComputerID: "comp_1", Status: "online", LastSeenAt: fresh, SpeechSnapshot: readySnap},
+		}, "ten_1", "act_1", true, true, "", now)
+		if !res.LocalSpeechAvailable || !res.LocalSpeechReady || res.ActiveSpeechProvider != "local" {
+			t.Fatalf("expected selected local model to replace cloud, got: %+v", res)
+		}
+		if res.Dispatch == nil || res.Dispatch.Provider != "local" || res.Dispatch.ComputerID != "comp_1" || res.Dispatch.ModelID != "sensevoice-small" {
+			t.Fatalf("unexpected dispatch: %+v", res.Dispatch)
+		}
+
+		settings.SpeechProvider = SpeechProviderLocal
+		res = evaluateSpeechResolution(settings, []store.ListOwnedLocalSpeechComputersRow{
+			{ComputerID: "comp_1", Status: "online", LastSeenAt: fresh, SpeechSnapshot: readySnap},
+		}, "ten_1", "act_1", true, true, "", now)
+		if res.ActiveSpeechProvider != "local" || res.Dispatch == nil || res.Dispatch.ModelID != "sensevoice-small" {
+			t.Fatalf("expected explicit local mode to replace cloud, got: %+v", res)
 		}
 	})
 
@@ -100,6 +138,31 @@ func TestEvaluateSpeechResolution(t *testing.T) {
 		res = evaluateSpeechResolution(defaultVoiceSettings(), computers, "ten_1", "act_1", false, false, "", now)
 		if res.ActiveSpeechProvider != "none" || res.Dispatch != nil {
 			t.Fatalf("expected no transcription without Soniox while local speech is off, got %+v", res)
+		}
+	})
+
+	t.Run("normalizes legacy silence_timeout_seconds and keep_loaded_seconds to defaults", func(t *testing.T) {
+		legacy := settingsFromRow(store.VoiceSetting{
+			SpeechProvider:        SpeechProviderLocal,
+			Language:              "zh",
+			SilenceTimeoutSeconds: 5,
+			UseGpu:                false,
+			KeepLoadedSeconds:     0,
+		})
+		if legacy.SilenceTimeoutSeconds != 0 || legacy.KeepLoadedSeconds != DefaultVoiceKeepLoadedSeconds {
+			t.Fatalf("expected normalized defaults, got %+v", legacy)
+		}
+		res := evaluateSpeechResolution(Settings{
+			SpeechProvider:        SpeechProviderLocal,
+			Language:              "zh",
+			SilenceTimeoutSeconds: 10,
+			UseGPU:                true,
+			KeepLoadedSeconds:     0,
+		}, []store.ListOwnedLocalSpeechComputersRow{
+			{ComputerID: "comp_1", Status: "online", LastSeenAt: fresh, SpeechSnapshot: readySnap},
+		}, "ten_1", "act_1", false, true, "", now)
+		if res.Dispatch == nil || res.Dispatch.KeepLoadedSeconds == nil || *res.Dispatch.KeepLoadedSeconds != DefaultVoiceKeepLoadedSeconds {
+			t.Fatalf("expected dispatch keep_loaded_seconds=%d, got %+v", DefaultVoiceKeepLoadedSeconds, res.Dispatch)
 		}
 	})
 }

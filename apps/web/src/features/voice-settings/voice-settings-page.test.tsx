@@ -277,20 +277,60 @@ afterEach(() => {
 });
 
 describe("VoiceSettingsPage", () => {
-  it("renders On this computer and Cloud tabs, model states, GPU device badge, and mandatory FunASR license disclosure", async () => {
+  it("renders local speech models and Soniox Cloud together without provider tabs, with GPU badge and license details", async () => {
     const fixture = setupFixture();
     renderVoicePage(fixture);
 
-    expect(
-      await screen.findByText("SenseVoice Small (INT8)"),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText("Whisper Large v3 Turbo (Q5_0)"),
-    ).toBeInTheDocument();
-    expect(screen.getByText("GPU · Metal")).toBeInTheDocument();
+    expect(await screen.findByText("SenseVoice Small")).toBeInTheDocument();
+    expect(screen.getByText("Whisper Large v3 Turbo")).toBeInTheDocument();
+    expect(screen.getByText("Soniox Cloud")).toBeInTheDocument();
+    // Without a Soniox key, Soniox Cloud appears after the local models in the same card.
+    const rows = Array.from(
+      document.querySelectorAll("[data-speech-model]"),
+    ).map((el) => el.getAttribute("data-speech-model"));
+    expect(rows).toEqual([
+      "sensevoice-small",
+      "whisper-large-v3-turbo",
+      "soniox-cloud",
+    ]);
+    expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+    expect(screen.queryByText("GPU · Metal")).not.toBeInTheDocument();
 
-    // Mandatory license link + opt-in notice on SenseVoice BEFORE download.
-    const licenseLink = screen.getByRole("link", {
+    const senseRow = document.querySelector(
+      '[data-speech-model="sensevoice-small"]',
+    ) as HTMLElement;
+    const whisperRow = document.querySelector(
+      '[data-speech-model="whisper-large-v3-turbo"]',
+    ) as HTMLElement;
+    const cloudRow = document.querySelector(
+      '[data-speech-model="soniox-cloud"]',
+    ) as HTMLElement;
+    expect(within(whisperRow).getByText("GPU")).toBeInTheDocument();
+    expect(
+      senseRow.querySelector('[data-brand="sensevoice"]'),
+    ).toBeInTheDocument();
+    expect(
+      whisperRow.querySelector('[data-brand="openai"]'),
+    ).toBeInTheDocument();
+
+    // Expanding SenseVoice reveals the unified spec grid, metadata row, license link, and source footer.
+    fireEvent.click(screen.getByRole("button", { name: "SenseVoice Small" }));
+    expect(within(senseRow).getByText("234M")).toBeInTheDocument();
+    expect(within(senseRow).getByText("600 MB")).toBeInTheDocument();
+    expect(within(senseRow).getByText("5 languages")).toBeInTheDocument();
+    expect(within(senseRow).getByText("FunAudioLLM")).toBeInTheDocument();
+    expect(within(senseRow).getByText("sherpa-onnx")).toBeInTheDocument();
+    expect(within(senseRow).getByText("CPU only")).toBeInTheDocument();
+    expect(within(senseRow).getByText("INT8")).toBeInTheDocument();
+    expect(within(senseRow).getByText("Speech")).toBeInTheDocument();
+    const senseSourceLink = within(senseRow).getByRole("link", {
+      name: /huggingface\.co\/FunAudioLLM\/SenseVoiceSmall/u,
+    });
+    expect(senseSourceLink).toHaveAttribute(
+      "href",
+      "https://huggingface.co/FunAudioLLM/SenseVoiceSmall",
+    );
+    const licenseLink = within(senseRow).getByRole("link", {
       name: /FunASR MODEL_LICENSE v1\.1/u,
     });
     expect(licenseLink).toHaveAttribute(
@@ -299,48 +339,43 @@ describe("VoiceSettingsPage", () => {
     );
     expect(licenseLink).toHaveAttribute("target", "_blank");
     expect(
-      screen.getByText(/Custom license — opt-in download only/u),
+      within(senseRow).getByText(/Custom license — opt-in download/u),
     ).toBeInTheDocument();
 
-    // Switch to Cloud tab and verify Soniox setup & speaker separation note.
-    fireEvent.click(screen.getByRole("tab", { name: /Cloud/u }));
-    expect(await screen.findByText("Soniox Cloud")).toBeInTheDocument();
+    // Expanding Whisper reveals its publisher, engine, GPU/CPU support, MIT license, and Q5_0 tag.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Whisper Large v3 Turbo" }),
+    );
+    expect(within(whisperRow).getByText("809M")).toBeInTheDocument();
+    expect(within(whisperRow).getByText("~99 languages")).toBeInTheDocument();
+    expect(within(whisperRow).getByText("OpenAI")).toBeInTheDocument();
+    expect(within(whisperRow).getByText("whisper.cpp")).toBeInTheDocument();
+    expect(within(whisperRow).getByText("GPU / CPU")).toBeInTheDocument();
+    expect(within(whisperRow).getByText("Q5_0")).toBeInTheDocument();
     expect(
-      screen.getByText(/automatic speaker separation in Meeting Recordings/u),
-    ).toBeInTheDocument();
-  });
-
-  it("says In use once on the selected model's row", async () => {
-    const fixture = setupFixture();
-    renderVoicePage(fixture);
-
-    const whisperRow = (
-      await screen.findByText("Whisper Large v3 Turbo (Q5_0)")
-    ).closest("[data-speech-model]") as HTMLElement;
-    expect(within(whisperRow).getAllByText("In use")).toHaveLength(1);
-  });
-
-  it("marks On this computer as failed, not In use, while the selected model cannot load", async () => {
-    const fixture = setupFixture({
-      view: {
-        runtime: {
-          ...speechView().runtime!,
-          effective_device: undefined,
-          state: "error",
-        },
-      },
-    });
-    renderVoicePage(fixture);
-
-    const localTab = await screen.findByRole("tab", {
-      name: /On this computer/u,
-    });
+      within(whisperRow).getByRole("link", { name: /MIT/u }),
+    ).toHaveAttribute(
+      "href",
+      "https://huggingface.co/openai/whisper-large-v3-turbo/blob/main/LICENSE",
+    );
     expect(
-      await within(localTab).findByRole("img", { name: "Failed to load" }),
-    ).toBeInTheDocument();
+      within(whisperRow).getByRole("link", {
+        name: /huggingface\.co\/openai\/whisper-large-v3-turbo/u,
+      }),
+    ).toHaveAttribute(
+      "href",
+      "https://huggingface.co/openai/whisper-large-v3-turbo",
+    );
+
+    // Expanding Soniox Cloud reveals the matching 3-part cloud spec grid and console link.
+    fireEvent.click(screen.getByRole("button", { name: "Soniox Cloud" }));
+    expect(within(cloudRow).getByText("Cloud API")).toBeInTheDocument();
+    expect(within(cloudRow).getAllByText("Diarization")).toHaveLength(2);
+    expect(within(cloudRow).getByText("0 MB")).toBeInTheDocument();
+    expect(within(cloudRow).getByText("60+ languages")).toBeInTheDocument();
     expect(
-      within(localTab).queryByRole("img", { name: "In use" }),
-    ).not.toBeInTheDocument();
+      within(cloudRow).getByRole("link", { name: /console\.soniox\.com/u }),
+    ).toHaveAttribute("href", "https://console.soniox.com/");
   });
 
   it("executes Download, Cancel, Use, and confirmed Delete actions on speech models", async () => {
@@ -357,14 +392,30 @@ describe("VoiceSettingsPage", () => {
     });
     renderVoicePage(fixture);
 
-    // Download SenseVoice
-    const senseRow = (
-      await screen.findByText("SenseVoice Small (INT8)")
-    ).closest("[data-speech-model]") as HTMLElement;
+    // Download SenseVoice (custom license opens pre-download review dialog first)
+    const senseRow = (await screen.findByText("SenseVoice Small")).closest(
+      "[data-speech-model]",
+    ) as HTMLElement;
     fireEvent.click(
       within(senseRow).getByRole("button", {
-        name: "Download SenseVoice Small (INT8)",
+        name: "Download SenseVoice Small",
       }),
+    );
+    const licenseDialog = await screen.findByRole("dialog");
+    expect(
+      within(licenseDialog).getByText("Review model license"),
+    ).toBeInTheDocument();
+    expect(
+      within(licenseDialog).getByRole("link", {
+        name: /View FunASR MODEL_LICENSE v1\.1/u,
+      }),
+    ).toHaveAttribute(
+      "href",
+      "https://huggingface.co/FunAudioLLM/SenseVoiceSmall/blob/main/MODEL_LICENSE",
+    );
+    expect(fixture.actions).toEqual([]);
+    fireEvent.click(
+      within(licenseDialog).getByRole("button", { name: "Agree & download" }),
     );
     await waitFor(() =>
       expect(fixture.actions).toContainEqual({
@@ -402,7 +453,7 @@ describe("VoiceSettingsPage", () => {
     });
 
     const progress = await within(senseRow).findByRole("progressbar", {
-      name: /SenseVoice Small \(INT8\) download progress/u,
+      name: /SenseVoice Small download progress/u,
     });
     await waitFor(() =>
       expect(progress).toHaveAttribute("aria-valuenow", "50"),
@@ -410,7 +461,7 @@ describe("VoiceSettingsPage", () => {
 
     fireEvent.click(
       within(senseRow).getByRole("button", {
-        name: "Cancel SenseVoice Small (INT8)",
+        name: "Cancel SenseVoice Small",
       }),
     );
     await waitFor(() =>
@@ -420,13 +471,13 @@ describe("VoiceSettingsPage", () => {
       }),
     );
 
-    // Use Whisper (idle -> saves voice-settings + configure)
+    // Use Whisper (idle -> saves voice-settings + configure + background load prewarm)
     const whisperRow = screen
-      .getByText("Whisper Large v3 Turbo (Q5_0)")
+      .getByText("Whisper Large v3 Turbo")
       .closest("[data-speech-model]") as HTMLElement;
     fireEvent.click(
       within(whisperRow).getByRole("button", {
-        name: "Use Whisper Large v3 Turbo (Q5_0)",
+        name: "Use Whisper Large v3 Turbo",
       }),
     );
     await waitFor(() =>
@@ -436,11 +487,23 @@ describe("VoiceSettingsPage", () => {
         speech_provider: "local",
       }),
     );
+    await waitFor(() =>
+      expect(fixture.actions).toContainEqual({
+        action: "load",
+        model_id: "whisper-large-v3-turbo",
+        use_gpu: true,
+      }),
+    );
 
-    // Delete requires ModalDialog confirmation
+    // Remove from Computer lives inside the expanded panel and requires ModalDialog confirmation.
     fireEvent.click(
       within(whisperRow).getByRole("button", {
-        name: /Delete Whisper Large v3 Turbo/u,
+        name: "Whisper Large v3 Turbo",
+      }),
+    );
+    fireEvent.click(
+      within(whisperRow).getByRole("button", {
+        name: /Remove from Computer Whisper Large v3 Turbo/u,
       }),
     );
     const dialog = await screen.findByRole("dialog");
@@ -458,6 +521,7 @@ describe("VoiceSettingsPage", () => {
 
   it("shows localized GPU fallback notice banner when use_gpu is true and fallback_reason is set", async () => {
     const fixture = setupFixture({
+      settings: { use_gpu: true },
       view: {
         runtime: {
           ...speechView().runtime!,
@@ -477,13 +541,19 @@ describe("VoiceSettingsPage", () => {
     expect(screen.getAllByText("CPU").length).toBeGreaterThanOrEqual(1);
   });
 
-  it("persists Language, Stop after silence, Use GPU, and Keep model loaded (-1/0/900) and forwards configure", async () => {
+  it("persists Language and Use GPU and forwards configure without an Advanced section", async () => {
     const fixture = setupFixture();
     renderVoicePage(fixture);
 
-    await screen.findByText("Whisper Large v3 Turbo (Q5_0)");
+    await screen.findByText("Whisper Large v3 Turbo");
+    expect(
+      screen.queryByRole("heading", { name: "Advanced" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("combobox", { name: "Keep model loaded" }),
+    ).not.toBeInTheDocument();
 
-    // Toggle Use GPU off
+    // Toggle Use GPU off (defaults to on)
     const gpuSwitch = screen.getByRole("switch", { name: "Use GPU" });
     expect(gpuSwitch).toBeChecked();
     fireEvent.click(gpuSwitch);
@@ -499,35 +569,11 @@ describe("VoiceSettingsPage", () => {
       ),
     );
 
-    // Change Keep model loaded to Never unload (-1)
-    fireEvent.click(
-      screen.getByRole("combobox", { name: "Keep model loaded" }),
-    );
-    fireEvent.click(
-      await screen.findByRole("option", { name: "Never unload" }),
-    );
-    await waitFor(() =>
-      expect(fixture.settingsUpdates).toContainEqual({
-        keep_loaded_seconds: -1,
-      }),
-    );
-
     // Change Language to Japanese
     fireEvent.click(screen.getByRole("combobox", { name: "Language" }));
     fireEvent.click(await screen.findByRole("option", { name: "Japanese" }));
     await waitFor(() =>
       expect(fixture.settingsUpdates).toContainEqual({ language: "ja" }),
-    );
-
-    // Change Stop after silence to 5 seconds
-    fireEvent.click(
-      screen.getByRole("combobox", { name: "Stop after silence" }),
-    );
-    fireEvent.click(await screen.findByRole("option", { name: "5 seconds" }));
-    await waitFor(() =>
-      expect(fixture.settingsUpdates).toContainEqual({
-        silence_timeout_seconds: 5,
-      }),
     );
   });
 
@@ -560,7 +606,7 @@ describe("VoiceSettingsPage", () => {
     const fixture = setupFixture();
     const { unmount } = renderVoicePage(fixture);
 
-    await screen.findByText("Whisper Large v3 Turbo (Q5_0)");
+    await screen.findByText("Whisper Large v3 Turbo");
 
     // Select USB mic -> stored in localStorage, NEVER sent to voice-settings API.
     fireEvent.click(screen.getByRole("combobox", { name: "Input" }));
@@ -575,15 +621,10 @@ describe("VoiceSettingsPage", () => {
     expect(fixture.settingsUpdates).toEqual([]);
 
     // Click Test -> opens getUserMedia, drives level meter, stops cleanly on unmount.
-    // The test measures the input level only, and says so, so a passing level
-    // never reads as working speech recognition.
-    fireEvent.click(screen.getByRole("button", { name: "Test level" }));
+    fireEvent.click(screen.getByRole("button", { name: "Test" }));
     await waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(1));
     expect(
       await screen.findByRole("button", { name: "Stop test" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(/tests the microphone only, not speech recognition/u),
     ).toBeInTheDocument();
 
     act(() => {
@@ -612,15 +653,15 @@ describe("VoiceSettingsPage", () => {
     } as unknown as VoiceControlContextValue;
 
     renderVoicePage(fixture, { voiceControl: activeRecordingControl });
-    await screen.findByText("Whisper Large v3 Turbo (Q5_0)");
+    await screen.findByText("Whisper Large v3 Turbo");
 
-    expect(screen.getByRole("button", { name: "Test level" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Test" })).toBeDisabled();
     expect(
       screen.getByText(/Microphone is currently in use/u),
     ).toBeInTheDocument();
   });
 
-  it("guides offline users to Settings -> Computers with a 1-click Switch to Cloud CTA", async () => {
+  it("shows offline computer notice alongside Soniox Cloud without needing a tab switch", async () => {
     const fixture = setupFixture({
       policy: {
         active_speech_provider: "none",
@@ -642,8 +683,7 @@ describe("VoiceSettingsPage", () => {
     expect(
       await screen.findByText("Studio Mac is offline"),
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Switch to Cloud" }));
-    expect(await screen.findByText("Soniox Cloud")).toBeInTheDocument();
+    expect(screen.getByText("Soniox Cloud")).toBeInTheDocument();
   });
 
   it("shows only the cloud parts, without reading Computers, when the deployment does not offer local speech", async () => {
@@ -664,20 +704,23 @@ describe("VoiceSettingsPage", () => {
       return fixture.view;
     });
     renderVoicePage(fixture, {
-      initialEntry: `/t/${tenantId}/settings/voice?tab=local`,
+      initialEntry: `/t/${tenantId}/settings/voice`,
     });
 
     expect(await screen.findByText("Soniox Cloud")).toBeInTheDocument();
-    expect(await screen.findByText("Using Cloud")).toBeInTheDocument();
+    expect(screen.getAllByText("In use")).toHaveLength(1);
     expect(
-      screen.getByText(
-        "Set up cloud speech transcription and configure your microphone.",
-      ),
-    ).toBeInTheDocument();
-    expect(screen.getByText("The language you speak.")).toBeInTheDocument();
+      screen.getByRole("button", { name: "Soniox Cloud" }),
+    ).toHaveAttribute("aria-expanded", "false");
     expect(
-      screen.getByRole("combobox", { name: "Stop after silence" }),
+      screen.getByRole("heading", { level: 1, name: "Voice" }),
     ).toBeInTheDocument();
+    expect(
+      screen.getByText("Spoken language for transcription."),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("combobox", { name: "Stop after silence" }),
+    ).not.toBeInTheDocument();
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
     expect(
       screen.queryByRole("tab", { name: /On this computer/u }),
@@ -691,7 +734,7 @@ describe("VoiceSettingsPage", () => {
     expect(
       screen.queryByRole("button", { name: "Use On this computer" }),
     ).not.toBeInTheDocument();
-    expect(screen.queryByText("SenseVoice Small (INT8)")).toBeNull();
+    expect(screen.queryByText("SenseVoice Small")).toBeNull();
     expect(speechReads).toBe(0);
   });
 
@@ -732,5 +775,163 @@ describe("VoiceSettingsPage", () => {
         configuredComputerId: "comp-offline",
       })?.computer_id,
     ).toBe("comp-offline");
+  });
+
+  it("shows Use button for downloaded local models while Soniox Cloud is still active, and clears selection on delete", async () => {
+    const fixture = setupFixture({
+      policy: {
+        active_speech_provider: "cloud",
+        local_speech_available: true,
+        local_speech_enabled: true,
+        local_speech_ready: true,
+        soniox_key: { can_save: true, source: "stored" },
+        voice_available: true,
+        voice_media_supported: true,
+      },
+      settings: {
+        local_computer_id: undefined,
+        local_model_id: undefined,
+        speech_provider: "auto",
+      },
+      view: {
+        models: [
+          senseVoiceModel({ active: true, state: "idle" }),
+          whisperModel({ active: false, state: "loaded" }),
+        ],
+      },
+    });
+
+    renderVoicePage(fixture, {
+      initialEntry: `/t/${tenantId}/settings/voice?tab=local`,
+    });
+
+    const svCard = (await screen.findByText("SenseVoice Small")).closest(
+      "[data-speech-model='sensevoice-small']",
+    ) as HTMLElement;
+    const whCard = screen
+      .getByText("Whisper Large v3 Turbo")
+      .closest("[data-speech-model='whisper-large-v3-turbo']") as HTMLElement;
+
+    // With a Soniox key configured, Soniox Cloud appears first in the same unified list.
+    const rows = Array.from(
+      document.querySelectorAll("[data-speech-model]"),
+    ).map((el) => el.getAttribute("data-speech-model"));
+    expect(rows).toEqual([
+      "soniox-cloud",
+      "sensevoice-small",
+      "whisper-large-v3-turbo",
+    ]);
+
+    // Neither model is marked In use while Soniox Cloud is active; both offer Use.
+    expect(within(svCard).queryByText("In use")).toBeNull();
+    expect(within(whCard).queryByText("In use")).toBeNull();
+    expect(
+      within(svCard).getByRole("button", {
+        name: "Use SenseVoice Small",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      within(whCard).getByRole("button", {
+        name: "Use Whisper Large v3 Turbo",
+      }),
+    ).toBeInTheDocument();
+
+    // Selecting SenseVoice explicitly switches speech_provider to local and sets local_model_id.
+    fixture.policy = {
+      ...fixture.policy,
+      active_speech_provider: "local",
+    };
+    fireEvent.click(
+      within(svCard).getByRole("button", {
+        name: "Use SenseVoice Small",
+      }),
+    );
+    await waitFor(() =>
+      expect(fixture.settingsUpdates).toContainEqual({
+        local_computer_id: computerId,
+        local_model_id: "sensevoice-small",
+        speech_provider: "local",
+      }),
+    );
+
+    // Deleting the active model clears local_model_id and resets speech_provider to auto.
+    fireEvent.click(
+      within(svCard).getByRole("button", {
+        name: "SenseVoice Small",
+      }),
+    );
+    fireEvent.click(
+      within(svCard).getByRole("button", {
+        name: "Remove from Computer SenseVoice Small",
+      }),
+    );
+    const confirmDelete = await screen.findByRole("button", {
+      name: "Delete",
+    });
+    fireEvent.click(confirmDelete);
+    await waitFor(() =>
+      expect(fixture.settingsUpdates).toContainEqual({
+        local_model_id: "",
+        speech_provider: "auto",
+      }),
+    );
+  });
+
+  it("preserves Soniox key saved notice when row moves to top and collapses editing on header click", async () => {
+    const fixture = setupFixture({
+      policy: {
+        active_speech_provider: "local",
+        local_speech_available: true,
+        local_speech_enabled: true,
+        local_speech_ready: true,
+        soniox_key: { can_save: true, source: "none" },
+      },
+    });
+    fixture.runtime.server.on(
+      "PUT",
+      "/v0/voice-provider-keys/{provider}",
+      () => {
+        fixture.policy = {
+          ...fixture.policy,
+          soniox_key: { can_save: true, source: "stored" },
+        };
+        return { ok: true };
+      },
+    );
+
+    renderVoicePage(fixture);
+
+    await screen.findByText("SenseVoice Small");
+    const cloudRow = screen
+      .getByText("Soniox Cloud")
+      .closest("[data-speech-model='soniox-cloud']") as HTMLElement;
+    fireEvent.click(within(cloudRow).getByRole("button", { name: "Add key" }));
+    fireEvent.change(within(cloudRow).getByLabelText("Soniox API key"), {
+      target: { value: "soniox-test-key" },
+    });
+    fireEvent.click(within(cloudRow).getByRole("button", { name: "Save key" }));
+
+    // Row moved from trailing to leading position, and the confirmation stays visible.
+    expect(await screen.findByText("Soniox key saved.")).toBeInTheDocument();
+    const rowsAfterSave = Array.from(
+      document.querySelectorAll("[data-speech-model]"),
+    ).map((el) => el.getAttribute("data-speech-model"));
+    expect(rowsAfterSave[0]).toBe("soniox-cloud");
+
+    // Clicking Replace key enters edit mode, and clicking the row header collapses it cleanly.
+    const movedCloudRow = document.querySelector(
+      "[data-speech-model='soniox-cloud']",
+    ) as HTMLElement;
+    fireEvent.click(
+      within(movedCloudRow).getByRole("button", { name: "Replace key" }),
+    );
+    expect(
+      within(movedCloudRow).getByLabelText("Soniox API key"),
+    ).toBeInTheDocument();
+    const headerToggle = within(movedCloudRow)
+      .getByText("Soniox Cloud")
+      .closest("button") as HTMLButtonElement;
+    fireEvent.click(headerToggle);
+    expect(headerToggle).toHaveAttribute("aria-expanded", "false");
   });
 });

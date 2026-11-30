@@ -50,7 +50,6 @@ describe("Pocket Note dictation session lifecycle", () => {
     const { result } = renderHook(
       () => {
         const dictation = usePocketDictation({
-          onAutoStop: vi.fn(),
           roomId: "room-1",
           tenantId: "tenant-1",
           onTurn,
@@ -106,7 +105,6 @@ describe("Pocket Note dictation session lifecycle", () => {
     const { result, rerender, unmount } = renderHook(
       ({ roomId, onTurn }) =>
         usePocketDictation({
-          onAutoStop: vi.fn(),
           roomId,
           onTurn,
           tenantId: "tenant-1",
@@ -160,7 +158,6 @@ describe("Pocket Note dictation availability", () => {
       const { result } = renderHook(
         () =>
           usePocketDictation({
-            onAutoStop: vi.fn(),
             roomId: "room-1",
             tenantId: "tenant-1",
             onTurn: vi.fn(),

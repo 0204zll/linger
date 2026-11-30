@@ -128,20 +128,29 @@ build:assets` to check the initial JS budget.
   on the Computers page links here, reads `model-source` for its active runtime
   pill, and reads no local model library state itself.
 - `src/features/voice-settings`: Settings › Voice (`settings/voice`) and the
-  shared `VoiceLocalModelsSection` mounted in both Settings › Voice and the
-  orthogonal `Voice` tab of Settings › Models. Manages local speech models
-  (`local-speech` invalidation hints, GPU/CPU device pills and fallback
-  notices, mandatory license disclosure for custom-licensed models), Soniox
-  cloud setup, browser-local microphone selection (`localStorage` only) with
-  clash-safe live level testing (`use-microphone-test.ts`), and dictation
-  `Stop after silence` timers (applied to Pocket Notes and Voice Mode
-  dictation only, never Live Voice or Meeting Recording). A runtime in
-  state `error` shows a danger card naming the model, with the Computer's
-  detail folded under Technical details, and Try again (a `load` action), Use another downloaded model,
-  Switch to Cloud and Save diagnostics, and that model's row reads Failed to
-  load instead of In use; the Models `Voice` tab's dot then turns red
-  (Speech model failed to load) instead of In use. The microphone test is labelled as an input level
-  check only. An accepted download stays Downloading until its model leaves
+  shared `VoiceLocalModelsSection` mounted in Settings › Voice, the orthogonal
+  `Voice` tab of Settings › Models, and the `Voice model` subsection under
+  Settings › Models › Local model. Settings › Voice renders `Soniox Cloud` and
+  local speech models in one unified list without provider tabs (configured
+  Soniox Cloud first, unconfigured last), sharing the same 3-part expanded spec
+  layout (`SpecTile` / `MetaItem`), `Remove from Computer` inside expanded
+  local rows, inline Refresh in the heading row, and shared Language + Use GPU
+  controls (silence auto-stop and idle-unload TTL are fixed to defaults of `0`
+  and `900s`). Manages local speech models (`local-speech` invalidation hints,
+  background `load` prewarm on selection, GPU/CPU badges and fallback notices,
+  and a mandatory pre-download license confirmation dialog for custom-licensed
+  models), Soniox cloud setup, and browser-local microphone selection
+  (`localStorage` only) with clash-safe live level testing
+  (`use-microphone-test.ts`). Changing speech config or active speech provider
+  retires idle live `VoiceControlProvider` sessions so the next recording picks
+  up the new provider/model immediately without interrupting active captures. A
+  runtime in state `error` shows a danger card naming the model, with the
+  Computer's detail folded under Technical details, and Try again (a `load`
+  action), Use another downloaded model, Switch to Cloud and Save diagnostics,
+  and that model's row reads Failed to load instead of In use; the Models
+  `Voice` tab's dot then turns red (Speech model failed to load) instead of In
+  use. The microphone test is labelled as an input level check only (not
+  transcription). An accepted download stays Downloading until its model leaves
   the state it was requested from (or 60 seconds pass), reads Starting
   download until the first bytes arrive, and never shows progress running
   backwards: bytes that restart after Verifying keep showing Verifying. A
@@ -149,16 +158,17 @@ build:assets` to check the initial JS budget.
   started after the answer deadline) waits the same way, and says the
   action was not confirmed only if nothing moved. Progress shows sizes and
   speed in KB below 1 MB, plus the time left. Every local speech
-  entry (the Models `Voice` tab, the local tab and Advanced section of
-  Settings › Voice, and local quick setup in the voice key dialog) shows only
-  when the Voice media policy reports `local_speech_enabled: true`; otherwise
-  Settings › Voice is cloud setup, language and microphone only. Every
-  `useVoiceMediaPolicy` reader reads the policy again on its Tenant's
-  `computers` and `local-speech` hints and on a stream resync, and a Voice
-  Mode click whose policy offers no mode reads it again and, while the saved
-  choice is local speech, waits up to 15 seconds for the Computer to report it
-  (the button's hint says so) before asking for a cloud key, so a Room opened
-  before the Computer reconnects after a restart still starts local speech.
+  entry (the Models `Voice` tab, `Voice model` under `Local model`, the local
+  speech rows and Use GPU switch in Settings › Voice, and local quick setup in
+  the voice key dialog) shows only when the Voice media policy reports
+  `local_speech_enabled: true`; otherwise Settings › Voice is cloud setup,
+  language and microphone only. Every `useVoiceMediaPolicy` reader reads the
+  policy again on its Tenant's `computers` and `local-speech` hints and on a
+  stream resync, and a Voice Mode click whose policy offers no mode reads it
+  again and, while the saved choice is local speech, waits up to 15 seconds for
+  the Computer to report it (the button's hint says so) before asking for a
+  cloud key, so a Room opened before the Computer reconnects after a restart
+  still starts local speech.
 - `src/i18n`: the interface languages (English and Simplified Chinese).
   `messages.ts` re-exports the React-free core from
   `@linger/service-kit/messages`, which the desktop shell shares,

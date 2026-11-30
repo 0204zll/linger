@@ -1,6 +1,9 @@
 import { type QueryClient, queryOptions } from "@tanstack/react-query";
 
-import { publishVoiceMediaPolicy } from "@/features/rooms/voice-control/use-voice-media-policy";
+import {
+  publishSpeechConfigChanged,
+  publishVoiceMediaPolicy,
+} from "@/features/rooms/voice-control/use-voice-media-policy";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 import type {
@@ -121,17 +124,27 @@ export function voiceSettingsQueryOptions(
   });
 }
 
-export function updateVoiceSettings(
+export async function updateVoiceSettings(
   client: TeamHubClient,
   tenantId: string,
   body: TeamHubUpdateVoiceSettingsRequest,
 ) {
-  return teamHubData(
+  const updated = await teamHubData(
     client.api.PUT(voiceSettingsPath, {
       body,
       params: { path: { tenantId } },
     }),
   );
+  if (
+    body.speech_provider !== undefined ||
+    body.local_computer_id !== undefined ||
+    body.local_model_id !== undefined ||
+    body.language !== undefined ||
+    body.use_gpu !== undefined
+  ) {
+    publishSpeechConfigChanged(tenantId);
+  }
+  return updated;
 }
 
 export function localSpeechQueryOptions(
@@ -195,7 +208,7 @@ export async function configureLocalComputerSpeech(
   const resolvedModelId = modelId ?? settings.local_model_id;
   await actOnLocalComputerSpeech(client, tenantId, computerId, {
     action: "configure",
-    keep_loaded_seconds: settings.keep_loaded_seconds,
+    keep_loaded_seconds: DEFAULT_VOICE_SETTINGS.keep_loaded_seconds,
     language: settings.language,
     ...(resolvedModelId ? { model_id: resolvedModelId } : {}),
     use_gpu: settings.use_gpu,
@@ -204,8 +217,10 @@ export async function configureLocalComputerSpeech(
 
 /**
  * Persists a local speech model as active, forwards the runtime configure
- * action to the target Computer, updates the shared React Query settings cache,
- * and refreshes the workspace VoiceMediaPolicy.
+ * action to the target Computer, triggers a non-blocking background prewarm
+ * (`load`) so the sidecar and weights initialize before the first recording,
+ * updates the shared React Query settings cache, and refreshes the workspace
+ * VoiceMediaPolicy.
  */
 export async function activateLocalSpeechModel(
   client: TeamHubClient,
@@ -227,6 +242,13 @@ export async function activateLocalSpeechModel(
     settings,
     modelId,
   );
+  // Best-effort non-blocking prewarm so first-time runtime setup and weight
+  // loading happen before the user presses record.
+  void actOnLocalComputerSpeech(client, tenantId, computerId, {
+    action: "load",
+    model_id: modelId,
+    use_gpu: settings.use_gpu,
+  }).catch(() => undefined);
   const policy = await refreshVoiceMediaPolicy(client, tenantId);
   return { policy, settings };
 }
