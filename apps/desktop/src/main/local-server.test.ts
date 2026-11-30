@@ -67,7 +67,6 @@ import {
   signInFailure,
   signInWithLocalIdentity,
   signInWithPassword,
-  tarCommand,
   type LocalServerIdentity,
   type LocalServerOptions,
 } from "./local-server.js";
@@ -8677,37 +8676,22 @@ describe("LocalServerModule on Windows", () => {
     Object.assign(new Error("EPERM: operation not permitted, rename"), {
       code: "EPERM",
     });
-  // Windows' Node runtime is node.exe at the top of its folder.
-  const windowsNode = (home: string) =>
-    fixtureNode(
-      path.join(
-        home,
-        "desktop",
-        "node",
-        `v${NODE_RUNTIME_VERSION}`,
-        "node.exe",
-      ),
-    );
 
   it("waits out files held right after unpacking the source", async () => {
     const archive = sourceArchive(tempDirectory());
     const file = path.join(tempDirectory(), "linger.tar.gz");
     writeFileSync(file, archive.bytes);
     const moves: string[] = [];
-    const f = fixture(
-      {
-        platform: "win32",
-        checkPrivateLocation: async () => {},
-        sourceArchive: { file, sha256: archive.sha256 },
-        rename: async (from, to) => {
-          moves.push(path.basename(to));
-          if (moves.length <= 2) throw locked();
-          await rename(from, to);
-        },
+    const f = fixture({
+      platform: "win32",
+      checkPrivateLocation: async () => {},
+      sourceArchive: { file, sha256: archive.sha256 },
+      rename: async (from, to) => {
+        moves.push(path.basename(to));
+        if (moves.length <= 2) throw locked();
+        await rename(from, to);
       },
-      {},
-      windowsNode,
-    );
+    });
     await f.host.start();
     await f.module.begin();
     const hash = archive.sha256.slice(0, 16);
@@ -8751,21 +8735,17 @@ describe("LocalServerModule on Windows", () => {
     const file = path.join(tempDirectory(), "linger.tar.gz");
     writeFileSync(file, archive.bytes);
     let moves = 0;
-    const f = fixture(
-      {
-        platform: "win32",
-        checkPrivateLocation: async () => {},
-        sourceArchive: { file, sha256: archive.sha256 },
-        rename: async () => {
-          moves++;
-          throw Object.assign(new Error("EXDEV: cross-device link"), {
-            code: "EXDEV",
-          });
-        },
+    const f = fixture({
+      platform: "win32",
+      checkPrivateLocation: async () => {},
+      sourceArchive: { file, sha256: archive.sha256 },
+      rename: async () => {
+        moves++;
+        throw Object.assign(new Error("EXDEV: cross-device link"), {
+          code: "EXDEV",
+        });
       },
-      {},
-      windowsNode,
-    );
+    });
     await f.host.start();
     await expect(f.module.begin()).rejects.toThrow("EXDEV: cross-device link");
     expect(moves).toBe(1);
