@@ -447,6 +447,7 @@ function LocalQuickSetupPanel({
     },
     onMutate: (model) => {
       setError(null);
+      setCancelling(null);
       requestedFromObservedAtRef.current = speechQuery.data?.observed_at;
       setEnablingModelId(model.id);
     },
@@ -459,6 +460,10 @@ function LocalQuickSetupPanel({
     },
   });
 
+  const [cancelling, setCancelling] = useState<{
+    modelId: string;
+    observedAt: string | undefined;
+  } | null>(null);
   const cancelMutation = useMutation({
     mutationFn: async (modelId: string) => {
       if (!computerId) throw new Error("No online computer");
@@ -467,8 +472,17 @@ function LocalQuickSetupPanel({
         model_id: modelId,
       });
     },
-    onMutate: () => {
+    onError: (cause) => {
+      setCancelling(null);
+      const code = cause instanceof TeamHubError ? cause.code : undefined;
+      setError(speechActionErrorCopy(code, t));
+    },
+    onMutate: (modelId) => {
       setEnablingModelId(null);
+      setCancelling({
+        modelId,
+        observedAt: speechQuery.data?.observed_at,
+      });
       setError(null);
     },
     onSettled: () => {
@@ -578,7 +592,20 @@ function LocalQuickSetupPanel({
                   <div className="flex shrink-0 items-center gap-2 pl-10 sm:pl-0">
                     {isDownloading ? (
                       <Button
-                        loading={cancelMutation.isPending}
+                        disabled={
+                          (cancelMutation.isPending &&
+                            cancelMutation.variables === model.id) ||
+                          (cancelling?.modelId === model.id &&
+                            speechQuery.data?.observed_at ===
+                              cancelling.observedAt)
+                        }
+                        loading={
+                          (cancelMutation.isPending &&
+                            cancelMutation.variables === model.id) ||
+                          (cancelling?.modelId === model.id &&
+                            speechQuery.data?.observed_at ===
+                              cancelling.observedAt)
+                        }
                         onClick={() => cancelMutation.mutate(model.id)}
                         size="compact"
                         tone="secondary"

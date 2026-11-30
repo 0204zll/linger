@@ -181,13 +181,15 @@ export function VoiceSettingsPage() {
       patch: TeamHubUpdateVoiceSettingsRequest;
     }) => {
       const updated = await updateVoiceSettings(client, tenantId, patch);
-      if (
+      const shouldForward = Boolean(
         forwardConfigure &&
+        localSpeech &&
         computerId &&
         resolvedComputer?.status === "online" &&
         speechQuery.data?.available &&
-        speechQuery.data.viewer_is_owner
-      ) {
+        speechQuery.data.viewer_is_owner,
+      );
+      if (shouldForward && computerId) {
         await configureLocalComputerSpeech(
           client,
           tenantId,
@@ -195,12 +197,17 @@ export function VoiceSettingsPage() {
           updated,
         );
       }
-      return updated;
+      return { forwarded: shouldForward, updated };
     },
     onError: () => setSaveError(t(m.errorSettingsSave)),
     onMutate: () => setSaveError(null),
-    onSuccess: (updated) => {
+    onSuccess: ({ forwarded, updated }) => {
       queryClient.setQueryData(voiceSettingsQueryKey(tenantId), updated);
+      if (forwarded && computerId) {
+        void queryClient.invalidateQueries({
+          queryKey: localSpeechQueryKey(tenantId, computerId),
+        });
+      }
       void refreshVoiceMediaPolicy(client, tenantId);
     },
   });

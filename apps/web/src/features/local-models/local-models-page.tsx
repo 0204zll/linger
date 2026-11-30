@@ -1532,7 +1532,7 @@ function Library({
           {failure ? (
             <div className="mt-6">
               <FormFeedback tone="danger">
-                <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="flex flex-wrap items-center justify-between gap-2">
                   <span>
                     {(() => {
                       const reason =
@@ -1579,7 +1579,7 @@ function Library({
                       ) : null}
                     </span>
                   ) : null}
-                </div>
+                </span>
               </FormFeedback>
             </div>
           ) : null}
