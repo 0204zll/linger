@@ -121,6 +121,7 @@ COPY apps/computer/local-daemon/cmd/linger-pi-launcher ./apps/computer/local-dae
 COPY scripts/local-computer-node-distributions.mjs scripts/managed-tools-runtime-files.mjs scripts/prepare-local-computer-release.mjs scripts/publish-windows-installers.mjs ./scripts/
 COPY apps/computer/scripts/bundle-computer-tools.mjs ./apps/computer/scripts/
 COPY apps/computer/tools ./apps/computer/tools
+COPY apps/computer/assets ./apps/computer/assets
 RUN --mount=type=cache,id=computer-release-downloads,target=/root/.cache \
     --mount=type=cache,id=computer-go-modules,target=/root/go/pkg/mod \
     --mount=type=cache,id=computer-go-build,target=/root/.cache/go-build \

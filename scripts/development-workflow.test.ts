@@ -435,6 +435,23 @@ describe("active product development commands", () => {
     const nodeServices = await readRepositoryFile(
       "apps/node-services/Dockerfile",
     );
+    const depsStage = nodeServices.slice(
+      nodeServices.indexOf("FROM computer-dependencies AS computer-deps"),
+      nodeServices.indexOf("FROM computer-dependencies AS computer-app"),
+    );
+    const depsPrepare = depsStage.indexOf(
+      "prepare-local-computer-release.mjs --part deps",
+    );
+    expect(depsPrepare).toBeGreaterThan(-1);
+    for (const copy of [
+      "COPY apps/computer/scripts/bundle-computer-tools.mjs ./apps/computer/scripts/",
+      "COPY apps/computer/tools ./apps/computer/tools",
+      "COPY apps/computer/assets ./apps/computer/assets",
+    ]) {
+      const position = depsStage.indexOf(copy);
+      expect(position, copy).toBeGreaterThan(-1);
+      expect(position, copy).toBeLessThan(depsPrepare);
+    }
     const runtimeStage = nodeServices.split(" AS node-services")[1]!;
     // Dependency archives come first so their layer survives code changes.
     expect(
