@@ -23,6 +23,10 @@ import type {
   TeamHubRunStatus,
 } from "@/features/teamhub/teamhub-types";
 
+import {
+  tenantAgentAvailabilityQueryOptions,
+  tenantAgentsQueryOptions,
+} from "../room-queries";
 import { RoomChat } from "./room-chat";
 import { roomMessageSender } from "./room-message-sender";
 import { browserRoomMessageOutbox } from "./room-message-outbox";
@@ -78,6 +82,68 @@ describe("Room Chat", () => {
     } finally {
       await act(async () => releaseActors());
     }
+  });
+
+  it("warns in a collaboration Room whose member Agent is mentionable", async () => {
+    const runtime = createTestTeamHubRuntime();
+    await renderRoomChat(
+      runtime,
+      await loadedRoomChatQueryClient(runtime),
+      "/t/tenant-northstar/rooms/room-gtm-launch/chat",
+    );
+    const editor = await screen.findByLabelText("Message Room");
+
+    fireEvent.change(editor, { target: { value: "Take the sources" } });
+
+    expect(
+      await screen.findByText(
+        "No Agent is mentioned, so this message will not start one. Type @ to wake an Agent.",
+      ),
+    ).toBeVisible();
+  });
+
+  it("does not warn in a collaboration Room with an Another Me member", async () => {
+    const runtime = createTestTeamHubRuntime();
+    await renderRoomChat(runtime, await loadedRoomChatQueryClient(runtime));
+    const editor = await screen.findByLabelText("Message Room");
+
+    // Listing the Another Me in the picker also proves the Agent directory
+    // loaded; the hint must still stay away because that member wakes without
+    // a mention.
+    fireEvent.change(editor, { target: { value: "@" } });
+    await screen.findByRole("option", { name: /Delegate/ });
+    expect(
+      screen.queryByText(
+        "No Agent is mentioned, so this message will not start one. Type @ to wake an Agent.",
+      ),
+    ).not.toBeInTheDocument();
+  });
+
+  it("does not warn in a Direct Room", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const queryClient = await loadedRoomChatQueryClient(runtime);
+    await Promise.all([
+      queryClient.ensureQueryData(
+        tenantAgentsQueryOptions(runtime.client, "tenant-northstar"),
+      ),
+      queryClient.ensureQueryData(
+        tenantAgentAvailabilityQueryOptions(runtime.client, "tenant-northstar"),
+      ),
+    ]);
+    await renderRoomChat(
+      runtime,
+      queryClient,
+      "/t/tenant-northstar/rooms/room-dm-codex/chat",
+    );
+    const editor = await screen.findByLabelText("Message Room");
+
+    fireEvent.change(editor, { target: { value: "Take the sources" } });
+
+    expect(
+      screen.queryByText(
+        "No Agent is mentioned, so this message will not start one. Type @ to wake an Agent.",
+      ),
+    ).not.toBeInTheDocument();
   });
 
   it("keeps known delivery mentions while RoomSurface owns attachment tombstones", () => {

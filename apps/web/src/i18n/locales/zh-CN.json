@@ -808,6 +808,7 @@
   "composer": {
     "messageRoom": "给 Room 发消息",
     "messageThisRoom": "给这个 Room 发消息",
+    "noAgentMentioned": "没有提及任何 Agent，这条消息不会启动 Agent。输入 @ 唤醒一个 Agent。",
     "messagePeer": "给 {name} 发消息",
     "sendMessage": "发送消息",
     "lengthCount": "{count} / {limit}",

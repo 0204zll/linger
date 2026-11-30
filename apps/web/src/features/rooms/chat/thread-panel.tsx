@@ -37,6 +37,7 @@ import {
   type MessageComposerHandle,
   type MessageComposition,
 } from "./message-composer";
+import { shouldWarnNoAgentMentionInThread } from "./room-chat-composer-section";
 import {
   createDirectRoomMessagePresenter,
   withDirectRoomWireBody,
@@ -399,6 +400,12 @@ function ThreadPanelContent({
         <MessageComposer
           ariaLabel={t(chatMessages.replyInThread)}
           disabled={!threadRoomId}
+          // Threads skip even Another Me and the root author unless they are
+          // mentioned, so a collaboration Thread keeps the warning.
+          hasAgentMembers={shouldWarnNoAgentMentionInThread({
+            direct: parentRoom.data?.kind === "direct",
+            mentionOptionKinds: mentionOptions.map((actor) => actor.kind),
+          })}
           historyScope={draftScope}
           initialMentions={initialDraft.mentions}
           initialValue={initialDraft.body}

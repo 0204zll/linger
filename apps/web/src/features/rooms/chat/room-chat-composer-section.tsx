@@ -26,6 +26,36 @@ const DirectAgentModelSwitch = lazy(async () => ({
 
 const EMPTY_DOCUMENT_OPTIONS: MessageDocumentOption[] = [];
 
+/**
+ * Whether a collaboration Room has at least one Agent a mention can wake.
+ * Another Me wakes on every unmentioned message, and an Agent missing from
+ * the directory or offline is not offered by `@`, so neither warns.
+ */
+export function shouldWarnNoAgentMention(input: {
+  agentDirectoryReady: boolean;
+  direct: boolean;
+  memberAgentTypes: readonly (string | undefined)[];
+  mentionOptionKinds: readonly string[];
+}): boolean {
+  return (
+    !input.direct &&
+    input.agentDirectoryReady &&
+    !input.memberAgentTypes.includes("anotherme") &&
+    input.mentionOptionKinds.includes("agent")
+  );
+}
+
+/**
+ * A collaboration Thread also skips even Another Me and the root author unless
+ * they are mentioned, so a mentionable Agent is enough to warn there.
+ */
+export function shouldWarnNoAgentMentionInThread(input: {
+  direct: boolean;
+  mentionOptionKinds: readonly string[];
+}): boolean {
+  return !input.direct && input.mentionOptionKinds.includes("agent");
+}
+
 interface RoomChatComposerSectionProps {
   actions: RoomChatTimelineActions;
   data: RoomChatData;
@@ -77,6 +107,21 @@ export function RoomChatComposerSection({
     openActorProfile,
     sendMessage,
   } = actions;
+  // A Direct Room wakes its Agent without a mention, so only a collaboration
+  // Room needs the "nobody will run" reminder. Another Me wakes on every
+  // unmentioned message in a Room, and an Agent that is offline or missing
+  // from the directory is not offered by @, so neither gets the warning.
+  const agentRegistrations = new Map(
+    (agentDirectory.data?.items ?? []).map((agent) => [agent.actor.id, agent]),
+  );
+  const hasAgentMembers = shouldWarnNoAgentMention({
+    agentDirectoryReady: agentDirectory.isSuccess,
+    direct: room.kind === "direct",
+    memberAgentTypes: data.members.items
+      .filter((member) => member.actor.kind === "agent")
+      .map((member) => agentRegistrations.get(member.actor.id)?.agent_type),
+    mentionOptionKinds: mentionOptions.map((actor) => actor.kind),
+  });
   const [dismissedDocsErrorKey, setDismissedDocsErrorKey] = useState<
     number | undefined
   >();
@@ -161,6 +206,7 @@ export function RoomChatComposerSection({
             : EMPTY_DOCUMENT_OPTIONS
         }
         documentOptionsReady={roomDocuments.isSuccess && !documentsPending}
+        hasAgentMembers={hasAgentMembers}
         historyScope={draftScope}
         initialDocumentContexts={initialDraft.documentContexts}
         initialDocumentReferences={initialDraft.documentReferences}
