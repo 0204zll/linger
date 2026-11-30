@@ -497,7 +497,8 @@ Gateway and runs Agents. The daemon exits with the app.
   `resources\computer\linger-computer-daemon.exe` and a 0600 JSON apply config
   into `downloadDirectory` (outside both `installDir` and `stagedDir`, writing
   helper logs to `logDirectory` / `<userData>/logs` so diagnostics retain them
-  across restarts), spawns `apply-windows-update` detached (retrying transient
+  across restarts), spawns `apply-windows-update` detached with
+  `downloadDirectory` as its cwd (retrying transient
   `EBUSY`/`EPERM`/`EACCES` Defender locks), and calls `quit()` while leaving
   warm local services running. When `win32-x64-archive` or `installDir` is
   absent, it falls back cleanly to downloading and running `setup.exe`

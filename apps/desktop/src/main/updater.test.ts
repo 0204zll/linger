@@ -790,7 +790,7 @@ describe("UpdaterModule with Windows archive self-update", () => {
     const calls: {
       file: string;
       args: readonly string[];
-      options: { detached: true; stdio: "ignore"; windowsHide?: boolean };
+      options: Parameters<SpawnSetup>[2];
     }[] = [];
     const spawn: SpawnSetup = (file, args, options) => {
       calls.push({ file, args, options });
@@ -893,7 +893,13 @@ describe("UpdaterModule with Windows archive self-update", () => {
       detached: true,
       stdio: "ignore",
       windowsHide: true,
+      cwd: downloads,
     });
+    // Windows cannot rename a directory that is the helper's cwd.
+    const fromInstall = path.relative(installDir, call.options.cwd!);
+    expect(fromInstall.startsWith("..") || path.isAbsolute(fromInstall)).toBe(
+      true,
+    );
     const config = JSON.parse(readFileSync(configPath, "utf8")) as Record<
       string,
       unknown

@@ -829,6 +829,9 @@ export class LocalServerModule implements Module {
           detached: true,
           // A detached Windows process otherwise opens its own console window.
           windowsHide: true,
+          // It runs after the app quits, maybe during an update's swap, and
+          // Windows refuses to rename a directory that is a process's cwd.
+          cwd: directory,
           stdio: ["ignore", output, output],
           env: { ...this.#daemonEnv(), ELECTRON_RUN_AS_NODE: "1" },
         },

@@ -112,7 +112,12 @@ export interface SetupProcess {
 export type SpawnSetup = (
   file: string,
   args: readonly string[],
-  options: { detached: true; stdio: "ignore"; windowsHide?: boolean },
+  options: {
+    detached: true;
+    stdio: "ignore";
+    windowsHide?: boolean;
+    cwd?: string;
+  },
 ) => SetupProcess;
 
 // installer.nsi: /update shows only its progress page and the questions about
@@ -655,7 +660,14 @@ export class UpdaterModule implements Module {
           const candidate = spawnFn(
             helperPath,
             [WINDOWS_APPLY_COMMAND, configPath],
-            { detached: true, stdio: "ignore", windowsHide: true },
+            // Windows refuses to rename a directory that is a process's
+            // cwd, and Linger.exe usually runs with installDir as its cwd.
+            {
+              detached: true,
+              stdio: "ignore",
+              windowsHide: true,
+              cwd: this.#options.downloadDirectory,
+            },
           );
           await new Promise<void>((resolve, reject) => {
             candidate.once("spawn", resolve);

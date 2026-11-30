@@ -73,11 +73,14 @@
   files, `validate-private-path`, `process-snapshot`, process identity, and
   owned-process cleanup); its Windows-only `apply-windows-update <config-json>`
   subcommand (`internal/platform/winupdate`) serves Desktop background
-  self-updates by waiting for the exiting Desktop PID, preserving
+  self-updates by moving its cwd to the config file's folder (Windows
+  refuses to rename a directory that is any process's cwd), waiting for the
+  exiting Desktop PID, preserving
   `Uninstall Linger.exe` and `resources\stops-services`, swapping `installDir`
   atomically with bounded retries and rollback, updating HKCU `DisplayVersion`
   when `InstallLocation` matches, removing the empty `.Linger-update-*`
-  wrapper, and relaunching `Linger.exe` detached; nothing else calls either.
+  wrapper, and relaunching `Linger.exe` detached with that same folder as
+  its cwd; nothing else calls either.
 - Chrome invokes `linger-computer-daemon native-messaging` (or the sibling
   `linger-computer native-messaging` launcher) as the Native Messaging host
   `com.heylinger.computer`. Each running Daemon registers its control socket

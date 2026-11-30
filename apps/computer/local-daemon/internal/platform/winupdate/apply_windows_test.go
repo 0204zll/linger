@@ -103,7 +103,7 @@ func TestApplyHappyPathNestedWrapperAndRegistryUpdate(t *testing.T) {
 
 	var relaunched []string
 	deps := defaultApplyDeps()
-	deps.relaunchFn = func(exePath string) error {
+	deps.relaunchFn = func(exePath, _ string) error {
 		relaunched = append(relaunched, exePath)
 		return nil
 	}
@@ -251,7 +251,7 @@ func TestApplyRetriesThroughTemporaryFileLock(t *testing.T) {
 	deps := defaultApplyDeps()
 	deps.retryInterval = 50 * time.Millisecond
 	deps.rename1Timeout = 5 * time.Second
-	deps.relaunchFn = func(string) error { return nil }
+	deps.relaunchFn = func(string, string) error { return nil }
 
 	started := time.Now()
 	err = apply(context.Background(), Request{
@@ -281,7 +281,7 @@ func TestApplyRollsBackWhenPromoteFails(t *testing.T) {
 	deps := defaultApplyDeps()
 	deps.rename2Timeout = 100 * time.Millisecond
 	deps.retryInterval = 25 * time.Millisecond
-	deps.relaunchFn = func(exePath string) error {
+	deps.relaunchFn = func(exePath, _ string) error {
 		relaunched = append(relaunched, exePath)
 		return nil
 	}
@@ -326,7 +326,7 @@ func TestApplyRelaunchesExistingWhenMoveAsideFails(t *testing.T) {
 	deps := defaultApplyDeps()
 	deps.rename1Timeout = 100 * time.Millisecond
 	deps.retryInterval = 25 * time.Millisecond
-	deps.relaunchFn = func(exePath string) error {
+	deps.relaunchFn = func(exePath, _ string) error {
 		relaunched = append(relaunched, exePath)
 		return nil
 	}
@@ -464,7 +464,7 @@ func TestApplyPreserveMetadataFailureRelaunchesExistingApp(t *testing.T) {
 	deps := defaultApplyDeps()
 	deps.preserveTimeout = 100 * time.Millisecond
 	deps.retryInterval = 25 * time.Millisecond
-	deps.relaunchFn = func(exePath string) error {
+	deps.relaunchFn = func(exePath, _ string) error {
 		relaunched = append(relaunched, exePath)
 		return nil
 	}
@@ -769,6 +769,51 @@ func TestApplyConfigFileRemovesFileAndRejectsUnknownFields(t *testing.T) {
 	}
 	if _, err := os.Lstat(goodCfg); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected good config file to be removed, err=%v", err)
+	}
+	gotExe, err := os.ReadFile(filepath.Join(installDir, "Linger.exe"))
+	if err != nil || string(gotExe) != "new-linger" {
+		t.Fatalf("expected swapped Linger.exe, got %q (err=%v)", string(gotExe), err)
+	}
+}
+
+func TestApplyConfigFileLeavesInstallDirAsWorkingDirectory(t *testing.T) {
+	_, installDir, _, stagedDir := setupDirs(t, true)
+	cfgDir := t.TempDir()
+	// Linger.exe usually starts with installDir as its cwd, and the helper
+	// inherits it; Windows then refuses to rename installDir.
+	t.Chdir(installDir)
+
+	cfg := filepath.Join(cfgDir, "update-apply.json")
+	payload, err := json.Marshal(Request{
+		InstallDir:   installDir,
+		StagedDir:    stagedDir,
+		Version:      "0.17.0",
+		SkipRegistry: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var relaunchDirs []string
+	deps := defaultApplyDeps()
+	deps.relaunchFn = func(_, dir string) error {
+		relaunchDirs = append(relaunchDirs, dir)
+		return nil
+	}
+	if err := applyConfigFile(context.Background(), cfg, deps); err != nil {
+		t.Fatalf("applyConfigFile failed: %v", err)
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.EqualFold(filepath.Clean(cwd), filepath.Clean(cfgDir)) {
+		t.Fatalf("cwd = %s, want %s", cwd, cfgDir)
+	}
+	if len(relaunchDirs) != 1 || relaunchDirs[0] != cfgDir {
+		t.Fatalf("relaunch dirs = %v, want [%s]", relaunchDirs, cfgDir)
 	}
 	gotExe, err := os.ReadFile(filepath.Join(installDir, "Linger.exe"))
 	if err != nil || string(gotExe) != "new-linger" {

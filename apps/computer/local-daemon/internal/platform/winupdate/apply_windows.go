@@ -55,7 +55,7 @@ type Request struct {
 
 type applyDeps struct {
 	renameFn          func(oldpath, newpath string) error
-	relaunchFn        func(exePath string) error
+	relaunchFn        func(exePath, dir string) error
 	nowFn             func() time.Time
 	parentWaitTimeout time.Duration
 	preserveTimeout   time.Duration
@@ -63,6 +63,12 @@ type applyDeps struct {
 	rename2Timeout    time.Duration
 	rollbackTimeout   time.Duration
 	retryInterval     time.Duration
+	// workDir is this helper's cwd and the relaunched app's; it lies outside
+	// installDir because Windows refuses to rename a directory that is any
+	// process's cwd. Empty inherits the current one.
+	workDir string
+	// workDirErr is why the helper could not move into workDir.
+	workDirErr error
 }
 
 func defaultApplyDeps() applyDeps {
@@ -82,6 +88,10 @@ func defaultApplyDeps() applyDeps {
 // ApplyConfigFile reads a JSON Request from configPath, deletes configPath
 // best-effort, and applies the update.
 func ApplyConfigFile(ctx context.Context, configPath string) error {
+	return applyConfigFile(ctx, configPath, defaultApplyDeps())
+}
+
+func applyConfigFile(ctx context.Context, configPath string, deps applyDeps) error {
 	cleanPath, err := validateLocalPath(configPath, "config path")
 	if err != nil {
 		return err
@@ -89,6 +99,11 @@ func ApplyConfigFile(ctx context.Context, configPath string) error {
 	if err := verifyDirChainNoReparse(filepath.Dir(cleanPath)); err != nil {
 		return fmt.Errorf("config directory unsafe: %w", err)
 	}
+	// Leave the inherited cwd, which may be installDir, before the swap
+	// renames it. A failure is logged by apply; the rename retries and
+	// rollback still bound it.
+	deps.workDir = filepath.Dir(cleanPath)
+	deps.workDirErr = os.Chdir(deps.workDir)
 	data, err := readRegularFileNoReparse(cleanPath, maxConfigBytes)
 	if err != nil {
 		return fmt.Errorf("read update config: %w", err)
@@ -105,7 +120,7 @@ func ApplyConfigFile(ctx context.Context, configPath string) error {
 	if err := decoder.Decode(&trailing); err != io.EOF {
 		return errors.New("update config must contain one JSON object")
 	}
-	return Apply(ctx, req)
+	return apply(ctx, req, deps)
 }
 
 // Apply preserves NSIS uninstall metadata, waits for ParentPID to exit, swaps
@@ -125,12 +140,15 @@ func apply(ctx context.Context, req Request, deps applyDeps) error {
 
 	logger.printf("starting apply version=%s installDir=%s stagedDir=%s parentPid=%d",
 		validated.version, validated.installDir, validated.stagedDir, req.ParentPID)
+	if deps.workDirErr != nil {
+		logger.printf("change working directory to %s failed: %v", deps.workDir, deps.workDirErr)
+	}
 
 	relaunchExisting := func(reason string) {
 		if !validated.relaunch {
 			return
 		}
-		if relaunchErr := deps.relaunchFn(filepath.Join(validated.installDir, "Linger.exe")); relaunchErr != nil {
+		if relaunchErr := deps.relaunchFn(filepath.Join(validated.installDir, "Linger.exe"), deps.workDir); relaunchErr != nil {
 			logger.printf("relaunch existing app after %s failed: %v", reason, relaunchErr)
 		}
 	}
@@ -200,7 +218,7 @@ func apply(ctx context.Context, req Request, deps applyDeps) error {
 	// Relaunch the newly installed Linger.exe detached.
 	if validated.relaunch {
 		exePath := filepath.Join(validated.installDir, "Linger.exe")
-		if err := deps.relaunchFn(exePath); err != nil {
+		if err := deps.relaunchFn(exePath, deps.workDir); err != nil {
 			logger.printf("relaunch new app failed: %v", err)
 			return fmt.Errorf("relaunch updated app: %w", err)
 		}
@@ -746,9 +764,11 @@ func updateUninstallDisplayVersion(regKey, installDir, version string, logger *a
 	logger.printf("updated DisplayVersion to %s", version)
 }
 
-func launchDetached(exePath string) error {
+// launchDetached starts exePath in dir rather than its own folder so the app
+// and its detached children do not hold installDir as cwd for the next swap.
+func launchDetached(exePath, dir string) error {
 	cmd := exec.Command(exePath)
-	cmd.Dir = filepath.Dir(exePath)
+	cmd.Dir = dir
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.DETACHED_PROCESS,
 	}
