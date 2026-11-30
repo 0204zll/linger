@@ -1457,13 +1457,5 @@ func recordWikiRefreshReplay(
 // Retry only PostgreSQL serialization/deadlock failures, never generation or
 // Runtime calls. Each attempt reopens a transaction and rechecks all CAS fences.
 func retryWikiTransaction(ctx context.Context, operation func() error) error {
-	for attempt := 1; ; attempt++ {
-		err := operation()
-		if err == nil || !isRetryableDocumentTransactionError(err) || attempt >= memoryWikiTransactionAttempts {
-			return err
-		}
-		if err := waitMemoryWikiTransactionRetry(ctx, attempt); err != nil {
-			return err
-		}
-	}
+	return retryDocumentTransaction(ctx, memoryWikiTransactionAttempts, operation)
 }

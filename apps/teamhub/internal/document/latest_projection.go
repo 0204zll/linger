@@ -146,47 +146,7 @@ func (s *Service) readLatestRuntimeProjection(
 	return result, nil
 }
 
-func retryOnDocumentSerializationFailure(fn func() error) error {
-	var err error
-	for attempt := 0; attempt < 3; attempt++ {
-		err = fn()
-		if !isDocumentSerializationFailure(err) || attempt == 2 {
-			return err
-		}
-	}
-	return err
-}
-
 func (s *Service) storeAndSettleLatestProjection(
-	ctx context.Context,
-	tenantID string,
-	candidate latestProjectionCandidate,
-	projection ExportRuntimeResult,
-) (bool, error) {
-	var settled bool
-	err := retryOnDocumentSerializationFailure(func() error {
-		var settleErr error
-		settled, settleErr = s.storeAndSettleLatestProjectionOnce(
-			ctx, tenantID, candidate, projection,
-		)
-		return settleErr
-	})
-	return settled, err
-}
-
-func (s *Service) lockLatestProjectionObject(ctx context.Context, objectKey string) (*pgxpool.Conn, error) {
-	connection, err := s.pool.Acquire(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := connection.Exec(ctx, `SELECT pg_advisory_lock(hashtextextended('document-latest-object:' || $1,0))`, objectKey); err != nil {
-		discardPoolConnection(connection)
-		return nil, err
-	}
-	return connection, nil
-}
-
-func (s *Service) storeAndSettleLatestProjectionOnce(
 	ctx context.Context,
 	tenantID string,
 	candidate latestProjectionCandidate,
@@ -249,7 +209,43 @@ func (s *Service) storeAndSettleLatestProjectionOnce(
 	if object.Key != objectKey || object.Size != projection.SizeBytes || object.SHA256 != digest {
 		return false, ErrObjectStoreUnavailable
 	}
-	tx, err := connection.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.Serializable})
+	var settled bool
+	err = retryDocumentTransaction(ctx, documentTransactionAttempts, func() error {
+		var settleErr error
+		settled, settleErr = s.settleLatestProjectionTx(
+			ctx, connection, tenantID, candidate, projection, objectKey,
+		)
+		return settleErr
+	})
+	return settled, err
+}
+
+func (s *Service) lockLatestProjectionObject(ctx context.Context, objectKey string) (*pgxpool.Conn, error) {
+	connection, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := connection.Exec(ctx, `SELECT pg_advisory_lock(hashtextextended('document-latest-object:' || $1,0))`, objectKey); err != nil {
+		discardPoolConnection(connection)
+		return nil, err
+	}
+	return connection, nil
+}
+
+// settleLatestProjectionTx commits one uploaded projection row. Settlement runs
+// in READ COMMITTED under the Document advisory lock so concurrent projections
+// of different Documents or formats do not take overlapping SERIALIZABLE
+// predicate locks on shared index pages, and a waiter reads committed state
+// after acquiring the lock.
+func (s *Service) settleLatestProjectionTx(
+	ctx context.Context,
+	connection *pgxpool.Conn,
+	tenantID string,
+	candidate latestProjectionCandidate,
+	projection ExportRuntimeResult,
+	objectKey string,
+) (bool, error) {
+	tx, err := connection.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return false, err
 	}
@@ -299,7 +295,6 @@ func (s *Service) storeAndSettleLatestProjectionOnce(
 		if err := s.enqueueLatestProjectionObjectCleanupTx(ctx, tx, previousObjectKey); err != nil {
 			return false, err
 		}
-
 	}
 	if !settled {
 		if err := s.enqueueLatestProjectionObjectCleanupTx(ctx, tx, objectKey); err != nil {

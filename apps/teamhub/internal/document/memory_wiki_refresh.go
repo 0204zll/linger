@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -28,17 +27,6 @@ type MemoryWikiRefreshResult struct {
 }
 
 const memoryWikiTransactionAttempts = 8
-
-func waitMemoryWikiTransactionRetry(ctx context.Context, attempt int) error {
-	timer := time.NewTimer(time.Duration(attempt) * 5 * time.Millisecond)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-	}
-	return nil
-}
 
 // RequestMemoryWikiRefresh requests a refresh of the Human's Wiki, creating
 // the Wiki when Memory asks for the Human's first refresh. The nightly refresh

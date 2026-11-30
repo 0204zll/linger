@@ -3,11 +3,18 @@ package integration_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	artifactstore "github.com/simplexai-labs/linger/apps/teamhub/internal/artifact"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/document"
+	"github.com/simplexai-labs/linger/apps/teamhub/tests/testsupport/database"
 )
 
 func TestNativeLatestProjectionCoalescesConcurrentConsumers(t *testing.T) {
@@ -170,6 +177,7 @@ func TestLatestReadRetriesSettlementSerializationFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	runtimeCalls := 0
+	countingObjects := &countingLatestUploadStore{ObjectStore: objects}
 	documents := document.NewWithRuntime(pool, documentRuntimeStub{export: func(
 		_ context.Context,
 		input document.ExportRuntimeRequest,
@@ -181,7 +189,7 @@ func TestLatestReadRetriesSettlementSerializationFailure(t *testing.T) {
 			Bytes:     content, SizeBytes: int64(len(content)), SHA256: semanticDigest(content),
 			CompleteAssetIDs: []string{}, CompleteThreadIDs: []string{}, Warnings: []string{},
 		}, nil
-	}}, objects)
+	}}, countingObjects)
 	if _, err := documents.LatestDocumentRuntimeProjection(t.Context(), "document_human_a"); err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +206,223 @@ func TestLatestReadRetriesSettlementSerializationFailure(t *testing.T) {
 		  AND revision_id='revision_semantic_base' AND representation_format='markdown'`).Scan(&settled); err != nil {
 		t.Fatal(err)
 	}
-	if settled != 1 || runtimeCalls != 1 {
-		t.Fatalf("settled=%d runtime_calls=%d want settled=1 runtime_calls=1", settled, runtimeCalls)
+	if settled != 1 || runtimeCalls != 1 || countingObjects.puts.Load() != 1 {
+		t.Fatalf("settled=%d runtime_calls=%d puts=%d want 1/1/1", settled, runtimeCalls, countingObjects.puts.Load())
 	}
+	var cleanupJobs int
+	if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM river_job
+		WHERE kind='document.latest_projection_object_cleanup'`).Scan(&cleanupJobs); err != nil || cleanupJobs != 1 {
+		t.Fatalf("cleanup intent jobs=%d err=%v, want 1", cleanupJobs, err)
+	}
+}
+
+type countingLatestUploadStore struct {
+	artifactstore.ObjectStore
+	puts atomic.Int32
+}
+
+func (s *countingLatestUploadStore) PutIfAbsent(ctx context.Context, key string, reader io.Reader, size int64, digest [32]byte) (artifactstore.Object, bool, error) {
+	s.puts.Add(1)
+	return s.ObjectStore.PutIfAbsent(ctx, key, reader, size, digest)
+}
+
+func TestLatestProjectionConcurrentSettlementsDoNotConflict(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	_, pool, objects := newUnifiedDocumentSemanticMutationFixture(t)
+	tracedPool, tracer := database.TracedPool(t, pool, 16)
+
+	const docCount = 8
+	baseState := []byte{1, 2, 3}
+	baseDigest := semanticDigest(baseState)
+	if _, err := pool.Exec(t.Context(), `
+		INSERT INTO documents(
+			id,tenant_id,title,format,owner_actor_id,owner_actor_kind,
+			creator_actor_id,creator_actor_kind,status
+		)
+		SELECT 'document_proj_'||i,'tenant_document_a','Projection '||i,'blocknote',
+			'actor_human_a','human','actor_human_a','human','active'
+		FROM generate_series(0,$1::int-1) i;
+		INSERT INTO document_revisions(
+			id,tenant_id,document_id,persisted_seq,state_vector,full_state_fingerprint,
+			state_bytes,state_bytes_sha256,asset_manifest,created_by_actor_id
+		)
+		SELECT 'revision_proj_'||i,'tenant_document_a','document_proj_'||i,1,'\x01',$2,
+			$3,$2,'[]'::jsonb,'actor_human_a'
+		FROM generate_series(0,$1::int-1) i;
+		INSERT INTO document_bodies(
+			document_id,seq,state,state_vector,asset_ids,thread_ids,last_editor_ids
+		)
+		SELECT 'document_proj_'||i,1,$3,'\x01','{}'::text[],'{}'::text[],ARRAY['actor_human_a']::text[]
+		FROM generate_series(0,$1::int-1) i`,
+		pgx.QueryExecModeSimpleProtocol, docCount, baseDigest, baseState); err != nil {
+		t.Fatal(err)
+	}
+
+	mediaTypeForFormat := func(format string) string {
+		switch format {
+		case "html":
+			return "text/html"
+		case "blocks":
+			return "application/json"
+		default:
+			return "text/markdown"
+		}
+	}
+	runtime := documentRuntimeStub{export: func(_ context.Context, input document.ExportRuntimeRequest) (document.ExportRuntimeResult, error) {
+		content := []byte(input.RevisionID + ":" + input.RepresentationFormat)
+		return document.ExportRuntimeResult{
+			MediaType:         mediaTypeForFormat(input.RepresentationFormat),
+			Bytes:             content,
+			SizeBytes:         int64(len(content)),
+			SHA256:            semanticDigest(content),
+			CompleteAssetIDs:  []string{},
+			CompleteThreadIDs: []string{},
+			Warnings:          []string{},
+		}, nil
+	}}
+	documents := document.NewWithRuntime(tracedPool, runtime, objects)
+
+	t.Run("different documents settle concurrently without serialization failures", func(t *testing.T) {
+		tracer.Reset()
+		start := make(chan struct{})
+		errs := make([]error, docCount)
+		projections := make([]document.LatestRuntimeProjection, docCount)
+		var group sync.WaitGroup
+		for index := range docCount {
+			group.Go(func() {
+				<-start
+				docID := fmt.Sprintf("document_proj_%d", index)
+				projections[index], errs[index] = documents.LatestDocumentRuntimeProjection(t.Context(), docID)
+			})
+		}
+		close(start)
+		group.Wait()
+		for index := range docCount {
+			want := fmt.Sprintf("revision_proj_%d:markdown", index)
+			if errs[index] != nil || string(projections[index].Bytes) != want {
+				t.Fatalf("document_proj_%d projection=%q err=%v, want %q", index, projections[index].Bytes, errs[index], want)
+			}
+		}
+		var settled int
+		if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM document_latest_projections
+			WHERE document_id LIKE 'document_proj_%' AND representation_format='markdown'`).Scan(&settled); err != nil || settled != docCount {
+			t.Fatalf("settled projections=%d err=%v, want %d", settled, err, docCount)
+		}
+		if failures := tracer.Failures(); failures != 0 {
+			t.Fatalf("concurrent settlements across Documents aborted %d times", failures)
+		}
+	})
+
+	t.Run("same document different formats settle concurrently without serialization failures", func(t *testing.T) {
+		tracer.Reset()
+		formats := []string{"markdown", "html", "blocks"}
+		start := make(chan struct{})
+		errs := make([]error, len(formats))
+		downloads := make([]document.AgentFileDownload, len(formats))
+		var group sync.WaitGroup
+		for index, format := range formats {
+			group.Go(func() {
+				<-start
+				downloads[index], errs[index] = documents.DownloadAgentFileAs(
+					t.Context(), "tenant_document_a", "agent_document_a", "document_human_a", format,
+				)
+			})
+		}
+		close(start)
+		group.Wait()
+		for index, format := range formats {
+			if errs[index] != nil {
+				t.Fatalf("format %s download failed: %v", format, errs[index])
+			}
+			reader, openErr := objects.Open(t.Context(), downloads[index].ObjectKey)
+			if openErr != nil {
+				t.Fatalf("format %s open object: %v", format, openErr)
+			}
+			contents, readErr := io.ReadAll(reader)
+			_ = reader.Close()
+			want := "revision_semantic_base:" + format
+			if readErr != nil || string(contents) != want {
+				t.Fatalf("format %s contents=%q err=%v, want %q", format, contents, readErr, want)
+			}
+		}
+		var settled int
+		if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM document_latest_projections
+			WHERE document_id='document_human_a'`).Scan(&settled); err != nil || settled != len(formats) {
+			t.Fatalf("same-document settled formats=%d err=%v, want %d", settled, err, len(formats))
+		}
+		if failures := tracer.Failures(); failures != 0 {
+			t.Fatalf("concurrent settlements across formats aborted %d times", failures)
+		}
+	})
+
+	t.Run("stale revision cannot overwrite a newer settled revision", func(t *testing.T) {
+		tracer.Reset()
+		if _, err := pool.Exec(t.Context(), `DELETE FROM document_latest_projections
+			WHERE document_id='document_human_a' AND representation_format='markdown'`); err != nil {
+			t.Fatal(err)
+		}
+		blocker := &latestUploadBarrierStore{
+			ObjectStore: objects,
+			entered:     make(chan string, 1),
+			release:     make(chan struct{}),
+		}
+		barrierService := document.NewWithRuntime(tracedPool, runtime, blocker)
+		staleDone := make(chan struct {
+			projection document.LatestRuntimeProjection
+			err        error
+		}, 1)
+		go func() {
+			projection, err := barrierService.LatestDocumentRuntimeProjection(t.Context(), "document_human_a")
+			staleDone <- struct {
+				projection document.LatestRuntimeProjection
+				err        error
+			}{projection, err}
+		}()
+
+		var staleObjectKey string
+		select {
+		case staleObjectKey = <-blocker.entered:
+		case <-time.After(15 * time.Second):
+			close(blocker.release)
+			t.Fatal("stale upload did not reach barrier")
+		}
+
+		if _, err := pool.Exec(t.Context(), `
+			INSERT INTO document_revisions(
+				id,tenant_id,document_id,persisted_seq,state_vector,full_state_fingerprint,
+				state_bytes,state_bytes_sha256,asset_manifest,created_by_actor_id
+			) SELECT 'revision_stale_newer',tenant_id,document_id,2,state_vector,full_state_fingerprint,
+				state_bytes,state_bytes_sha256,asset_manifest,created_by_actor_id
+			  FROM document_revisions WHERE id='revision_semantic_base';
+			UPDATE document_bodies SET seq=2 WHERE document_id='document_human_a'`,
+			pgx.QueryExecModeSimpleProtocol); err != nil {
+			close(blocker.release)
+			t.Fatal(err)
+		}
+		newer, err := documents.LatestDocumentRuntimeProjection(t.Context(), "document_human_a")
+		if err != nil || string(newer.Bytes) != "revision_stale_newer:markdown" {
+			close(blocker.release)
+			t.Fatalf("newer projection=%q err=%v", newer.Bytes, err)
+		}
+
+		close(blocker.release)
+		stale := <-staleDone
+		if stale.err != nil || string(stale.projection.Bytes) != "revision_stale_newer:markdown" {
+			t.Fatalf("retried stale reader=%q err=%v, want newer revision", stale.projection.Bytes, stale.err)
+		}
+		var settledRevision string
+		if err := pool.QueryRow(t.Context(), `SELECT revision_id FROM document_latest_projections
+			WHERE document_id='document_human_a' AND representation_format='markdown'`).Scan(&settledRevision); err != nil || settledRevision != "revision_stale_newer" {
+			t.Fatalf("settled revision=%q err=%v, want revision_stale_newer", settledRevision, err)
+		}
+		var cleanupJobs int
+		if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM river_job
+			WHERE kind='document.latest_projection_object_cleanup' AND args->>'object_key'=$1`,
+			staleObjectKey).Scan(&cleanupJobs); err != nil || cleanupJobs < 1 {
+			t.Fatalf("abandoned stale object cleanup jobs=%d err=%v, want >=1", cleanupJobs, err)
+		}
+		if failures := tracer.Failures(); failures != 0 {
+			t.Fatalf("stale vs newer settlement aborted %d times", failures)
+		}
+	})
 }

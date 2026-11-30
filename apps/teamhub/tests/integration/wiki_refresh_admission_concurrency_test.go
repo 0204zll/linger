@@ -4,18 +4,16 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/document"
+	"github.com/simplexai-labs/linger/apps/teamhub/tests/testsupport/database"
 )
 
 // Memory requests every Human's nightly Wiki refresh at the same moment.
@@ -39,7 +37,7 @@ func TestWikiRefreshAdmissionsOfDifferentHumansDoNotConflict(t *testing.T) {
 			t.Fatalf("Human %d refresh=%+v err=%v", index, results[index], errs[index])
 		}
 	}
-	if failures := tracer.failures.Load(); failures != 0 {
+	if failures := tracer.Failures(); failures != 0 {
 		t.Fatalf("admissions of different Humans aborted each other %d times", failures)
 	}
 }
@@ -85,7 +83,7 @@ func TestWikiSourceBindingsOfDifferentHumansDoNotConflict(t *testing.T) {
 		WHERE binding_kind='wiki_source' AND status='active' AND document_id LIKE 'document_admission_%'`).Scan(&bound); err != nil || bound != humans*2 {
 		t.Fatalf("bound My pages=%d err=%v, want %d", bound, err, humans*2)
 	}
-	if failures := tracer.failures.Load(); failures != 0 {
+	if failures := tracer.Failures(); failures != 0 {
 		t.Fatalf("bindings of different Humans aborted each other %d times", failures)
 	}
 }
@@ -126,32 +124,15 @@ func TestConcurrentWikiRefreshRequestsOfOneHumanAdmitOneRefresh(t *testing.T) {
 		WHERE wiki_id='wiki_admission_0' AND status='staging'`).Scan(&staging); err != nil || staging != 1 {
 		t.Fatalf("staging refreshes=%d err=%v", staging, err)
 	}
-	if failures := tracer.failures.Load(); failures != 0 {
+	if failures := tracer.Failures(); failures != 0 {
 		t.Fatalf("requests of one Human aborted each other %d times", failures)
-	}
-}
-
-// serializationFailureTracer counts statements PostgreSQL aborted with a
-// serialization failure or a deadlock, including those a retry recovered.
-type serializationFailureTracer struct {
-	failures atomic.Int64
-}
-
-func (*serializationFailureTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
-	return ctx
-}
-
-func (tracer *serializationFailureTracer) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
-	var postgresError *pgconn.PgError
-	if errors.As(data.Err, &postgresError) && (postgresError.Code == "40001" || postgresError.Code == "40P01") {
-		tracer.failures.Add(1)
 	}
 }
 
 // newWikiRefreshAdmissionFixture seeds Humans that each have an Another Me
 // and one indexed Room Session, and returns a Document service whose pool of
 // maxConns connections counts serialization failures.
-func newWikiRefreshAdmissionFixture(t *testing.T, humans int, maxConns int32) (*document.Service, *pgxpool.Pool, *serializationFailureTracer) {
+func newWikiRefreshAdmissionFixture(t *testing.T, humans int, maxConns int32) (*document.Service, *pgxpool.Pool, *database.SerializationFailureTracer) {
 	t.Helper()
 	ctx := t.Context()
 	_, pool := newUnifiedDocumentActionsFixture(t)
@@ -192,15 +173,7 @@ func newWikiRefreshAdmissionFixture(t *testing.T, humans int, maxConns int32) (*
 			t.Fatal(err)
 		}
 	}
-	config := pool.Config()
-	tracer := &serializationFailureTracer{}
-	config.ConnConfig.Tracer = tracer
-	config.MaxConns = maxConns
-	traced, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(traced.Close)
+	traced, tracer := database.TracedPool(t, pool, maxConns)
 	return document.New(traced), pool, tracer
 }
 

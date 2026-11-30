@@ -168,34 +168,16 @@ func oneOf(value string, allowed ...string) bool {
 	return false
 }
 
-func recordRecentOpen(ctx context.Context, tx pgx.Tx, documentID string) error {
-	// The authorized read keeps its Repeatable Read snapshot. A competing open
-	// may already have updated this optional recency value in a newer snapshot;
-	// roll back only that write instead of failing the Document read.
-	recentTx, err := tx.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer recentTx.Rollback(ctx)
-	err = upsertRecentOpen(ctx, recentTx, documentID)
-	if isDocumentSerializationFailure(err) {
-		return recentTx.Rollback(ctx)
-	}
-	if err != nil {
-		return err
-	}
-	return recentTx.Commit(ctx)
-}
-
-// upsertRecentOpen records that the Space's Human opened the Document, so every
-// session of the Human lists it under Recent. Read Committed callers can write
-// directly; the savepoint above is only for a Repeatable Read snapshot that
-// may predate another open.
-func upsertRecentOpen(ctx context.Context, tx pgx.Tx, documentID string) error {
-	_, err := tx.Exec(ctx, `
+// upsertRecentOpen records that the Space's Human opened the active Document,
+// so every session of the Human lists it under Recent. Callers execute it
+// under READ COMMITTED and keep the latest timestamp monotonically so
+// concurrent opens never abort each other or move recency backwards.
+func upsertRecentOpen(ctx context.Context, db execer, documentID string) error {
+	_, err := db.Exec(ctx, `
 		INSERT INTO document_recent_opens(tenant_id,document_id,last_opened_at)
-		SELECT tenant_id,id,clock_timestamp() FROM documents WHERE id=$1
-		ON CONFLICT (document_id) DO UPDATE SET last_opened_at=EXCLUDED.last_opened_at
+		SELECT tenant_id,id,clock_timestamp() FROM documents WHERE id=$1 AND status='active'
+		ON CONFLICT (document_id) DO UPDATE
+		SET last_opened_at=GREATEST(document_recent_opens.last_opened_at,EXCLUDED.last_opened_at)
 	`, documentID)
 	return err
 }
