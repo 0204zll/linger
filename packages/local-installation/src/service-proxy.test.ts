@@ -3,8 +3,20 @@ import { expect, it } from "vitest";
 import {
   httpProxyUrl,
   normalizeNoProxy,
+  parseProxyUrl,
   systemProxyEnvironment,
 } from "./service-proxy.js";
+
+it("parses well-formed single-line proxy URLs across schemes and rejects malformed ones", () => {
+  expect(parseProxyUrl(" socks5h://127.0.0.1:7891 ")?.protocol).toBe(
+    "socks5h:",
+  );
+  expect(parseProxyUrl("http://[::1]:7890/")?.host).toBe("[::1]:7890");
+  expect(parseProxyUrl("http://127.0.0.1:7890?a=1")).toBeUndefined();
+  expect(parseProxyUrl("http://127.0.0.1:7890#frag")).toBeUndefined();
+  expect(parseProxyUrl("http://127.0.0.1:7890/path")).toBeUndefined();
+  expect(parseProxyUrl("http://127.0.0.1:7890\r\n")).toBeUndefined();
+});
 
 it("validates HTTP and HTTPS proxy URLs and rejects non-HTTP or malformed ones", () => {
   expect(httpProxyUrl(" http://127.0.0.1:7890 ")).toBe("http://127.0.0.1:7890");

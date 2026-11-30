@@ -393,4 +393,25 @@ describe("createProxiedFetch", () => {
     expect(await response.text()).toBe("fallback-ok");
     expect(onError).toHaveBeenCalledTimes(1);
   });
+
+  it("propagates Electron net.fetch manual-redirect rejections while default follow requests succeed", async () => {
+    const electronStyleFetch = vi.fn(
+      async (_input: string | Request, init?: RequestInit) => {
+        if (init?.redirect === "manual")
+          throw new Error("Redirect was cancelled");
+        return new Response("followed");
+      },
+    );
+    const fetcher = createProxiedFetch({
+      env: {},
+      defaultFetch: electronStyleFetch,
+      createProxySession: vi.fn(),
+    });
+
+    await expect(
+      fetcher("https://github.com/redirect", { redirect: "manual" }),
+    ).rejects.toThrow("Redirect was cancelled");
+    const ok = await fetcher("https://github.com/release");
+    expect(await ok.text()).toBe("followed");
+  });
 });

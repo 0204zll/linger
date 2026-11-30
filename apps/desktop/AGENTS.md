@@ -432,15 +432,16 @@ Gateway and runs Agents. The daemon exits with the app.
   launch whose resolution fails (a PAC or WPAD lookup past the timeout, or a
   PAC server not up yet) passes none, so TeamHub and node-services restart
   without the proxy, and the next launch that resolves it restarts them with
-  it again. Desktop's own outbound HTTPS requests (`UpdaterModule`,
-  `LocalServerModule`'s `downloadFetch` for `localmodels` / runtime downloads,
-  and Windows `DriverUpdater` direct downloads) use `createProxiedFetch`
-  (`system-proxy.ts`), which routes through an isolated in-memory Electron
-  session (`linger-outbound-proxy`, `cache: false`) configured via `setProxy`
-  when `process.env` or `loginShellEnv` defines an HTTPS proxy (merging
-  `NO_PROXY` with loopback bypass rules) and otherwise uses `net.fetch` so
-  macOS/Windows/Linux system proxies (fixed, PAC, SOCKS) work automatically,
-  logging `desktop.outbound_proxy` (`source`, `ms`) once without the address. When another program took the web
+  it again. `UpdaterModule`'s release checks and downloads use
+  `createProxiedFetch` (`system-proxy.ts`), which routes through an isolated
+  in-memory Electron session (`linger-outbound-proxy`, `cache: false`)
+  configured via `setProxy` when `process.env` or `loginShellEnv` defines an
+  HTTPS proxy (merging `NO_PROXY` with loopback bypass rules) and otherwise
+  uses `net.fetch` so macOS/Windows/Linux system proxies (fixed, PAC, SOCKS)
+  work automatically, logging `desktop.outbound_proxy` (`source`, `ms`) once
+  without the address (manual-redirect downloaders such as `followHttps` and
+  `DriverUpdater` keep Node `fetch`, since Electron's `net.fetch` rejects 3xx
+  responses under `redirect: "manual"`). When another program took the web
   port, the installer moves the services to a free one and reports the new
   origin (`details.origin`, or the setup job's `origin`). The record, the
   window's `serverUrl` and the `savedEnrollments` entry follow it together

@@ -269,7 +269,6 @@ async function main(): Promise<void> {
     // The system proxy (fixed or PAC) the voice services reach Soniox with.
     resolveProxy: (url) => session.defaultSession.resolveProxy(url),
     loginShellEnv: loginShell,
-    downloadFetch: outboundFetch,
   });
   // Until this computer is connected, the setup window comes first.
   const needsSetup = !config.get().computerId;
@@ -298,7 +297,6 @@ async function main(): Promise<void> {
       ? {
           directInstall: {
             downloadDirectory: path.join(userData, "driver-updates"),
-            fetch: outboundFetch,
             detectGpuName: detectWindowsNvidiaGpuName,
             verifyAuthenticode: verifyWindowsAuthenticode,
             runInstaller: runWindowsDriverInstaller,

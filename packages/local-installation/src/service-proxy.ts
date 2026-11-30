@@ -18,21 +18,20 @@ export const DEFAULT_NO_PROXY = LOOPBACK.join(",");
 const CONTROL_CHAR = /[\u0000-\u001f\u007f]/;
 
 /**
- * Validates a proxy URL for HTTP/HTTPS proxy tunneling. Non-HTTP schemes such
- * as `socks5://`, malformed URLs, or values with control characters return
- * undefined.
+ * Parses and validates the syntactic shape of a single-line proxy URL
+ * (no ASCII control characters, non-empty hostname, no path/query/hash).
+ * Callers apply their own allowed-scheme and credential rules.
  */
-export function httpProxyUrl(value: string | undefined): string | undefined {
-  const trimmed = value?.trim();
-  if (!trimmed || CONTROL_CHAR.test(trimmed)) return undefined;
+export function parseProxyUrl(value: string | undefined): URL | undefined {
+  if (!value || CONTROL_CHAR.test(value)) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
     return undefined;
   }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:")
-    return undefined;
   if (!parsed.hostname) return undefined;
   if (
     parsed.search ||
@@ -40,7 +39,19 @@ export function httpProxyUrl(value: string | undefined): string | undefined {
     (parsed.pathname !== "" && parsed.pathname !== "/")
   )
     return undefined;
-  return trimmed;
+  return parsed;
+}
+
+/**
+ * Validates a proxy URL for HTTP/HTTPS proxy tunneling. Non-HTTP schemes such
+ * as `socks5://`, malformed URLs, or values with control characters return
+ * undefined.
+ */
+export function httpProxyUrl(value: string | undefined): string | undefined {
+  const parsed = parseProxyUrl(value);
+  if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:"))
+    return undefined;
+  return value!.trim();
 }
 
 /** Splits and sanitizes a comma-separated NO_PROXY value. */

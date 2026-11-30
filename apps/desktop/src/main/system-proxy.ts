@@ -6,14 +6,13 @@ import {
   httpProxyUrl,
   noProxyEntries,
   normalizeNoProxy,
+  parseProxyUrl,
 } from "@linger/local-installation/service-proxy";
 
 // The voice websocket the services open; a PAC script is evaluated for it.
 const SONIOX_URL = "wss://stt-rt.soniox.com/transcribe-websocket";
 // A PAC, WPAD, or login-shell lookup can take seconds; startup never waits longer.
 const RESOLVE_TIMEOUT_MS = 1_500;
-// eslint-disable-next-line no-control-regex
-const CONTROL_CHAR = /[\u0000-\u001f\u007f]/;
 
 const CHROMIUM_PROXY_SCHEMES: Readonly<Record<string, string>> = {
   "http:": "http:",
@@ -162,27 +161,13 @@ export async function systemProxy(
 }
 
 function chromiumProxyServer(value: string | undefined): string | undefined {
-  const trimmed = value?.trim();
-  if (!trimmed || CONTROL_CHAR.test(trimmed)) return undefined;
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return undefined;
-  }
-  const scheme = CHROMIUM_PROXY_SCHEMES[parsed.protocol];
+  const parsed = parseProxyUrl(value);
   // Chromium ProxyConfig.proxyRules does not carry embedded credentials; fall
   // back to the default session (which can use OS proxy auth) instead of
   // sending unauthenticated fixed-server rules.
-  if (!scheme || !parsed.hostname || parsed.username || parsed.password)
-    return undefined;
-  if (
-    parsed.search ||
-    parsed.hash ||
-    (parsed.pathname !== "" && parsed.pathname !== "/")
-  )
-    return undefined;
-  return `${scheme}//${parsed.host}`;
+  if (!parsed || parsed.username || parsed.password) return undefined;
+  const scheme = CHROMIUM_PROXY_SCHEMES[parsed.protocol];
+  return scheme ? `${scheme}//${parsed.host}` : undefined;
 }
 
 function chromiumBypassRule(entry: string): string {
@@ -277,10 +262,13 @@ type ElectronFetch = (
 ) => Promise<Response>;
 
 /**
- * Returns a `typeof fetch` for Desktop outbound HTTPS calls (updater, release
- * downloads) backed by Chromium's network stack. Honors `process.env` proxy,
- * then bounded `loginShellEnv` proxy via an isolated in-memory Electron
- * session, then the OS system proxy via `defaultFetch` (`net.fetch`).
+ * Returns a `typeof fetch` for Desktop outbound HTTPS calls that follow
+ * redirects natively (such as `UpdaterModule`), backed by Chromium's network
+ * stack. Honors `process.env` proxy, then bounded `loginShellEnv` proxy via an
+ * isolated in-memory Electron session, then the OS system proxy via
+ * `defaultFetch` (`net.fetch`). Do not wire to `redirect: "manual"` callers
+ * such as `followHttps`: Electron's `net.fetch` rejects 3xx responses under
+ * `redirect: "manual"`.
  */
 export function createProxiedFetch(options: ProxiedFetchOptions): typeof fetch {
   const env = options.env ?? process.env;
