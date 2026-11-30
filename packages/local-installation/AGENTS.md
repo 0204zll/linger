@@ -346,7 +346,9 @@ when `stack up` fails or the binding still needs repair (such as
 `pi-extensions-unavailable`). Structured `localmodels.stack-error/v1`,
 `localmodels.stack-plan-error/v1`, `stack apply` result, and
 `localmodels.stack-up/v1` failures are translated to
-redacted human-readable messages with their `causeCode` in `details.causeCode`,
+redacted human-readable messages with their `causeCode` in `details.causeCode`
+(a `stack-error/v1` without one gives its `code`, and its own `message`
+follows the known explanation of its cause instead of being replaced by it),
 and an unreviewable saved plan returns `LOCAL_MODELS_RECOVERY_REQUIRED` with
 `STACK_PLAN_INVALID`. Quit-time and upgrade `stopLocalmodels`
 (`localmodels-tool.ts`) records all active library models (`loaded`, `loading`,

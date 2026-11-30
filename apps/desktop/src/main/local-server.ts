@@ -5789,6 +5789,11 @@ const RETRY_APPLY_CAUSES = new Set([
   "STACK_COMPONENT_FAILED",
   "STACK_APPLY_INTERRUPTED",
 ]);
+// Upstream cause codes saying the graphics card lacks the memory the local
+// model needs; only these blame GPU memory.
+const GPU_MEMORY_CAUSES = new Set(["INSUFFICIENT_VRAM", "VRAM_INSUFFICIENT"]);
+const GPU_MEMORY_GUIDANCE =
+  "The graphics card doesn't have enough free memory for this local model. Close programs that use the GPU and try again, or choose another AI runtime.";
 
 // Formats a failed installer job into user-facing guidance based on its
 // structured error code, cause code, and reason codes so Hub/disk/GPU
@@ -5801,7 +5806,10 @@ export function formatInstallJobFailure(
     ? normalizeFailurePunctuation(job.message)
     : undefined;
   const suffix = detail ? ` (${detail})` : "";
+  const gpuMemory =
+    !!job.errorCauseCode && GPU_MEMORY_CAUSES.has(job.errorCauseCode);
   if (job.errorCode === "LOCAL_MODELS_UNAVAILABLE") {
+    if (gpuMemory) return `${GPU_MEMORY_GUIDANCE}${suffix}`;
     switch (job.errorCauseCode) {
       case "HUB_UNREACHABLE":
         return `Couldn't reach the model download service to prepare the local model. Check your internet connection or proxy settings and try again, or choose another AI runtime.${suffix}`;
@@ -5826,7 +5834,18 @@ export function formatInstallJobFailure(
       RETRY_APPLY_CAUSES.has(job.errorCauseCode)
     )
       return `Local model download or setup was interrupted. Check your internet connection and try again, or choose another AI runtime.${suffix}`;
-    return `${notReady ? `${notReady} ` : ""}Local model setup couldn't finish or verify this computer's local model state and Pi configuration. Check folder permissions or repair the existing installation and try again, or choose another AI runtime.${!notReady ? suffix : ""}`;
+    // The installer's message carries the localmodels tool's own reason, and
+    // the cause code names it; both stay so a failure can be diagnosed.
+    const cause = job.errorCauseCode;
+    const details = detail
+      ? ` Details${cause ? ` (${cause})` : ""}: ${detail}`
+      : cause
+        ? ` Details: ${cause}`
+        : "";
+    const guidance = gpuMemory
+      ? GPU_MEMORY_GUIDANCE
+      : "Try again, or choose another AI runtime.";
+    return `${notReady ?? "The local model service didn't start or couldn't be verified."} ${guidance}${details}`;
   }
   if (LOCAL_MODEL_FAILURES.has(job.errorCode ?? "")) {
     return `${notReady ? `${notReady} ` : ""}This computer can't run the local model right now. Choose another AI runtime and try again.${!notReady ? suffix : ""}`;

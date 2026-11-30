@@ -3040,7 +3040,7 @@ describe("LocalServerModule", () => {
     );
     await f.host.start();
     await expect(f.module.begin({ runtime: "local" })).rejects.toThrow(
-      "The local model stack couldn't be checked. Local model setup couldn't finish or verify this computer's local model state and Pi configuration. Check folder permissions or repair the existing installation and try again, or choose another AI runtime.",
+      "The local model stack couldn't be checked. Try again, or choose another AI runtime. Details: The upstream tool could not verify the local stack binding: Restore the existing install and try again.",
     );
     expect(f.api.retried).toEqual([]);
     await f.host.stop("quit");
@@ -3053,10 +3053,10 @@ describe("LocalServerModule", () => {
         "The upstream tool could not verify the local stack binding: Pi's configuration or this computer's state cannot be read safely. Restore the existing install and try again.. Existing resources were preserved.",
     });
     expect(formatted).not.toContain("can't run the local model");
-    expect(formatted).toContain(
-      "couldn't finish or verify this computer's local model state and Pi configuration",
+    expect(formatted).toMatch(
+      /^The local model service didn't start or couldn't be verified\. Try again, or choose another AI runtime\. Details: /,
     );
-    expect(formatted).toContain("Check folder permissions or repair");
+    expect(formatted).not.toMatch(/folder permissions|GPU|graphics card/);
     expect(formatted).not.toContain("..");
     expect(formatted).toContain(
       "Restore the existing install and try again. Existing resources were preserved.",
@@ -3068,7 +3068,52 @@ describe("LocalServerModule", () => {
       errorReasons: ["binding-unavailable"],
     });
     expect(withReason).toBe(
-      "The local model stack couldn't be checked. Local model setup couldn't finish or verify this computer's local model state and Pi configuration. Check folder permissions or repair the existing installation and try again, or choose another AI runtime.",
+      "The local model stack couldn't be checked. Try again, or choose another AI runtime. Details: The upstream tool could not verify the local stack binding.",
+    );
+  });
+
+  it("names the localmodels tool's code and reason when the local model service fails to start", () => {
+    const formatted = formatInstallJobFailure({
+      errorCode: "LOCAL_MODELS_RECOVERY_REQUIRED",
+      errorCauseCode: "STACK_APPLY_FAILED",
+      message:
+        "Local model installation or verification did not finish: deployment interrupted: the service may have started. Existing resources were preserved.",
+    });
+    expect(formatted).toBe(
+      "The local model service didn't start or couldn't be verified. Try again, or choose another AI runtime. Details (STACK_APPLY_FAILED): Local model installation or verification did not finish: deployment interrupted: the service may have started. Existing resources were preserved.",
+    );
+    expect(formatted).not.toMatch(/folder permissions|graphics card/);
+
+    expect(
+      formatInstallJobFailure({
+        errorCode: "LOCAL_MODELS_RECOVERY_REQUIRED",
+        errorCauseCode: "STACK_APPLY_FAILED",
+      }),
+    ).toBe(
+      "The local model service didn't start or couldn't be verified. Try again, or choose another AI runtime. Details: STACK_APPLY_FAILED",
+    );
+  });
+
+  it("blames GPU memory only when the localmodels tool reports it", () => {
+    const message =
+      "Local model installation or verification did not finish: requires 6.2 GiB VRAM, 3.1 GiB available. Existing resources were preserved.";
+    expect(
+      formatInstallJobFailure({
+        errorCode: "LOCAL_MODELS_RECOVERY_REQUIRED",
+        errorCauseCode: "INSUFFICIENT_VRAM",
+        message,
+      }),
+    ).toBe(
+      `The local model service didn't start or couldn't be verified. The graphics card doesn't have enough free memory for this local model. Close programs that use the GPU and try again, or choose another AI runtime. Details (INSUFFICIENT_VRAM): ${message}`,
+    );
+    expect(
+      formatInstallJobFailure({
+        errorCode: "LOCAL_MODELS_UNAVAILABLE",
+        errorCauseCode: "INSUFFICIENT_VRAM",
+        message: "requires 6.2 GiB VRAM, 3.1 GiB available.",
+      }),
+    ).toBe(
+      "The graphics card doesn't have enough free memory for this local model. Close programs that use the GPU and try again, or choose another AI runtime. (requires 6.2 GiB VRAM, 3.1 GiB available.)",
     );
   });
 

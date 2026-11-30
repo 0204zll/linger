@@ -113,20 +113,30 @@ function extractEvent(value: unknown): ParsedErrorEvent | undefined {
 
   if (event.schema === "localmodels.stack-error/v1") {
     const code = text("code") ?? "STACK_APPLY_FAILED";
-    const causeCode = text("causeCode");
+    const stackCause = text("causeCode");
     const changedFields = Array.isArray(event.changedFields)
       ? event.changedFields.filter(
           (field): field is string =>
             typeof field === "string" && SAFE_TOKEN.test(field),
         )
       : [];
-    const message =
-      causeCode === "STACK_PLAN_CHANGED" && changedFields.length > 0
+    const known =
+      stackCause === "STACK_PLAN_CHANGED" && changedFields.length > 0
         ? `This computer's state or local model runtime changed since the plan was approved (${changedFields.join(", ")}).`
-        : causeCode && Object.hasOwn(STACK_CAUSE_MESSAGES, causeCode)
-          ? STACK_CAUSE_MESSAGES[causeCode]
-          : (text("message") ?? STACK_CAUSE_MESSAGES.STACK_APPLY_FAILED);
-    return { code, causeCode, message };
+        : stackCause && Object.hasOwn(STACK_CAUSE_MESSAGES, stackCause)
+          ? STACK_CAUSE_MESSAGES[stackCause]
+          : undefined;
+    // The tool's own words say what actually failed; they follow a known
+    // explanation instead of being replaced by it.
+    const own = text("message");
+    const message = known
+      ? own && own !== known
+        ? `${known.replace(/\.$/, "")} (${normalizeFailurePunctuation(own).replace(/\.$/, "")}).`
+        : known
+      : (own ?? STACK_CAUSE_MESSAGES.STACK_APPLY_FAILED);
+    // Without a cause code the error code is the most specific one the tool
+    // gave, so the setup page can still name it.
+    return { code, causeCode: stackCause ?? code, message };
   }
 
   if (event.event === "result" && event.ok === false) {

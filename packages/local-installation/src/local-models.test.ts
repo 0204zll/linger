@@ -352,6 +352,37 @@ test("reports why a deployment stopped, from output that is not captured", async
       "Local model installation or verification did not finish: stack: port 8080 is held by another program. Existing resources were preserved.",
   });
 });
+test("keeps the tool's error code and reason when a deployment fails to start", async () => {
+  const f = await fixture();
+  await prepareLocalModels(f.instance, f.options, { localmodels: f.call });
+  const original = f.call.getMockImplementation()!;
+  f.call.mockImplementation(async (...a) => {
+    if (a[1][1] !== "apply") return original(...a);
+    a[2]!.onOutput!(
+      `${JSON.stringify({
+        schema: "localmodels.stack-error/v1",
+        event: "error",
+        code: "STACK_APPLY_FAILED",
+        category: "execution",
+        message: "deployment interrupted: the service may have started",
+      })}\n`,
+    );
+    return { code: 1, stdout: "", stderr: "" };
+  });
+  const result = await prepareLocalModels(
+    f.instance,
+    { ...f.options, localModelsApproval: f.id },
+    { localmodels: f.call },
+  );
+  expect(result).toMatchObject({
+    details: {
+      code: "LOCAL_MODELS_RECOVERY_REQUIRED",
+      causeCode: "STACK_APPLY_FAILED",
+    },
+    message:
+      "Local model installation or verification did not finish: deployment interrupted: the service may have started. Existing resources were preserved.",
+  });
+});
 test("normalizes refused() punctuation across missing periods, trailing periods, and empty causes", async () => {
   for (const [stderr, want] of [
     [

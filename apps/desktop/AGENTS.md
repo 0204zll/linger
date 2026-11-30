@@ -507,7 +507,12 @@ Gateway and runs Agents. The daemon exits with the app.
   approval in the same run) still replan once, and `LOCAL_MODELS_UNAVAILABLE`
   selects user guidance by `errorCauseCode` (`HUB_UNREACHABLE`,
   `DISK_INSUFFICIENT`, retryable `PORT_PROBE_FAILED`, `GPU_CONFLICT`,
-  `STACK_PLAN_FAILED`, or memory when `MEMORY_INSUFFICIENT`/absent). While installing or resuming, `LocalServer`
+  `STACK_PLAN_FAILED`, or memory when `MEMORY_INSUFFICIENT`/absent). Any other
+  `LOCAL_MODELS_RECOVERY_REQUIRED` failure says the local model service didn't
+  start or couldn't be verified and ends with
+  `Details (<errorCauseCode>): <job message>`, which carries the localmodels
+  tool's own reason; only `INSUFFICIENT_VRAM` (or `VRAM_INSUFFICIENT`) blames
+  GPU memory. While installing or resuming, `LocalServer`
   emits `local-server.busy` so `PowerGuard` keeps the system from suspending
   mid-download without toggling the saved `preventSleep` preference. An install that stopped
   before the computer enrolled is not resumed: setup shows again and Install

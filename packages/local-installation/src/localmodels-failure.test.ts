@@ -185,6 +185,44 @@ it("turns localmodels.stack-error/v1 JSON from uncaptured stack apply output int
   });
 });
 
+it("keeps the tool's own stack-error/v1 reason and names its error code without a cause code", () => {
+  const stackArgs = ["stack", "apply", "/private/plan.json", "--jsonl"];
+  const execution = localmodelsFailure(stackArgs, {
+    code: 1,
+    stdout: "",
+    stderr: `${JSON.stringify({
+      schema: "localmodels.stack-error/v1",
+      event: "error",
+      code: "STACK_APPLY_FAILED",
+      category: "execution",
+      message: "deployment interrupted: the service may have started",
+    })}\n`,
+  });
+  expect(execution).toMatchObject({
+    code: "STACK_APPLY_FAILED",
+    causeCode: "STACK_APPLY_FAILED",
+    cause: "deployment interrupted: the service may have started",
+  });
+
+  const explained = localmodelsFailure(stackArgs, {
+    code: 2,
+    stdout: "",
+    stderr: `${JSON.stringify({
+      schema: "localmodels.stack-error/v1",
+      event: "error",
+      code: "STACK_APPLY_FAILED",
+      category: "guard",
+      causeCode: "STACK_REPLAN_FAILED",
+      message: "requires 8.5 GiB free VRAM, 7.96 GiB total.",
+    })}\n`,
+  });
+  expect(explained).toMatchObject({
+    causeCode: "STACK_REPLAN_FAILED",
+    cause:
+      "The saved local model plan no longer fits this computer's current memory or model catalog (requires 8.5 GiB free VRAM, 7.96 GiB total).",
+  });
+});
+
 it("turns a failed stack apply JSONL result event into a readable cause", () => {
   const failure = localmodelsFailure(["stack", "apply"], {
     code: 1,
