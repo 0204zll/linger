@@ -56,6 +56,31 @@ async function writeDesktopInstance(home: string, port: number): Promise<void> {
   );
 }
 
+// Writes the desktop instance and, unless pending, a native.env matching
+// user.env, so a warm resume may take the fast-ready path.
+function writeAppliedInstance(home: string, applied = true): void {
+  const root = instanceRoot({ name: "desktop", home });
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  writeFileSync(
+    path.join(root, "instance.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      name: "desktop",
+      mode: "source-native",
+      root,
+      project: composeProject(root, "desktop"),
+      origin: "http://localhost:3000",
+      port: 3000,
+      releaseDir: "/source",
+      computerConfig: path.join(root, "computer", "config.json"),
+      computerExecutable: "linger-computer",
+    }),
+    { mode: 0o600 },
+  );
+  if (applied)
+    writeFileSync(path.join(root, "native.env"), "", { mode: 0o600 });
+}
+
 function setupResumeFixture(
   installerScript: string,
   options: {
@@ -69,6 +94,8 @@ function setupResumeFixture(
     watchMs?: number;
     unreachableGraceMs?: number;
     withRecord?: boolean;
+    // Leaves out native.env so user.env counts as not yet applied.
+    userEnvironmentPending?: boolean;
     initialConfig?: Parameters<ConfigStore["update"]>[0];
   } = {},
 ) {
@@ -94,6 +121,7 @@ function setupResumeFixture(
         origin: "http://localhost:3000",
       }),
     );
+    writeAppliedInstance(home, !options.userEnvironmentPending);
   }
 
   const logs: Array<{
@@ -1803,6 +1831,7 @@ describe("LocalServerModule warm restart fast path", () => {
         version: "0.16.20",
       }),
     );
+    writeAppliedInstance(home);
 
     const logs: Array<{
       level: string;
@@ -2389,6 +2418,7 @@ describe("LocalServerModule warm restart fast path", () => {
         version: "0.16.20",
       }),
     );
+    writeAppliedInstance(home);
 
     const logs: Array<{ event: string }> = [];
     const config = new ConfigStore(path.join(root, "config.json"), {
@@ -2462,5 +2492,120 @@ describe("LocalServerModule warm restart fast path", () => {
       ),
     ).toBeUndefined();
     await host.stop("quit");
+  });
+
+  const warmOptions = {
+    serverIdentity: async () => ({
+      origin: "http://localhost:3000",
+      teamhub: "http://127.0.0.1:8080",
+      key: new Uint8Array(32),
+    }),
+    proveServer: async () => {},
+    initialConfig: {
+      runtimeEnvironment: { LINGER_LOCALMODELS_BIN: "/tools/localmodels" },
+    },
+  };
+  const writeWarmRecord = (home: string, repo: string) =>
+    writeFileSync(
+      path.join(home, "desktop", "local-server.json"),
+      JSON.stringify({
+        home,
+        repo,
+        origin: "http://localhost:3000",
+        version: "0.16.20",
+      }),
+    );
+
+  it("leaves a background reconcile alone while the services it restarts do not answer", async () => {
+    const root = tempDirectory();
+    const repo = createValidRepo(root);
+    const gate = path.join(root, "release-resume.flag");
+    const server = { up: true };
+    // Each --resume counts itself and waits for the gate before succeeding.
+    const f = setupResumeFixture(
+      `
+        const fs = require("node:fs");
+        fs.appendFileSync(require("node:path").join(__dirname, "runs"), "x");
+        const timer = setInterval(() => {
+          if (!fs.existsSync(${JSON.stringify(gate)})) return;
+          clearInterval(timer);
+          process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");
+        }, 10);
+      `,
+      {
+        ...warmOptions,
+        fetch: (async () => {
+          if (!server.up) throw new Error("offline");
+          return new Response("", { status: 200 });
+        }) as typeof fetch,
+        watchMs: 30,
+        unreachableGraceMs: 30,
+      },
+    );
+    writeWarmRecord(f.home, repo);
+    const runs = () => {
+      try {
+        return readFileSync(path.join(f.installerDirectory, "runs"), "utf8")
+          .length;
+      } catch {
+        return 0;
+      }
+    };
+
+    await f.host.start();
+    await waitForInstaller(() => expect(f.module.status().phase).toBe("ready"));
+    await waitForInstaller(() => expect(runs()).toBe(1));
+    server.up = false;
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(runs()).toBe(1);
+    expect(
+      f.logs.filter(
+        (entry) => entry.event === "local_server.unreachable_resume",
+      ),
+    ).toEqual([]);
+
+    // Once the reconcile settles, the watch recovers the server again.
+    writeFileSync(gate, "");
+    await waitForInstaller(() =>
+      expect(
+        f.logs.find((entry) => entry.event === "local_server.resume_succeeded"),
+      ).toMatchObject({ fields: { background: true } }),
+    );
+    expect(
+      f.logs.find(
+        (entry) => entry.event === "local_server.resume_background_failed",
+      ),
+    ).toBeUndefined();
+    await waitForInstaller(() => expect(runs()).toBe(2));
+    expect(
+      f.logs
+        .filter((entry) => entry.event === "local_server.unreachable_resume")
+        .map((entry) => entry.fields),
+    ).toEqual([{ trigger: "watch" }]);
+    await f.host.stop("quit");
+  });
+
+  it("resumes in the foreground while user.env holds keys the services have not taken", async () => {
+    const root = tempDirectory();
+    const repo = createValidRepo(root);
+    const f = setupResumeFixture(
+      `process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");`,
+      {
+        ...warmOptions,
+        fetch: (async () => new Response("", { status: 200 })) as typeof fetch,
+        userEnvironmentPending: true,
+      },
+    );
+    writeWarmRecord(f.home, repo);
+
+    await f.host.start();
+    await waitForInstaller(() => expect(f.module.status().phase).toBe("ready"));
+    expect(
+      f.logs.find((entry) => entry.event === "local_server.resume_fast_ready"),
+    ).toBeUndefined();
+    expect(
+      f.logs.find((entry) => entry.event === "local_server.resume_succeeded"),
+    ).not.toMatchObject({ fields: { background: true } });
+    await f.host.stop("quit");
   });
 });

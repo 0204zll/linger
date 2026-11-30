@@ -87,7 +87,10 @@ import {
   windowsPrivateRefusal,
   type WindowsPrivateRefusal,
 } from "@linger/local-installation/windows-private";
-import { adoptUserEnvironment } from "@linger/local-installation/user-environment";
+import {
+  adoptUserEnvironment,
+  userEnvironmentPending,
+} from "@linger/local-installation/user-environment";
 
 import {
   NODE_RUNTIME_RELEASES,
@@ -4449,7 +4452,12 @@ export class LocalServerModule implements Module {
               const keysMoved = await this.#adoptSourceKeys(currentRecord.home);
               keysAlreadyAdopted = true;
               signal.throwIfAborted();
-              if (!keysMoved) {
+              // Keys waiting in user.env make the background resume restart
+              // the services, so that resume runs in the foreground instead.
+              if (
+                !keysMoved &&
+                !(await this.#userEnvironmentPending(currentRecord.home))
+              ) {
                 if (!serverVerified) {
                   this.#ready(
                     currentRecord.origin,
@@ -4639,6 +4647,16 @@ export class LocalServerModule implements Module {
     ctx.bus.emit("setup.open");
   }
 
+  // An unreadable instance counts as pending so the resume runs in front.
+  async #userEnvironmentPending(home: string): Promise<boolean> {
+    try {
+      const instance = await loadInstance({ name: LOCAL_INSTANCE, home });
+      return !instance || (await userEnvironmentPending(instance));
+    } catch {
+      return true;
+    }
+  }
+
   // The services can stop while the window shows them. Their supervisors
   // restart them, so one that does not answer first gets `graceMs` to come
   // back, checked again during it; one still silent after that (its
@@ -4649,7 +4667,15 @@ export class LocalServerModule implements Module {
     graceMs: number,
     throttled: boolean,
   ): Promise<void> {
-    if (this.#recovering || this.#resuming || this.#phase !== "ready") return;
+    // A background reconcile may restart the services itself; resuming now
+    // would abort it mid-restart.
+    if (
+      this.#recovering ||
+      this.#resuming ||
+      this.#reconcileAbort ||
+      this.#phase !== "ready"
+    )
+      return;
     if (
       throttled &&
       this.#recoveredAt !== undefined &&
@@ -4665,7 +4691,7 @@ export class LocalServerModule implements Module {
         await delay(graceMs / checks, undefined, {
           signal: this.#abort.signal,
         });
-        if (this.#resuming) return;
+        if (this.#resuming || this.#reconcileAbort) return;
         record = await this.#windowRecord();
         if (!record || (await this.#stillAnswers(record.origin))) return;
       }
