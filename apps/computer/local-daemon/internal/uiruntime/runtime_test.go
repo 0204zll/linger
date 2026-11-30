@@ -953,6 +953,30 @@ return {removedErr, reindexedErr, done: v.text.includes("Done")};
 	}
 }
 
+func TestWindowViewPreservesTrailingNotes(t *testing.T) {
+	r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Method {
+		case "get_window_state":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=8 pid=42 snapshot_id=s01\n- [1] AXButton \"Print\""},{"type":"text","text":"This app has an open dialog: window_id 31 \"Send print job\" (640x420)."}]}`), nil
+		case "click":
+			return json.RawMessage(`{"content":[{"type":"text","text":"click ok"},{"type":"text","text":"window_id=8 pid=42 snapshot_id=s02\n- [1] AXButton \"Print\""},{"type":"text","text":"NEW_OWNED_WINDOW window_id=31 title=\"Send print job\""}]}`), nil
+		default:
+			return nil, errors.New("unexpected call")
+		}
+	}, Limits{})
+
+	res := execute(t, r, `
+let v = await ui.window(42, 8).observe();
+const sawObserveNote = v.text.includes('Send print job');
+v = await v.click('AXButton', 'Print');
+const sawClickNote = v.text.includes('NEW_OWNED_WINDOW window_id=31');
+return {sawObserveNote, sawClickNote};
+`)
+	if !strings.Contains(string(res.Value), `"sawObserveNote":true`) || !strings.Contains(string(res.Value), `"sawClickNote":true`) {
+		t.Fatalf("expected trailing notes in v.text, got %s", res.Value)
+	}
+}
+
 func TestStartFailureDoesNotPoisonRuntime(t *testing.T) {
 	engineDir, err := filepath.Abs("../../../node_modules/quickjs-wasi")
 	if err != nil {

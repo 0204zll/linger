@@ -307,9 +307,12 @@ func TestWebToolGuideFollowsTheModelLink(t *testing.T) {
 	}{
 		{"claude", false, false, true, "select:WebSearch,WebFetch", ""},
 		{"claude", false, false, true, "Use them first. If that fails, `teamhub web search <query>`", ""},
+		{"claude", false, false, true, "explicitly asks to search in a browser or their local browser, use the browser in computer.ui_exec", ""},
 		{"codex", false, false, true, "use your built-in web search first. If that fails, `teamhub web search", "select:WebSearch"},
+		{"codex", false, false, true, "explicitly asks to search in a browser or their local browser, use the browser in computer.ui_exec", "select:WebSearch"},
 		{"claude", true, false, true, "instead of your built-in web search and fetch tools", "select:WebSearch"},
 		{"codex", true, false, true, "Web tools: search the web with `teamhub web search <query>`", "first"},
+		{"codex", true, false, true, "explicitly asks to search in a browser or their local browser, use the browser in computer.ui_exec", "first"},
 		{"claude", true, true, true, "Web tools: search the web with `teamhub web search <query>`", "built-in"},
 		{"codex", true, true, true, "`teamhub web list`", "built-in"},
 		{"pi", false, false, true, "`teamhub web open <url>`", "built-in"},

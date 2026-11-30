@@ -343,9 +343,13 @@ func runToolFixture(mode string) {
 					map[string]any{"pid": 42, "window_id": 9, "title": "b", "z_index": 3, "is_on_screen": true},
 					map[string]any{"pid": 99, "window_id": 5, "title": "Terminal", "z_index": 4, "is_on_screen": true},
 				}
-				if mode == "sheet" || mode == "window-view-sheet" || mode == "window-view-closed" || mode == "window-view-closed-text" {
-					// A Save sheet above window 9.
+				if mode == "sheet" || mode == "window-view-sheet" || mode == "window-view-overlay" || mode == "window-view-closed" || mode == "window-view-closed-text" {
+					// A Save sheet or untitled child overlay above window 9.
 					windows = append(windows, map[string]any{"pid": 42, "window_id": 12, "title": "", "z_index": 7, "is_on_screen": true})
+				}
+				if mode == "window-view-floating" {
+					// A floating utility panel (NSFloatingWindowLevel = 3) above window 9.
+					windows = append(windows, map[string]any{"pid": 42, "window_id": 14, "title": "Inspector", "layer": 3, "z_index": 10, "is_on_screen": true, "bounds": map[string]any{"width": 260, "height": 320}})
 				}
 				if mode == "new-doc-below" {
 					// A new document that Cua ranks below a restored one.
@@ -365,6 +369,15 @@ func runToolFixture(mode string) {
 			case "bring_to_front", "scroll", "hotkey":
 				if mode == "unfocused" && request.Params.Name == "bring_to_front" {
 					result = map[string]any{"isError": true, "content": []any{map[string]string{"type": "text", "text": "not verified as the focused window"}}}
+				}
+				if mode == "window-view-overlay" && request.Params.Name == "bring_to_front" {
+					if wid, ok := request.Params.Arguments["window_id"].(float64); ok {
+						if wid == 12 {
+							result = map[string]any{"isError": true, "content": []any{map[string]string{"type": "text", "text": "window is not ordinary"}}, "structuredContent": map[string]any{"code": "bring_to_front_window_not_ordinary"}}
+						} else if wid == 9 {
+							result = map[string]any{"isError": true, "content": []any{map[string]string{"type": "text", "text": "not verified as the focused window"}}, "structuredContent": map[string]any{"code": "bring_to_front_process_unverified"}}
+						}
+					}
 				}
 				if marker := os.Getenv("LINGER_LOCAL_TOOL_MARKER"); marker != "" {
 					f, _ := os.OpenFile(marker, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
@@ -448,12 +461,13 @@ func runToolFixture(mode string) {
 							closed["structuredContent"] = map[string]any{"code": "window_id_not_found", "pid": a["pid"], "window_id": 12, "suggestion": "call list_windows for current window_ids; the window may have closed"}
 						}
 						result = closed
-					case mode == "window-view-sheet" && a["window_id"] == float64(12):
-						// macOS lists a sheet's controls under its document window.
+					case (mode == "window-view-sheet" || mode == "window-view-overlay") && a["window_id"] == float64(12):
+						// macOS lists a sheet's controls under its document window, and
+						// borderless child overlays lack an AX window node.
 						result = map[string]any{"content": []any{}, "structuredContent": map[string]string{"degraded_reason": "ax_window_unresolved"}}
-					case a["since"] == "latest" && a["include_screenshot"] == false && (mode == "window-view" || mode == "window-view-sheet" || mode == "window-view-closed" || mode == "window-view-closed-text"):
+					case a["since"] == "latest" && a["include_screenshot"] == false && (mode == "window-view" || mode == "window-view-sheet" || mode == "window-view-overlay" || mode == "window-view-floating" || mode == "window-view-closed" || mode == "window-view-closed-text"):
 						result = map[string]any{"content": []any{map[string]string{"type": "text", "text": "+ [3] AXButton Save"}}, "structuredContent": map[string]string{"snapshot_id": "s00000002"}}
-					case a["since"] == nil && a["include_screenshot"] == false && mode == "window-view":
+					case a["since"] == nil && a["include_screenshot"] == false && (mode == "window-view" || mode == "window-view-overlay" || mode == "window-view-floating"):
 						result = map[string]any{"content": []any{map[string]string{"type": "text", "text": "[3] AXButton Save"}}, "structuredContent": map[string]string{"snapshot_id": "s00000002"}}
 					case a["since"] == "latest", a["include_screenshot"] == false:
 						result = map[string]any{"content": []any{}, "structuredContent": map[string]string{"degraded_reason": "ax_window_unresolved"}}
@@ -1922,6 +1936,91 @@ func TestLocalToolCuaMacInputStopsWhenTheUserTakesOver(t *testing.T) {
 	}
 }
 
+func TestLocalToolCuaMacLingerFocusDoesNotTriggerUserTakeover(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("key focus routing is macOS only")
+	}
+	windowViewDelay = 0
+	t.Cleanup(func() { windowViewDelay = 100 * time.Millisecond })
+	origStart := lookupPIDStart
+	origInfo := lookupPIDAppInfo
+	lookupPIDStart = func(context.Context, int) (string, error) { return "", nil }
+	lookupPIDAppInfo = func(_ context.Context, pid int) (string, string, bool) {
+		switch pid {
+		case 77:
+			return "com.simplexai.linger.desktop.preview", "Linger", true
+		case 99:
+			return "com.apple.Safari", "Safari", true
+		default:
+			return "", "", false
+		}
+	}
+	t.Cleanup(func() {
+		lookupPIDStart = origStart
+		lookupPIDAppInfo = origInfo
+	})
+
+	// Switching to Linger itself (pid 77) between actions must not trigger
+	// COMPUTER_USER_TOOK_OVER: focusApp brings target pid 42 back to front.
+	marker := filepath.Join(t.TempDir(), "calls-linger.jsonl")
+	c := cuaFixtureSession(t, "window-view", marker)
+	c.leased = 42
+	stubFront(t, 77, 42, 42)
+	if _, err := c.call(t.Context(), "press_key", json.RawMessage(`{"pid":42,"key":"a"}`)); err != nil {
+		t.Fatalf("expected Linger frontmost to re-front target app cleanly, got err=%v", err)
+	}
+	calls := fixtureCalls(t, marker)
+	var sawBringToFront, sawPressKey bool
+	for _, call := range calls {
+		if call.Name == "bring_to_front" {
+			sawBringToFront = true
+		}
+		if call.Name == "press_key" {
+			sawPressKey = true
+		}
+	}
+	if !sawBringToFront || !sawPressKey {
+		t.Fatalf("expected bring_to_front then press_key, calls=%v", calls)
+	}
+	if err := c.drain(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Switching to Linger mid-paste must still refuse to paste into Linger
+	// (returning COMPUTER_INPUT_NOT_SENT instead of leaking text into chat).
+	var pasted []string
+	origClip := setClipboard
+	setClipboard = func(_ context.Context, text string) (func(), error) {
+		pasted = append(pasted, text)
+		return func() {}, nil
+	}
+	pasteSettle = 0
+	t.Cleanup(func() { setClipboard, pasteSettle = origClip, 200*time.Millisecond })
+	marker = filepath.Join(t.TempDir(), "calls-paste.jsonl")
+	c = cuaFixtureSession(t, "window-view-axrefused", marker)
+	stubFront(t, 42, 42, 77)
+	_, err := c.call(t.Context(), "type_text", json.RawMessage(`{"pid":42,"text":"never-paste-into-linger"}`))
+	if err == nil || !strings.Contains(err.Error(), "COMPUTER_INPUT_NOT_SENT") || strings.Contains(err.Error(), "COMPUTER_USER_TOOK_OVER") || pasted != nil {
+		t.Fatalf("mid-paste Linger switch: err=%v pasted=%v", err, pasted)
+	}
+	if err := c.drain(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Switching to any other third-party app (pid 99) still triggers takeover.
+	marker = filepath.Join(t.TempDir(), "calls-other.jsonl")
+	c = cuaFixtureSession(t, "window-view", marker)
+	c.leased = 42
+	stubFront(t, 99)
+	_, err = c.call(t.Context(), "press_key", json.RawMessage(`{"pid":42,"key":"a"}`))
+	if err == nil || !strings.Contains(err.Error(), "COMPUTER_USER_TOOK_OVER") || len(fixtureCalls(t, marker)) != 0 {
+		t.Fatalf("third-party takeover: err=%v calls=%v", err, fixtureCalls(t, marker))
+	}
+	if err := c.drain(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func cuaFixtureSession(t *testing.T, mode, marker string) *cuaSession {
 	t.Helper()
 	client := fixtureClient(t, mode, marker)
@@ -2457,10 +2556,12 @@ func TestLocalToolCuaCodexOptimizations(t *testing.T) {
 		offscreenPanel.Bounds.Width, offscreenPanel.Bounds.Height = 300, 300
 		menuBar := listedWindow{WindowID: 6, Layer: 24, IsOnScreen: true}
 		menuBar.Bounds.Width, menuBar.Bounds.Height = 1440, 28
+		tinyOrdinary := listedWindow{WindowID: 7, Layer: 0, IsOnScreen: true}
+		tinyOrdinary.Bounds.Width, tinyOrdinary.Bounds.Height = 20, 20
 		if !includeAppWindow(ordinary) || !includeAppWindow(floatingPanel) || !includeAppWindow(modalPanelWin) {
 			t.Fatal("ordinary, floating, and modal panels should be included")
 		}
-		if includeAppWindow(tinyPanel) || includeAppWindow(offscreenPanel) || includeAppWindow(menuBar) {
+		if includeAppWindow(tinyPanel) || includeAppWindow(tinyOrdinary) || includeAppWindow(offscreenPanel) || includeAppWindow(menuBar) {
 			t.Fatal("tiny, offscreen, or menu-bar windows should be excluded")
 		}
 	})

@@ -287,4 +287,4 @@ func (op *operation) closeLinux() error {
 }
 
 // NativeLinuxToolGuide describes Linux desktop and browser entry points.
-const NativeLinuxToolGuide = `Use computer.ui_exec for Linux desktop and browser automation: ui.page for the managed browser, and ui.computer (get_window_state, screenshot, run_actions, open_url) for the signed-in X11 desktop (use desktop tools for existing Firefox; read the humanlike-browse skill for watched or signed-in sites). Search with ` + "`teamhub web search`" + `.`
+const NativeLinuxToolGuide = `Use computer.ui_exec for Linux desktop and browser automation: ui.page for the managed browser, and ui.computer (get_window_state, screenshot, run_actions, open_url) for the signed-in X11 desktop (use desktop tools for existing Firefox; read the humanlike-browse skill for watched or signed-in sites). Search with ` + "`teamhub web search`" + ` (use ui.page when asked to search in a browser); finish explicit desktop tasks with app defaults.`

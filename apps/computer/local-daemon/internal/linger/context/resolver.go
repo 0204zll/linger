@@ -68,7 +68,12 @@ const claudeWebToolGuide = `Web tools: WebSearch searches the web and WebFetch r
 const teamHubWebFallback = "If that fails, `teamhub web search <query>` and `teamhub web open <url>` search the web and read pages through the search providers the user set up, or DuckDuckGo without a key."
 
 // teamHubWebToolGuide is the web access of Pi and of a Runtime on an API link.
-const teamHubWebToolGuide = "Web tools: search the web with `teamhub web search <query>` and read one page as Markdown with `teamhub web open <url>`; both call search services such as Tavily or Exa and never drive a browser; `teamhub web list` shows the search backends and which are ready. Run `teamhub web search --help` for filters. Never open a search engine's results page; search with `teamhub web search`."
+const teamHubWebToolGuide = "Web tools: search the web with `teamhub web search <query>` and read one page as Markdown with `teamhub web open <url>`; both call search services such as Tavily or Exa and never drive a browser; `teamhub web list` shows the search backends and which are ready. Run `teamhub web search --help` for filters. For ordinary searches, use `teamhub web search` rather than opening a search engine's results page; when the user explicitly asks to search in a browser or their local browser, use the browser in computer.ui_exec instead."
+
+// explicitBrowserSearchOverride keeps ordinary lookups on fast search tools
+// while ensuring explicit browser/local-browser search requests actually drive
+// the browser instead of falling back to web search.
+const explicitBrowserSearchOverride = "When the user explicitly asks to search in a browser or their local browser, use the browser in computer.ui_exec instead of web search tools."
 
 // teamHubWebOverOwnTools follows teamHubWebToolGuide for a Runtime on an API
 // link that still has its own web tools.
@@ -161,9 +166,9 @@ func webToolGuide(runtimeType string, apiLink, modelGateway, teamHubCLI bool) st
 	case apiLink:
 		return teamHubWebToolGuide + " " + teamHubWebOverOwnTools
 	case runtimeType == "claude":
-		return claudeWebToolGuide + " Use them first. " + teamHubWebFallback
+		return claudeWebToolGuide + " Use them first. " + teamHubWebFallback + " " + explicitBrowserSearchOverride
 	default:
-		return "Web tools: use your built-in web search first. " + teamHubWebFallback
+		return "Web tools: use your built-in web search first. " + teamHubWebFallback + " " + explicitBrowserSearchOverride
 	}
 }
 

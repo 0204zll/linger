@@ -1057,17 +1057,27 @@ the Agent named last.
 A modal dialog, a window at `NSModalPanelWindowLevel`, is in none of those
 lists: Cua `list_windows` holds only layer-0 windows, and a screenshot of a
 window shows that window alone. The Daemon asks the window server for an
-application's on-screen modal dialogs and names any other than the addressed
-window in the result of `get_window_state`, `list_windows` with a `pid`, and
-each input. Foreground input and keys addressed to such a dialog pass the
-front-window check, and `bring_to_front` on it brings the application forward
-without a `window_id`, which Cua accepts only for ordinary windows. Each query
-takes about 150 ms: a read or a background input makes one, and a foreground
-input or key that names a window makes two.
+application's visible (`alpha > 0.01`, larger than `40x40`) modal dialogs and
+names any other than the addressed window in the result of `get_window_state`,
+`list_windows` with a `pid`, and each input (omitting floating utility panels
+at `NSFloatingWindowLevel` and untitled sibling overlays when already
+addressing a modal dialog). Foreground input and keys addressed to a visible
+floating or modal panel pass the front-window check, and `bring_to_front` on it
+(or any window Cua rejects with `bring_to_front_window_not_ordinary`) brings
+the application forward without a `window_id`, which Cua accepts only for
+ordinary windows. Floating utility panels and non-blocking overlays (off-screen,
+transparent, tiny, or untitled child windows without an AX window during
+foreground pointer clicks) do not hijack `focusedWindow` or block input to the
+application's main window. Each query takes about 150 ms: a read or a
+background input makes one, and a foreground input or key that names a window
+makes two.
 
 The Daemon remembers the application it raised last. When the user brings
 another application forward, key input returns `COMPUTER_USER_TOOK_OVER` and the
-Daemon does not take the foreground back. Before every key and every 16
+Daemon does not take the foreground back (switching to the Linger desktop client
+itself to view or reply in chat is exempt so `focusApp` can re-front the target
+app without interrupting the flow, while mid-typing and paste guards still check
+that the target app itself is frontmost). Before every key and every 16
 characters of text, the Daemon checks the frontmost application; if it changed
 midway, it stops and returns `COMPUTER_INPUT_PARTIAL` with the number of
 characters typed.

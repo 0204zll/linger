@@ -598,8 +598,19 @@ const bridgeBytecode = compiler.compile(`(() => {
         return hydrateView(await pending, revision);
       };
       const view = (result, revision, parsed) => {
-        const state = result.content?.find(part => part.type === 'text' && part.text.startsWith(prefix));
-        const text = state?.text ?? 'Window tree unavailable; inspect the result or observe again.';
+        const parts = Array.isArray(result.content) ? result.content : [];
+        const stateIndex = parts.findIndex(part => part.type === 'text' && part.text.startsWith(prefix));
+        const state = stateIndex >= 0 ? parts[stateIndex] : undefined;
+        let text = state?.text ?? 'Window tree unavailable; inspect the result or observe again.';
+        if (stateIndex >= 0) {
+          const notes = parts
+            .slice(stateIndex + 1)
+            .filter(part => part.type === 'text' && typeof part.text === 'string' && part.text.trim() !== '')
+            .map(part => part.text);
+          if (notes.length > 0) {
+            text += '\\n\\n' + notes.join('\\n');
+          }
+        }
         const send = async (method, buildArgs) => {
           if (revision !== revisions.computer) throw new Error('Window observation expired; observe again');
           const pending = c[method](buildArgs());

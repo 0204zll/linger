@@ -514,6 +514,7 @@ func TestUnifiedUIToolGuidanceAndInvalidHelpTopic(t *testing.T) {
 		{
 			os: "darwin",
 			want: []string{
+				"explicitly asks to browse or search in a browser or their local browser",
 				"macOS desktop: discover and read a named window in one call:",
 				"copying exact role/name from v.text.",
 				"ui.help('guide')",
@@ -620,7 +621,9 @@ func TestUnifiedUILazyPlaybookInjectionAndGuideHelp(t *testing.T) {
 
 	// ui.help('guide') reloads the playbook on demand (post-compaction recovery).
 	guideResp := f.execute(t, `return await ui.help('guide');`)
-	if !strings.Contains(string(guideResp), `"topic":"guide"`) || !strings.Contains(string(guideResp), "Core ui_exec workflow:") {
+	if !strings.Contains(string(guideResp), `"topic":"guide"`) ||
+		!strings.Contains(string(guideResp), "Core ui_exec workflow:") ||
+		!strings.Contains(string(guideResp), "existing defaults instead of pausing to re-confirm") {
 		t.Fatalf("ui.help('guide') unexpected response: %s", guideResp)
 	}
 

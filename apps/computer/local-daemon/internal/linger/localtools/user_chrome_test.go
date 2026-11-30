@@ -920,11 +920,21 @@ func TestFileUploadReportsExtensionWithoutFileAccess(t *testing.T) {
 
 func TestToolGuidesCoverEverydayChromeConnection(t *testing.T) {
 	for name, guide := range map[string]string{"macOS": MacToolGuide, "Windows": WindowsToolGuide} {
-		for _, want := range []string{"teamhub browser connect", "BROWSER_CONNECTION_REQUIRED", "BROWSER_CONNECTION_INVALID"} {
+		for _, want := range []string{
+			"teamhub browser connect",
+			"BROWSER_CONNECTION_REQUIRED",
+			"BROWSER_CONNECTION_INVALID",
+			"use ui.page when asked to search in a browser",
+			"finish explicit desktop tasks with app defaults",
+		} {
 			if !strings.Contains(guide, want) {
 				t.Fatalf("%s ToolGuide missing %q", name, want)
 			}
 		}
+	}
+	if !strings.Contains(NativeLinuxToolGuide, "use ui.page when asked to search in a browser") ||
+		!strings.Contains(NativeLinuxToolGuide, "finish explicit desktop tasks with app defaults") {
+		t.Fatal("Linux ToolGuide missing explicit browser search or workflow continuity guidance")
 	}
 	if strings.Contains(NativeLinuxToolGuide, "teamhub browser connect") {
 		t.Fatal("Linux ToolGuide should not mention teamhub browser connect")
