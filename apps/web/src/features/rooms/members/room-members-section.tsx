@@ -36,7 +36,8 @@ import { eligibleRoomAgents } from "../agent-admission";
 import { roomSettingsMessages as m } from "../room-settings.messages";
 import { ActorAvatar } from "./actor-avatar";
 import { agentInfoMessages } from "./agent-info.messages";
-import { AgentStatus } from "./agent-status";
+import { availabilityLabel } from "./agent-availability-text";
+import { AgentStatus, AgentStatusDot } from "./agent-status";
 
 type AgentAvailability = TeamHubTenantAgentAvailabilitySnapshot["availability"];
 
@@ -157,12 +158,18 @@ export function RoomMembersSection({
             (candidate) => candidate.actor.id === member.actor.id,
           );
           const role = ROLE_LABELS[member.role];
+          const status =
+            member.actor.kind === "agent" && agent
+              ? availabilityByActorId.get(member.actor.id)
+              : undefined;
+          const statusId = `room-member-status-${member.actor.id}`;
           return (
             <div
               className="group flex w-full items-center transition-colors duration-150 hover:bg-accent/60"
               key={member.actor.id}
             >
               <button
+                aria-describedby={status ? statusId : undefined}
                 aria-label={t(agentInfoMessages.openProfile, {
                   name: member.actor.display_name,
                 })}
@@ -170,14 +177,29 @@ export function RoomMembersSection({
                 onClick={() => onOpenProfile?.(member.actor.id)}
                 type="button"
               >
-                <ActorAvatar
-                  actorId={member.actor.id}
-                  kind={member.actor.kind}
-                  name={member.actor.display_name}
-                  size="sm"
-                />
-                {/* One line per member: the name and its tags, then an
-                    Agent's status at the end; only a non-member role is named. */}
+                {/* An Agent's status is a dot on its avatar, as in the Room
+                    header; its words stay available to screen readers. */}
+                <span className="relative shrink-0">
+                  <ActorAvatar
+                    actorId={member.actor.id}
+                    kind={member.actor.kind}
+                    name={member.actor.display_name}
+                    size="sm"
+                  />
+                  {status ? (
+                    <AgentStatusDot
+                      availability={status}
+                      className="absolute -right-0.5 -bottom-0.5"
+                    />
+                  ) : null}
+                </span>
+                {status ? (
+                  <span className="sr-only" id={statusId}>
+                    {availabilityLabel(status, t)}
+                  </span>
+                ) : null}
+                {/* One line per member: the name and its tags; only a
+                    non-member role is named. */}
                 <span className="flex min-w-0 flex-1 items-center gap-1.5">
                   <span className="truncate text-[14px] font-medium leading-[18px]">
                     {member.actor.display_name}
@@ -190,17 +212,6 @@ export function RoomMembersSection({
                   {member.actor.kind === "agent" ? (
                     <span className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
                       {t(agentInfoMessages.agent)}
-                    </span>
-                  ) : null}
-                  {member.actor.kind === "agent" &&
-                  agent &&
-                  availabilityByActorId.has(member.actor.id) ? (
-                    <span className="ml-auto shrink-0 pl-2 text-xs text-muted-foreground">
-                      <AgentStatus
-                        availability={
-                          availabilityByActorId.get(member.actor.id)!
-                        }
-                      />
                     </span>
                   ) : null}
                 </span>
