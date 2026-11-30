@@ -323,14 +323,15 @@ export function RoomSecondaryNavigation({
                           <RoomRowTitle pinned={Boolean(room.pinned_at)}>
                             {room.name}
                           </RoomRowTitle>
-                          <span className="mt-0.5 block truncate text-xs leading-4 text-muted-foreground">
-                            {room.latest_message
-                              ? markdownPlainText(
-                                  room.latest_message.raw_message,
-                                )
-                              : (room.description ??
-                                t(roomListMessages.noMessages))}
-                          </span>
+                          {room.latest_message || room.description ? (
+                            <span className="mt-0.5 block truncate text-xs leading-4 text-muted-foreground">
+                              {room.latest_message
+                                ? markdownPlainText(
+                                    room.latest_message.raw_message,
+                                  )
+                                : room.description}
+                            </span>
+                          ) : null}
                         </span>
                         <RoomRowStatus
                           failed={failedRooms.has(room.id)}
@@ -532,13 +533,13 @@ function DirectRoomLink({
         <RoomRowTitle pinned={Boolean(room.pinned_at)}>
           {displayName}
         </RoomRowTitle>
-        <span className="mt-0.5 block truncate text-xs leading-4 text-muted-foreground">
-          {inactive
-            ? t(roomListMessages.deleted)
-            : room.latest_message
-              ? markdownPlainText(room.latest_message.raw_message)
-              : t(roomListMessages.noMessages)}
-        </span>
+        {inactive || room.latest_message ? (
+          <span className="mt-0.5 block truncate text-xs leading-4 text-muted-foreground">
+            {inactive
+              ? t(roomListMessages.deleted)
+              : markdownPlainText(room.latest_message!.raw_message)}
+          </span>
+        ) : null}
       </span>
       <RoomRowStatus failed={failed} room={room} working={working} />
     </Link>

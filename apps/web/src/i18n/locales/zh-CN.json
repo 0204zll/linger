@@ -73,7 +73,6 @@
     "search": "搜索",
     "searchShortcut": "搜索（{shortcut}）",
     "searchChats": "搜索对话",
-    "noMessages": "暂无消息",
     "deleted": "已删除",
     "deletedChat": "{name}，已删除",
     "unreadMentions": {

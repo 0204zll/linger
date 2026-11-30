@@ -10,7 +10,6 @@ export const roomListMessages = defineMessages("roomList", {
   search: "Search",
   searchShortcut: "Search ({shortcut})",
   searchChats: "Search chats",
-  noMessages: "No messages yet",
   deleted: "Deleted",
   deletedChat: "{name}, Deleted",
   unreadMentions: {
