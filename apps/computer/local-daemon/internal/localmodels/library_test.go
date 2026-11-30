@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -157,6 +158,41 @@ func TestRefreshDerivesModelsDirFallbackWhenToolOmitsIt(t *testing.T) {
 	if snapshot.Host == nil || snapshot.Host.ModelsDir != "/custom/models/root" ||
 		snapshot.Host.ModelsDirExists == nil || *snapshot.Host.ModelsDirExists {
 		t.Fatalf("explicit host = %+v, want /custom/models/root exists=false", snapshot.Host)
+	}
+}
+
+func TestRefreshDerivesModelsDirFallbackPreservesSymlinkBaseDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlink test")
+	}
+	fake := newFakeTool(t)
+	outer := t.TempDir()
+	realBase := filepath.Join(outer, "private-var", "linger", "models")
+	if err := os.MkdirAll(realBase, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	varAlias := filepath.Join(outer, "var-alias")
+	if err := os.Symlink(filepath.Join(outer, "private-var"), varAlias); err != nil {
+		t.Fatal(err)
+	}
+	symlinkBase := filepath.Join(varAlias, "linger", "models")
+	fake.tool.BaseDirectory = symlinkBase
+	fake.write("status.json", status(model(testModel, "absent")))
+
+	wantDir := filepath.Join(symlinkBase, "models")
+	snapshot := newLibrary(t, fake, &recorder{}, time.Second).Refresh(context.Background())
+	if snapshot.Host == nil || snapshot.Host.ModelsDir != wantDir ||
+		snapshot.Host.ModelsDirExists == nil || *snapshot.Host.ModelsDirExists {
+		t.Fatalf("symlink fallback (missing) host = %+v, want models_dir=%q exists=false", snapshot.Host, wantDir)
+	}
+
+	if err := os.MkdirAll(filepath.Join(realBase, "models"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	snapshot = newLibrary(t, fake, &recorder{}, time.Second).Refresh(context.Background())
+	if snapshot.Host == nil || snapshot.Host.ModelsDir != wantDir ||
+		snapshot.Host.ModelsDirExists == nil || !*snapshot.Host.ModelsDirExists {
+		t.Fatalf("symlink fallback (present) host = %+v, want models_dir=%q exists=true", snapshot.Host, wantDir)
 	}
 }
 

@@ -232,6 +232,64 @@ describe("LocalModelsStorage (real filesystem POSIX)", () => {
     });
   });
 
+  it("handles macOS /var-style symlinked baseDir and target paths without false containment failures", async () => {
+    const outer = await makeTempDir();
+    const privateBase = path.join(outer, "private-var", "linger", "models");
+    const privateModelsRoot = path.join(privateBase, "models");
+    const privateDeployDir = path.join(privateBase, "deployments", "d1");
+    await fs.mkdir(privateModelsRoot, { recursive: true });
+    await fs.mkdir(privateDeployDir, { recursive: true });
+    const weightFile = path.join(privateModelsRoot, "qwen3.gguf");
+    const apiKeyFile = path.join(privateDeployDir, "api-key");
+    await fs.writeFile(weightFile, "weights");
+    await fs.writeFile(apiKeyFile, "secret");
+
+    const varAlias = path.join(outer, "var-alias");
+    await fs.symlink(path.join(outer, "private-var"), varAlias);
+    const symlinkBase = path.join(varAlias, "linger", "models");
+    const symlinkModelsRoot = path.join(symlinkBase, "models");
+    const symlinkWeight = path.join(symlinkModelsRoot, "qwen3.gguf");
+    const realModelsRoot = await fs.realpath(privateModelsRoot);
+    const realWeight = await fs.realpath(weightFile);
+
+    // Configured baseDir uses the /var symlink spelling; both symlink and resolved targets work.
+    const openPath = vi.fn(async () => "");
+    const showItemInFolder = vi.fn();
+    const symlinkRooted = new LocalModelsStorage({
+      platform: "darwin",
+      resolveBaseDir: () => symlinkBase,
+      openPath,
+      showItemInFolder,
+    });
+    expect(await symlinkRooted.openFolder()).toEqual({ ok: true });
+    expect(openPath).toHaveBeenCalledExactlyOnceWith(realModelsRoot);
+    expect(await symlinkRooted.revealPath(symlinkWeight)).toEqual({ ok: true });
+    expect(showItemInFolder).toHaveBeenLastCalledWith(realWeight);
+    expect(await symlinkRooted.revealPath(weightFile)).toEqual({ ok: true });
+    expect(showItemInFolder).toHaveBeenLastCalledWith(realWeight);
+    expect(openPath).toHaveBeenCalledOnce();
+    expect(
+      await symlinkRooted.revealPath(
+        path.join(symlinkModelsRoot, "..", "deployments", "d1", "api-key"),
+      ),
+    ).toEqual({ ok: false, code: "OUTSIDE_ROOT" });
+
+    // Configured baseDir uses the resolved /private/var spelling while target preserves /var.
+    const showResolved = vi.fn();
+    const openResolved = vi.fn(async () => "");
+    const resolvedRooted = new LocalModelsStorage({
+      platform: "darwin",
+      resolveBaseDir: () => privateBase,
+      openPath: openResolved,
+      showItemInFolder: showResolved,
+    });
+    expect(await resolvedRooted.revealPath(symlinkWeight)).toEqual({
+      ok: true,
+    });
+    expect(showResolved).toHaveBeenCalledExactlyOnceWith(realWeight);
+    expect(openResolved).not.toHaveBeenCalled();
+  });
+
   it("returns NOT_FOUND before first download and NOT_AVAILABLE when unconfigured", async () => {
     const baseDir = await makeTempDir();
     const storage = new LocalModelsStorage({

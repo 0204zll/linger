@@ -468,6 +468,13 @@ func TestLocalModelsViewRedactsStoragePathsForNonOwnersAndKeepsOfflineHost(t *te
 			t.Fatalf("non-owner saw model storage on %s: %+v", entry.Model.Id, entry.Model.Storage)
 		}
 	}
+	encodedMember, err := json.Marshal(memberView)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encodedMember), "/home/alice") || strings.Contains(string(encodedMember), `"models_dir"`) || strings.Contains(string(encodedMember), `"storage"`) {
+		t.Fatalf("non-owner serialized localModelsView leaked host path: %s", encodedMember)
+	}
 
 	// Offline Computer with no snapshot still preserves host.models_dir for owner only.
 	noSnap := record

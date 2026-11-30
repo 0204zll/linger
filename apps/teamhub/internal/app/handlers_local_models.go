@@ -183,17 +183,11 @@ func localModelsView(record agentruntimestate.LocalModelsRecord, viewerID string
 	if localComputerOnline(record.Status, record.LastSeenAt, now) {
 		view.Computer.Status = httpapi.LocalModelsComputerOnline
 	}
-	if len(record.Host) > 0 {
-		var host httpapi.LocalModelHost
-		if err := json.Unmarshal(record.Host, &host); err != nil {
-			return httpapi.LocalModelsView{}, err
-		}
-		if !view.ViewerIsOwner {
-			host.ModelsDir = nil
-			host.ModelsDirExists = nil
-		}
-		view.Computer.Host = &host
+	host, err := decodePublicLocalModelHost(record.Host, view.ViewerIsOwner)
+	if err != nil {
+		return httpapi.LocalModelsView{}, err
 	}
+	view.Computer.Host = host
 	if len(record.Snapshot) == 0 {
 		view.Reason = &httpapi.LocalModelsViewUnavailableReason{Code: httpapi.LocalModelsViewNotReported}
 		return view, nil
@@ -237,6 +231,24 @@ func localModelsView(record agentruntimestate.LocalModelsRecord, viewerID string
 		view.Models = append(view.Models, httpapi.LocalModelView{Model: model, UsedBy: users})
 	}
 	return view, nil
+}
+
+// decodePublicLocalModelHost unmarshals a Computer's stored host snapshot for
+// public responses and strips owner-only host filesystem paths when the viewer
+// does not own the Computer.
+func decodePublicLocalModelHost(raw json.RawMessage, viewerIsOwner bool) (*httpapi.LocalModelHost, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var host httpapi.LocalModelHost
+	if err := json.Unmarshal(raw, &host); err != nil {
+		return nil, err
+	}
+	if !viewerIsOwner {
+		host.ModelsDir = nil
+		host.ModelsDirExists = nil
+	}
+	return &host, nil
 }
 
 // localComputerOnline applies the Computers page rule: online only while the
