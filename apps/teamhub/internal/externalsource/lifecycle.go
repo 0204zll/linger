@@ -170,6 +170,7 @@ func (s *Service) reconcileConnectionJob(ctx context.Context, connectionID strin
 		return err
 	}
 	check.hourlyRetryFloor = true
+	check.firstAttempt = firstAttempt
 	defer check.finish(&resultErr)
 	// A preceding replica may have completed after our due-row snapshot.
 	var stillDue bool
@@ -186,7 +187,7 @@ func (s *Service) reconcileConnectionJob(ctx context.Context, connectionID strin
 
 	report, err := s.connectionStatus(ctx, connection)
 	status := report.Status
-	if linkExpired && (err == nil && status != composio.ConnectionActive || err != nil && upstreamGone(err)) {
+	if shouldAbandonExpiredConnectionAttempt(linkExpired, status, err) {
 		s.logger.Warn("external connection attempt abandoned",
 			"connection_id", connection.ID,
 			"provider", connection.Provider,
@@ -197,11 +198,27 @@ func (s *Service) reconcileConnectionJob(ctx context.Context, connectionID strin
 		return s.abandonConnectionAttempt(ctx, connection)
 	}
 	if err != nil {
-		delay := check.failed("connection_status", err)
-		code, _, _ := connectionIdentityFailurePolicy(connection.Provider, err)
-		if code != "provider_rate_limited" {
-			code = "provider_status_unavailable"
+		code, _, failConnection := connectionStatusFailurePolicy(err, firstAttempt)
+		if failConnection {
+			nextCheck := terminalConnectionFailureNextCheck(time.Now().UTC(), firstAttempt, connection.ConnectExpiresAt)
+			if mutationErr := s.commitAccountExternalConnectionsMutation(ctx, connection.AccountID, func(tx pgx.Tx) (bool, error) {
+				result, updateErr := tx.Exec(ctx, `UPDATE external_connections SET status='failed',connect_url=NULL,status_checked_at=now(),status_error_code=$3,status_check_requested_at=NULL,next_status_check_at=$4,updated_at=now() WHERE id=$1 AND revision=$2 AND status NOT IN ('disconnecting','revoke_pending','revoked')`, connection.ID, connection.Revision, code, nextCheck)
+				if updateErr != nil {
+					return false, updateErr
+				}
+				if result.RowsAffected() == 1 && connection.Status == "pending" {
+					if settleErr := jobs.InsertTx(ctx, tx, ConnectionAuthorizationSettleArgs{ConnectionID: connection.ID}, nil); settleErr != nil {
+						return false, settleErr
+					}
+				}
+				return result.RowsAffected() == 1 && (connection.Status != "failed" || connection.StatusErrorCode != code || connection.StatusCheckRequestedAt != nil), nil
+			}); mutationErr != nil {
+				return mutationErr
+			}
+			check.logTerminalFailure("connection_status", code, err)
+			return nil
 		}
+		delay := check.failed("connection_status", err)
 		if mutationErr := s.commitAccountExternalConnectionsMutation(ctx, connection.AccountID, func(tx pgx.Tx) (bool, error) {
 			result, updateErr := tx.Exec(ctx, `UPDATE external_connections SET status_error_code=$3,next_status_check_at=now()+$4::interval,status_check_requested_at=NULL,updated_at=now() WHERE id=$1 AND revision=$2`, connection.ID, connection.Revision, code, durationInterval(delay))
 			return updateErr == nil && result.RowsAffected() == 1 && (connection.StatusErrorCode != code || connection.StatusCheckRequestedAt != nil), updateErr
@@ -293,6 +310,63 @@ func (s *Service) reconcileConnectionJob(ctx context.Context, connectionID strin
 		return &connectionPending{poll: pendingPoll}
 	}
 	return nil
+}
+
+// shouldAbandonExpiredConnectionAttempt reports whether a never-activated
+// first attempt whose Connect Link has expired should be abandoned.
+func shouldAbandonExpiredConnectionAttempt(linkExpired bool, status composio.ConnectionStatus, err error) bool {
+	if !linkExpired {
+		return false
+	}
+	if err != nil {
+		return IsTerminalConnectionStatusError(err)
+	}
+	return status != composio.ConnectionActive
+}
+
+// terminalConnectionFailureNextCheck schedules the follow-up status check for a
+// terminally failed connection, ensuring next_status_check_at is always in the
+// future so the 1-minute due-connection sweep cannot loop on a past timestamp.
+func terminalConnectionFailureNextCheck(now time.Time, firstAttempt bool, connectExpiresAt *time.Time) time.Time {
+	if firstAttempt && connectExpiresAt != nil && connectExpiresAt.After(now) {
+		return *connectExpiresAt
+	}
+	return now.Add(6 * time.Hour)
+}
+
+// IsTerminalConnectionStatusError reports whether a connection-status error
+// indicates the upstream connection itself is permanently gone, out of scope,
+// or failed authentication rather than a Composio API-key error or transient
+// outage.
+func IsTerminalConnectionStatusError(err error) bool {
+	if err == nil {
+		return false
+	}
+	_, _, failConnection := connectionStatusFailurePolicy(err, false)
+	return failConnection
+}
+
+func connectionStatusFailurePolicy(err error, firstAttempt bool) (code string, retryAfter time.Duration, failConnection bool) {
+	var limited *composio.RateLimitError
+	if errors.As(err, &limited) {
+		return "provider_rate_limited", max(time.Minute, limited.RetryAfter), false
+	}
+	var feishuLimited *feishu.RateLimitError
+	if errors.As(err, &feishuLimited) {
+		return "provider_rate_limited", max(time.Minute, feishuLimited.RetryAfter), false
+	}
+	if errors.Is(err, composio.ErrConnectionScope) || feishu.IsAuthFailure(err) {
+		return "provider_auth_failed", 6 * time.Hour, true
+	}
+	if upstreamGone(err) {
+		if !firstAttempt {
+			return "provider_auth_failed", 6 * time.Hour, true
+		}
+		// Tolerate brief upstream creation lag for a brand-new pending link;
+		// expired links are abandoned before reaching this policy.
+		return "provider_status_unavailable", time.Minute, false
+	}
+	return "provider_status_unavailable", time.Minute, false
 }
 
 func connectionIdentityFailurePolicy(provider string, err error) (code string, retryAfter time.Duration, failConnection bool) {

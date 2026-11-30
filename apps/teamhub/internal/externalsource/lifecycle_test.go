@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/composio"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/feishu"
 )
 
 func TestConnectionIdentityFailurePolicyRequiresDiscordGuildWithoutRapidRetry(t *testing.T) {
@@ -353,5 +354,268 @@ func TestConnectionCheckLogTerminalFailureKeepsNilResult(t *testing.T) {
 		record["error_source"] != "provider" ||
 		record["terminal"] != true {
 		t.Fatalf("unexpected log record: %#v", record)
+	}
+}
+
+func TestConnectionStatusFailurePolicy(t *testing.T) {
+	composio401 := testComposioStatusError(t, composio.ErrorSourceComposio, http.StatusUnauthorized)
+	composio403 := testComposioStatusError(t, composio.ErrorSourceComposio, http.StatusForbidden)
+	composio404 := testComposioStatusError(t, composio.ErrorSourceComposio, http.StatusNotFound)
+	composio410 := testComposioStatusError(t, composio.ErrorSourceComposio, http.StatusGone)
+	composio503 := testComposioStatusError(t, composio.ErrorSourceComposio, http.StatusServiceUnavailable)
+	if !composio.IsUnauthorized(composio401) || !composio.IsUnauthorized(composio403) {
+		t.Fatal("expected Composio 401/403 fixture errors to satisfy composio.IsUnauthorized")
+	}
+
+	tests := []struct {
+		name           string
+		err            error
+		firstAttempt   bool
+		wantCode       string
+		wantRetryAfter time.Duration
+		wantFail       bool
+	}{
+		{name: "404 established", err: composio404, firstAttempt: false, wantCode: "provider_auth_failed", wantRetryAfter: 6 * time.Hour, wantFail: true},
+		{name: "404 first attempt tolerates creation lag", err: composio404, firstAttempt: true, wantCode: "provider_status_unavailable", wantRetryAfter: time.Minute, wantFail: false},
+		{name: "410 established", err: composio410, firstAttempt: false, wantCode: "provider_auth_failed", wantRetryAfter: 6 * time.Hour, wantFail: true},
+		{name: "410 first attempt tolerates creation lag", err: composio410, firstAttempt: true, wantCode: "provider_status_unavailable", wantRetryAfter: time.Minute, wantFail: false},
+		{name: "feishu upstream gone established", err: errFeishuUpstreamGone, firstAttempt: false, wantCode: "provider_auth_failed", wantRetryAfter: 6 * time.Hour, wantFail: true},
+		{name: "feishu upstream gone first attempt", err: errFeishuUpstreamGone, firstAttempt: true, wantCode: "provider_status_unavailable", wantRetryAfter: time.Minute, wantFail: false},
+		{name: "connection scope established", err: composio.ErrConnectionScope, firstAttempt: false, wantCode: "provider_auth_failed", wantRetryAfter: 6 * time.Hour, wantFail: true},
+		{name: "connection scope first attempt", err: composio.ErrConnectionScope, firstAttempt: true, wantCode: "provider_auth_failed", wantRetryAfter: 6 * time.Hour, wantFail: true},
+		{name: "feishu auth required", err: feishu.ErrAuthorizationRequired, firstAttempt: false, wantCode: "provider_auth_failed", wantRetryAfter: 6 * time.Hour, wantFail: true},
+		{name: "feishu mailbox changed", err: feishu.ErrMailboxChanged, firstAttempt: false, wantCode: "provider_auth_failed", wantRetryAfter: 6 * time.Hour, wantFail: true},
+		{name: "composio api key 401 never fails connection", err: composio401, firstAttempt: false, wantCode: "provider_status_unavailable", wantRetryAfter: time.Minute, wantFail: false},
+		{name: "composio api key 403 never fails connection", err: composio403, firstAttempt: false, wantCode: "provider_status_unavailable", wantRetryAfter: time.Minute, wantFail: false},
+		{name: "503 transient", err: composio503, firstAttempt: false, wantCode: "provider_status_unavailable", wantRetryAfter: time.Minute, wantFail: false},
+		{name: "network transient", err: &net.DNSError{Err: "lookup failed", Name: "example.test"}, firstAttempt: false, wantCode: "provider_status_unavailable", wantRetryAfter: time.Minute, wantFail: false},
+		{name: "timeout transient", err: context.DeadlineExceeded, firstAttempt: false, wantCode: "provider_status_unavailable", wantRetryAfter: time.Minute, wantFail: false},
+		{name: "composio rate limit", err: &composio.RateLimitError{RetryAfter: 10 * time.Minute}, firstAttempt: false, wantCode: "provider_rate_limited", wantRetryAfter: 10 * time.Minute, wantFail: false},
+		{name: "feishu rate limit", err: &feishu.RateLimitError{RetryAfter: 12 * time.Minute}, firstAttempt: false, wantCode: "provider_rate_limited", wantRetryAfter: 12 * time.Minute, wantFail: false},
+		{name: "rate limit enforces 1m floor", err: &composio.RateLimitError{RetryAfter: 5 * time.Second}, firstAttempt: false, wantCode: "provider_rate_limited", wantRetryAfter: time.Minute, wantFail: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gotCode, gotRetryAfter, gotFail := connectionStatusFailurePolicy(tc.err, tc.firstAttempt)
+			if gotCode != tc.wantCode || gotRetryAfter != tc.wantRetryAfter || gotFail != tc.wantFail {
+				t.Fatalf("connectionStatusFailurePolicy(%v, %t) = (%q, %s, %t), want (%q, %s, %t)", tc.err, tc.firstAttempt, gotCode, gotRetryAfter, gotFail, tc.wantCode, tc.wantRetryAfter, tc.wantFail)
+			}
+			if !tc.firstAttempt && IsTerminalConnectionStatusError(tc.err) != tc.wantFail {
+				t.Fatalf("IsTerminalConnectionStatusError(%v) = %t, want %t", tc.err, !tc.wantFail, tc.wantFail)
+			}
+		})
+	}
+	if IsTerminalConnectionStatusError(nil) {
+		t.Fatal("IsTerminalConnectionStatusError(nil) = true, want false")
+	}
+}
+
+func TestShouldAbandonExpiredConnectionAttempt(t *testing.T) {
+	composio401 := testComposioStatusError(t, composio.ErrorSourceComposio, http.StatusUnauthorized)
+	composio403 := testComposioStatusError(t, composio.ErrorSourceComposio, http.StatusForbidden)
+	composio404 := testComposioStatusError(t, composio.ErrorSourceComposio, http.StatusNotFound)
+	composio410 := testComposioStatusError(t, composio.ErrorSourceComposio, http.StatusGone)
+	composio503 := testComposioStatusError(t, composio.ErrorSourceComposio, http.StatusServiceUnavailable)
+
+	tests := []struct {
+		name        string
+		linkExpired bool
+		status      composio.ConnectionStatus
+		err         error
+		want        bool
+	}{
+		{name: "not expired never abandons on error", linkExpired: false, err: composio.ErrConnectionScope, want: false},
+		{name: "not expired never abandons on pending", linkExpired: false, status: composio.ConnectionPending, want: false},
+		{name: "expired active is kept", linkExpired: true, status: composio.ConnectionActive, want: false},
+		{name: "expired pending is abandoned", linkExpired: true, status: composio.ConnectionPending, want: true},
+		{name: "expired failed is abandoned", linkExpired: true, status: composio.ConnectionFailed, want: true},
+		{name: "expired connection scope is abandoned", linkExpired: true, err: composio.ErrConnectionScope, want: true},
+		{name: "expired feishu auth required is abandoned", linkExpired: true, err: feishu.ErrAuthorizationRequired, want: true},
+		{name: "expired feishu mailbox changed is abandoned", linkExpired: true, err: feishu.ErrMailboxChanged, want: true},
+		{name: "expired 404 gone is abandoned", linkExpired: true, err: composio404, want: true},
+		{name: "expired 410 gone is abandoned", linkExpired: true, err: composio410, want: true},
+		{name: "expired feishu upstream gone is abandoned", linkExpired: true, err: errFeishuUpstreamGone, want: true},
+		{name: "expired composio api key 401 is not abandoned", linkExpired: true, err: composio401, want: false},
+		{name: "expired composio api key 403 is not abandoned", linkExpired: true, err: composio403, want: false},
+		{name: "expired 503 transient is not abandoned", linkExpired: true, err: composio503, want: false},
+		{name: "expired rate limit is not abandoned", linkExpired: true, err: &composio.RateLimitError{RetryAfter: time.Minute}, want: false},
+		{name: "expired network error is not abandoned", linkExpired: true, err: &net.DNSError{Err: "lookup failed", Name: "example.test"}, want: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := shouldAbandonExpiredConnectionAttempt(tc.linkExpired, tc.status, tc.err); got != tc.want {
+				t.Fatalf("shouldAbandonExpiredConnectionAttempt(%t, %q, %v) = %t, want %t", tc.linkExpired, tc.status, tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTerminalConnectionFailureNextCheckAlwaysFuture(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	future := now.Add(15 * time.Minute)
+	past := now.Add(-5 * time.Minute)
+	equal := now
+
+	if got := terminalConnectionFailureNextCheck(now, true, &future); !got.Equal(future) {
+		t.Fatalf("future first-attempt nextCheck=%s want %s", got, future)
+	}
+	for _, tc := range []struct {
+		name         string
+		firstAttempt bool
+		expiresAt    *time.Time
+	}{
+		{name: "past expiry on first attempt", firstAttempt: true, expiresAt: &past},
+		{name: "equal expiry on first attempt", firstAttempt: true, expiresAt: &equal},
+		{name: "nil expiry on first attempt", firstAttempt: true, expiresAt: nil},
+		{name: "future expiry on established connection", firstAttempt: false, expiresAt: &future},
+		{name: "past expiry on established connection", firstAttempt: false, expiresAt: &past},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := terminalConnectionFailureNextCheck(now, tc.firstAttempt, tc.expiresAt)
+			want := now.Add(6 * time.Hour)
+			if !got.Equal(want) {
+				t.Fatalf("nextCheck=%s want %s", got, want)
+			}
+			if !got.After(now) {
+				t.Fatalf("nextCheck=%s must be strictly after now=%s", got, now)
+			}
+		})
+	}
+}
+
+func TestConnectionStatusCheckRetryPolicyUsesStatusPolicy(t *testing.T) {
+	composio401 := testComposioStatusError(t, composio.ErrorSourceComposio, http.StatusUnauthorized)
+	composio403 := testComposioStatusError(t, composio.ErrorSourceComposio, http.StatusForbidden)
+	composio410 := testComposioStatusError(t, composio.ErrorSourceComposio, http.StatusGone)
+	composioRateLimit := &composio.RateLimitError{Operation: "status", RetryAfter: 10 * time.Minute}
+	feishuRateLimit := &feishu.RateLimitError{Operation: "status", RetryAfter: 12 * time.Minute}
+
+	tests := []struct {
+		name          string
+		phase         string
+		provider      string
+		firstAttempt  bool
+		err           error
+		wantCode      string
+		wantMinDelay  time.Duration
+		wantMaxDelay  time.Duration
+		wantRetryable bool
+	}{
+		{
+			name:          "connection_status composio 401 retries in ~1m",
+			phase:         "connection_status",
+			provider:      "gmail",
+			err:           composio401,
+			wantCode:      "provider_status_unavailable",
+			wantMinDelay:  time.Minute,
+			wantMaxDelay:  2 * time.Minute,
+			wantRetryable: true,
+		},
+		{
+			name:          "connection_status composio 403 retries in ~1m",
+			phase:         "connection_status",
+			provider:      "gmail",
+			err:           composio403,
+			wantCode:      "provider_status_unavailable",
+			wantMinDelay:  time.Minute,
+			wantMaxDelay:  2 * time.Minute,
+			wantRetryable: true,
+		},
+		{
+			name:          "connection_status composio 410 first attempt retries in ~1m",
+			phase:         "connection_status",
+			provider:      "gmail",
+			firstAttempt:  true,
+			err:           composio410,
+			wantCode:      "provider_status_unavailable",
+			wantMinDelay:  time.Minute,
+			wantMaxDelay:  2 * time.Minute,
+			wantRetryable: true,
+		},
+		{
+			name:          "connection_status composio 410 established uses auth failed policy",
+			phase:         "connection_status",
+			provider:      "gmail",
+			firstAttempt:  false,
+			err:           composio410,
+			wantCode:      "provider_auth_failed",
+			wantMinDelay:  6 * time.Hour,
+			wantMaxDelay:  6 * time.Hour,
+			wantRetryable: false,
+		},
+		{
+			name:          "connection_status composio rate limit honors RetryAfter",
+			phase:         "connection_status",
+			provider:      "gmail",
+			err:           composioRateLimit,
+			wantCode:      "provider_rate_limited",
+			wantMinDelay:  10 * time.Minute,
+			wantMaxDelay:  10 * time.Minute,
+			wantRetryable: true,
+		},
+		{
+			name:          "connection_status feishu rate limit honors RetryAfter",
+			phase:         "connection_status",
+			provider:      "feishu_mail",
+			err:           feishuRateLimit,
+			wantCode:      "provider_rate_limited",
+			wantMinDelay:  12 * time.Minute,
+			wantMaxDelay:  12 * time.Minute,
+			wantRetryable: true,
+		},
+		{
+			name:          "identity_refresh composio 403 still uses identity auth policy",
+			phase:         "identity_refresh",
+			provider:      "gmail",
+			err:           composio403,
+			wantCode:      "provider_auth_failed",
+			wantMinDelay:  6 * time.Hour,
+			wantMaxDelay:  6 * time.Hour,
+			wantRetryable: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&buf, nil))
+			check := &connectionCheck{
+				service:          &Service{logger: logger},
+				connection:       Connection{ID: "conn_retry_policy", Provider: tc.provider},
+				attempt:          1,
+				hourlyRetryFloor: true,
+				firstAttempt:     tc.firstAttempt,
+			}
+			delay := check.failed(tc.phase, tc.err)
+			if delay < tc.wantMinDelay || delay > tc.wantMaxDelay {
+				t.Fatalf("delay=%s want [%s, %s]", delay, tc.wantMinDelay, tc.wantMaxDelay)
+			}
+			resultErr := tc.err
+			check.finish(&resultErr)
+
+			var failure *connectionCheckFailure
+			if !errors.As(resultErr, &failure) {
+				t.Fatalf("resultErr=%v want *connectionCheckFailure", resultErr)
+			}
+			if failure.code != tc.wantCode {
+				t.Fatalf("failure.code=%q want %q", failure.code, tc.wantCode)
+			}
+			if failure.RetryableJobFailure() != tc.wantRetryable {
+				t.Fatalf("RetryableJobFailure()=%t want %t", failure.RetryableJobFailure(), tc.wantRetryable)
+			}
+			if failure.retryDelay != delay {
+				t.Fatalf("failure.retryDelay=%s want %s", failure.retryDelay, delay)
+			}
+
+			var record map[string]any
+			if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &record); err != nil {
+				t.Fatalf("unmarshal log %q: %v", buf.String(), err)
+			}
+			if record["phase"] != tc.phase || record["error_code"] != tc.wantCode {
+				t.Fatalf("log record=%#v want phase=%q error_code=%q", record, tc.phase, tc.wantCode)
+			}
+		})
 	}
 }

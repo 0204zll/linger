@@ -256,12 +256,8 @@ func (s *Service) saveProviderCanvasDraft(ctx context.Context, token, connection
 	defer func() {
 		s.logCall(ctx, "mail/canvas-draft", connection, "", "", callOutcome(err), "provider_error", providerError)
 	}()
-	status, err := s.provider.GetConnectionStatusForToolkit(ctx, connection.UpstreamConnectionID, connection.ToolkitSlug)
-	if err != nil {
-		return composio.GmailDraft{}, mapToolError(&providerOperationError{phase: "connection_status", err: err}, "execute")
-	}
-	if status != composio.ConnectionActive {
-		return composio.GmailDraft{}, mapToolError(externalsource.ErrNotActive, "execute")
+	if err = s.checkConnectionActive(ctx, connection); err != nil {
+		return composio.GmailDraft{}, err
 	}
 	current, err := s.authorizeExecution(ctx, token, connectionID)
 	if err != nil {

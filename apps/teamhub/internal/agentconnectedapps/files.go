@@ -50,7 +50,7 @@ func (s *Service) PrepareFileUpload(ctx context.Context, token string, input Fil
 	defer func() {
 		s.logCall(ctx, "files/upload-request", connection, input.ToolSlug, input.ToolVersion, callOutcome(err))
 	}()
-	status, err := s.provider.GetConnectionStatusForToolkit(ctx, connection.UpstreamConnectionID, connection.ToolkitSlug)
+	status, err := s.liveConnectionStatus(ctx, connection)
 	if err != nil {
 		return composio.FileUploadTarget{}, mapToolError(err, "search")
 	}

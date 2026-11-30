@@ -51,6 +51,29 @@ func (s *Service) CreateStatusCheck(ctx context.Context, accountID, connectionID
 	return s.loadConnection(ctx, accountID, connectionID)
 }
 
+// ScheduleConnectionReconcile advances an active Connection's next status
+// check to now and wakes its reconcile job when a live tool check observes
+// that the upstream connection is no longer active. Concurrent calls are
+// idempotent and safe against concurrent disconnect or reauthorization changes.
+func (s *Service) ScheduleConnectionReconcile(ctx context.Context, connectionID string, expectedRevision int64) error {
+	if s == nil || s.pool == nil || connectionID == "" || expectedRevision < 1 {
+		return nil
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	result, err := tx.Exec(ctx, `UPDATE external_connections SET next_status_check_at=now(),updated_at=now() WHERE id=$1 AND revision=$2 AND status='active' AND next_status_check_at>now()`, connectionID, expectedRevision)
+	if err != nil || result.RowsAffected() != 1 {
+		return err
+	}
+	if err = jobs.InsertOrWakeTx(ctx, tx, ConnectionReconcileArgs{ConnectionID: connectionID}, nil); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func (s *Service) identifyConnection(ctx context.Context, provider, upstream string, status composio.ConnectionStatus) (label, principal, teamID, teamName, userID string, err error) {
 	adapter, err := s.connectionAdapter(provider)
 	if err != nil {
@@ -281,6 +304,7 @@ func (s *Service) reconcileOneReauthorization(ctx context.Context, connectionID 
 	if err != nil {
 		return err
 	}
+	check.firstAttempt = true
 	defer check.finish(&resultErr)
 	// An expired link is checked once more: the user may have finished just in time.
 	report, err := s.connectionStatus(ctx, candidate)

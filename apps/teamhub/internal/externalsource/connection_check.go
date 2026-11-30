@@ -33,6 +33,9 @@ type connectionCheck struct {
 	// hourlyRetryFloor applies the Connection status-check hourly wait. Reauthorization
 	// checks leave it off so a connect link can still complete.
 	hourlyRetryFloor bool
+	// firstAttempt marks a brand-new pending link whose upstream status check
+	// tolerates brief 404/410 creation lag before link expiry.
+	firstAttempt bool
 }
 
 type connectionCheckDeferred struct{ until time.Time }
@@ -95,9 +98,18 @@ func connectionReconcileRetryDelay(key string, failures int, retryAfter time.Dur
 	return delay
 }
 
+func connectionCheckFailurePolicy(phase, provider string, firstAttempt bool, err error) (code string, retryAfter time.Duration) {
+	if phase == "connection_status" {
+		code, retryAfter, _ = connectionStatusFailurePolicy(err, firstAttempt)
+		return code, retryAfter
+	}
+	code, retryAfter, _ = connectionIdentityFailurePolicy(provider, err)
+	return code, retryAfter
+}
+
 func (check *connectionCheck) failed(phase string, cause error) time.Duration {
 	check.failure, check.phase = cause, phase
-	_, minimum, _ := connectionIdentityFailurePolicy(check.connection.Provider, cause)
+	_, minimum := connectionCheckFailurePolicy(phase, check.connection.Provider, check.firstAttempt, cause)
 	var delay time.Duration
 	if check.hourlyRetryFloor {
 		delay = connectionReconcileRetryDelay(check.connection.ID, check.attempt, minimum)
@@ -114,11 +126,13 @@ func (check *connectionCheck) failed(phase string, cause error) time.Duration {
 // interpolating provider payloads.
 func (check *connectionCheck) finish(result *error) {
 	defer check.release()
-	check.cancel()
+	if check.cancel != nil {
+		check.cancel()
+	}
 	if check.failure == nil {
 		return
 	}
-	code, _, _ := connectionIdentityFailurePolicy(check.connection.Provider, check.failure)
+	code, _ := connectionCheckFailurePolicy(check.phase, check.connection.Provider, check.firstAttempt, check.failure)
 	args := []any{
 		"connection_id", check.connection.ID,
 		"provider", check.connection.Provider,
@@ -172,6 +186,9 @@ func connectionCheckResult(previous error, failure *connectionCheckFailure) erro
 }
 
 func (check *connectionCheck) release() {
+	if check.session == nil {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var unlocked bool

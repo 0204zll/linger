@@ -33,7 +33,7 @@ func (s *Service) BindTools(ctx context.Context, token string, input BindToolsIn
 	if err != nil {
 		return nil, err
 	}
-	status, err := s.provider.GetConnectionStatusForToolkit(ctx, connection.UpstreamConnectionID, connection.ToolkitSlug)
+	status, err := s.liveConnectionStatus(ctx, connection)
 	if err != nil {
 		return nil, mapToolError(&providerOperationError{phase: "connection_status", err: err}, "search")
 	}

@@ -181,7 +181,7 @@ func providerErrorText(raw json.RawMessage) string {
 }
 
 func (s *Service) checkConnectionActive(ctx context.Context, connection externalsource.AgentToolConnection) error {
-	status, err := s.provider.GetConnectionStatusForToolkit(ctx, connection.UpstreamConnectionID, connection.ToolkitSlug)
+	status, err := s.liveConnectionStatus(ctx, connection)
 	if err != nil {
 		return mapToolError(&providerOperationError{phase: "connection_status", err: err}, "execute")
 	}

@@ -42,6 +42,7 @@ type connectionAuthority interface {
 	ListGrantedAgentToolConnectionsInTx(context.Context, pgx.Tx, string, string, string, string) ([]externalsource.AgentToolConnection, error)
 	LockGrantedAgentToolConnectionInTx(context.Context, pgx.Tx, string, string, string) (externalsource.AgentToolConnection, error)
 	SetAutoRemindersTx(context.Context, pgx.Tx, string, string, bool) error
+	ScheduleConnectionReconcile(context.Context, string, int64) error
 }
 
 type ToolProvider interface {
@@ -257,9 +258,31 @@ func (s *Service) Search(ctx context.Context, token string, input SearchInput) (
 		return nil, err
 	}
 
+	activeConnections, err := s.filterActiveConnections(ctx, connections)
+	if err != nil {
+		return nil, err
+	}
+	return s.searchTools(ctx, activeConnections, input.Query, input.Limit)
+}
+
+func (s *Service) liveConnectionStatus(ctx context.Context, connection externalsource.AgentToolConnection) (composio.ConnectionStatus, error) {
+	status, err := s.provider.GetConnectionStatusForToolkit(ctx, connection.UpstreamConnectionID, connection.ToolkitSlug)
+	if err != nil {
+		if externalsource.IsTerminalConnectionStatusError(err) {
+			s.scheduleConnectionReconcile(ctx, connection)
+		}
+		return "", err
+	}
+	if status != composio.ConnectionActive {
+		s.scheduleConnectionReconcile(ctx, connection)
+	}
+	return status, nil
+}
+
+func (s *Service) filterActiveConnections(ctx context.Context, connections []externalsource.AgentToolConnection) ([]externalsource.AgentToolConnection, error) {
 	activeConnections := make([]externalsource.AgentToolConnection, 0, len(connections))
 	for _, connection := range connections {
-		status, statusErr := s.provider.GetConnectionStatusForToolkit(ctx, connection.UpstreamConnectionID, connection.ToolkitSlug)
+		status, statusErr := s.liveConnectionStatus(ctx, connection)
 		if statusErr != nil {
 			return nil, mapToolError(&providerOperationError{phase: "connection_status", err: statusErr}, "search")
 		}
@@ -270,7 +293,23 @@ func (s *Service) Search(ctx context.Context, token string, input SearchInput) (
 	if len(activeConnections) == 0 {
 		return nil, &Error{Code: "app_not_connected", Message: "No active delegated connected app matches this search"}
 	}
-	return s.searchTools(ctx, activeConnections, input.Query, input.Limit)
+	return activeConnections, nil
+}
+
+func (s *Service) scheduleConnectionReconcile(ctx context.Context, connection externalsource.AgentToolConnection) {
+	if s == nil || s.connections == nil {
+		return
+	}
+	if err := s.connections.ScheduleConnectionReconcile(ctx, connection.ID, connection.Revision); err != nil {
+		logger := s.logger
+		if logger == nil {
+			logger = slog.Default()
+		}
+		logger.WarnContext(ctx, "schedule external connection reconcile failed",
+			"connection_id", connection.ID,
+			"revision", connection.Revision,
+			"error", err)
+	}
 }
 
 // Execute runs one tool call, or holds a write that needs the sponsor's

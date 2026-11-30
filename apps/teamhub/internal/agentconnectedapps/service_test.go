@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/composio"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/externalsource"
 )
@@ -265,4 +269,233 @@ type pinnedToolProvider struct {
 
 func (provider *pinnedToolProvider) GetTool(context.Context, string, string) (composio.Tool, error) {
 	return provider.tool, provider.err
+}
+
+type reconcileCall struct {
+	connectionID string
+	revision     int64
+}
+
+type fakeConnectionAuthority struct {
+	calls []reconcileCall
+	err   error
+}
+
+func (*fakeConnectionAuthority) ListGrantedAgentToolConnectionsInTx(context.Context, pgx.Tx, string, string, string, string) ([]externalsource.AgentToolConnection, error) {
+	return nil, nil
+}
+
+func (*fakeConnectionAuthority) LockGrantedAgentToolConnectionInTx(context.Context, pgx.Tx, string, string, string) (externalsource.AgentToolConnection, error) {
+	return externalsource.AgentToolConnection{}, nil
+}
+
+func (*fakeConnectionAuthority) SetAutoRemindersTx(context.Context, pgx.Tx, string, string, bool) error {
+	return nil
+}
+
+func (f *fakeConnectionAuthority) ScheduleConnectionReconcile(_ context.Context, connectionID string, expectedRevision int64) error {
+	f.calls = append(f.calls, reconcileCall{connectionID: connectionID, revision: expectedRevision})
+	return f.err
+}
+
+type statusToolProvider struct {
+	fakeToolProvider
+	status composio.ConnectionStatus
+	err    error
+}
+
+func (p *statusToolProvider) GetConnectionStatusForToolkit(context.Context, string, string) (composio.ConnectionStatus, error) {
+	return p.status, p.err
+}
+
+func TestLiveStatusCheckSchedulesReconcileOnlyForNonActiveOrTerminalErrors(t *testing.T) {
+	connection := externalsource.AgentToolConnection{
+		ID:                   "conn_gmail_1",
+		Revision:             7,
+		AppKey:               "gmail",
+		ToolkitSlug:          "gmail",
+		UpstreamConnectionID: "ca_gmail_1",
+	}
+	composio401 := composioHTTPError(t, http.StatusUnauthorized)
+	composio403 := composioHTTPError(t, http.StatusForbidden)
+	composio404 := composioHTTPError(t, http.StatusNotFound)
+	composio410 := composioHTTPError(t, http.StatusGone)
+	composio503 := composioHTTPError(t, http.StatusServiceUnavailable)
+	netErr := &net.DNSError{Err: "lookup failed", Name: "composio.example"}
+	rateLimitErr := &composio.RateLimitError{RetryAfter: time.Minute}
+
+	tests := []struct {
+		name              string
+		status            composio.ConnectionStatus
+		statusErr         error
+		reconcileErr      error
+		wantScheduled     bool
+		wantCheckCode     string
+		wantSearchCode    string
+		wantSearchSucceed bool
+	}{
+		{
+			name:              "active does not schedule",
+			status:            composio.ConnectionActive,
+			wantScheduled:     false,
+			wantSearchSucceed: true,
+		},
+		{
+			name:           "expired schedules reconcile",
+			status:         composio.ConnectionExpired,
+			wantScheduled:  true,
+			wantCheckCode:  "connection_not_active",
+			wantSearchCode: "app_not_connected",
+		},
+		{
+			name:           "failed schedules reconcile",
+			status:         composio.ConnectionFailed,
+			wantScheduled:  true,
+			wantCheckCode:  "connection_not_active",
+			wantSearchCode: "app_not_connected",
+		},
+		{
+			name:           "404 gone schedules reconcile",
+			statusErr:      composio404,
+			wantScheduled:  true,
+			wantCheckCode:  "provider_auth_failed",
+			wantSearchCode: "provider_auth_failed",
+		},
+		{
+			name:           "410 gone schedules reconcile",
+			statusErr:      composio410,
+			wantScheduled:  true,
+			wantCheckCode:  "provider_auth_failed",
+			wantSearchCode: "provider_auth_failed",
+		},
+		{
+			name:           "connection scope schedules reconcile",
+			statusErr:      composio.ErrConnectionScope,
+			wantScheduled:  true,
+			wantCheckCode:  "internal_error",
+			wantSearchCode: "internal_error",
+		},
+		{
+			name:           "composio api key 401 does not schedule",
+			statusErr:      composio401,
+			wantScheduled:  false,
+			wantCheckCode:  "provider_auth_failed",
+			wantSearchCode: "provider_auth_failed",
+		},
+		{
+			name:           "composio api key 403 does not schedule",
+			statusErr:      composio403,
+			wantScheduled:  false,
+			wantCheckCode:  "provider_auth_failed",
+			wantSearchCode: "provider_auth_failed",
+		},
+		{
+			name:           "rate limit 429 does not schedule",
+			statusErr:      rateLimitErr,
+			wantScheduled:  false,
+			wantCheckCode:  "provider_rate_limited",
+			wantSearchCode: "provider_rate_limited",
+		},
+		{
+			name:           "503 outage does not schedule",
+			statusErr:      composio503,
+			wantScheduled:  false,
+			wantCheckCode:  "provider_unavailable",
+			wantSearchCode: "provider_unavailable",
+		},
+		{
+			name:           "network error does not schedule",
+			statusErr:      netErr,
+			wantScheduled:  false,
+			wantCheckCode:  "internal_error",
+			wantSearchCode: "internal_error",
+		},
+		{
+			name:           "schedule error never masks tool error",
+			statusErr:      composio404,
+			reconcileErr:   errors.New("db temporarily busy"),
+			wantScheduled:  true,
+			wantCheckCode:  "provider_auth_failed",
+			wantSearchCode: "provider_auth_failed",
+		},
+	}
+
+	assertScheduled := func(t *testing.T, calls []reconcileCall, want bool) {
+		t.Helper()
+		if !want {
+			if len(calls) != 0 {
+				t.Fatalf("ScheduleConnectionReconcile called %+v, want none", calls)
+			}
+			return
+		}
+		if len(calls) != 1 || calls[0].connectionID != connection.ID || calls[0].revision != connection.Revision {
+			t.Fatalf("ScheduleConnectionReconcile calls = %+v, want [{%s %d}]", calls, connection.ID, connection.Revision)
+		}
+	}
+
+	assertErrorCode := func(t *testing.T, err error, wantCode string) {
+		t.Helper()
+		if wantCode == "" {
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			return
+		}
+		var domain *Error
+		if !errors.As(err, &domain) || domain.Code != wantCode {
+			t.Fatalf("err = %v, want *Error{Code:%q}", err, wantCode)
+		}
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Run("liveConnectionStatus", func(t *testing.T) {
+				authority := &fakeConnectionAuthority{err: tc.reconcileErr}
+				svc := &Service{
+					logger:      slog.New(slog.DiscardHandler),
+					connections: authority,
+					provider:    &statusToolProvider{status: tc.status, err: tc.statusErr},
+				}
+				gotStatus, err := svc.liveConnectionStatus(t.Context(), connection)
+				if tc.statusErr != nil {
+					if !errors.Is(err, tc.statusErr) || gotStatus != "" {
+						t.Fatalf("liveConnectionStatus = (%q, %v), want (\"\", %v)", gotStatus, err, tc.statusErr)
+					}
+				} else if err != nil || gotStatus != tc.status {
+					t.Fatalf("liveConnectionStatus = (%q, %v), want (%q, nil)", gotStatus, err, tc.status)
+				}
+				assertScheduled(t, authority.calls, tc.wantScheduled)
+			})
+
+			t.Run("checkConnectionActive", func(t *testing.T) {
+				authority := &fakeConnectionAuthority{err: tc.reconcileErr}
+				svc := &Service{
+					logger:      slog.New(slog.DiscardHandler),
+					connections: authority,
+					provider:    &statusToolProvider{status: tc.status, err: tc.statusErr},
+				}
+				err := svc.checkConnectionActive(t.Context(), connection)
+				assertErrorCode(t, err, tc.wantCheckCode)
+				assertScheduled(t, authority.calls, tc.wantScheduled)
+			})
+
+			t.Run("filterActiveConnections", func(t *testing.T) {
+				authority := &fakeConnectionAuthority{err: tc.reconcileErr}
+				svc := &Service{
+					logger:      slog.New(slog.DiscardHandler),
+					connections: authority,
+					provider:    &statusToolProvider{status: tc.status, err: tc.statusErr},
+				}
+				active, err := svc.filterActiveConnections(t.Context(), []externalsource.AgentToolConnection{connection})
+				if tc.wantSearchSucceed {
+					if err != nil || len(active) != 1 || active[0].ID != connection.ID {
+						t.Fatalf("active=%+v err=%v", active, err)
+					}
+				} else {
+					assertErrorCode(t, err, tc.wantSearchCode)
+				}
+				assertScheduled(t, authority.calls, tc.wantScheduled)
+			})
+		})
+	}
 }
