@@ -307,8 +307,6 @@
     "qualityCapable": "胜任",
     "qualityFrontier": "接近前沿",
     "qualityCutting": "前沿",
-    "standard": "标准版",
-    "compact": "精简版",
     "pickerTitleComputer": "适合这台电脑的模型",
     "needsComputer": "需要 {size} GB 内存",
     "needsFreeMemory": "当前可用内存不足",

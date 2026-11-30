@@ -224,12 +224,7 @@ export async function listSetupModels(
     const memoryBytes = byteCount(model.memory_bytes)
       ? model.memory_bytes
       : (needs ?? 0);
-    // The kit names a model "Name (QUANT)"; the page shows the quant apart.
-    const fullName = text(model.name) ?? library;
-    const suffix = ` (${quant})`;
-    const name = fullName.endsWith(suffix)
-      ? fullName.slice(0, -suffix.length)
-      : fullName;
+    const name = text(model.name) ?? library;
     const estimate = estimates.get(library);
     const role = roles.get(library);
     const publisher = text(model.publisher, 80);

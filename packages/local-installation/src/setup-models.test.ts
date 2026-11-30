@@ -164,7 +164,7 @@ it("lists every catalog model with the kit's estimates and whether it fits", asy
   ]);
   expect(listing.models[0]).toEqual({
     library: "inkling-2-mini:UD-Q4_K_M",
-    name: "Inkling 2 Mini",
+    name: "Inkling 2 Mini (UD-Q4_K_M)",
     publisher: "Thinking Machines",
     quant: "UD-Q4_K_M",
     family: "other",
@@ -178,7 +178,11 @@ it("lists every catalog model with the kit's estimates and whether it fits", asy
     recommended: true,
     role: "smartest",
   });
-  expect(listing.models[1]).toMatchObject({ role: "fastest", fits: true });
+  expect(listing.models[1]).toMatchObject({
+    name: "Inkling 2 Mini (UD-IQ3_XXS)",
+    role: "fastest",
+    fits: true,
+  });
   // Fits this computer, but not the memory free now.
   expect(listing.models[2]).toMatchObject({
     fits: false,

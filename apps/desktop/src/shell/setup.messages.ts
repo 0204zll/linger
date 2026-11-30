@@ -57,8 +57,6 @@ export const setupMessages = defineMessages("setup", {
   qualityCapable: "Capable",
   qualityFrontier: "Near frontier",
   qualityCutting: "Frontier",
-  standard: "Standard",
-  compact: "Compact",
   pickerTitleComputer: "Models for this computer",
   needsComputer: "Needs {size} GB of memory",
   needsFreeMemory: "Needs more free memory now",

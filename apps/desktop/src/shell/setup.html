@@ -2222,7 +2222,7 @@
       .mrow {
         position: relative;
         display: grid;
-        grid-template-columns: 20px 34px 1fr auto;
+        grid-template-columns: 20px 34px minmax(0, 1fr) auto;
         column-gap: 12px;
         align-items: start;
         width: 100%;
@@ -2289,17 +2289,8 @@
       .mrow:disabled .radio {
         opacity: 0.5;
       }
-      .mrow .nm em {
-        font-style: normal;
-        font-weight: 500;
-        color: var(--muted);
-      }
-      .mrow:disabled .nm em {
-        color: inherit;
-      }
       .mrow .nm {
         display: block;
-        white-space: nowrap;
         font-size: 14px;
         line-height: 20px;
         font-weight: 600;
@@ -4473,13 +4464,6 @@
         option.decodeTokS != null
           ? "~" + Math.round(option.decodeTokS) + " tok/s"
           : "–";
-      // Two builds of one model: the larger download is the standard one.
-      const buildText = (option, options) => {
-        const same = options.filter((other) => other.name === option.name);
-        if (same.length < 2) return "";
-        const largest = Math.max(...same.map((other) => other.downloadBytes));
-        return t(option.downloadBytes === largest ? "standard" : "compact");
-      };
       // What a model too large for this computer needs: memory as a
       // computer is sold with it, of which a model may use three quarters.
       const needsText = (option, total) => {
@@ -6265,12 +6249,8 @@
                 free: size(priced.diskFreeBytes ?? 0),
               })
             : t("modelCantPlan");
-      // The subline: who makes it; the build is in the name.
+      // The subline: who makes it.
       const cardSub = (option) => option.publisher ?? "";
-      // Two builds of one model differ at a glance: the build follows the
-      // name.
-      const nameText = (option, options) =>
-        [option.name, buildText(option, options)].filter(Boolean).join(" · ");
       // Sets a text only when it changed, so a cross-fade is not restarted.
       const setText = (el, text) => {
         if (el.textContent !== text) el.textContent = text;
@@ -6294,11 +6274,7 @@
         mcard.setAttribute("aria-busy", String(pending));
         setText(
           $("local-model-name"),
-          pending
-            ? ""
-            : option
-              ? nameText(option, options)
-              : t("localNotAvailable"),
+          pending ? "" : option ? option.name : t("localNotAvailable"),
         );
         setText(
           $("local-model-sub"),
@@ -6372,7 +6348,7 @@
           $("local-model-bar").style.width = percent(model);
           $("local-model-sys-key").hidden = held <= 0;
           setText($("local-model-sys-name"), t("memSystemComputer"));
-          setText($("local-model-key"), nameText(option, options));
+          setText($("local-model-key"), option.name);
         }
         return {
           checking: priced?.state === "checking",
@@ -6408,7 +6384,6 @@
           ];
           list.innerHTML = ordered
             .map((option) => {
-              const build = buildText(option, options);
               const brand = modelBrand(option);
               const chips = [
                 `<span class="mc">${esc(size(option.downloadBytes))}</span>`,
@@ -6443,7 +6418,7 @@
               return `<button type="button" class="mrow" role="radio"
                 data-library="${esc(option.library)}"
                 data-rec="${option.recommended ? "true" : "false"}"
-                aria-checked="false"><span class="radio" aria-hidden="true">${RADIO}</span><span class="m-ico" data-brand="${brand.brand}" data-full-bleed="${brand.fullBleed}" aria-hidden="true">${brand.html}</span><span><span class="nm">${esc(option.name)}${build ? ` <em>· ${esc(build)}</em>` : ""}</span><span class="tg">${esc(cardSub(option))}</span></span><span class="chips">${chips}</span>${lower}</button>`;
+                aria-checked="false"><span class="radio" aria-hidden="true">${RADIO}</span><span class="m-ico" data-brand="${brand.brand}" data-full-bleed="${brand.fullBleed}" aria-hidden="true">${brand.html}</span><span><span class="nm">${esc(option.name)}</span><span class="tg">${esc(cardSub(option))}</span></span><span class="chips">${chips}</span>${lower}</button>`;
             })
             .join("");
         }
