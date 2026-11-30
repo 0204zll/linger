@@ -2433,15 +2433,12 @@
     "documents": "文档",
     "agentInfo": "Agent 信息",
     "launcherTitle": "对话详情",
-    "launcherBodyWithAgent": "Agent 设置、Routine、活动和共享文档，都在对话旁边。",
-    "launcherBody": "共享文档和消息话题，都在对话旁边。",
     "agentInfoHint": "{name} · 设置与活动",
     "sharedDocumentCount": {
       "other": "{count} 个共享文档"
     },
     "browseSharedFiles": "浏览这个对话中共享的文件",
     "collaborationHint": "Agent 的职责与关系",
-    "launcherFooter": "打开消息话题、文档或 Routine，就会显示在这里，对话保持原位。",
     "loadingTask": "正在加载任务",
     "loadingCollaboration": "正在加载协作",
     "loadingFile": "正在加载文件",
