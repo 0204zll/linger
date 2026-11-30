@@ -106,6 +106,18 @@ func (t *piTurn) startup(prompt string) error {
 		if err != nil {
 			return err
 		}
+		window := piModelPositiveInt(state.Model.ContextWindow)
+		maxTokens := piModelPositiveInt(state.Model.MaxTokens)
+		if window > 0 || maxTokens > 0 {
+			t.mu.Lock()
+			if window > 0 {
+				t.contextWindow = window
+			}
+			if maxTokens > 0 {
+				t.maxTokens = maxTokens
+			}
+			t.mu.Unlock()
+		}
 		t.timing("pi.get_state_ok")
 		if err := t.proc.applyThinkingLevel(ctx, state, t.requestedThinking); err != nil {
 			return err
@@ -205,7 +217,8 @@ func (t *piTurn) finish(began time.Time, status, failure string, interrupted boo
 	outcome := t.outcomeFor(began, status, failure)
 	outcome.ExitConfirmed, outcome.ExitUnconfirmed = confirmed, !confirmed
 	if status == statusFailed && !interrupted && !p.terminated.Load() {
-		outcome.Diagnostics = processExitDiagnostics(p.cmd.ProcessState)
+		exit := processExitDiagnostics(p.cmd.ProcessState)
+		outcome.Diagnostics.ExitCode, outcome.Diagnostics.Signal = exit.ExitCode, exit.Signal
 	}
 	p.unbind(t)
 	if confirmed {
@@ -219,13 +232,17 @@ func (t *piTurn) finish(began time.Time, status, failure string, interrupted boo
 
 func (t *piTurn) outcomeFor(began time.Time, status, failure string) Outcome {
 	outcome := Outcome{Status: status, Error: failure, SessionID: t.proc.sessionID, TurnID: t.id}
-	if status != statusCompleted {
-		outcome.PublicDetail = failure
-	}
 	t.mu.Lock()
 	outcome.Output = t.output
 	outcome.Usage, outcome.LastUsage = maps.Clone(t.usage), maps.Clone(t.lastUsage)
 	compactions := t.compactions
+	if status != statusCompleted {
+		outcome.PublicDetail = failure
+		if status == statusFailed && t.failure != "" && failure == t.failure {
+			outcome.FailureCode = t.failureCode
+			outcome.Diagnostics = t.diagnostics
+		}
+	}
 	t.mu.Unlock()
 	outcome.CompactionCount = &compactions
 	outcome.ElapsedMs = time.Since(began).Milliseconds()
@@ -273,7 +290,7 @@ func (t *piTurn) settledStatus(abortAccepted bool) (string, string) {
 	t.mu.Unlock()
 	p := t.proc
 	switch {
-	case aborted && cancelled:
+	case cancelled:
 		return piStatusCancelled, "operation cancelled"
 	case aborted:
 		return statusAborted, failure

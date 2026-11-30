@@ -37,6 +37,8 @@ func TestExecutionFailureClassificationUsesStructuredSignals(t *testing.T) {
 		{"local model not loaded", "failed", "local_model_unavailable", native.RuntimeFailureDiagnostics{}, "local_model_unavailable"},
 		{"model gateway unavailable", "failed", "model_gateway_unavailable", native.RuntimeFailureDiagnostics{}, "model_gateway_unavailable"},
 		{"adapter code wins", "failed", "session_not_found", native.RuntimeFailureDiagnostics{Code: "httpConnectionFailed", StatusCode: status(401)}, "session_not_found"},
+		{"pi context too long with exit zero", "failed", "context_too_long", native.RuntimeFailureDiagnostics{Code: "contextWindowExceeded", ExitCode: status(0)}, "context_too_long"},
+		{"pi rate limited", "failed", "rate_limited", native.RuntimeFailureDiagnostics{ExitCode: status(0)}, "rate_limited"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			failure := ClassifyExecutionFailure("codex", "codex-cli 0.150.1", test.status, test.failureCode, test.diagnostics)
@@ -45,6 +47,27 @@ func TestExecutionFailureClassificationUsesStructuredSignals(t *testing.T) {
 			}
 		})
 	}
+	t.Run("pi_http_status_diagnostics", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			statusCode int
+			want       string
+		}{
+			{"401", 401, "authentication_required"},
+			{"402", 402, "rate_limited"},
+			{"403", 403, "authentication_required"},
+			{"429", 429, "rate_limited"},
+			{"503", 503, "model_service_error"},
+			{"400", 400, "execution_failed"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				failure := ClassifyExecutionFailure("pi", "", "failed", "", native.RuntimeFailureDiagnostics{StatusCode: status(tc.statusCode)})
+				if failure.Code != tc.want {
+					t.Fatalf("ClassifyExecutionFailure(status=%d) = %+v, want %q", tc.statusCode, failure, tc.want)
+				}
+			})
+		}
+	})
 }
 
 func TestExecutionFailureClassificationDoesNotPublishNativeDetails(t *testing.T) {

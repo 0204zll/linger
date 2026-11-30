@@ -927,79 +927,6 @@ var modelInvokeAuthMarkers = []string{
 
 var posixNetworkErrnoPattern = regexp.MustCompile(`\b(?:ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ENETUNREACH|ENOTFOUND)\b`)
 
-type structuredAPIError struct {
-	Code    string
-	Type    string
-	Message string
-}
-
-// parseStructuredAPIError extracts a structured provider API error object
-// (`{"error":{"code":...,"type":...}}` or top-level `{"code":...,"type":...}`)
-// from a whole JSON body or a client error line carrying an embedded JSON body.
-func parseStructuredAPIError(text string) (structuredAPIError, bool) {
-	rest := strings.TrimSpace(text)
-	for len(rest) > 0 {
-		idx := strings.IndexByte(rest, '{')
-		if idx < 0 {
-			return structuredAPIError{}, false
-		}
-		rest = rest[idx:]
-		var body struct {
-			Code    string `json:"code"`
-			Type    string `json:"type"`
-			Message string `json:"message"`
-			Error   *struct {
-				Code    string `json:"code"`
-				Type    string `json:"type"`
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		dec := json.NewDecoder(strings.NewReader(rest))
-		if err := dec.Decode(&body); err == nil {
-			if body.Error != nil && (body.Error.Code != "" || body.Error.Type != "") {
-				return structuredAPIError{
-					Code:    strings.TrimSpace(body.Error.Code),
-					Type:    strings.TrimSpace(body.Error.Type),
-					Message: strings.TrimSpace(body.Error.Message),
-				}, true
-			}
-			if body.Code != "" {
-				return structuredAPIError{
-					Code:    strings.TrimSpace(body.Code),
-					Type:    strings.TrimSpace(body.Type),
-					Message: strings.TrimSpace(body.Message),
-				}, true
-			}
-		}
-		rest = rest[1:]
-	}
-	return structuredAPIError{}, false
-}
-
-func isContextTooLongErrorCode(code string) bool {
-	switch code {
-	case "exceed_context_size_error", "context_length_exceeded", "context_window_exceeded", "contextWindowExceeded", "prompt_too_long":
-		return true
-	}
-	return false
-}
-
-func isAuthErrorCode(code string) bool {
-	switch code {
-	case "invalid_api_key", "authentication_error", "authentication_failed", "unauthorized":
-		return true
-	}
-	return false
-}
-
-func isUnavailableErrorCode(code string) bool {
-	switch code {
-	case "server_error", "overloaded_error", "service_unavailable", "unavailable_error", "model_not_loaded":
-		return true
-	}
-	return false
-}
-
 func invocationDiagnostics(invocation modelInvocation) (string, native.RuntimeFailureDiagnostics) {
 	if invocation.diagnostics == nil {
 		return "", native.RuntimeFailureDiagnostics{}
@@ -1054,21 +981,23 @@ func classifyModelInvokeFailureWithDiagnostics(
 	if apiSource == "" {
 		apiSource = stderr
 	}
-	if apiErr, ok := parseStructuredAPIError(apiSource); ok {
-		if apiErr.Code == "model_not_found" {
+	if apiErr, ok := native.ParseStructuredAPIError(apiSource); ok {
+		classifiedCode, apiDiag := native.ClassifyStructuredAPIError(apiErr)
+		if classifiedCode == "" {
+			classifiedCode = diagnosticFailureCode(apiDiag)
+		}
+		switch classifiedCode {
+		case "model_unavailable":
 			unavailable := "The model is not available to this account"
 			if apiErr.Message != "" {
 				unavailable += ": " + apiErr.Message
 			}
 			return ModelInvokeResult{Outcome: ModelInvokeRuntimeIncompatible, Reason: truncateRunes(redact.Text(unavailable), 300)}
-		}
-		if isContextTooLongErrorCode(apiErr.Code) || isContextTooLongErrorCode(apiErr.Type) {
+		case "context_too_long":
 			return ModelInvokeResult{Outcome: ModelInvokeContextTooLong, Reason: "Model invocation prompt exceeds the model context window"}
-		}
-		if isAuthErrorCode(apiErr.Code) || isAuthErrorCode(apiErr.Type) {
+		case "authentication_required":
 			return ModelInvokeResult{Outcome: ModelInvokeAuthRequired, Reason: reason}
-		}
-		if isUnavailableErrorCode(apiErr.Code) || isUnavailableErrorCode(apiErr.Type) {
+		case "model_service_error":
 			return ModelInvokeResult{Outcome: ModelInvokeRuntimeUnavailable, Reason: reason}
 		}
 	}
@@ -1106,17 +1035,19 @@ func classifyNativeModelInvokeFailure(runtimeName string, err error, answer nati
 	if err != nil {
 		return ModelInvokeResult{Outcome: ModelInvokeRuntimeUnavailable, Reason: runtimeName + " background runtime failed to start"}
 	}
-	if apiErr, ok := parseStructuredAPIError(answer.Error); ok {
-		if isContextTooLongErrorCode(apiErr.Code) || isContextTooLongErrorCode(apiErr.Type) {
+	if apiErr, ok := native.ParseStructuredAPIError(answer.Error); ok {
+		classifiedCode, apiDiag := native.ClassifyStructuredAPIError(apiErr)
+		if classifiedCode == "" {
+			classifiedCode = diagnosticFailureCode(apiDiag)
+		}
+		switch classifiedCode {
+		case "context_too_long":
 			return ModelInvokeResult{Outcome: ModelInvokeContextTooLong, Reason: "Model invocation prompt exceeds the model context window"}
-		}
-		if apiErr.Code == "model_not_found" {
+		case "model_unavailable":
 			return ModelInvokeResult{Outcome: ModelInvokeRuntimeIncompatible, Reason: runtimeName + " background model is not available"}
-		}
-		if isAuthErrorCode(apiErr.Code) || isAuthErrorCode(apiErr.Type) {
+		case "authentication_required":
 			return ModelInvokeResult{Outcome: ModelInvokeAuthRequired, Reason: runtimeName + " background authentication is required"}
-		}
-		if isUnavailableErrorCode(apiErr.Code) || isUnavailableErrorCode(apiErr.Type) {
+		case "model_service_error":
 			return ModelInvokeResult{Outcome: ModelInvokeRuntimeUnavailable, Reason: runtimeName + " background model service is unavailable"}
 		}
 	}

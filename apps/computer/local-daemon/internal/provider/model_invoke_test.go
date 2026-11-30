@@ -331,6 +331,10 @@ func TestModelInvokerClassifiesFailures(t *testing.T) {
 		{stderr: "Error: stream disconnected before completion\n", outcome: ModelInvokeFailed},
 		{event: `{"type":"turn.failed","error":{"message":"context window exceeded","codexErrorInfo":"contextWindowExceeded"}}`, outcome: ModelInvokeContextTooLong},
 		{event: `{"type":"turn.failed","error":{"message":"{\"error\":{\"type\":\"exceed_context_size_error\",\"message\":\"request exceeds context\"}}"}}`, outcome: ModelInvokeContextTooLong},
+		{event: `{"type":"turn.failed","error":{"message":"400: {\"type\":\"exceed_context_size_error\",\"code\":\"400\",\"message\":\"request exceeds context\"}"}}`, outcome: ModelInvokeContextTooLong},
+		{event: `{"type":"turn.failed","error":{"message":"400: {\"type\":\"exceed_context_size_error\",\"code\":400,\"message\":\"request exceeds context\"}"}}`, outcome: ModelInvokeContextTooLong},
+		{event: `{"type":"turn.failed","error":{"message":"{\"type\":\"exceed_context_size_error\"}"}}`, outcome: ModelInvokeContextTooLong},
+		{event: `{"type":"turn.failed","error":{"message":"{\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"too long\"}}"}}`, outcome: ModelInvokeContextTooLong},
 		{event: `{"type":"turn.failed","error":{"message":"upstream unavailable","codexErrorInfo":{"internalServerError":{"httpStatusCode":503}}}}`, outcome: ModelInvokeRuntimeUnavailable},
 	} {
 		fixture := newCodexInvokeFixture(t, func(_ context.Context, command *exec.Cmd) error {

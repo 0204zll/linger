@@ -18,6 +18,16 @@ const (
 	piMCPSyncDialog  = "linger.mcp_sync"
 )
 
+// piProviderRequestStatusKey names the fire-and-forget extension status update
+// carrying the outgoing provider request's effective output cap and model bounds.
+const piProviderRequestStatusKey = "linger.provider_request"
+
+type piProviderRequestMeta struct {
+	RequestMaxTokens int `json:"requestMaxTokens"`
+	ModelMaxTokens   int `json:"modelMaxTokens"`
+	ContextWindow    int `json:"contextWindow"`
+}
+
 // piVerdict is the answer the managed extension parses.
 type piVerdict struct {
 	Allow   bool   `json:"allow"`
@@ -41,8 +51,16 @@ func (p *piProcess) answerDialog(frame []byte) {
 		Method      string `json:"method"`
 		Title       string `json:"title"`
 		Placeholder string `json:"placeholder"`
+		StatusKey   string `json:"statusKey"`
+		StatusText  string `json:"statusText"`
 	}
 	if json.Unmarshal(frame, &request) != nil || request.ID == "" {
+		return
+	}
+	if request.Method == "setStatus" && request.StatusKey == piProviderRequestStatusKey {
+		if turn := p.boundTurn(); turn != nil {
+			turn.observeProviderRequest(request.StatusText)
+		}
 		return
 	}
 	switch request.Method {

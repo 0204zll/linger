@@ -21,14 +21,17 @@ type piEventFrame struct {
 		ID       string `json:"id"`
 		ToolName string `json:"toolName"`
 	} `json:"assistantMessageEvent"`
-	ToolName   string          `json:"toolName"`
-	ToolCallID string          `json:"toolCallId"`
-	Args       json.RawMessage `json:"args"`
-	Result     json.RawMessage `json:"result"`
-	IsError    bool            `json:"isError"`
-	Success    bool            `json:"success"`
-	FinalError json.RawMessage `json:"finalError"`
-	Aborted    bool            `json:"aborted"`
+	ToolName     string          `json:"toolName"`
+	ToolCallID   string          `json:"toolCallId"`
+	Args         json.RawMessage `json:"args"`
+	Result       json.RawMessage `json:"result"`
+	IsError      bool            `json:"isError"`
+	Success      bool            `json:"success"`
+	FinalError   json.RawMessage `json:"finalError"`
+	Aborted      bool            `json:"aborted"`
+	Reason       string          `json:"reason"`
+	WillRetry    bool            `json:"willRetry"`
+	ErrorMessage string          `json:"errorMessage"`
 }
 
 type piWireMessage struct {
@@ -103,11 +106,34 @@ func (t *piTurn) apply(event piEventFrame, observed time.Time) {
 		if !event.Success {
 			t.noteFailure(piText(event.FinalError))
 		}
-	case "auto_compaction_end":
+	case "compaction_end", "auto_compaction_end":
 		result := strings.TrimSpace(string(event.Result))
 		if !event.Aborted && result != "" && result != "null" {
 			t.mu.Lock()
 			t.compactions++
+			t.mu.Unlock()
+		} else if !event.Aborted && (result == "" || result == "null") && event.Reason == "overflow" && !event.WillRetry {
+			// Pi emits message_end before _checkCompaction emits compaction_end,
+			// so an unretried overflow failure upgrades a preceding turn error (or a
+			// turn with no assistant reply) while leaving completed replies and
+			// ambiguous length-truncation recovery intact unless compaction itself
+			// reports a structured overflow error.
+			structuredOverflow := false
+			if apiErr, ok := ParseStructuredAPIError(event.ErrorMessage); ok {
+				code, _ := ClassifyStructuredAPIError(apiErr)
+				structuredOverflow = code == "context_too_long"
+			}
+			t.mu.Lock()
+			if !t.aborted && (!t.sawAssistant || (t.failure != "" && (!t.lengthTruncated || t.failureCode == "context_too_long" || structuredOverflow))) {
+				t.failureCode = "context_too_long"
+				t.diagnostics.Code = "contextWindowExceeded"
+				if t.failure == "" {
+					t.failure = strings.TrimSpace(event.ErrorMessage)
+					if t.failure == "" {
+						t.failure = "Pi context overflow compaction failed"
+					}
+				}
+			}
 			t.mu.Unlock()
 		}
 	case "error":
@@ -119,9 +145,17 @@ func (t *piTurn) noteFailure(message string) {
 	if message == "" {
 		message = "Pi reported an error"
 	}
+	var failureCode string
+	var diagnostics RuntimeFailureDiagnostics
+	if apiErr, ok := ParseStructuredAPIError(message); ok {
+		failureCode, diagnostics = ClassifyStructuredAPIError(apiErr)
+	}
 	t.mu.Lock()
 	t.failure = message
 	t.aborted = false
+	t.lengthTruncated = false
+	t.failureCode = failureCode
+	t.diagnostics = diagnostics
 	t.mu.Unlock()
 }
 
@@ -195,7 +229,16 @@ func (t *piTurn) applyMessageEnd(message piWireMessage, observed time.Time) {
 		return
 	}
 	t.finishThinking("", observed)
+	var errorFailureCode string
+	var errorDiagnostics RuntimeFailureDiagnostics
+	if message.StopReason == "error" {
+		if apiErr, ok := ParseStructuredAPIError(message.ErrorMessage); ok {
+			errorFailureCode, errorDiagnostics = ClassifyStructuredAPIError(apiErr)
+		}
+	}
 	t.mu.Lock()
+	requestMaxTokens := t.requestMaxTokens
+	t.requestMaxTokens = 0
 	rest, id := t.filter.flush(), t.textID
 	if id == "" && rest != "" {
 		id = "pi-text-" + piRandomHex(12)
@@ -207,11 +250,32 @@ func (t *piTurn) applyMessageEnd(message piWireMessage, observed time.Time) {
 		t.output = piFilterMarkup(t.output)
 	}
 	t.failure = ""
+	t.failureCode = ""
+	t.diagnostics = RuntimeFailureDiagnostics{}
+	t.lengthTruncated = false
 	t.aborted = message.StopReason == "aborted"
-	if message.StopReason == "error" || t.aborted {
+	switch {
+	case message.StopReason == "error":
 		t.failure = message.ErrorMessage
 		if t.failure == "" {
 			t.failure = "Pi assistant message stopped: " + message.StopReason
+		}
+		t.failureCode = errorFailureCode
+		t.diagnostics = errorDiagnostics
+	case t.aborted:
+		t.failure = message.ErrorMessage
+		if t.failure == "" {
+			t.failure = "Pi assistant message stopped: " + message.StopReason
+		}
+	case message.StopReason == "length" && !t.prefillOnly:
+		t.lengthTruncated = true
+		t.failure = "Pi assistant response truncated by token limit (stopReason=length)"
+		if detail := strings.TrimSpace(message.ErrorMessage); detail != "" {
+			t.failure += ": " + detail
+		}
+		if piLengthIndicatesContextOverflow(message, t.contextWindow, t.maxTokens, requestMaxTokens) {
+			t.failureCode = "context_too_long"
+			t.diagnostics.Code = "contextWindowExceeded"
 		}
 	}
 	response := ModelResponse{Model: message.Model}
@@ -232,6 +296,28 @@ func (t *piTurn) applyMessageEnd(message piWireMessage, observed time.Time) {
 	}
 	response = t.requests.respond(response, observed)
 	t.emit(Event{Kind: EventModelResponse, ObservedAt: observed, Response: &response})
+}
+
+func piLengthIndicatesContextOverflow(message piWireMessage, contextWindow, maxTokens, requestMaxTokens int) bool {
+	if apiErr, ok := ParseStructuredAPIError(message.ErrorMessage); ok {
+		if code, _ := ClassifyStructuredAPIError(apiErr); code == "context_too_long" {
+			return true
+		}
+	}
+	if requestMaxTokens > 0 && maxTokens > 0 && requestMaxTokens < maxTokens {
+		return true
+	}
+	if contextWindow <= 0 || message.Usage == nil {
+		return false
+	}
+	if maxTokens > 0 && int64(message.Usage.Output) >= int64(maxTokens) {
+		return false
+	}
+	total := int64(message.Usage.Input) + int64(message.Usage.Output) + int64(message.Usage.CacheRead) + int64(message.Usage.CacheWrite)
+	if total >= int64(contextWindow) {
+		return true
+	}
+	return message.Usage.Output == 0 && (int64(message.Usage.Input)+int64(message.Usage.CacheRead)) >= int64(contextWindow)*99/100
 }
 
 func piMessageOf(event piEventFrame) piWireMessage {

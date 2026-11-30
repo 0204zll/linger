@@ -2124,3 +2124,100 @@ it("waits for cold-start MCP initialize and tools/list before sending a prefix w
     await rm(root, { recursive: true, force: true });
   }
 }, 30_000);
+
+it("extracts request max tokens and emits non-mutating provider request telemetry", async () => {
+  const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+  const {
+    PROVIDER_REQUEST_STATUS_KEY,
+    extractRequestMaxTokens,
+    registerProviderRequestTelemetry,
+  } = (await import(entry)) as {
+    PROVIDER_REQUEST_STATUS_KEY: string;
+    extractRequestMaxTokens: (payload: unknown) => number | undefined;
+    registerProviderRequestTelemetry: (pi: unknown) => boolean;
+  };
+
+  expect(PROVIDER_REQUEST_STATUS_KEY).toBe("linger.provider_request");
+  expect(extractRequestMaxTokens({ max_completion_tokens: 1024 })).toBe(1024);
+  expect(extractRequestMaxTokens({ max_tokens: 2048 })).toBe(2048);
+  expect(extractRequestMaxTokens({ max_output_tokens: 4096 })).toBe(4096);
+  expect(extractRequestMaxTokens({ maxTokens: 512 })).toBe(512);
+  expect(
+    extractRequestMaxTokens({ generationConfig: { maxOutputTokens: 768 } }),
+  ).toBe(768);
+  expect(extractRequestMaxTokens({ inferenceConfig: { maxTokens: 320 } })).toBe(
+    320,
+  );
+  expect(
+    extractRequestMaxTokens({
+      max_completion_tokens: 0,
+      max_tokens: -10,
+      max_output_tokens: 1.5,
+      maxTokens: "4096",
+      generationConfig: { maxOutputTokens: Number.NaN },
+      inferenceConfig: { maxTokens: Number.POSITIVE_INFINITY },
+    }),
+  ).toBeUndefined();
+  expect(extractRequestMaxTokens(undefined)).toBeUndefined();
+  expect(extractRequestMaxTokens(null)).toBeUndefined();
+  expect(extractRequestMaxTokens({})).toBeUndefined();
+
+  expect(registerProviderRequestTelemetry({})).toBe(false);
+
+  const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+  const fakePi = {
+    on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => {
+      handlers.set(event, handler);
+    },
+  };
+  expect(registerProviderRequestTelemetry(fakePi)).toBe(true);
+  const handler = handlers.get("before_provider_request");
+  expect(handler).toBeTypeOf("function");
+
+  const statuses: Array<{ key: string; text: string }> = [];
+  const payload = {
+    max_tokens: 1,
+    messages: [{ role: "user", content: "hi" }],
+  };
+  const snapshot = structuredClone(payload);
+  const returned = handler!(
+    { type: "before_provider_request", payload },
+    {
+      model: { maxTokens: 8192, contextWindow: 16384 },
+      ui: {
+        setStatus: (key: string, text: string) => {
+          statuses.push({ key, text });
+        },
+      },
+    },
+  );
+  expect(returned).toBeUndefined();
+  expect(payload).toEqual(snapshot);
+  expect(statuses).toEqual([
+    {
+      key: PROVIDER_REQUEST_STATUS_KEY,
+      text: JSON.stringify({
+        requestMaxTokens: 1,
+        modelMaxTokens: 8192,
+        contextWindow: 16384,
+      }),
+    },
+  ]);
+
+  // Emits nothing when neither payload nor model exposes positive integer bounds.
+  statuses.length = 0;
+  expect(
+    handler!(
+      { type: "before_provider_request", payload: {} },
+      {
+        model: { maxTokens: 0, contextWindow: -1 },
+        ui: {
+          setStatus: (key: string, text: string) => {
+            statuses.push({ key, text });
+          },
+        },
+      },
+    ),
+  ).toBeUndefined();
+  expect(statuses).toEqual([]);
+});

@@ -127,6 +127,7 @@ func TestClassifyPiModelInvokeFailureSanitizesAndDistinguishesCauses(t *testing.
 	tests := []struct {
 		name        string
 		err         error
+		failureCode string
 		answerError string
 		wantOutcome string
 		wantReason  string
@@ -136,6 +137,63 @@ func TestClassifyPiModelInvokeFailureSanitizesAndDistinguishesCauses(t *testing.
 			answerError: `POST http://127.0.0.1:18100/v1/chat/completions Bearer sk-secret: {"error":{"type":"exceed_context_size_error","message":"request (70000 tokens) exceeds the available context size (65536 tokens)"}}`,
 			wantOutcome: ModelInvokeContextTooLong,
 			wantReason:  "Model invocation prompt exceeds the model context window",
+		},
+		{
+			name:        "llama-server top-level numeric code context overflow",
+			answerError: `POST http://127.0.0.1:18100/v1/chat/completions: 400 {"type":"exceed_context_size_error","code":400,"message":"too long"}`,
+			wantOutcome: ModelInvokeContextTooLong,
+			wantReason:  "Model invocation prompt exceeds the model context window",
+		},
+		{
+			name:        "llama-server top-level type-only context overflow",
+			answerError: `POST http://127.0.0.1:18100/v1/chat/completions: {"type":"exceed_context_size_error"}`,
+			wantOutcome: ModelInvokeContextTooLong,
+			wantReason:  "Model invocation prompt exceeds the model context window",
+		},
+		{
+			name:        "Pi stopReason=length context overflow failure code",
+			failureCode: "context_too_long",
+			answerError: "Pi assistant response truncated by token limit (stopReason=length) https://secret.example/v1",
+			wantOutcome: ModelInvokeContextTooLong,
+			wantReason:  "Model invocation prompt exceeds the model context window",
+		},
+		{
+			name:        "Pi stopReason=length output cap without context overflow stays failed",
+			failureCode: "",
+			answerError: "Pi assistant response truncated by token limit (stopReason=length) https://secret.example/v1",
+			wantOutcome: ModelInvokeFailed,
+			wantReason:  "Pi background call did not complete",
+		},
+		{
+			name:        "structured JSON model_not_found routes through shared native classification",
+			failureCode: "model_unavailable",
+			answerError: `POST https://secret.example/v1/chat/completions: {"error":{"code":"model_not_found","message":"model missing"}}`,
+			wantOutcome: ModelInvokeRuntimeIncompatible,
+			wantReason:  "Pi background model is not available",
+		},
+		{
+			name:        "status-only 401 maps through diagnosticFailureCode",
+			answerError: "401: unauthorized on https://secret.example/v1",
+			wantOutcome: ModelInvokeAuthRequired,
+			wantReason:  "Pi background authentication is required",
+		},
+		{
+			name:        "status-only 401 no body maps through diagnosticFailureCode",
+			answerError: "401 status code (no body)",
+			wantOutcome: ModelInvokeAuthRequired,
+			wantReason:  "Pi background authentication is required",
+		},
+		{
+			name:        "status-only 503 maps through diagnosticFailureCode",
+			answerError: "503: service unavailable on https://secret.example/v1",
+			wantOutcome: ModelInvokeRuntimeUnavailable,
+			wantReason:  "Pi background model service is unavailable",
+		},
+		{
+			name:        "status-only 400 stays failed",
+			answerError: "400: bad request on https://secret.example/v1",
+			wantOutcome: ModelInvokeFailed,
+			wantReason:  "Pi background call did not complete",
 		},
 		{
 			name:        "local server POSIX ECONNREFUSED",
@@ -177,12 +235,129 @@ func TestClassifyPiModelInvokeFailureSanitizesAndDistinguishesCauses(t *testing.
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := classifyPiModelInvokeFailure(tc.err, native.Outcome{Status: "failed", Error: tc.answerError})
+			got := classifyPiModelInvokeFailure(tc.err, native.Outcome{Status: "failed", FailureCode: tc.failureCode, Error: tc.answerError})
 			if got.Outcome != tc.wantOutcome || got.Reason != tc.wantReason {
 				t.Fatalf("got = %+v; want outcome=%q reason=%q", got, tc.wantOutcome, tc.wantReason)
 			}
 			if strings.Contains(got.Reason, "127.0.0.1") || strings.Contains(got.Reason, "sk-secret") || strings.Contains(got.Reason, "secret.example") {
 				t.Fatalf("reason leaked sensitive details: %q", got.Reason)
+			}
+		})
+	}
+}
+
+func TestModelInvokerPiLengthTruncationClassification(t *testing.T) {
+	fakeBin := buildAntigravityFakeBinary(t)
+	home := t.TempDir()
+	for _, tc := range []struct {
+		name            string
+		input           string
+		contextWindow   string
+		maxTokens       string
+		wantOutcome     string
+		wantFailureCode string
+		wantPublicCode  string
+	}{
+		{
+			name:            "low_usage_large_window_returns_failed",
+			input:           "length-max-tokens",
+			contextWindow:   "200000",
+			wantOutcome:     ModelInvokeFailed,
+			wantFailureCode: "",
+			wantPublicCode:  "execution_failed",
+		},
+		{
+			name:            "near_window_with_max_tokens_4096_returns_failed",
+			input:           "length-near-window",
+			contextWindow:   "16384",
+			maxTokens:       "4096",
+			wantOutcome:     ModelInvokeFailed,
+			wantFailureCode: "",
+			wantPublicCode:  "execution_failed",
+		},
+		{
+			name:            "near_window_with_unknown_max_tokens_returns_failed",
+			input:           "length-near-window",
+			contextWindow:   "16384",
+			wantOutcome:     ModelInvokeFailed,
+			wantFailureCode: "",
+			wantPublicCode:  "execution_failed",
+		},
+		{
+			name:            "exact_window_hitting_max_tokens_4096_returns_failed",
+			input:           "length-output-cap-at-window",
+			contextWindow:   "16384",
+			maxTokens:       "4096",
+			wantOutcome:     ModelInvokeFailed,
+			wantFailureCode: "",
+			wantPublicCode:  "execution_failed",
+		},
+		{
+			name:            "exact_window_below_max_tokens_8192_returns_context_too_long",
+			input:           "length-window-below-max",
+			contextWindow:   "16384",
+			maxTokens:       "8192",
+			wantOutcome:     ModelInvokeContextTooLong,
+			wantFailureCode: "context_too_long",
+			wantPublicCode:  "context_too_long",
+		},
+		{
+			name:            "zero_output_near_full_window_returns_context_too_long",
+			input:           "length-zero-output-overflow",
+			contextWindow:   "16384",
+			wantOutcome:     ModelInvokeContextTooLong,
+			wantFailureCode: "context_too_long",
+			wantPublicCode:  "context_too_long",
+		},
+		{
+			name:            "usage_at_context_ceiling_returns_context_too_long",
+			input:           "length-overflow",
+			contextWindow:   "16384",
+			wantOutcome:     ModelInvokeContextTooLong,
+			wantFailureCode: "context_too_long",
+			wantPublicCode:  "context_too_long",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := map[string]string{
+				"HOME":                   home,
+				"PI_CODING_AGENT_DIR":    home,
+				"NATIVE_PI_FAKE":         "invoke-clamp",
+				"PI_FAKE_CONTEXT_WINDOW": tc.contextWindow,
+			}
+			if tc.maxTokens != "" {
+				env["PI_FAKE_MAX_TOKENS"] = tc.maxTokens
+			}
+			outcome, _, err := native.InvokePiModel(t.Context(), native.Profile{
+				Program: fakeBin,
+				Env:     env,
+			}, t.TempDir(), "", "", tc.input, "low")
+			if err != nil || outcome.Status != "failed" || outcome.FailureCode != tc.wantFailureCode {
+				t.Fatalf("InvokePiModel(%s) = %+v, err=%v, want failureCode=%q", tc.input, outcome, err, tc.wantFailureCode)
+			}
+			classified := ClassifyExecutionFailure("pi", "", outcome.Status, outcome.FailureCode, outcome.Diagnostics)
+			if classified.Code != tc.wantPublicCode {
+				t.Fatalf("ClassifyExecutionFailure(%s) = %+v, want code=%q", tc.input, classified, tc.wantPublicCode)
+			}
+
+			invoker := ModelInvoker{
+				TempBase: t.TempDir(),
+				Lookup: func(_ context.Context, runtimeType string) (ModelInvokeRuntime, bool, error) {
+					return ModelInvokeRuntime{
+						ExecutablePath: fakeBin,
+						Environment:    env,
+					}, runtimeType == "pi", nil
+				},
+			}
+			got := invoker.Invoke(t.Context(), ModelInvokeRequest{
+				RuntimeType:     "pi",
+				Mode:            ModelInvokeText,
+				ReasoningEffort: "low",
+				Input:           tc.input,
+				Timeout:         15 * time.Second,
+			})
+			if got.Outcome != tc.wantOutcome {
+				t.Fatalf("Invoke(%s) = %+v, want outcome=%q", tc.input, got, tc.wantOutcome)
 			}
 		})
 	}

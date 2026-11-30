@@ -107,6 +107,9 @@ func WarmupPiPrefix(ctx context.Context, profile Profile, dir, instructionsFile,
 	defer cancel()
 	turn := newPiTurn(runCtx, cancel, proc, false, releaseFence{}, profile.Logger)
 	turn.oneShot = true
+	// Prefill-only warm-up stops generation right after prefilling the static
+	// prefix, so backends may legitimately emit stopReason="length".
+	turn.prefillOnly = pin.PrefillOnly
 	if err := proc.bind(turn); err != nil {
 		return err
 	}

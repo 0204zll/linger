@@ -65,6 +65,8 @@ func InvokePiModel(ctx context.Context, profile Profile, dir, instructionsFile, 
 	defer cancel()
 	turn := newPiTurn(runCtx, cancel, proc, false, releaseFence{}, profile.Logger)
 	turn.oneShot = true
+	turn.contextWindow = piModelPositiveInt(catalog.Model.ContextWindow)
+	turn.maxTokens = piModelPositiveInt(catalog.Model.MaxTokens)
 	if err := proc.bind(turn); err != nil {
 		return Outcome{}, "", err
 	}

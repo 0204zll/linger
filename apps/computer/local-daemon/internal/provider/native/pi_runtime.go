@@ -207,6 +207,7 @@ func (p *piRuntime) reuse(ctx context.Context, proc *piProcess, plan piLaunchPla
 	proc.mu.Lock()
 	proc.prestartCreated = false
 	proc.mu.Unlock()
+	liveWindow, liveMaxTokens := proc.modelContextWindow(), proc.modelMaxTokens()
 	proc.setModel(plan.spec.Model)
 	fail := func(err error) (*Run, bool, error) {
 		cancel()
@@ -214,6 +215,11 @@ func (p *piRuntime) reuse(ctx context.Context, proc *piProcess, plan piLaunchPla
 		return nil, false, err
 	}
 	turn := newPiTurn(runCtx, cancel, proc, true, plan.fence, p.profile.Logger)
+	turn.contextWindow = liveWindow
+	if turn.contextWindow <= 0 {
+		turn.contextWindow = plan.spec.ContextWindow
+	}
+	turn.maxTokens = liveMaxTokens
 	turn.readiness = plan.spec.Readiness
 	turn.reviewer, turn.dir = plan.spec.PermissionReviewer, plan.spec.Dir
 	turn.stopHook = plan.spec.StopHook
@@ -325,6 +331,7 @@ func (p *piRuntime) spawn(ctx context.Context, plan piLaunchPlan, lock *os.File)
 	spec := plan.spec
 	runCtx, cancel := budgetContext(ctx, spec.Budget)
 	turn := newPiTurn(runCtx, cancel, proc, false, plan.fence, p.profile.Logger)
+	turn.contextWindow = spec.ContextWindow
 	turn.requestedThinking = plan.thinking
 	turn.readiness = plan.spec.Readiness
 	turn.reviewer, turn.dir = spec.PermissionReviewer, spec.Dir

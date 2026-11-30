@@ -48,6 +48,7 @@ type piCatalogModel struct {
 	Reasoning        bool                       `json:"reasoning"`
 	ThinkingLevelMap map[string]json.RawMessage `json:"thinkingLevelMap"`
 	ContextWindow    json.RawMessage            `json:"contextWindow"`
+	MaxTokens        json.RawMessage            `json:"maxTokens"`
 }
 
 // piThinkingLevels are Pi's levels in catalog order. Optional levels are
@@ -267,10 +268,7 @@ func piCatalogList(state piCatalogState, entries []json.RawMessage) (ModelList, 
 			option.Label = name
 			nameLabel = true
 		}
-		// A window that is not a whole token count stays unknown.
-		if window, err := strconv.Atoi(strings.TrimSpace(string(entry.ContextWindow))); err == nil && window > 0 {
-			option.ContextWindow = window
-		}
+		option.ContextWindow = piModelPositiveInt(entry.ContextWindow)
 		if entry.Reasoning {
 			defaultLevel := ""
 			if option.Default {
@@ -293,6 +291,14 @@ func piCatalogList(state piCatalogState, entries []json.RawMessage) (ModelList, 
 		list.Models = []ModelOption{}
 	}
 	return list, nil
+}
+
+func piModelPositiveInt(raw json.RawMessage) int {
+	// A non-integer or non-positive bound stays unknown.
+	if value, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && value > 0 {
+		return value
+	}
+	return 0
 }
 
 func piEffortSupport(levels map[string]json.RawMessage, defaultLevel string) *EffortSupport {

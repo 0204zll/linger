@@ -286,6 +286,16 @@ func (f *piResidentFakeState) handle(id, kind, message, level, customInstruction
 				state["model"] = map[string]any{"id": modelSpec}
 			}
 		}
+		if rawWindow := os.Getenv("PI_FAKE_CONTEXT_WINDOW"); rawWindow != "" {
+			if window, err := strconv.Atoi(rawWindow); err == nil && window > 0 {
+				modelMap, _ := state["model"].(map[string]any)
+				if modelMap == nil {
+					modelMap = map[string]any{"provider": "fixture", "id": "model"}
+				}
+				modelMap["contextWindow"] = window
+				state["model"] = modelMap
+			}
+		}
 		f.reply(id, kind, state)
 	case "set_thinking_level":
 		f.log("thinking:" + level)
@@ -426,6 +436,18 @@ func (f *piResidentFakeState) act(message string) {
 		}()
 	case "fail":
 		f.assistantEnd("", "error", "fixture failure")
+		f.send(map[string]any{"type": "agent_end"})
+		f.send(map[string]any{"type": "agent_settled", "aborted": false})
+	case "length":
+		f.assistantEnd("", "length", "")
+		f.send(map[string]any{"type": "agent_end"})
+		f.send(map[string]any{"type": "agent_settled", "aborted": false})
+	case "length_overflow":
+		f.assistantEndWithUsage("", "length", "", 16000, 400)
+		f.send(map[string]any{"type": "agent_end"})
+		f.send(map[string]any{"type": "agent_settled", "aborted": false})
+	case "api_error_context":
+		f.assistantEnd("", "error", `400: {"type":"exceed_context_size_error","code":400,"message":"too long"}`)
 		f.send(map[string]any{"type": "agent_end"})
 		f.send(map[string]any{"type": "agent_settled", "aborted": false})
 	case "no_assistant":

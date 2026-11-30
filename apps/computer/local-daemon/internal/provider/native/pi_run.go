@@ -19,10 +19,15 @@ const piEventBuffer = 256
 // steering belong to this turn only, never to a later turn of the same
 // reused process.
 type piTurn struct {
-	proc              *piProcess
-	id                string
-	reused            bool
-	oneShot           bool
+	proc    *piProcess
+	id      string
+	reused  bool
+	oneShot bool
+	// prefillOnly marks a prefill-only prefix warm-up turn so stopReason=length
+	// is accepted when the backend stops immediately after prefix prefill.
+	prefillOnly       bool
+	contextWindow     int
+	maxTokens         int
 	requestedThinking string
 	fence             releaseFence
 	logger            *slog.Logger
@@ -63,7 +68,11 @@ type piTurnState struct {
 	sawAssistant     bool
 	aborted          bool
 	settleAborted    bool
+	lengthTruncated  bool
+	requestMaxTokens int
 	failure          string
+	failureCode      string
+	diagnostics      RuntimeFailureDiagnostics
 	output           string
 	textID           string
 	filter           piMarkupFilter
@@ -153,6 +162,11 @@ func (t *piTurn) resetForContinuation() {
 	t.settledClosed = false
 	t.settleAborted = false
 	t.sawAssistant = false
+	t.lengthTruncated = false
+	t.requestMaxTokens = 0
+	t.failure = ""
+	t.failureCode = ""
+	t.diagnostics = RuntimeFailureDiagnostics{}
 }
 
 // live: the turn runs and is not stopping. The caller may hold proc.mu.
@@ -242,6 +256,26 @@ func (t *piTurn) consumeSteer(text string) {
 	if t.steering != nil && t.steering.input == text {
 		close(t.steering.consumed)
 		t.steering = nil
+	}
+}
+
+func (t *piTurn) observeProviderRequest(payload string) {
+	var meta piProviderRequestMeta
+	if json.Unmarshal([]byte(payload), &meta) != nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if meta.RequestMaxTokens > 0 {
+		t.requestMaxTokens = meta.RequestMaxTokens
+	} else {
+		t.requestMaxTokens = 0
+	}
+	if meta.ModelMaxTokens > 0 {
+		t.maxTokens = meta.ModelMaxTokens
+	}
+	if meta.ContextWindow > 0 {
+		t.contextWindow = meta.ContextWindow
 	}
 }
 

@@ -723,6 +723,67 @@ export function registerStrataPinHooks(pi, pinSpec) {
   });
 }
 
+export const PROVIDER_REQUEST_STATUS_KEY = "linger.provider_request";
+
+function positiveInt(value) {
+  return Number.isInteger(value) && value > 0 ? value : undefined;
+}
+
+/**
+ * Extracts the outgoing provider request's effective output-token cap across
+ * OpenAI, Anthropic, Google, and Bedrock payload shapes.
+ */
+export function extractRequestMaxTokens(payload) {
+  if (!payload || typeof payload !== "object") {
+    return undefined;
+  }
+  const candidates = [
+    payload.max_completion_tokens,
+    payload.max_tokens,
+    payload.max_output_tokens,
+    payload.maxTokens,
+    payload.generationConfig?.maxOutputTokens,
+    payload.inferenceConfig?.maxTokens,
+  ];
+  for (const candidate of candidates) {
+    const value = positiveInt(candidate);
+    if (value !== undefined) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Emits fire-and-forget provider request cap telemetry via ctx.ui.setStatus so
+ * the Daemon can tell context-clamped length stops apart from output caps.
+ */
+export function registerProviderRequestTelemetry(pi) {
+  if (typeof pi?.on !== "function") {
+    return false;
+  }
+  pi.on("before_provider_request", (event, ctx) => {
+    const requestMaxTokens = extractRequestMaxTokens(event?.payload);
+    const modelMaxTokens = positiveInt(ctx?.model?.maxTokens);
+    const contextWindow = positiveInt(ctx?.model?.contextWindow);
+    if (
+      requestMaxTokens === undefined &&
+      modelMaxTokens === undefined &&
+      contextWindow === undefined
+    ) {
+      return undefined;
+    }
+    const meta = {
+      ...(requestMaxTokens !== undefined ? { requestMaxTokens } : {}),
+      ...(modelMaxTokens !== undefined ? { modelMaxTokens } : {}),
+      ...(contextWindow !== undefined ? { contextWindow } : {}),
+    };
+    ctx?.ui?.setStatus?.(PROVIDER_REQUEST_STATUS_KEY, JSON.stringify(meta));
+    return undefined;
+  });
+  return true;
+}
+
 // The Daemon loads this extension for every Pi Run to enforce bash pipefail,
 // the shell-text-hook check (POSIX bash and Windows PowerShell), the
 // consecutive shell failure loop guard, permission review, managed MCP
@@ -732,6 +793,7 @@ export function registerStrataPinHooks(pi, pinSpec) {
 // neither run nor rewritten.
 export default async function managedExtension(pi) {
   registerWindowsPowerShellTool(pi);
+  registerProviderRequestTelemetry(pi);
   const strataPinConfig = parseStrataPinConfig(strataPinEnvRaw);
   if (strataPinConfig) {
     registerStrataPinHooks(pi, strataPinConfig);

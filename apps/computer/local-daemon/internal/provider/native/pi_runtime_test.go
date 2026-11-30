@@ -1139,3 +1139,373 @@ func TestPiEffortSupportDefaults(t *testing.T) {
 		t.Fatal("no permitted level still offered effort")
 	}
 }
+
+func TestPiErrorClassificationAndCompactionEndOutcomes(t *testing.T) {
+	t.Run("structured_api_error_and_length_outcomes_skip_stop_hook", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			mode          string
+			contextWindow int
+			liveWindow    string
+			maxTokens     string
+			wantCode      string
+			wantDiag      string
+			wantStatus    int
+			wantErrSub    string
+		}{
+			{
+				name:       "api-error-llama-numeric",
+				mode:       "api-error-llama-numeric",
+				wantCode:   "context_too_long",
+				wantDiag:   "contextWindowExceeded",
+				wantErrSub: "exceed_context_size_error",
+			},
+			{
+				name:       "api-error-auth",
+				mode:       "api-error-auth",
+				wantCode:   "authentication_required",
+				wantErrSub: "invalid_api_key",
+			},
+			{
+				name:       "api-error-rate-limit",
+				mode:       "api-error-rate-limit",
+				wantCode:   "rate_limited",
+				wantErrSub: "rate_limit_exceeded",
+			},
+			{
+				name:       "api-error-anthropic-rate-limit",
+				mode:       "api-error-anthropic-rate-limit",
+				wantCode:   "rate_limited",
+				wantErrSub: "rate_limit_error",
+			},
+			{
+				name:       "api-error-model-not-found",
+				mode:       "api-error-model-not-found",
+				wantCode:   "model_unavailable",
+				wantErrSub: "model_not_found",
+			},
+			{
+				name:       "api-error-service",
+				mode:       "api-error-service",
+				wantCode:   "model_service_error",
+				wantErrSub: "overloaded_error",
+			},
+			{
+				name:       "api-error-bodyless-429",
+				mode:       "api-error-bodyless-429",
+				wantCode:   "",
+				wantStatus: 429,
+				wantErrSub: "429 status code (no body)",
+			},
+			{
+				name:       "api-error-429-insufficient-quota",
+				mode:       "api-error-429-insufficient-quota",
+				wantCode:   "",
+				wantStatus: 429,
+				wantErrSub: "insufficient_quota",
+			},
+			{
+				name:       "compaction-overflow",
+				mode:       "compaction-overflow",
+				wantCode:   "context_too_long",
+				wantDiag:   "contextWindowExceeded",
+				wantErrSub: "invalid_request_error",
+			},
+			{
+				name:          "length-context-clamped-via-telemetry",
+				mode:          "length-context-clamped",
+				contextWindow: 16384,
+				wantCode:      "context_too_long",
+				wantDiag:      "contextWindowExceeded",
+				wantErrSub:    "stopReason=length",
+			},
+			{
+				name:          "length-unclamped-output-cap-via-telemetry",
+				mode:          "length-unclamped-output-cap",
+				contextWindow: 16384,
+				wantCode:      "",
+				wantDiag:      "",
+				wantErrSub:    "stopReason=length",
+			},
+			{
+				name:          "length-clamped-does-not-leak-across-assistant-messages",
+				mode:          "length-clamped-no-leak",
+				contextWindow: 16384,
+				wantCode:      "",
+				wantDiag:      "",
+				wantErrSub:    "stopReason=length",
+			},
+			{
+				name:          "length-overflow-live-get-state-overrides-stale-spec",
+				mode:          "length-overflow",
+				contextWindow: 200000,
+				liveWindow:    "16384",
+				wantCode:      "context_too_long",
+				wantDiag:      "contextWindowExceeded",
+				wantErrSub:    "stopReason=length",
+			},
+			{
+				name:          "length-overflow-at-ceiling",
+				mode:          "length-overflow",
+				contextWindow: 16384,
+				wantCode:      "context_too_long",
+				wantDiag:      "contextWindowExceeded",
+				wantErrSub:    "stopReason=length",
+			},
+			{
+				name:          "length-max-tokens-large-window",
+				mode:          "length-max-tokens",
+				contextWindow: 200000,
+				wantCode:      "",
+				wantDiag:      "",
+				wantErrSub:    "stopReason=length",
+			},
+			{
+				name:          "length-near-window-max-tokens-4096",
+				mode:          "length-near-window",
+				contextWindow: 16384,
+				maxTokens:     "4096",
+				wantCode:      "",
+				wantDiag:      "",
+				wantErrSub:    "stopReason=length",
+			},
+			{
+				name:          "length-near-window-unknown-max-tokens",
+				mode:          "length-near-window",
+				contextWindow: 16384,
+				wantCode:      "",
+				wantDiag:      "",
+				wantErrSub:    "stopReason=length",
+			},
+			{
+				name:          "length-output-cap-at-window",
+				mode:          "length-output-cap-at-window",
+				contextWindow: 16384,
+				maxTokens:     "4096",
+				wantCode:      "",
+				wantDiag:      "",
+				wantErrSub:    "stopReason=length",
+			},
+			{
+				name:          "length-window-below-max-tokens",
+				mode:          "length-window-below-max",
+				contextWindow: 16384,
+				maxTokens:     "8192",
+				wantCode:      "context_too_long",
+				wantDiag:      "contextWindowExceeded",
+				wantErrSub:    "stopReason=length",
+			},
+			{
+				name:          "length-zero-output-overflow",
+				mode:          "length-zero-output-overflow",
+				contextWindow: 16384,
+				wantCode:      "context_too_long",
+				wantDiag:      "contextWindowExceeded",
+				wantErrSub:    "stopReason=length",
+			},
+			{
+				name:          "length-thinking-at-ceiling",
+				mode:          "length-thinking",
+				contextWindow: 8016,
+				wantCode:      "context_too_long",
+				wantDiag:      "contextWindowExceeded",
+				wantErrSub:    "stopReason=length",
+			},
+			{
+				name:       "length-after-tool-unknown-window",
+				mode:       "length-after-tool",
+				wantCode:   "",
+				wantDiag:   "",
+				wantErrSub: "stopReason=length",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var extra map[string]string
+				if tc.liveWindow != "" || tc.maxTokens != "" {
+					extra = map[string]string{}
+					if tc.liveWindow != "" {
+						extra["PI_FAKE_CONTEXT_WINDOW"] = tc.liveWindow
+					}
+					if tc.maxTokens != "" {
+						extra["PI_FAKE_MAX_TOKENS"] = tc.maxTokens
+					}
+				}
+				h := piNewHarness(t, tc.mode, extra)
+				stopHookCalls := 0
+				_, outcome := piCollect(t, h.start(t.Context(), "go", RunSpec{
+					ContextWindow: tc.contextWindow,
+					StopHook: func(context.Context, StopHookRequest) StopHookDecision {
+						stopHookCalls++
+						return StopHookDecision{Action: "block", Reason: "must not trigger"}
+					},
+				}))
+				if outcome.Status != statusFailed || !outcome.ExitConfirmed || outcome.FailureCode != tc.wantCode ||
+					outcome.Diagnostics.Code != tc.wantDiag || outcome.Diagnostics.ExitCode == nil || *outcome.Diagnostics.ExitCode != 0 ||
+					!strings.Contains(outcome.Error, tc.wantErrSub) || outcome.PublicDetail != outcome.Error {
+					t.Fatalf("outcome = %+v, want failureCode=%q diagCode=%q errSub=%q", outcome, tc.wantCode, tc.wantDiag, tc.wantErrSub)
+				}
+				if tc.wantStatus != 0 && (outcome.Diagnostics.StatusCode == nil || *outcome.Diagnostics.StatusCode != tc.wantStatus) {
+					t.Fatalf("outcome.Diagnostics.StatusCode = %v, want %d", outcome.Diagnostics.StatusCode, tc.wantStatus)
+				}
+				if stopHookCalls != 0 {
+					t.Fatalf("stopHookCalls = %d, want 0", stopHookCalls)
+				}
+			})
+		}
+	})
+
+	t.Run("compaction_end_retry_success_completes_with_count_and_clears_failure", func(t *testing.T) {
+		h := piNewHarness(t, "compaction-retry-success", nil)
+		_, outcome := piCollect(t, h.start(t.Context(), "go", RunSpec{}))
+		if outcome.Status != statusCompleted || outcome.Error != "" || outcome.PublicDetail != "" ||
+			outcome.FailureCode != "" || outcome.Diagnostics.Code != "" ||
+			outcome.CompactionCount == nil || *outcome.CompactionCount != 1 {
+			t.Fatalf("outcome = %+v", outcome)
+		}
+	})
+
+	t.Run("compaction_end_overflow_after_clean_reply_preserves_completion", func(t *testing.T) {
+		for _, mode := range []string{"compaction-overflow-after-stop", "compaction-overflow-structured-after-stop"} {
+			t.Run(mode, func(t *testing.T) {
+				h := piNewHarness(t, mode, nil)
+				_, outcome := piCollect(t, h.start(t.Context(), "go", RunSpec{}))
+				if outcome.Status != statusCompleted || outcome.Output != "done" || outcome.Error != "" ||
+					outcome.PublicDetail != "" || outcome.FailureCode != "" || outcome.Diagnostics.Code != "" {
+					t.Fatalf("outcome = %+v", outcome)
+				}
+			})
+		}
+	})
+
+	t.Run("scheduler_cancel_during_compaction_after_length_or_overflow_preserves_cancelled", func(t *testing.T) {
+		for _, mode := range []string{"length-compact-cancel", "overflow-compact-cancel"} {
+			t.Run(mode, func(t *testing.T) {
+				h := piNewHarness(t, mode, nil)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				run := h.start(ctx, "go", RunSpec{ContextWindow: 16384})
+				for event := range run.Events {
+					if event.Kind == EventModelResponse {
+						cancel()
+						break
+					}
+				}
+				_, outcome := piCollect(t, run)
+				if outcome.Status != piStatusCancelled || !outcome.ExitConfirmed || outcome.FailureCode != "" ||
+					outcome.Diagnostics.Code != "" || outcome.Error != "operation cancelled" {
+					t.Fatalf("outcome = %+v", outcome)
+				}
+			})
+		}
+	})
+
+	t.Run("budget_timeout_after_overflow_or_length_keeps_empty_failure_code", func(t *testing.T) {
+		for _, mode := range []string{"overflow-timeout", "length-timeout"} {
+			t.Run(mode, func(t *testing.T) {
+				h := piNewHarness(t, mode, nil)
+				_, outcome := piCollect(t, h.start(t.Context(), "go", RunSpec{
+					Budget:        250 * time.Millisecond,
+					ContextWindow: 16384,
+				}))
+				if outcome.Status != statusTimeout || outcome.FailureCode != "" || outcome.Diagnostics.Code != "" ||
+					outcome.PublicDetail != "operation timed out" {
+					t.Fatalf("outcome = %+v", outcome)
+				}
+			})
+		}
+	})
+
+	t.Run("one_shot_invoke_pi_model_distinguishes_length_output_cap_and_context_ceiling", func(t *testing.T) {
+		program, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Low usage on unknown/large window stays a generic failure (not context_too_long).
+		for _, tc := range []struct {
+			name          string
+			prompt        string
+			contextWindow string
+			maxTokens     string
+			wantCode      string
+			wantDiag      string
+		}{
+			{
+				name:     "unknown_window_low_usage",
+				prompt:   "length",
+				wantCode: "",
+				wantDiag: "",
+			},
+			{
+				name:          "large_window_max_tokens_output_cap",
+				prompt:        "length-max-tokens",
+				contextWindow: "200000",
+				wantCode:      "",
+				wantDiag:      "",
+			},
+			{
+				name:          "near_window_with_max_tokens_4096",
+				prompt:        "length-near-window",
+				contextWindow: "16384",
+				maxTokens:     "4096",
+				wantCode:      "",
+				wantDiag:      "",
+			},
+			{
+				name:          "near_window_with_unknown_max_tokens",
+				prompt:        "length-near-window",
+				contextWindow: "16384",
+				wantCode:      "",
+				wantDiag:      "",
+			},
+			{
+				name:          "exact_window_hitting_max_tokens_output_cap",
+				prompt:        "length-output-cap-at-window",
+				contextWindow: "16384",
+				maxTokens:     "4096",
+				wantCode:      "",
+				wantDiag:      "",
+			},
+			{
+				name:          "exact_window_below_max_tokens_output_cap",
+				prompt:        "length-window-below-max",
+				contextWindow: "16384",
+				maxTokens:     "8192",
+				wantCode:      "context_too_long",
+				wantDiag:      "contextWindowExceeded",
+			},
+			{
+				name:          "zero_output_near_full_window_overflow",
+				prompt:        "length-zero-output-overflow",
+				contextWindow: "16384",
+				wantCode:      "context_too_long",
+				wantDiag:      "contextWindowExceeded",
+			},
+			{
+				name:          "context_ceiling_overflow",
+				prompt:        "length-overflow",
+				contextWindow: "16384",
+				wantCode:      "context_too_long",
+				wantDiag:      "contextWindowExceeded",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				env := map[string]string{piFakeEnv: "invoke-clamp"}
+				if tc.contextWindow != "" {
+					env["PI_FAKE_CONTEXT_WINDOW"] = tc.contextWindow
+				}
+				if tc.maxTokens != "" {
+					env["PI_FAKE_MAX_TOKENS"] = tc.maxTokens
+				}
+				outcome, _, err := InvokePiModel(t.Context(), Profile{
+					Program: program,
+					Env:     env,
+				}, t.TempDir(), "", "", tc.prompt, "low")
+				if err != nil || outcome.Status != statusFailed || outcome.FailureCode != tc.wantCode ||
+					outcome.Diagnostics.Code != tc.wantDiag || !outcome.ExitConfirmed {
+					t.Fatalf("InvokePiModel outcome = %+v, err=%v, want code=%q diag=%q", outcome, err, tc.wantCode, tc.wantDiag)
+				}
+			})
+		}
+	})
+}

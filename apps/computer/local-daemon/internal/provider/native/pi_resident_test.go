@@ -241,14 +241,23 @@ func TestPiResidentRespawnsOnShapeMismatch(t *testing.T) {
 
 // Scenario 58.
 func TestPiResidentNotParkedAfterUncleanTurn(t *testing.T) {
-	for _, tc := range []struct{ prompt, status string }{
-		{"fail", statusFailed}, {"no_assistant", statusFailed}, {"aborted", statusAborted},
-		{"pending", statusCompleted}, {"streaming", statusCompleted},
+	for _, tc := range []struct {
+		name, prompt, status, failureCode string
+		contextWindow                     int
+	}{
+		{"fail", "fail", statusFailed, "", 0},
+		{"length_output_cap", "length", statusFailed, "", 0},
+		{"length_context_ceiling", "length", statusFailed, "context_too_long", 5},
+		{"api_error_context", "api_error_context", statusFailed, "context_too_long", 0},
+		{"no_assistant", "no_assistant", statusFailed, "", 0},
+		{"aborted", "aborted", statusAborted, "", 0},
+		{"pending", "pending", statusCompleted, "", 0},
+		{"streaming", "streaming", statusCompleted, "", 0},
 	} {
-		t.Run(tc.prompt, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			h := piNewResidentHome(t, nil)
-			_, outcome := h.turn(tc.prompt, RunSpec{AssignSessionID: "unclean"})
-			if outcome.Status != tc.status || !outcome.ExitConfirmed || outcome.ExitUnconfirmed {
+			_, outcome := h.turn(tc.prompt, RunSpec{AssignSessionID: "unclean", ContextWindow: tc.contextWindow})
+			if outcome.Status != tc.status || outcome.FailureCode != tc.failureCode || !outcome.ExitConfirmed || outcome.ExitUnconfirmed {
 				t.Fatalf("outcome = %+v", outcome)
 			}
 			if _, _, ok := residentEntryOf(piResidents, h.sessionDir("unclean")); ok {
@@ -257,6 +266,34 @@ func TestPiResidentNotParkedAfterUncleanTurn(t *testing.T) {
 			h.assertLockFree("unclean")
 		})
 	}
+	t.Run("reused_turn_applies_context_window_to_length", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			contextWindow int
+			wantCode      string
+		}{
+			{"output_cap", 200000, ""},
+			{"context_ceiling", 5, "context_too_long"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				h := piNewResidentHome(t, nil)
+				h.createParked("reuse-length", RunSpec{ContextWindow: tc.contextWindow})
+				_, outcome := h.turn("length", RunSpec{ResumeID: "reuse-length", ContextWindow: tc.contextWindow})
+				if outcome.Status != statusFailed || outcome.FailureCode != tc.wantCode || !outcome.ExitConfirmed || h.parked("reuse-length") != nil {
+					t.Fatalf("outcome = %+v", outcome)
+				}
+			})
+		}
+		t.Run("live_get_state_overrides_stale_spec_window_on_reuse", func(t *testing.T) {
+			h := piNewResidentHome(t, map[string]string{"PI_FAKE_CONTEXT_WINDOW": "16384"})
+			h.createParked("reuse-live-window", RunSpec{ContextWindow: 200000})
+			_, outcome := h.turn("length_overflow", RunSpec{ResumeID: "reuse-live-window", ContextWindow: 200000})
+			if outcome.Status != statusFailed || outcome.FailureCode != "context_too_long" || outcome.Diagnostics.Code != "contextWindowExceeded" ||
+				!outcome.ExitConfirmed || h.parked("reuse-live-window") != nil {
+				t.Fatalf("outcome = %+v", outcome)
+			}
+		})
+	})
 	t.Run("timeout", func(t *testing.T) {
 		h := piNewResidentHome(t, nil)
 		if _, outcome := h.turn("hold", RunSpec{AssignSessionID: "unclean", Budget: 300 * time.Millisecond}); outcome.Status != statusTimeout {

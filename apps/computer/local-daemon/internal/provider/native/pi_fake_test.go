@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -36,7 +37,7 @@ func init() {
 		os.Exit(piFakeCatalog())
 	case "invoke-clamp":
 		os.Exit(piFakeInvokeClamp(os.Args[1:]))
-	case "prefix-warmup", "prefix-warmup-cancel":
+	case "prefix-warmup", "prefix-warmup-cancel", "prefix-warmup-length", "prefix-warmup-error":
 		os.Exit(piFakePrefixWarmup(mode, os.Args[1:]))
 	case "resident":
 		os.Exit(piResidentFake(os.Args[1:]))
@@ -66,11 +67,30 @@ func (f *piFakeProcess) reply(id, command string, data any) {
 }
 
 func (f *piFakeProcess) assistantEnd(text, stopReason, errorMessage string) {
+	f.assistantEndWithUsage(text, stopReason, errorMessage, 2, 3)
+}
+
+func (f *piFakeProcess) assistantEndWithUsage(text, stopReason, errorMessage string, inputTokens, outputTokens int) {
 	f.send(map[string]any{"type": "message_end", "message": map[string]any{
 		"role": "assistant", "model": "fixture/model", "stopReason": stopReason, "errorMessage": errorMessage,
 		"content": []any{map[string]any{"type": "text", "text": text}},
-		"usage":   map[string]any{"input": 2, "output": 3, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 5},
+		"usage":   map[string]any{"input": inputTokens, "output": outputTokens, "cacheRead": 0, "cacheWrite": 0, "totalTokens": inputTokens + outputTokens},
 	}})
+}
+
+func (f *piFakeProcess) providerStatus(requestMaxTokens, modelMaxTokens, contextWindow int) {
+	payload, _ := json.Marshal(map[string]any{
+		"requestMaxTokens": requestMaxTokens,
+		"modelMaxTokens":   modelMaxTokens,
+		"contextWindow":    contextWindow,
+	})
+	f.send(map[string]any{
+		"type":       "extension_ui_request",
+		"id":         "status-" + piRandomHex(6),
+		"method":     "setStatus",
+		"statusKey":  piProviderRequestStatusKey,
+		"statusText": string(payload),
+	})
 }
 
 func (f *piFakeProcess) finish() {
@@ -172,7 +192,25 @@ func (f *piFakeProcess) handle(id, kind, message, level string) int {
 			})
 			return -1
 		}
-		f.reply(id, kind, map[string]any{"sessionId": f.sessionID})
+		stateData := map[string]any{"sessionId": f.sessionID}
+		modelMeta := map[string]any{"provider": "fixture", "id": "model"}
+		hasModelMeta := false
+		if rawWindow := os.Getenv("PI_FAKE_CONTEXT_WINDOW"); rawWindow != "" {
+			if window, err := strconv.Atoi(rawWindow); err == nil && window > 0 {
+				modelMeta["contextWindow"] = window
+				hasModelMeta = true
+			}
+		}
+		if rawMax := os.Getenv("PI_FAKE_MAX_TOKENS"); rawMax != "" {
+			if maxTokens, err := strconv.Atoi(rawMax); err == nil && maxTokens > 0 {
+				modelMeta["maxTokens"] = maxTokens
+				hasModelMeta = true
+			}
+		}
+		if hasModelMeta {
+			stateData["model"] = modelMeta
+		}
+		f.reply(id, kind, stateData)
 		switch f.mode {
 		case "pressure":
 			noise := map[string]any{"type": "noise", "pad": strings.Repeat("x", 38)}
@@ -230,6 +268,12 @@ func (f *piFakeProcess) handle(id, kind, message, level string) int {
 			// Keep reading until the Daemon closes stdin during cleanup.
 			return -1
 		}
+		if f.mode == "length-compact-cancel" || f.mode == "overflow-compact-cancel" {
+			f.send(map[string]any{"type": "compaction_end", "reason": "overflow", "result": nil, "aborted": true, "willRetry": false})
+			f.send(map[string]any{"type": "agent_settled", "aborted": true})
+			f.reply(id, kind, nil)
+			return -1
+		}
 		if f.mode == "complete-on-abort" {
 			f.finish()
 			f.reply(id, kind, nil)
@@ -273,6 +317,148 @@ func (f *piFakeProcess) act() int {
 		}
 	case "model-error":
 		f.assistantEnd("", "error", "Request was aborted")
+		f.send(map[string]any{"type": "agent_settled", "aborted": false})
+	case "api-error-llama-numeric":
+		f.assistantEnd("", "error", `400: {"type":"exceed_context_size_error","code":400,"message":"request exceeds context"}`)
+		f.send(map[string]any{"type": "agent_end"})
+		f.send(map[string]any{"type": "agent_settled", "aborted": false})
+	case "api-error-auth":
+		f.assistantEnd("", "error", `{"error":{"code":"invalid_api_key","message":"bad key"}}`)
+		f.send(map[string]any{"type": "agent_end"})
+		f.send(map[string]any{"type": "agent_settled", "aborted": false})
+	case "api-error-rate-limit":
+		f.assistantEnd("", "error", `{"error":{"code":"rate_limit_exceeded","message":"too many requests"}}`)
+		f.send(map[string]any{"type": "agent_end"})
+		f.send(map[string]any{"type": "agent_settled", "aborted": false})
+	case "api-error-anthropic-rate-limit":
+		f.assistantEnd("", "error", `{"type":"error","error":{"type":"rate_limit_error","message":"per-minute rate limit"}}`)
+		f.send(map[string]any{"type": "agent_end"})
+		f.send(map[string]any{"type": "agent_settled", "aborted": false})
+	case "api-error-model-not-found":
+		f.assistantEnd("", "error", `{"error":{"code":"model_not_found","message":"unknown model"}}`)
+		f.send(map[string]any{"type": "agent_end"})
+		f.send(map[string]any{"type": "agent_settled", "aborted": false})
+	case "api-error-service":
+		f.assistantEnd("", "error", `{"error":{"type":"overloaded_error","message":"overloaded"}}`)
+		f.send(map[string]any{"type": "agent_end"})
+		f.send(map[string]any{"type": "agent_settled", "aborted": false})
+	case "api-error-bodyless-429":
+		f.assistantEnd("", "error", "429 status code (no body)")
+		f.send(map[string]any{"type": "agent_end"})
+		f.send(map[string]any{"type": "agent_settled", "aborted": false})
+	case "api-error-429-insufficient-quota":
+		f.assistantEnd("", "error", `429: {"code":"insufficient_quota","message":"quota exceeded"}`)
+		f.send(map[string]any{"type": "agent_end"})
+		f.send(map[string]any{"type": "agent_settled", "aborted": false})
+	case "compaction-overflow":
+		f.assistantEnd("", "error", `400 {"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}`)
+		f.send(map[string]any{"type": "compaction_start", "reason": "overflow"})
+		f.send(map[string]any{"type": "compaction_end", "reason": "overflow", "result": nil, "aborted": false, "willRetry": false, "errorMessage": "compaction failed"})
+		f.send(map[string]any{"type": "agent_end"})
+		f.send(map[string]any{"type": "agent_settled", "aborted": false})
+	case "compaction-overflow-after-stop":
+		cwd, _ := os.Getwd()
+		header, _ := json.Marshal(map[string]any{"type": "session", "id": f.sessionID, "cwd": cwd})
+		_ = os.WriteFile(filepath.Join(f.sessionDir, "fixture_"+f.sessionID+".jsonl"), append(header, '\n'), 0o600)
+		f.send(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
+		f.send(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "text_delta", "delta": "done"}})
+		f.assistantEnd("done", "stop", "")
+		f.send(map[string]any{"type": "compaction_start", "reason": "overflow"})
+		f.send(map[string]any{"type": "compaction_end", "reason": "overflow", "result": nil, "aborted": false, "willRetry": false, "errorMessage": "compaction failed"})
+		f.send(map[string]any{"type": "agent_end"})
+		f.send(map[string]any{"type": "agent_settled", "aborted": false})
+	case "compaction-overflow-structured-after-stop":
+		cwd, _ := os.Getwd()
+		header, _ := json.Marshal(map[string]any{"type": "session", "id": f.sessionID, "cwd": cwd})
+		_ = os.WriteFile(filepath.Join(f.sessionDir, "fixture_"+f.sessionID+".jsonl"), append(header, '\n'), 0o600)
+		f.send(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
+		f.send(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "text_delta", "delta": "done"}})
+		f.assistantEnd("done", "stop", "")
+		f.send(map[string]any{"type": "compaction_start", "reason": "overflow"})
+		f.send(map[string]any{"type": "compaction_end", "reason": "overflow", "result": nil, "aborted": false, "willRetry": false, "errorMessage": `{"error":{"code":"context_length_exceeded","message":"too long"}}`})
+		f.send(map[string]any{"type": "agent_end"})
+		f.send(map[string]any{"type": "agent_settled", "aborted": false})
+	case "length-context-clamped":
+		f.providerStatus(1, 8192, 16384)
+		f.send(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
+		f.assistantEndWithUsage("", "length", "", 13000, 1)
+		f.send(map[string]any{"type": "agent_end"})
+		f.send(map[string]any{"type": "agent_settled", "aborted": false})
+	case "length-unclamped-output-cap":
+		f.providerStatus(4096, 4096, 16384)
+		f.send(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
+		f.assistantEndWithUsage("", "length", "", 1000, 4096)
+		f.send(map[string]any{"type": "agent_end"})
+		f.send(map[string]any{"type": "agent_settled", "aborted": false})
+	case "length-clamped-no-leak":
+		f.providerStatus(1, 8192, 16384)
+		f.send(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
+		f.assistantEndWithUsage("", "toolUse", "", 13000, 1)
+		f.tool("call_read", "read", false)
+		f.send(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
+		f.assistantEndWithUsage("", "length", "", 1000, 4096)
+		f.send(map[string]any{"type": "agent_end"})
+		f.send(map[string]any{"type": "agent_settled", "aborted": false})
+	case "length-overflow":
+		f.send(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
+		f.assistantEndWithUsage("partial", "length", "", 16000, 400)
+		f.send(map[string]any{"type": "agent_end"})
+		f.send(map[string]any{"type": "agent_settled", "aborted": false})
+	case "length-max-tokens":
+		f.send(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
+		f.assistantEndWithUsage("partial", "length", "", 1000, 4096)
+		f.send(map[string]any{"type": "agent_end"})
+		f.send(map[string]any{"type": "agent_settled", "aborted": false})
+	case "length-near-window":
+		f.send(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
+		f.assistantEndWithUsage("partial", "length", "", 12200, 4096)
+		f.send(map[string]any{"type": "agent_end"})
+		f.send(map[string]any{"type": "agent_settled", "aborted": false})
+	case "length-output-cap-at-window":
+		f.send(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
+		f.assistantEndWithUsage("partial", "length", "", 12288, 4096)
+		f.send(map[string]any{"type": "agent_end"})
+		f.send(map[string]any{"type": "agent_settled", "aborted": false})
+	case "length-window-below-max":
+		f.send(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
+		f.assistantEndWithUsage("partial", "length", "", 12000, 4384)
+		f.send(map[string]any{"type": "agent_end"})
+		f.send(map[string]any{"type": "agent_settled", "aborted": false})
+	case "length-zero-output-overflow":
+		f.send(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
+		f.assistantEndWithUsage("", "length", "", 16300, 0)
+		f.send(map[string]any{"type": "agent_end"})
+		f.send(map[string]any{"type": "agent_settled", "aborted": false})
+	case "length-compact-cancel", "length-timeout":
+		f.send(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
+		f.assistantEndWithUsage("", "length", "", 16000, 400)
+		f.send(map[string]any{"type": "compaction_start", "reason": "overflow"})
+	case "overflow-compact-cancel", "overflow-timeout":
+		f.assistantEnd("", "error", `{"error":{"code":"context_length_exceeded","message":"too long"}}`)
+		f.send(map[string]any{"type": "compaction_start", "reason": "overflow"})
+	case "compaction-retry-success":
+		f.assistantEnd("", "error", `400 {"type":"exceed_context_size_error","code":400,"message":"too long"}`)
+		f.send(map[string]any{"type": "compaction_start", "reason": "overflow"})
+		f.send(map[string]any{"type": "compaction_end", "reason": "overflow", "result": map[string]any{"summary": "compacted"}, "aborted": false, "willRetry": true})
+		f.finish()
+	case "length-thinking":
+		f.send(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
+		f.send(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "thinking_start"}})
+		f.send(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "thinking_delta", "delta": "thinking..."}})
+		f.send(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "thinking_end", "content": "thinking..."}})
+		f.send(map[string]any{"type": "message_end", "message": map[string]any{
+			"role": "assistant", "model": "fixture/model", "stopReason": "length",
+			"content": []any{map[string]any{"type": "thinking", "thinking": "thinking..."}},
+			"usage":   map[string]any{"input": 8000, "output": 16, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 8016},
+		}})
+		f.send(map[string]any{"type": "agent_end"})
+		f.send(map[string]any{"type": "agent_settled", "aborted": false})
+	case "length-after-tool":
+		f.tool("call_read", "read", false)
+		f.send(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
+		f.send(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "text_delta", "delta": "partial"}})
+		f.assistantEnd("partial", "length", "")
+		f.send(map[string]any{"type": "agent_end"})
 		f.send(map[string]any{"type": "agent_settled", "aborted": false})
 	case "retry":
 		f.assistantEnd("", "error", "retryable")
@@ -404,9 +590,10 @@ func piFakeInvokeClamp(args []string) int {
 			return 23
 		}
 		var command struct {
-			ID    string `json:"id"`
-			Type  string `json:"type"`
-			Level string `json:"level"`
+			ID      string `json:"id"`
+			Type    string `json:"type"`
+			Message string `json:"message"`
+			Level   string `json:"level"`
 		}
 		if json.Unmarshal(line, &command) != nil {
 			return 22
@@ -423,20 +610,31 @@ func piFakeInvokeClamp(args []string) int {
 		}
 		switch command.Type {
 		case "get_state":
+			modelData := map[string]any{
+				"provider":  "localmodels",
+				"id":        "Spark-X2.6-4B-Q8_0",
+				"reasoning": true,
+				"thinkingLevelMap": map[string]any{
+					"minimal": nil,
+					"low":     "low",
+					"medium":  nil,
+					"high":    "high",
+				},
+			}
+			if rawWindow := os.Getenv("PI_FAKE_CONTEXT_WINDOW"); rawWindow != "" {
+				if window, err := strconv.Atoi(rawWindow); err == nil && window > 0 {
+					modelData["contextWindow"] = window
+				}
+			}
+			if rawMax := os.Getenv("PI_FAKE_MAX_TOKENS"); rawMax != "" {
+				if maxTokens, err := strconv.Atoi(rawMax); err == nil && maxTokens > 0 {
+					modelData["maxTokens"] = maxTokens
+				}
+			}
 			send(map[string]any{
 				"type": "response", "id": command.ID, "command": "get_state", "success": true,
 				"data": map[string]any{
-					"model": map[string]any{
-						"provider":  "localmodels",
-						"id":        "Spark-X2.6-4B-Q8_0",
-						"reasoning": true,
-						"thinkingLevelMap": map[string]any{
-							"minimal": nil,
-							"low":     "low",
-							"medium":  nil,
-							"high":    "high",
-						},
-					},
+					"model":         modelData,
 					"thinkingLevel": thinking,
 				},
 			})
@@ -444,6 +642,36 @@ func piFakeInvokeClamp(args []string) int {
 			thinking = command.Level
 			send(map[string]any{"type": "response", "id": command.ID, "command": "set_thinking_level", "success": true})
 		case "prompt":
+			if command.Message == "length" || command.Message == "length-max-tokens" || command.Message == "length-overflow" ||
+				command.Message == "length-near-window" || command.Message == "length-output-cap-at-window" ||
+				command.Message == "length-window-below-max" || command.Message == "length-zero-output-overflow" {
+				inputTokens, outputTokens := 500, 16
+				switch command.Message {
+				case "length-max-tokens":
+					inputTokens, outputTokens = 1000, 4096
+				case "length-overflow":
+					inputTokens, outputTokens = 16000, 400
+				case "length-near-window":
+					inputTokens, outputTokens = 12200, 4096
+				case "length-output-cap-at-window":
+					inputTokens, outputTokens = 12288, 4096
+				case "length-window-below-max":
+					inputTokens, outputTokens = 12000, 4384
+				case "length-zero-output-overflow":
+					inputTokens, outputTokens = 16300, 0
+				}
+				send(map[string]any{"type": "response", "id": command.ID, "command": "prompt", "success": true, "data": map[string]any{"disposition": "started"}})
+				send(map[string]any{"type": "agent_start"})
+				send(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
+				send(map[string]any{"type": "message_end", "message": map[string]any{
+					"role": "assistant", "model": "localmodels/Spark-X2.6-4B-Q8_0",
+					"stopReason": "length", "content": []any{},
+					"usage": map[string]any{"input": inputTokens, "output": outputTokens, "cacheRead": 0, "cacheWrite": 0},
+				}})
+				send(map[string]any{"type": "agent_end"})
+				send(map[string]any{"type": "agent_settled", "aborted": false})
+				continue
+			}
 			if thinking != "off" && thinking != "low" && thinking != "high" {
 				send(map[string]any{"type": "response", "id": command.ID, "command": "prompt", "success": true, "data": map[string]any{"disposition": "started"}})
 				send(map[string]any{"type": "agent_start"})
@@ -548,13 +776,22 @@ func piFakePrefixWarmup(mode string, args []string) int {
 				}
 				continue
 			}
+			stopReason := "stop"
+			errorMessage := ""
+			if mode == "prefix-warmup-length" {
+				stopReason = "length"
+			} else if mode == "prefix-warmup-error" {
+				stopReason = "error"
+				errorMessage = `400: {"type":"exceed_context_size_error","code":400,"message":"prefix exceeds context"}`
+			}
 			send(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant"}})
 			send(map[string]any{"type": "message_end", "message": map[string]any{
-				"role":       "assistant",
-				"model":      "localmodels/test-qwen",
-				"stopReason": "stop",
-				"content":    []any{},
-				"usage":      map[string]any{"input": 100, "output": 0, "cacheRead": 0, "cacheWrite": 100},
+				"role":         "assistant",
+				"model":        "localmodels/test-qwen",
+				"stopReason":   stopReason,
+				"errorMessage": errorMessage,
+				"content":      []any{},
+				"usage":        map[string]any{"input": 100, "output": 0, "cacheRead": 0, "cacheWrite": 100},
 			}})
 			send(map[string]any{"type": "agent_end"})
 			send(map[string]any{"type": "agent_settled", "aborted": false})
