@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
@@ -517,6 +517,7 @@ it("writes null on stdout when --inspect fails without a Windows private path re
 });
 
 it("includes resumeTimings in the --resume stdout JSON line alongside runtime fields", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "installer-resume-home-"));
   const migrate = vi.fn().mockResolvedValue([]);
   const resumeTimings = {
     path: "warm" as const,
@@ -538,7 +539,11 @@ it("includes resumeTimings in the --resume stdout JSON line alongside runtime fi
   }));
   vi.doMock("./server/resume.js", () => ({
     resumeSourceInstance: vi.fn(
-      async (opts: { onTimings?: (t: typeof resumeTimings) => void }) => {
+      async (opts: {
+        log?: (message: string) => void;
+        onTimings?: (t: typeof resumeTimings) => void;
+      }) => {
+        opts.log?.("Restoring local models\n");
         opts.onTimings?.(resumeTimings);
         return {
           code: 0,
@@ -571,7 +576,7 @@ it("includes resumeTimings in the --resume stdout JSON line alongside runtime fi
       process.execPath,
       fileURLToPath(new URL("./main.ts", import.meta.url)),
       "--home",
-      "resume-home",
+      home,
       "--source-repo",
       "resume-repo",
       "--instance",
@@ -591,6 +596,14 @@ it("includes resumeTimings in the --resume stdout JSON line alongside runtime fi
       runtimeLookupTimings,
       resumeTimings,
     });
+    const resumeLog = readFileSync(
+      path.join(home, "installer", "resume.log"),
+      "utf8",
+    );
+    expect(resumeLog).toContain("Restoring local models");
+    expect(resumeLog).toContain(
+      "outcome code=0 state=ready: Services are already running.",
+    );
     const done = stdout.mock.calls.at(-1)?.[1] as unknown;
     if (typeof done === "function") done();
     expect(exit).toHaveBeenCalledWith(0);
@@ -603,6 +616,7 @@ it("includes resumeTimings in the --resume stdout JSON line alongside runtime fi
     vi.doUnmock("./server/resume.js");
     vi.doUnmock("./server/instance-runtime.js");
     vi.resetModules();
+    rmSync(home, { recursive: true, force: true });
   }
 });
 

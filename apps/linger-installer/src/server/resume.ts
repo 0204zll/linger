@@ -12,7 +12,10 @@ import {
   type LocalModelsDegraded,
 } from "@linger/local-installation/local-models";
 import { userEnvironmentPending } from "@linger/local-installation/user-environment";
-import type { InstallOutcome } from "@linger/local-installation/events";
+import type {
+  InstallerEvent,
+  InstallOutcome,
+} from "@linger/local-installation/events";
 import type { RuntimeDescriptor } from "@linger/local-installation/managed-runtimes";
 import {
   installNativeSource,
@@ -58,6 +61,36 @@ const ENGINES: Partial<Record<Instance["mode"], ResumeEngine>> = {
     probe: probeNativeSourceServices,
   },
 };
+
+// A download can emit thousands of byte-progress ticks; logging at most one
+// line per step per stage keeps resume.log within its 512 KiB cap so failure
+// details and the final outcome are never truncated away.
+function createResumeEventLogger(
+  log: (message: string) => void,
+): (event: InstallerEvent) => void {
+  const activeByteStepByStage = new Map<string, string>();
+  return (event) => {
+    if (!event.message) return;
+    if (event.kind === "stage" && event.progress?.unit === "bytes") {
+      const stage = event.stage ?? "";
+      // Unknown-total byte ticks embed the growing byte count in message, so
+      // identify those steps by their structured fields instead.
+      const step = [
+        event.state ?? "",
+        event.progress.subject ?? "",
+        event.progress.name ?? "",
+        event.progress.total === undefined ? "" : event.message,
+      ].join("\0");
+      if (activeByteStepByStage.get(stage) === step) return;
+      activeByteStepByStage.set(stage, step);
+    } else if (event.stage) {
+      activeByteStepByStage.delete(event.stage);
+    } else {
+      activeByteStepByStage.clear();
+    }
+    log(event.message);
+  };
+}
 
 /**
  * Starts the services of an installed source instance again, for example
@@ -116,13 +149,11 @@ export async function resumeSourceInstance(
         );
       }
     }
+    const onEvent = createResumeEventLogger(options.log);
     if (warm) {
       timings.path = "warm";
       // A quit stops the local models while leaving the services running, so
       // they come back here rather than with the services.
-      const onEvent = (event: { message?: string }) => {
-        if (event.message) options.log(event.message);
-      };
       const daemonExecutable = resolveDaemonExecutable(instance);
       const home = path.resolve(instance.root, "../..");
       // Reconcile any saved BYOK profile first, then restore previously loaded
@@ -217,9 +248,7 @@ export async function resumeSourceInstance(
         degradeLocalModels: true,
         onRuntimeDescriptors: options.onRuntimeDescriptors,
         signal: options.signal,
-        onEvent: (event) => {
-          if (event.message) options.log(event.message);
-        },
+        onEvent,
       });
     } finally {
       timings.coldStartMs = Math.max(
