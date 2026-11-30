@@ -340,3 +340,15 @@ func TestInstructionsListTheAddressesTheUserUses(t *testing.T) {
 		t.Fatal("no addresses, no address lines")
 	}
 }
+
+func TestInstructionsTreatPreCallHistoryAsSilentContext(t *testing.T) {
+	text := Instructions("A", "R", UserMemory{Name: "Bo"})
+	for _, want := range []string{
+		"Earlier Room history from before this call is silent background context only",
+		"never summarize, recap, or bring up earlier messages on your own",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("instructions miss %q", want)
+		}
+	}
+}

@@ -284,6 +284,7 @@ describe("XaiLiveSession", () => {
         content: [{ type: "input_text", text: newCallNote }],
       },
     ]);
+    expect(newCallNote).toContain("do not summarize, recap, or bring it up");
     await session.close();
   });
 

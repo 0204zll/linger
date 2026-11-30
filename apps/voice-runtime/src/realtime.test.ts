@@ -87,6 +87,7 @@ describe("realtime session rules", () => {
       "cancel_task",
       "list_tasks",
       "never ask whether they are sure",
+      "NEVER summarize, recap, or proactively bring up earlier Room history",
     ])
       expect(rules).toContain(want);
     expect(rules).not.toContain("delegate_to_agent");

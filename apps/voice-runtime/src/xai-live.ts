@@ -279,11 +279,11 @@ export const cutOffNote =
 
 /**
  * Closes the replayed Room history. Grok reads the replay as the same
- * conversation, so a goodbye that ended the previous call ended this one at
- * its first words unless the history is marked as before this call.
+ * conversation, so it can recap earlier messages or treat a previous goodbye
+ * as ending this call unless the history is marked as silent pre-call context.
  */
 export const newCallNote =
-  "A new voice call starts here. Everything above is earlier Room history from before this call: a goodbye or a call that ended there does not end this call. Answer what the user says from now on.";
+  "A new voice call starts here. Everything above is earlier Room history from before this call, kept only as silent reference: do not summarize, recap, or bring it up on your own, and a goodbye or a call that ended there does not end this call. Answer only what the user says from now on.";
 
 export class XaiLiveSession implements LiveSession {
   readonly #audioTransport: "binary" | "json";
