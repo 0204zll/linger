@@ -25,6 +25,10 @@
 - **The Grok Bot experience on your PC.** Zero token fees for local inference.
 - **A loyal AI sidekick.** It remembers what matters, proactively gets things done, and keeps your data on your device.
 
+## Latest news
+
+- **2026-11:** Added [PolyStrata v0.2.20-poly.6](https://github.com/simplexai-labs/PolyStrata/releases/tag/v0.2.20-poly.6) with **Inkling 2 Mini** support — up to **53 tok/s** on an 8 GB laptop GPU, **68 tok/s** on a 12 GB RTX 3060, and **196 tok/s** on an RTX 5090.
+
 ## Cool features
 
 ### Local models: A Claude-class brain on a 12 GB GPU
