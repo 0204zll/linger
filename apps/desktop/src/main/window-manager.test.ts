@@ -21,6 +21,7 @@ const state = vi.hoisted(() => {
     };
     url = "";
     loading = false;
+    focused = false;
     destroyed = false;
     readonly loadURL = vi.fn(async (nextUrl: string) => {
       this.url = nextUrl;
@@ -38,6 +39,9 @@ const state = vi.hoisted(() => {
     }
     isLoading(): boolean {
       return this.loading;
+    }
+    isFocused(): boolean {
+      return this.focused;
     }
     isDestroyed(): boolean {
       return this.destroyed;
@@ -761,6 +765,56 @@ describe("WindowManagerModule", () => {
       await host.stop("quit");
     } finally {
       Object.defineProperty(process, "platform", platform);
+    }
+  });
+
+  it("hands keyboard focus to the page when the title bar gets focus", async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { value: "linux" });
+    try {
+      const { host } = setup({ serverUrl: "http://localhost:3000" });
+      await host.start();
+      const titlebar = titlebarView()!.webContents;
+      const content = contentView().webContents;
+      const before = vi.mocked(content.focus).mock.calls.length;
+
+      titlebar.focused = true;
+      state.windows.at(-1)!.emit("focus");
+      expect(content.focus).toHaveBeenCalledTimes(before + 1);
+
+      titlebar.emit("focus");
+      expect(content.focus).toHaveBeenCalledTimes(before + 2);
+      expect(titlebar.focus).not.toHaveBeenCalled();
+      await host.stop("quit");
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
+  });
+
+  it("keeps keyboard focus on another child view (such as a preview) when the window is refocused", async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    for (const value of ["linux", "win32"] as const) {
+      Object.defineProperty(process, "platform", { value });
+      try {
+        state.windows.length = 0;
+        state.views.length = 0;
+        const { host } = setup({ serverUrl: "http://localhost:3000" });
+        await host.start();
+        const titlebar = titlebarView()!.webContents;
+        const content = contentView().webContents;
+        const preview = new state.MockWebContentsView();
+        preview.webContents.focused = true;
+        titlebar.focused = false;
+        content.focused = false;
+
+        const before = vi.mocked(content.focus).mock.calls.length;
+        state.windows.at(-1)!.emit("focus");
+        expect(content.focus).toHaveBeenCalledTimes(before);
+        expect(preview.webContents.isFocused()).toBe(true);
+        await host.stop("quit");
+      } finally {
+        Object.defineProperty(process, "platform", platform);
+      }
     }
   });
 });

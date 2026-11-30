@@ -363,6 +363,22 @@ export class WindowManagerModule implements Module {
       "blur",
     ] as const)
       window.on(event as "focus", () => this.#pushState());
+    // Keyboard focus belongs to the page, not the title bar: only hand it over
+    // when the title bar holds focus so other child views (such as link
+    // previews) keep their keyboard focus across window switches.
+    if (titlebar) {
+      const focusContent = (): void => {
+        if (!content.webContents.isDestroyed()) content.webContents.focus();
+      };
+      window.on("focus", () => {
+        if (
+          !titlebar.webContents.isDestroyed() &&
+          titlebar.webContents.isFocused()
+        )
+          focusContent();
+      });
+      titlebar.webContents.on("focus", focusContent);
+    }
 
     if (titlebar) this.#guardTitlebar(titlebar.webContents);
     this.#guardContent(content.webContents);
