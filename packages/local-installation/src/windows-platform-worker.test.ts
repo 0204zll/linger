@@ -140,7 +140,11 @@ describe("createWindowsPlatformWorkerClient", () => {
           const req = JSON.parse(line) as { action: string };
           if (req.action === "future-action") {
             stdout.write(
-              `${JSON.stringify({ ok: false, error: "unknown platform action" })}\n`,
+              `${JSON.stringify({
+                ok: false,
+                error: "unknown platform action",
+                code: "unknown_action",
+              })}\n`,
             );
             return;
           }
@@ -167,6 +171,33 @@ describe("createWindowsPlatformWorkerClient", () => {
         reason: "daemon_unsupported",
       });
       expect(supported).toEqual({ kind: "ok", result: { ok: true } });
+      expect(requests).toBe(2);
+    } finally {
+      client.close();
+    }
+  });
+
+  it("does not cache an action as unsupported from the error text alone", async () => {
+    let requests = 0;
+    const client = createWindowsPlatformWorkerClient({
+      resolveExecutable: () => "C:\\Linger\\linger-computer-daemon.exe",
+      spawnWorker: () =>
+        createFakeWorker((_line, stdout) => {
+          requests += 1;
+          stdout.write(
+            `${JSON.stringify({ ok: false, error: "unknown platform action" })}\n`,
+          );
+        }).worker,
+      idleMs: 10_000,
+    });
+
+    try {
+      await client.call({ action: "future-action" }, (v) => v);
+      const second = await client.call({ action: "future-action" }, (v) => v);
+      expect(second).toEqual({
+        kind: "unavailable",
+        reason: "unknown platform action",
+      });
       expect(requests).toBe(2);
     } finally {
       client.close();

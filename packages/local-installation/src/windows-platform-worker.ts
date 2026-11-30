@@ -72,6 +72,7 @@ interface RawWorkerEnvelope {
   readonly ok?: unknown;
   readonly result?: unknown;
   readonly error?: unknown;
+  readonly code?: unknown;
 }
 
 interface WorkerInstance {
@@ -329,7 +330,7 @@ export function createWindowsPlatformWorkerClient(
       if (!parsed.ok) {
         const message =
           typeof parsed.error === "string" ? parsed.error : "worker_error";
-        if (message === "unknown platform action") {
+        if (parsed.code === "unknown_action") {
           markActionUnsupported(executable, pending.action);
         }
         pending.resolve({ kind: "unavailable", reason: message });

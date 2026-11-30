@@ -205,8 +205,9 @@ func TestRunPlatformWorkerHandlesMultipleRequestsAndEOF(t *testing.T) {
 	var r4 struct {
 		OK    bool   `json:"ok"`
 		Error string `json:"error"`
+		Code  string `json:"code"`
 	}
-	if err := json.Unmarshal([]byte(lines[3]), &r4); err != nil || r4.OK || r4.Error != "unknown platform action" {
+	if err := json.Unmarshal([]byte(lines[3]), &r4); err != nil || r4.OK || r4.Code != "unknown_action" {
 		t.Fatalf("unexpected response 4: %s", lines[3])
 	}
 

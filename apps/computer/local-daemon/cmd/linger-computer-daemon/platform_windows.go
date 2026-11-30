@@ -40,10 +40,19 @@ type platformRequest struct {
 	StateDirectory   string   `json:"stateDirectory,omitempty"`
 }
 
+// errUnknownPlatformAction marks a request for an action this daemon does
+// not implement; the worker reports it as code unknownActionCode.
+var errUnknownPlatformAction = errors.New("unknown platform action")
+
+// unknownActionCode lets a newer Desktop tell an unsupported action apart
+// from a failed one without matching the error text.
+const unknownActionCode = "unknown_action"
+
 type platformWorkerResponse struct {
 	OK     bool   `json:"ok"`
 	Result any    `json:"result,omitempty"`
 	Error  string `json:"error,omitempty"`
+	Code   string `json:"code,omitempty"`
 }
 
 func decodePlatformRequest(input io.Reader) (platformRequest, error) {
@@ -104,6 +113,9 @@ func handleWorkerLine(line string) platformWorkerResponse {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	result, err := platformAction(ctx, request)
+	if errors.Is(err, errUnknownPlatformAction) {
+		return platformWorkerResponse{OK: false, Error: err.Error(), Code: unknownActionCode}
+	}
 	if err != nil {
 		return platformWorkerResponse{OK: false, Error: err.Error()}
 	}
@@ -169,7 +181,7 @@ func platformAction(ctx context.Context, request platformRequest) (any, error) {
 	case "stop-managed-services":
 		return stopManagedServices(ctx, request.StateDirectory)
 	default:
-		return nil, errors.New("unknown platform action")
+		return nil, errUnknownPlatformAction
 	}
 }
 
