@@ -19,8 +19,8 @@ import {
 } from "../members/agent-avatar-status-context";
 import {
   isRunInterruption,
+  runtimeFailureLineReason,
   runtimeFailureMessage,
-  runtimeFailureReason,
 } from "../runtime-status/runtime-failure-message";
 import type { RuntimeExecutionFailure } from "../runtime-status/runtime-presentation-events";
 import { Fragment, type ReactNode, useMemo, useRef, useState } from "react";
@@ -697,7 +697,7 @@ function resolveAgentRuntimeStatusSegment({
     lineRunning.find((activity) => activity.kind === "recovery") ??
     lineRunning.find((activity) => activity.kind === "interaction");
   const failureReason =
-    state === "Failed" ? runtimeFailureReason(t, failure) : undefined;
+    state === "Failed" ? runtimeFailureLineReason(t, failure) : undefined;
   // An interrupted Run says why it stopped, and that a follow-up may be lost.
   const stoppedText = unconfirmed
     ? t(m.stoppedFollowUpUnconfirmed, {

@@ -2401,6 +2401,21 @@ func TestTerminalPayloadFailureDiagnostics(t *testing.T) {
 	}
 }
 
+func TestTerminalPayloadCarriesAModelServiceRejection(t *testing.T) {
+	// Pi reports a provider's refusal as its assistant error text; the person
+	// needs those words to know what to change.
+	rejected := "400 Model grok-4.20-0309-reasoning does not support parameter reasoningEffort."
+	result := provider.Result{Status: "failed", Error: rejected, PublicDetail: rejected}
+	var payload map[string]any
+	if err := json.Unmarshal(terminalPayloadFor(provider.OperationSpec{Provider: "pi", OperationKind: "run.start"}, result, true, false), &payload); err != nil {
+		t.Fatal(err)
+	}
+	failure := payload["failure"].(map[string]any)
+	if failure["code"] != "execution_failed" || failure["detail"] != rejected {
+		t.Fatalf("failure = %+v", failure)
+	}
+}
+
 func TestTerminalPayloadExternalCodexSignal(t *testing.T) {
 	spec := provider.OperationSpec{Provider: "codex", OperationKind: "run.start"}
 	result := provider.Result{Status: "failed", Error: "codex process exited: private stderr"}

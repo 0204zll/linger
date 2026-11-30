@@ -321,6 +321,45 @@ func TestByokRuntimeCatalogsShowTheEnteredModel(t *testing.T) {
 	}
 }
 
+func TestByokRuntimeCatalogsStartTheEnteredModelWithoutReasoning(t *testing.T) {
+	byok := &localmodels.OverlayState{Mode: "byok", RuntimeModel: "localmodels/localmodels-byok", ModelLabel: "xai/grok-4.20-0309-reasoning"}
+	piEfforts := []string{"none", "minimal", "low", "medium", "high"}
+	diagnostics := []provider.RuntimeDiagnostic{{Type: "pi", Models: []provider.RuntimeModel{
+		{ID: "localmodels/localmodels-byok", AllowedReasoningEffort: piEfforts, DefaultReasoningEffort: "medium", IsDefault: true},
+	}}}
+
+	model := byokRuntimeCatalogs(diagnostics, byok)[0].Models[0]
+	if model.DefaultReasoningEffort != "none" || !reflect.DeepEqual(model.AllowedReasoningEffort, piEfforts) {
+		t.Fatalf("BYOK efforts = %v default %q, want %v default none", model.AllowedReasoningEffort, model.DefaultReasoningEffort, piEfforts)
+	}
+	if diagnostics[0].Models[0].DefaultReasoningEffort != "medium" {
+		t.Fatalf("input diagnostics were modified: %+v", diagnostics[0].Models[0])
+	}
+	// The catalog a model-source switch reads starts the model at none and
+	// still offers the levels a person can pick.
+	catalog := runtimeModelCatalogs(byokRuntimeCatalogs(diagnostics, byok))["pi"]
+	if catalog[0].DefaultReasoningEffort != "none" || !slices.Contains(catalog[0].AllowedReasoningEffort, "medium") {
+		t.Fatalf("switch catalog = %+v", catalog[0])
+	}
+
+	// A catalog without "none" gains it; one that offers no efforts stays so.
+	withoutNone := []provider.RuntimeDiagnostic{{Type: "claude", Models: []provider.RuntimeModel{
+		{ID: "localmodels/localmodels-byok", AllowedReasoningEffort: []string{"low", "high"}, DefaultReasoningEffort: "high"},
+	}}}
+	if got := byokRuntimeCatalogs(withoutNone, byok)[0].Models[0]; got.DefaultReasoningEffort != "none" || !reflect.DeepEqual(got.AllowedReasoningEffort, []string{"none", "low", "high"}) {
+		t.Fatalf("efforts without none = %v default %q", got.AllowedReasoningEffort, got.DefaultReasoningEffort)
+	}
+	if len(withoutNone[0].Models[0].AllowedReasoningEffort) != 2 {
+		t.Fatalf("input efforts were modified: %v", withoutNone[0].Models[0].AllowedReasoningEffort)
+	}
+	noEfforts := []provider.RuntimeDiagnostic{{Type: "pi", Models: []provider.RuntimeModel{
+		{ID: "localmodels/localmodels-byok", AllowedReasoningEffort: []string{}},
+	}}}
+	if got := byokRuntimeCatalogs(noEfforts, byok)[0].Models[0]; got.DefaultReasoningEffort != "" || len(got.AllowedReasoningEffort) != 0 {
+		t.Fatalf("a model without efforts gained one: %+v", got)
+	}
+}
+
 func TestWithManagedPiPathRespectsConfiguredPiAndClonesSafely(t *testing.T) {
 	if got := withManagedPiPath(nil, ""); got != nil {
 		t.Fatalf("empty managed path returned %v", got)
@@ -397,8 +436,8 @@ func TestByokRuntimeCatalogsRepeatedShapingPreservesRouteAndDoesNotMutate(t *tes
 	wantPiModels := []provider.RuntimeModel{{
 		ID:                     "localmodels/localmodels-byok",
 		Label:                  "vendor/custom-gateway-model",
-		AllowedReasoningEffort: []string{"low", "high"},
-		DefaultReasoningEffort: "high",
+		AllowedReasoningEffort: []string{"none", "low", "high"},
+		DefaultReasoningEffort: "none",
 		ContextWindow:          1_048_576,
 		Link:                   "api",
 		IsDefault:              true,

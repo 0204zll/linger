@@ -4,6 +4,7 @@ import { translate } from "@/i18n/language";
 
 import {
   runtimeFailureDiagnostic,
+  runtimeFailureLineReason,
   runtimeFailureMessage,
 } from "./runtime-failure-message";
 import { runtimeStatusMessages as m } from "./runtime-status.messages";
@@ -105,5 +106,39 @@ describe("runtimeFailureDiagnostic", () => {
 
   it("names nothing without a failure", () => {
     expect(runtimeFailureDiagnostic()).toBeUndefined();
+  });
+});
+
+describe("runtimeFailureLineReason", () => {
+  const rejected =
+    "400 Model grok-4.20-0309-reasoning does not support parameter reasoningEffort.";
+
+  it.each(["execution_failed", "unclassified"] as const)(
+    "names the model service's own reason for %s",
+    (code) => {
+      expect(
+        runtimeFailureLineReason(translate, {
+          code,
+          runtime_type: "pi",
+          detail: ` ${rejected} `,
+        }),
+      ).toBe(rejected);
+    },
+  );
+
+  it("keeps a specific cause's advice and the generic cause without detail", () => {
+    expect(
+      runtimeFailureLineReason(translate, {
+        code: "rate_limited",
+        detail: "429 Too Many Requests",
+      }),
+    ).toBe(translate(m.failureRateLimited));
+    expect(
+      runtimeFailureLineReason(translate, {
+        code: "execution_failed",
+        detail: "  ",
+      }),
+    ).toBe(translate(m.failureExecutionFailed));
+    expect(runtimeFailureLineReason(translate)).toBeUndefined();
   });
 });

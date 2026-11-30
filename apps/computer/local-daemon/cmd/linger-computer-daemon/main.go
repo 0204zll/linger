@@ -1292,7 +1292,26 @@ func byokRuntimeCatalogs(diagnostics []provider.RuntimeDiagnostic, source *local
 		}
 		model := diagnostic.Models[i]
 		model.Label, model.IsDefault = source.ModelLabel, true
+		model.AllowedReasoningEffort, model.DefaultReasoningEffort = byokReasoningEfforts(model.AllowedReasoningEffort, model.DefaultReasoningEffort)
 		shaped[index].Models = []provider.RuntimeModel{model}
 	}
 	return shaped
+}
+
+// byokReasoningEfforts starts a BYOK model without reasoning. The Runtime
+// lists efforts for the gateway route whatever model sits behind it, and many
+// endpoints reject a request that carries a reasoning effort, so one is only
+// sent once the person picks a level.
+func byokReasoningEfforts(allowed []string, defaultEffort string) ([]string, string) {
+	if len(allowed) == 0 {
+		return allowed, defaultEffort
+	}
+	i := slices.IndexFunc(allowed, func(effort string) bool {
+		effort = strings.ToLower(strings.TrimSpace(effort))
+		return effort == "none" || effort == "off"
+	})
+	if i >= 0 {
+		return allowed, allowed[i]
+	}
+	return append([]string{"none"}, allowed...), "none"
 }

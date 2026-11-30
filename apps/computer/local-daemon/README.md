@@ -497,6 +497,9 @@ without falling back to another loaded model (logging redacted
 `model_source.target_mismatch` and refusing with `MODEL_SOURCE_FAILED` on
 mismatch, and logging redacted `model_source.command_succeeded` on successful
 `apply`), and under BYOK lists only the BYOK model in each Runtime's catalog.
+When that model offers reasoning efforts, its catalog offers `none`, adding it
+when missing, and defaults to it, so no reasoning effort reaches the endpoint
+until the owner picks a level.
 
 Before a Run or model call on a Runtime whose profile is the BYOK source's,
 the Daemon checks the saved loopback gateway's `/health` (`EnsureGateway` in

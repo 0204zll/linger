@@ -2100,6 +2100,38 @@ describe("Room Message timeline cards", () => {
     expect(resend()).toBeInTheDocument();
   });
 
+  it("names a model service's rejection on a failed Run's status line", () => {
+    const rejected =
+      "400 Model grok-4.20-0309-reasoning does not support parameter reasoningEffort.";
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <AgentStreamingStatusDock
+            runStatuses={[runStatus({ status: "aborted" })]}
+            runtimePresentationEventsByRunStatusId={{
+              "run-status-1": [
+                {
+                  ...runtimeTerminalStatusRecord("2", "failed"),
+                  event: {
+                    type: "status.changed",
+                    status: "stopped",
+                    outcome: "failed",
+                    failure: {
+                      code: "execution_failed",
+                      runtime_type: "pi",
+                      detail: rejected,
+                    },
+                  },
+                },
+              ],
+            }}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(shownStatus()).toBe(`Codex: Couldn't finish. ${rejected}`);
+  });
+
   it("shows a failed Run whose Agent awaits a decision card as waiting", () => {
     const failed = {
       "run-status-1": [

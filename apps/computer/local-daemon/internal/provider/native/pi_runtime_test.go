@@ -303,6 +303,10 @@ func TestPiModelAbort(t *testing.T) {
 			if outcome.Status != tc.status || outcome.Error != "Request was aborted" || !outcome.ExitConfirmed {
 				t.Fatalf("outcome = %+v", outcome)
 			}
+			// The model's own error words are what the person reads in the failure.
+			if tc.mode == "model-error" && outcome.PublicDetail != "Request was aborted" {
+				t.Fatalf("public detail = %q", outcome.PublicDetail)
+			}
 		})
 	}
 }
@@ -944,7 +948,7 @@ func TestPiExtensionNodePath(t *testing.T) {
 }
 
 func TestPiThinkingLevels(t *testing.T) {
-	for effort, want := range map[string]string{"": "", "none": "off", "off": "off", "minimal": "minimal", "xhigh": "xhigh", "max": "max"} {
+	for effort, want := range map[string]string{"": "", "none": "off", "off": "off", "minimal": "minimal", "medium": "medium", "xhigh": "xhigh", "max": "max"} {
 		if got, err := piThinkingLevel(effort); err != nil || got != want {
 			t.Errorf("%q -> %q, %v", effort, got, err)
 		}
