@@ -14,6 +14,7 @@ import * as fsPromises from "node:fs/promises";
 import path from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
+import { ZipFile } from "yazl";
 
 import type { ComputerDaemonModule } from "./computer-daemon.js";
 import type { DesktopConfig } from "./config.js";
@@ -775,8 +776,7 @@ describe("UpdaterModule with Windows archive self-update", () => {
     };
   };
 
-  const validWinExtract = async (_archive: string, directory: string) => {
-    const app = path.join(directory, "Linger");
+  const validWinExtract = async (_archive: string, app: string) => {
     const computer = path.join(app, "resources", "computer");
     mkdirSync(computer, { recursive: true });
     writeFileSync(path.join(app, "Linger.exe"), "MZ-new-linger");
@@ -968,13 +968,8 @@ describe("UpdaterModule with Windows archive self-update", () => {
   it.each([
     [
       "missing Linger.exe",
-      async (_archive: string, directory: string) => {
-        const computer = path.join(
-          directory,
-          "Linger",
-          "resources",
-          "computer",
-        );
+      async (_archive: string, app: string) => {
+        const computer = path.join(app, "resources", "computer");
         mkdirSync(computer, { recursive: true });
         writeFileSync(
           path.join(computer, "linger-computer-daemon.exe"),
@@ -985,8 +980,7 @@ describe("UpdaterModule with Windows archive self-update", () => {
     ],
     [
       "missing linger-computer-daemon.exe",
-      async (_archive: string, directory: string) => {
-        const app = path.join(directory, "Linger");
+      async (_archive: string, app: string) => {
         mkdirSync(path.join(app, "resources", "computer"), { recursive: true });
         writeFileSync(path.join(app, "Linger.exe"), "MZ-new");
       },
@@ -994,8 +988,7 @@ describe("UpdaterModule with Windows archive self-update", () => {
     ],
     [
       "missing helper directory",
-      async (_archive: string, directory: string) => {
-        const app = path.join(directory, "Linger");
+      async (_archive: string, app: string) => {
         mkdirSync(app, { recursive: true });
         writeFileSync(path.join(app, "Linger.exe"), "MZ-new");
       },
@@ -1283,6 +1276,33 @@ describe("UpdaterModule with Windows archive self-update", () => {
     await host.stop("quit");
   });
 
+  it("stages a portable zip's top-level Linger folder as the app folder", async () => {
+    const zip = new ZipFile();
+    zip.addBuffer(Buffer.from("MZ-zip-linger"), "Linger/Linger.exe");
+    zip.addBuffer(
+      HELPER_BODY,
+      "Linger/resources/computer/linger-computer-daemon.exe",
+    );
+    zip.end();
+    const chunks: Buffer[] = [];
+    for await (const chunk of zip.outputStream) chunks.push(chunk as Buffer);
+    const feed = windowsRelease("0.17.0", {
+      archiveBody: Buffer.concat(chunks),
+    });
+    const { updater, programs, host } = await setupWin(feed, {
+      extract: undefined,
+    });
+
+    await updater.check();
+    expect(updater.state()).toEqual({ kind: "ready", version: "0.17.0" });
+    const staged = path.join(programs, ".Linger-update-0.17.0");
+    expect(readdirSync(staged)).toEqual(["Linger"]);
+    expect(
+      readFileSync(path.join(staged, "Linger", "Linger.exe"), "utf8"),
+    ).toBe("MZ-zip-linger");
+    await host.stop("quit");
+  });
+
   it.skipIf(process.platform !== "win32")(
     "extracts a real Windows portable zip using native System32\\tar.exe",
     async () => {
@@ -1340,8 +1360,7 @@ describe("UpdaterModule with Windows archive self-update", () => {
       expect(calls).toHaveLength(1);
       await host.stop("update");
 
-      // Also verify non-ASCII download folder paths trigger the pure-ASCII
-      // .archive.zip staging fallback and clean up .archive.zip afterwards.
+      // A non-ASCII download folder skips tar.exe for the built-in extractor.
       const nonAsciiDownloads = path.join(
         tempDirectory(),
         "caf\u00e9-downloads",
@@ -1360,14 +1379,16 @@ describe("UpdaterModule with Windows archive self-update", () => {
         version: "0.17.0",
       });
       expect(
-        existsSync(
+        readFileSync(
           path.join(
             nonAsciiRun.programs,
             ".Linger-update-0.17.0",
-            ".archive.zip",
+            "Linger",
+            "Linger.exe",
           ),
+          "utf8",
         ),
-      ).toBe(false);
+      ).toBe("MZ-real-zip-linger");
       await nonAsciiRun.host.stop("quit");
     },
   );

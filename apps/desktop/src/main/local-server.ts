@@ -6673,6 +6673,38 @@ export async function unpackArchive(
   const fallback = options.fallback ?? extractArchiveFallback;
   const shouldVerify =
     options.verifySha256 !== undefined || options.verifyBytes !== undefined;
+  // `reason` says why tar was not used; `cause` is tar's own failure.
+  const extractWithFallback = async (
+    reason: string,
+    cause?: unknown,
+  ): Promise<void> => {
+    if (shouldVerify) {
+      assertArchiveIntegrity(
+        file,
+        await digestArchiveFile(file, signal),
+        options,
+        cause,
+      );
+    }
+    await removeRetrying(unpacked);
+    await mkdir(unpacked, { recursive: true, mode: 0o700 });
+    try {
+      await fallback(file, unpacked, { strip: 1, signal });
+    } catch (fallbackError) {
+      const detail =
+        fallbackError instanceof Error
+          ? fallbackError.message
+          : String(fallbackError);
+      const hint =
+        platform === "win32"
+          ? "Restore Windows tar.exe or reinstall Linger."
+          : "Install tar or reinstall Linger.";
+      throw new Error(
+        `Failed to unpack ${path.basename(file)}: ${reason} and the built-in extractor failed (${detail}). ${hint}`,
+        { cause: fallbackError },
+      );
+    }
+  };
   await removeRetrying(unpacked);
   await mkdir(unpacked, { recursive: true, mode: 0o700 });
   try {
@@ -6775,6 +6807,15 @@ export async function unpackArchive(
       const realFile = await realpath(file).catch(() => file);
       archiveArg = path.relative(realUnpacked, realFile);
       cwd = realUnpacked;
+      // A non-ASCII path would reach tar.exe mangled, so the slower built-in
+      // extractor takes it; an ASCII path, even absolute across drives, is
+      // fine for tar.exe.
+      if (/\P{ASCII}/u.test(archiveArg)) {
+        await extractWithFallback(
+          `${command} cannot read a non-ASCII archive path`,
+        );
+        return;
+      }
     }
     await runCommand(
       command,
@@ -6785,32 +6826,7 @@ export async function unpackArchive(
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
     options.onFallback?.(command);
-    if (shouldVerify) {
-      assertArchiveIntegrity(
-        file,
-        await digestArchiveFile(file, signal),
-        options,
-        error,
-      );
-    }
-    await removeRetrying(unpacked);
-    await mkdir(unpacked, { recursive: true, mode: 0o700 });
-    try {
-      await fallback(file, unpacked, { strip: 1, signal });
-    } catch (fallbackError) {
-      const detail =
-        fallbackError instanceof Error
-          ? fallbackError.message
-          : String(fallbackError);
-      const hint =
-        platform === "win32"
-          ? "Restore Windows tar.exe or reinstall Linger."
-          : "Install tar or reinstall Linger.";
-      throw new Error(
-        `Failed to unpack ${path.basename(file)}: ${command} was not found (ENOENT) and the built-in extractor failed (${detail}). ${hint}`,
-        { cause: fallbackError },
-      );
-    }
+    await extractWithFallback(`${command} was not found (ENOENT)`, error);
   }
 }
 

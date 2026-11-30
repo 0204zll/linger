@@ -6,7 +6,6 @@ import {
   lstat,
   mkdir,
   readdir,
-  realpath,
   rename,
   rm,
   stat,
@@ -18,6 +17,7 @@ import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 
 import type { ComputerDaemonModule } from "./computer-daemon.js";
+import { unpackArchive } from "./local-server.js";
 import type { Module, ModuleContext } from "./modules.js";
 import {
   DEFAULT_FEED_URL,
@@ -94,6 +94,8 @@ export interface UpdaterOptions {
     signal: AbortSignal,
   ) => Promise<void>;
   readonly fetch?: typeof fetch;
+  // Unpacks the archive into `directory`: on macOS the folder holding the
+  // app bundle, on Windows the staged app folder itself.
   readonly extract?: (archive: string, directory: string) => Promise<void>;
   readonly spawn?: SpawnSetup;
   readonly publicKey?: string;
@@ -167,55 +169,10 @@ const untar = async (archive: string, directory: string): Promise<void> => {
   await run("/usr/bin/tar", ["-xzf", archive, "-C", directory]);
 };
 
-const windowsTarCommand = (env: NodeJS.ProcessEnv = process.env): string => {
-  const systemRoot =
-    env.SystemRoot?.trim() || env.windir?.trim() || "C:\\Windows";
-  return path.win32.join(systemRoot, "System32", "tar.exe");
-};
-
-const isAsciiPath = (value: string): boolean => {
-  if (value.length === 0) return false;
-  for (let i = 0; i < value.length; i++) {
-    if (value.charCodeAt(i) > 0x7f) return false;
-  }
-  return true;
-};
-
-// Windows' native bsdtar extracts zips without external tools. Running inside
-// the resolved destination with a pure-ASCII relative path (copying to a local
-// ASCII temp file when cross-drive or non-ASCII) avoids ANSI code-page argv
-// failures for non-ASCII user profiles.
-const untarWindows = async (
-  archive: string,
-  directory: string,
-): Promise<void> => {
-  const realDirectory = await realpath(directory).catch(() => directory);
-  const realArchive = await realpath(archive).catch(() => archive);
-  const relativeArchive = path.win32.relative(realDirectory, realArchive);
-  let archiveArg =
-    relativeArchive && !path.win32.isAbsolute(relativeArchive)
-      ? relativeArchive
-      : realArchive;
-  let tempCopy: string | undefined;
-  if (!isAsciiPath(archiveArg)) {
-    tempCopy = path.join(realDirectory, ".archive.zip");
-    await copyFile(realArchive, tempCopy);
-    archiveArg = ".archive.zip";
-  }
-  try {
-    await run(windowsTarCommand(), ["-xf", archiveArg, "-C", "."], {
-      cwd: realDirectory,
-      windowsHide: true,
-    });
-  } finally {
-    if (tempCopy) {
-      await rm(tempCopy, {
-        force: true,
-        ...WINDOWS_RM_RETRY,
-      }).catch(() => undefined);
-    }
-  }
-};
+// The portable zip holds one top-level Linger folder; unpackArchive strips
+// it and falls back to the built-in extractor where tar.exe cannot read it.
+const unpackWindowsApp = (archive: string, directory: string): Promise<void> =>
+  unpackArchive(archive, directory, new AbortController().signal);
 
 const verifyStagedWindowsApp = async (appDir: string): Promise<void> => {
   const resourcesDir = path.join(appDir, "resources");
@@ -709,8 +666,8 @@ export class UpdaterModule implements Module {
     await rm(stagedParent, this.#rmOptions(true));
     await mkdir(stagedParent, { recursive: true });
     try {
-      await (this.#options.extract ?? untarWindows)(archive, stagedParent);
       const app = path.join(stagedParent, "Linger");
+      await (this.#options.extract ?? unpackWindowsApp)(archive, app);
       await verifyStagedWindowsApp(app);
       return app;
     } catch (error) {

@@ -111,7 +111,8 @@ Gateway and runs Agents. The daemon exits with the app.
   enforces write access and free space on all platforms before unpacking.
   Windows also validates private access when a folder is picked. Tar runs inside the target with relative paths, falling back to
   the pure-Node extractor when `tar.exe` is missing with `ENOENT` on stripped
-  Windows images. The
+  Windows images or when the archive path is non-ASCII (which `tar.exe`
+  reads in the ANSI code page). The
   finished folder is moved into place with `renameRetrying`, which waits out
   Windows' short-lived locks on new files, and starts the bundled
   `dist/installer/installer.js` headless (`--no-open`), which runs every
@@ -491,8 +492,9 @@ Gateway and runs Agents. The daemon exits with the app.
   `installDir`), when the signed manifest includes `win32-x64-archive`
   (`archivePackageFor`, pointing to `Linger-<ver>-windows-x64-portable.zip`
   while keeping `win32-x64` at `setup.exe` for older clients), it downloads and
-  verifies the zip, extracts it in the background with native
-  `System32\tar.exe` into `<parent>\.Linger-update-<ver>\Linger`, removes the
+  verifies the zip, extracts it in the background with `unpackArchive`
+  (stripping the zip's top-level `Linger` folder) into
+  `<parent>\.Linger-update-<ver>\Linger`, removes the
   zip, and runs `prepareUpdate` before announcing `ready`; on install it copies
   `resources\computer\linger-computer-daemon.exe` and a 0600 JSON apply config
   into `downloadDirectory` (outside both `installDir` and `stagedDir`, writing

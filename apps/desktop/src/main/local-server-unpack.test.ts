@@ -161,6 +161,79 @@ describe("unpackArchive", () => {
     expect(fallback).not.toHaveBeenCalled();
   });
 
+  it("skips Windows tar.exe for a non-ASCII archive path and extracts with the built-in extractor", async () => {
+    const root = tempDirectory();
+    const folder = path.join(root, "caf\u00e9");
+    await mkdir(folder, { recursive: true });
+    const zipFile = path.join(folder, "Linger.zip");
+    await createZip(zipFile, [{ name: "Linger/Linger.exe", content: "MZ" }]);
+    const sha256 = createHash("sha256")
+      .update(await readFile(zipFile))
+      .digest("hex");
+    const runCommand = vi.fn();
+    const out = path.join(root, "out");
+
+    await unpackArchive(zipFile, out, new AbortController().signal, {
+      platform: "win32",
+      command: "C:\\Windows\\System32\\tar.exe",
+      runCommand,
+      verifySha256: sha256,
+    });
+    expect(runCommand).not.toHaveBeenCalled();
+    expect(await readFile(path.join(out, "Linger.exe"), "utf8")).toBe("MZ");
+
+    await expect(
+      unpackArchive(zipFile, out, new AbortController().signal, {
+        platform: "win32",
+        runCommand,
+        verifySha256: "0".repeat(64),
+      }),
+    ).rejects.toThrow("The bundled Linger.zip is damaged");
+    expect(runCommand).not.toHaveBeenCalled();
+  });
+
+  it("passes Windows tar.exe an ASCII archive path relative to the destination", async () => {
+    const root = tempDirectory();
+    const zipFile = path.join(root, "Linger.zip");
+    await createZip(zipFile, [{ name: "Linger/Linger.exe", content: "MZ" }]);
+    const runCommand = vi.fn(async () => {});
+    const fallback = vi.fn();
+    const out = path.join(root, "out");
+
+    await unpackArchive(zipFile, out, new AbortController().signal, {
+      platform: "win32",
+      command: "tar.exe",
+      runCommand,
+      fallback,
+    });
+    expect(runCommand).toHaveBeenCalledWith(
+      "tar.exe",
+      ["-xf", path.join("..", "Linger.zip"), "--strip-components=1"],
+      expect.any(String),
+      expect.anything(),
+    );
+    expect(fallback).not.toHaveBeenCalled();
+  });
+
+  it("passes Windows tar.exe an absolute ASCII archive path from another drive", async () => {
+    const root = tempDirectory();
+    const runCommand = vi.fn(async () => {});
+    const fallback = vi.fn();
+    const out = path.join(root, "out");
+    // On a POSIX host path.relative never yields an absolute path, so an
+    // ASCII archive outside the destination stands in for another drive.
+    const archive = path.join(root, "elsewhere", "Linger.zip");
+
+    await unpackArchive(archive, out, new AbortController().signal, {
+      platform: "win32",
+      command: "tar.exe",
+      runCommand,
+      fallback,
+    });
+    expect(runCommand).toHaveBeenCalledTimes(1);
+    expect(fallback).not.toHaveBeenCalled();
+  });
+
   it("unpacks archives when the destination crosses a symlinked directory", async () => {
     if (process.platform === "win32") return;
     const root = tempDirectory();
