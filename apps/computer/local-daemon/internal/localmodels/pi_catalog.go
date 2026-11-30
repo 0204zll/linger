@@ -125,8 +125,12 @@ func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, source *Over
 			entry, ok := remembered[row.PiModel]
 			if !ok {
 				entry = provider.RuntimeModel{ID: row.PiModel, Label: row.Name, AllowedReasoningEffort: []string{}}
-				if row.ContextTokens > 0 {
-					entry.ContextWindow = int(min(row.ContextTokens, uint64(provider.MaxRuntimeModelContextWindow)))
+				if cw := effectiveContextWindow(row); cw > 0 {
+					entry.ContextWindow = cw
+				}
+			} else if row.State == "loaded" && row.EffectivePosture != nil && row.EffectivePosture.ContextTokens > 0 {
+				if cw := effectiveContextWindow(row); cw > 0 {
+					entry.ContextWindow = cw
 				}
 			}
 			library = append(library, entry)
@@ -145,6 +149,24 @@ func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, source *Over
 		}
 	}
 	models := slices.Clone(pi.Models)
+	updatedModels := false
+	if snapshot != nil && snapshot.Available {
+		effectiveByID := make(map[string]int)
+		for _, row := range snapshot.Models {
+			if !InPiCatalog(row) || row.State != "loaded" || row.EffectivePosture == nil || row.EffectivePosture.ContextTokens == 0 {
+				continue
+			}
+			if cw := effectiveContextWindow(row); cw > 0 {
+				effectiveByID[row.PiModel] = cw
+			}
+		}
+		for i, model := range models {
+			if cw, ok := effectiveByID[model.ID]; ok && model.ContextWindow != cw {
+				models[i].ContextWindow = cw
+				updatedModels = true
+			}
+		}
+	}
 	dropped := 0
 	for _, entry := range library {
 		if entry.ID == "" || len([]rune(entry.ID)) > provider.MaxRuntimeModelTextRunes ||
@@ -176,7 +198,7 @@ func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, source *Over
 	libraryOnly := len(models) > len(pi.Models) && len(pi.Models) == 0 && pi.Status == "authentication_required" &&
 		pi.Error != nil && pi.Error.Code == "RUNTIME_AUTHENTICATION_REQUIRED"
 	c.libraryOnly.Store(libraryOnly)
-	if len(models) == len(pi.Models) {
+	if len(models) == len(pi.Models) && !updatedModels {
 		return diagnostics
 	}
 	if libraryOnly {
@@ -188,6 +210,27 @@ func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, source *Over
 	shaped := slices.Clone(diagnostics)
 	shaped[index] = pi
 	return shaped
+}
+
+func clampContextWindowTokens(tokens uint64) int {
+	if tokens == 0 {
+		return 0
+	}
+	return int(min(tokens, uint64(provider.MaxRuntimeModelContextWindow)))
+}
+
+func loadedEffectiveContextWindow(row wire.LocalModel) int {
+	if row.State != "loaded" || row.EffectivePosture == nil || row.EffectivePosture.ContextTokens == 0 {
+		return 0
+	}
+	return clampContextWindowTokens(row.EffectivePosture.ContextTokens)
+}
+
+func effectiveContextWindow(row wire.LocalModel) int {
+	if cw := loadedEffectiveContextWindow(row); cw > 0 {
+		return cw
+	}
+	return clampContextWindowTokens(row.ContextTokens)
 }
 
 // remember records the entry Pi gives each library model it lists, forgets

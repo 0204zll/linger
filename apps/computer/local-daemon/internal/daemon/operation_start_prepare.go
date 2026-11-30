@@ -108,6 +108,8 @@ func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Co
 		waitSessionCompacts(ctx, compactions)
 		compactWaitMs = time.Since(waitStartedAt).Milliseconds()
 		joinProvider()
+		spec.ContextWindow = d.resolveLocalModelContextWindow(spec.Provider, spec.Model, spec.ContextWindow)
+		d.executor.SyncPiCompactionSettings(spec)
 		// Admission authority may have changed while MCP was preparing. Serialize
 		// the final check with local stop and Context/Registration publication.
 		// A provider prepare admitted meanwhile holds the Codex home claim, so

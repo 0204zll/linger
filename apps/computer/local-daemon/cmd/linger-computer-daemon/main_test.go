@@ -2241,3 +2241,45 @@ func TestWithBundledPowerShellPath(t *testing.T) {
 		t.Fatalf("empty pwsh path modified env: %+v", got)
 	}
 }
+
+func TestSyncManagedPiCompactionThresholdsUsesWithPiSettingsSync(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "localmodels", "state")
+	agentDir := filepath.Join(stateDir, "gateway-home", ".pi", "agent")
+	settingsPath := filepath.Join(agentDir, "settings.json")
+	env := map[string]string{"PI_CODING_AGENT_DIR": agentDir}
+	windows := map[string]int{"local-llama/qwen3.5": 16384}
+
+	blockedCalls := 0
+	syncManagedPiCompactionThresholds(env, windows, []string{stateDir}, func(fn func()) {
+		blockedCalls++
+	})
+	if blockedCalls != 1 {
+		t.Fatalf("blockedCalls = %d, want 1", blockedCalls)
+	}
+	if _, err := os.Stat(settingsPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("settings.json created while sync gate dropped callback: err=%v", err)
+	}
+
+	syncManagedPiCompactionThresholds(env, windows, []string{stateDir}, func(fn func()) {
+		fn()
+	})
+	raw, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatalf("read synced settings.json: %v", err)
+	}
+	var parsed struct {
+		Compaction struct {
+			ModelOverrides map[string]struct {
+				ReserveTokens    int `json:"reserveTokens"`
+				KeepRecentTokens int `json:"keepRecentTokens"`
+			} `json:"modelOverrides"`
+		} `json:"compaction"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatalf("decode settings.json: %v", err)
+	}
+	got, ok := parsed.Compaction.ModelOverrides["local-llama/qwen3.5"]
+	if !ok || got.ReserveTokens != 6144 || got.KeepRecentTokens != 2048 {
+		t.Fatalf("override = (%+v, %v), want reserve=6144 keep=2048", got, ok)
+	}
+}

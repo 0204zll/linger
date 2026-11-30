@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
@@ -94,6 +95,11 @@ type Options struct {
 	// IdleSweepInterval controls how often the idle sweeper ticks. Zero uses
 	// defaultIdleSweepInterval (30s).
 	IdleSweepInterval time.Duration
+	// ManagedPiRoots caches verified managed Pi roots for Run startup sync.
+	ManagedPiRoots *ManagedPiRootCache
+	// WithPiSettingsSync coordinates managed Pi settings.json writes with an
+	// active localmodels source apply when provided.
+	WithPiSettingsSync func(func())
 	// Now overrides the clock; nil uses time.Now.
 	Now func() time.Time
 }
@@ -133,6 +139,8 @@ type Library struct {
 	ensureLoadTimeout     time.Duration
 	idleUnloadTTL         time.Duration
 	idleSweepInterval     time.Duration
+	managedPiRoots        *ManagedPiRootCache
+	withPiSettingsSync    func(func())
 	now                   func() time.Time
 	healthCheck           func(ctx context.Context, healthURL string) bool
 	ctx                   context.Context
@@ -243,7 +251,9 @@ func New(options Options) *Library {
 		ensureLoadTimeout: options.EnsureLoadTimeout,
 		warmupPrefix:      options.WarmupPrefix,
 		idleUnloadTTL:     idleUnloadTTL, idleSweepInterval: idleSweepInterval,
-		now: nowFunc, healthCheck: gatewayAnswers, ctx: ctx, stop: stop, jobs: make(map[string]*job), probes: make(map[string]*activeProbe), probeUnknown: make(map[string]probeFingerprint),
+		managedPiRoots:     options.ManagedPiRoots,
+		withPiSettingsSync: options.WithPiSettingsSync,
+		now:                nowFunc, healthCheck: gatewayAnswers, ctx: ctx, stop: stop, jobs: make(map[string]*job), probes: make(map[string]*activeProbe), probeUnknown: make(map[string]probeFingerprint),
 		prefixWarmups: make(map[string]*activePrefixWarmup), prefixWarmed: make(map[string]prefixWarmupFingerprint),
 		causes:            make(map[string]*wire.LocalModelError),
 		installerLockWait: defaultInstallerLockWait, installerLockRetry: defaultInstallerLockRetry, settledCh: make(chan struct{}),
@@ -461,6 +471,9 @@ func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 	l.unreadable = !snapshot.Available
 	l.mu.Unlock()
 	committed := l.commit(snapshot)
+	if committed.Available {
+		l.syncPiCompactionSettings(committed)
+	}
 	// localmodels registers a loaded model with Pi and unregisters it on
 	// unload; the Runtime diagnostics must be read again to list it.
 	if changed {
@@ -475,6 +488,102 @@ func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 		l.scheduleEnsurePi()
 	}
 	return committed
+}
+
+// PiModelContextWindow returns the current effective context window in tokens
+// for piModel from the latest local model library snapshot, or 0 if unknown.
+func (l *Library) PiModelContextWindow(piModel string) int {
+	if l == nil || piModel == "" {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.current == nil || !l.current.Available {
+		return 0
+	}
+	for _, row := range l.current.Models {
+		if row.PiModel == piModel {
+			return effectiveContextWindow(row)
+		}
+	}
+	return 0
+}
+
+// PiModelEffectiveContextWindow returns the clamped loaded effective posture
+// context window in tokens for piModel, or 0 when piModel is not loaded with
+// an effective posture context window.
+func (l *Library) PiModelEffectiveContextWindow(piModel string) int {
+	if l == nil || piModel == "" {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.current == nil || !l.current.Available {
+		return 0
+	}
+	for _, row := range l.current.Models {
+		if row.PiModel == piModel {
+			return loadedEffectiveContextWindow(row)
+		}
+	}
+	return 0
+}
+
+func (l *Library) syncPiCompactionSettings(snapshot wire.LocalModelsSnapshot) {
+	if l.tool == nil {
+		return
+	}
+	stateDir := l.tool.StateDirectory
+	if stateDir == "" {
+		return
+	}
+	overlay := ReadOverlay(stateDir)
+	if overlay != nil && overlay.Mode != "local" {
+		if l.managedPiRoots != nil {
+			l.managedPiRoots.Set(staticManagedPiRoots(stateDir))
+		}
+		return
+	}
+	legacy := legacyLoadedGateway(stateDir, l.environment, overlay)
+	agentDir := localGatewayPiProfile(l.environment, stateDir, overlay, legacy)
+	roots := staticManagedPiRoots(stateDir)
+	if legacy != nil && legacy.toolsDir != "" {
+		roots = normalizeManagedPiRoots(append(roots, legacy.toolsDir)...)
+	}
+	if l.managedPiRoots != nil {
+		l.managedPiRoots.Set(roots)
+	}
+	if agentDir == "" {
+		return
+	}
+	overrides := make(map[string]int, len(snapshot.Models))
+	for _, row := range snapshot.Models {
+		if !InPiCatalog(row) {
+			continue
+		}
+		var cw int
+		if row.State == "loaded" {
+			cw = loadedEffectiveContextWindow(row)
+		} else {
+			cw = effectiveContextWindow(row)
+		}
+		if cw > 0 {
+			overrides[row.PiModel] = cw
+		}
+	}
+	if len(overrides) == 0 {
+		return
+	}
+	syncOverrides := func() {
+		if err := native.SyncPiCompactionModelOverrides(agentDir, overrides, roots...); err != nil && !errors.Is(err, native.ErrUnmanagedPiAgentDir) {
+			slog.Warn("local_models.pi_compaction_settings_sync_failed", "error", err)
+		}
+	}
+	if l.withPiSettingsSync != nil {
+		l.withPiSettingsSync(syncOverrides)
+		return
+	}
+	syncOverrides()
 }
 
 func (l *Library) read(ctx context.Context) wire.LocalModelsSnapshot {

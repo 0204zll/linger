@@ -55,6 +55,7 @@ type piProcess struct {
 	stdout *os.File
 
 	sessionID, sessionDir, contextDir string
+	agentDir                          string
 	compactionSettings                piCompactionSettings
 	shape                             *piShape
 	lock                              *os.File

@@ -352,6 +352,14 @@ func TestLocalModelsFramesFollowTheWelcomeServiceFeatures(t *testing.T) {
 	}
 }
 
+func (f *fakeLocalModels) PiModelContextWindow(string) int {
+	return 0
+}
+
+func (f *fakeLocalModels) PiModelEffectiveContextWindow(string) int {
+	return 0
+}
+
 func TestPublishLocalModelsDowngradesDiagnosticsForOlderServices(t *testing.T) {
 	need, have := uint64(16<<30), uint64(8<<30)
 	conc, hostRAM := uint64(1), uint64(19<<30)

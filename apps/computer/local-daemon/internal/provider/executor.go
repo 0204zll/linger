@@ -129,9 +129,46 @@ type Executor struct {
 	// of a models cache for a Context's new home.
 	CodexModelSessionHome string
 	PiMCPExtension        string
+	// ManagedPiRoots resolves the verified Linger-managed Pi profile roots
+	// for syncing managed Pi settings.
+	ManagedPiRoots func() []string
+	// WithPiSettingsSync coordinates managed Pi settings.json writes with an
+	// active model-source switch when provided.
+	WithPiSettingsSync func(func())
 	// ShellTextHook is the Daemon's own executable, which Runs start as
 	// shell-text-hook before a shell command; empty runs no hook.
 	ShellTextHook string
+}
+
+// SyncPiCompactionSettings updates Linger-managed Pi compaction overrides for
+// spec.Model and spec.ContextWindow off the Daemon admission lock.
+func (e Executor) SyncPiCompactionSettings(spec OperationSpec) {
+	if e.ManagedPiRoots == nil || spec.Provider != "pi" || spec.Model == "" || spec.Model == "default" || spec.Model == "pi-default" || spec.ContextWindow <= 0 {
+		return
+	}
+	environment, err := localworkspace.PiSourceEnvironment(cloneEnvironment(spec.Environment))
+	if err != nil {
+		return
+	}
+	agentDir := environment["PI_CODING_AGENT_DIR"]
+	if agentDir == "" {
+		return
+	}
+	roots := e.ManagedPiRoots()
+	syncOverride := func() {
+		if syncErr := native.SyncPiCompactionModelOverride(agentDir, spec.Model, spec.ContextWindow, roots...); syncErr != nil && !errors.Is(syncErr, native.ErrUnmanagedPiAgentDir) {
+			logger := e.Logger
+			if logger == nil {
+				logger = slog.Default()
+			}
+			logger.Warn("pi.compaction_settings_sync_failed", "model", spec.Model, "error", syncErr)
+		}
+	}
+	if e.WithPiSettingsSync != nil {
+		e.WithPiSettingsSync(syncOverride)
+		return
+	}
+	syncOverride()
 }
 
 type Result struct {

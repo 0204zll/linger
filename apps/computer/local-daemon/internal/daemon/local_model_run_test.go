@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -325,4 +327,225 @@ func TestPiRunEmitsLoadingLocalModelStatusBeforeEnsureLoaded(t *testing.T) {
 			}
 		})
 	}
+}
+
+type windowAwareLocalModels struct {
+	*fakeLocalModels
+	nominalWindow   int
+	effectiveWindow int
+	onEnsure        func()
+}
+
+func (w *windowAwareLocalModels) EnsureLoaded(ctx context.Context, piModel string) error {
+	if err := w.fakeLocalModels.EnsureLoaded(ctx, piModel); err != nil {
+		return err
+	}
+	if w.onEnsure != nil {
+		w.onEnsure()
+	}
+	return nil
+}
+
+func (w *windowAwareLocalModels) PiModelContextWindow(piModel string) int {
+	if piModel == localRunModel {
+		return w.nominalWindow
+	}
+	return 0
+}
+
+func (w *windowAwareLocalModels) PiModelEffectiveContextWindow(piModel string) int {
+	if piModel == localRunModel {
+		return w.effectiveWindow
+	}
+	return 0
+}
+
+type contextWindowResolver struct {
+	localModelOperationResolver
+	contextWindow int
+}
+
+func (r contextWindowResolver) Resolve(ctx context.Context, command protocol.Command, request json.RawMessage) (provider.OperationSpec, error) {
+	spec, err := r.localModelOperationResolver.Resolve(ctx, command, request)
+	spec.ContextWindow = r.contextWindow
+	return spec, err
+}
+
+func TestResolveLocalModelContextWindowAndOffLockPiSync(t *testing.T) {
+	t.Run("prefers effective posture, preserves discovered when posture missing, falls back to nominal", func(t *testing.T) {
+		withEffective := &Daemon{localModels: &windowAwareLocalModels{
+			fakeLocalModels: &fakeLocalModels{},
+			nominalWindow:   131072,
+			effectiveWindow: 16384,
+		}}
+		if got := withEffective.resolveLocalModelContextWindow("pi", localRunModel, 65536); got != 16384 {
+			t.Fatalf("effective present: got %d, want 16384", got)
+		}
+
+		withoutEffective := &Daemon{localModels: &windowAwareLocalModels{
+			fakeLocalModels: &fakeLocalModels{},
+			nominalWindow:   131072,
+			effectiveWindow: 0,
+		}}
+		if got := withoutEffective.resolveLocalModelContextWindow("pi", localRunModel, 32768); got != 32768 {
+			t.Fatalf("effective missing with discovered: got %d, want 32768", got)
+		}
+		if got := withoutEffective.resolveLocalModelContextWindow("pi", localRunModel, 0); got != 131072 {
+			t.Fatalf("effective missing without discovered: got %d, want 131072", got)
+		}
+	})
+
+	t.Run("operation start syncs Pi settings before acquiring admissionMu", func(t *testing.T) {
+		root := t.TempDir()
+		stateDir := filepath.Join(root, "localmodels", "state")
+		agentDir := filepath.Join(root, "localmodels", "tools", "gateway-home", ".pi", "agent")
+		if err := os.MkdirAll(agentDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		settingsPath := filepath.Join(agentDir, "settings.json")
+		if err := os.WriteFile(settingsPath, []byte(`{}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		device, err := transport.GenerateIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload := mustJSON(map[string]any{
+			"kind": "run.start", "runtime": map[string]any{"type": "pi"},
+			"input": map[string]any{"type": "text", "text": "hello"},
+		})
+		streamRelease := make(chan struct{})
+		stream := &fakeStream{
+			commands: []protocol.Command{
+				{Type: "runner.welcome", ConnectionEpoch: 7},
+				{Type: protocol.CommandRegistrationSnapshot, CommandID: "reg-snap-1", ConnectionEpoch: 7,
+					Payload: mustJSON([]transport.RuntimeRegistration{{
+						RegistrationID: "reg-1",
+						Observation: transport.RegistrationObservation{
+							TenantID: "tenant-1", OwnerActorID: "owner-1", ProviderType: "pi",
+							Status: "online", Revision: 1, Capabilities: []string{"turn"},
+						},
+					}})},
+				{Type: protocol.CommandOperationStart, CommandID: "cmd-sync-1",
+					ProtocolVersion: "1.2", TenantID: "tenant-1", RunnerID: "computer-1", RegistrationID: "reg-1", AssignmentRevision: 1,
+					AgentID: "agent-1", OperationID: "op-sync-1", ConnectionEpoch: 7, Payload: payload,
+					RunnerRevision: 1, Generation: 1, ExecutionLeaseID: "lease-1", WorkspaceGrantID: "grant-1", RuntimeType: "pi",
+					ExecutionContextKey: "context-sync-1", RuntimeInstanceID: "runtime-1", ContextViewRef: testContextViewRef,
+				},
+			},
+			wait: streamRelease,
+		}
+
+		ensured := make(chan struct{})
+		var observedContextWindow int
+		var d *Daemon
+		library := &windowAwareLocalModels{
+			fakeLocalModels: &fakeLocalModels{},
+			nominalWindow:   131072,
+			effectiveWindow: 0,
+			onEnsure: func() {
+				// Hold admissionMu while EnsureLoaded returns so SyncPiCompactionSettings
+				// can only finish if it runs before d.admissionMu.Lock().
+				d.admissionMu.Lock()
+				close(ensured)
+			},
+		}
+		d, err = newTestDaemon(t, Options{
+			ComputerID: "computer-1",
+			OperationResolver: contextWindowResolver{
+				localModelOperationResolver: localModelOperationResolver{piAgentDir: agentDir},
+				contextWindow:               32768,
+			},
+			ControlPlane:  fakeControlPlane{stream: stream},
+			IdentityStore: fakeStore{value: device},
+			LocalModels:   library,
+			Executor: provider.Executor{
+				RuntimeHomeRoot: t.TempDir(),
+				TempBase:        t.TempDir(),
+				ManagedPiRoots:  func() []string { return []string{stateDir} },
+				NewBackend: func(_ string, _ native.Profile) (native.Runtime, error) {
+					return captureContextWindowBackend{onStart: func(spec native.RunSpec) {
+						observedContextWindow = spec.ContextWindow
+					}}, nil
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.daemonID = device.DaemonID
+
+		done := make(chan error, 1)
+		go func() { done <- d.runConnection(context.Background(), device) }()
+
+		select {
+		case <-ensured:
+		case <-time.After(5 * time.Second):
+			t.Fatal("EnsureLoaded was not called")
+		}
+		// Wait for settings.json sync while admissionMu is still held.
+		deadline := time.Now().Add(5 * time.Second)
+		synced := false
+		for time.Now().Before(deadline) {
+			raw, readErr := os.ReadFile(settingsPath)
+			if readErr == nil && len(raw) > 2 {
+				var doc map[string]any
+				if json.Unmarshal(raw, &doc) == nil {
+					if compaction, ok := doc["compaction"].(map[string]any); ok {
+						if overrides, ok := compaction["modelOverrides"].(map[string]any); ok {
+							if _, ok := overrides[localRunModel]; ok {
+								synced = true
+								break
+							}
+						}
+					}
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		d.admissionMu.Unlock()
+		if !synced {
+			t.Fatal("Pi settings.json was not synced off admissionMu")
+		}
+
+		awaitAcceptedOperationEvent(t, stream, "op-sync-1", protocol.EventOperationCompleted)
+		close(streamRelease)
+		if err := <-done; !errors.Is(err, io.EOF) {
+			t.Fatalf("runConnection() error = %v, want EOF", err)
+		}
+		d.WaitForOperations()
+
+		if observedContextWindow != 32768 {
+			t.Fatalf("observed RunSpec.ContextWindow = %d, want preserved discovered 32768", observedContextWindow)
+		}
+		raw, err := os.ReadFile(settingsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		override := doc["compaction"].(map[string]any)["modelOverrides"].(map[string]any)[localRunModel].(map[string]any)
+		if override["reserveTokens"] != float64(8192) || override["keepRecentTokens"] != float64(4096) {
+			t.Fatalf("synced override = %+v, want (8192, 4096)", override)
+		}
+	})
+}
+
+type captureContextWindowBackend struct {
+	onStart func(native.RunSpec)
+}
+
+func (b captureContextWindowBackend) Start(_ context.Context, _ string, spec native.RunSpec) (*native.Run, error) {
+	if b.onStart != nil {
+		b.onStart(spec)
+	}
+	events := make(chan native.Event)
+	outcome := make(chan native.Outcome, 1)
+	close(events)
+	outcome <- native.Outcome{Status: "completed"}
+	close(outcome)
+	return &native.Run{Events: events, Outcome: outcome}, nil
 }

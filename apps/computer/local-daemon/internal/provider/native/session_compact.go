@@ -11,7 +11,7 @@ import (
 
 // CompactResult is what one Runtime compaction of a parked session did.
 type CompactResult struct {
-	// Outcome is compacted, nothing_to_compact, canceled or failed.
+	// Outcome is compacted, nothing_to_compact, no_process, canceled or failed.
 	Outcome string
 	// PreTokens is the context size the Runtime reported before it compacted.
 	PreTokens *int64

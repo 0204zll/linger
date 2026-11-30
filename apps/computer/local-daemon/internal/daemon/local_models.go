@@ -115,6 +115,43 @@ type LocalModelLibrary interface {
 	// AcquireUse holds an active use lease for piModel until the returned
 	// release callback runs, preventing idle auto-unload while work runs.
 	AcquireUse(piModel string) func()
+	// PiModelContextWindow returns the catalog context window for piModel, or 0.
+	PiModelContextWindow(piModel string) int
+	// PiModelEffectiveContextWindow returns the loaded effective context window
+	// for piModel, or 0 when unavailable.
+	PiModelEffectiveContextWindow(piModel string) int
+}
+
+// localModelContextWindow returns the current nominal or effective context
+// window reported by the local model library for a Pi model, or 0 when unavailable.
+func (d *Daemon) localModelContextWindow(runtimeType, model string) int {
+	if d.localModels == nil || runtimeType != "pi" || model == "" {
+		return 0
+	}
+	return d.localModels.PiModelContextWindow(model)
+}
+
+// localModelEffectiveContextWindow returns the loaded effective posture
+// context window reported by the local model library for a Pi model, or 0 when
+// the model is not loaded with an effective posture context window.
+func (d *Daemon) localModelEffectiveContextWindow(runtimeType, model string) int {
+	if d.localModels == nil || runtimeType != "pi" || model == "" {
+		return 0
+	}
+	return d.localModels.PiModelEffectiveContextWindow(model)
+}
+
+// resolveLocalModelContextWindow prefers the loaded effective posture window,
+// preserves Pi's discovered window when posture is missing, and falls back to
+// the nominal catalog window only when discovered is zero.
+func (d *Daemon) resolveLocalModelContextWindow(runtimeType, model string, discovered int) int {
+	if effective := d.localModelEffectiveContextWindow(runtimeType, model); effective > 0 {
+		return effective
+	}
+	if discovered > 0 {
+		return discovered
+	}
+	return d.localModelContextWindow(runtimeType, model)
 }
 
 // willLoadLocalModel reports whether a Pi Run targeting model will trigger a

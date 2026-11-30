@@ -232,6 +232,101 @@ func localGatewayPiProfile(base map[string]string, stateDir string, overlay *Ove
 // Runtime's profile directory.
 var runtimeProfileKeys = map[string]string{"codex": "CODEX_HOME", "claude": "CLAUDE_CONFIG_DIR", "pi": "PI_CODING_AGENT_DIR"}
 
+func staticManagedPiRoots(stateDir string) []string {
+	trimmedState := strings.TrimSpace(stateDir)
+	if trimmedState == "" || !filepath.IsAbs(trimmedState) {
+		return []string{}
+	}
+	return normalizeManagedPiRoots(trimmedState, ToolsDirectory(trimmedState))
+}
+
+func normalizeManagedPiRoots(dirs ...string) []string {
+	roots := make([]string, 0, len(dirs))
+	for _, dir := range dirs {
+		trimmed := strings.TrimSpace(dir)
+		if trimmed == "" || !filepath.IsAbs(trimmed) {
+			continue
+		}
+		cleaned := filepath.Clean(trimmed)
+		if !slices.Contains(roots, cleaned) {
+			roots = append(roots, cleaned)
+		}
+	}
+	return roots
+}
+
+// ManagedPiRoots returns the verified managed root directories whose
+// gateway-home or byok-home Pi agent profiles belong to stateDir, including
+// any verified legacy tools directory for an active legacy gateway.
+func ManagedPiRoots(baseEnv map[string]string, stateDir string) []string {
+	roots := staticManagedPiRoots(stateDir)
+	if len(roots) == 0 {
+		return roots
+	}
+	trimmedState := roots[0]
+	overlay := ReadOverlay(trimmedState)
+	if legacy := legacyLoadedGateway(trimmedState, baseEnv, overlay); legacy != nil {
+		return normalizeManagedPiRoots(append(roots, legacy.toolsDir)...)
+	}
+	return roots
+}
+
+// ManagedPiRootCache caches verified Linger-managed Pi profile roots so Run
+// startup sync reads an in-memory snapshot without scanning legacy gateway files.
+type ManagedPiRootCache struct {
+	stateDir string
+	mu       sync.RWMutex
+	roots    []string
+}
+
+// NewManagedPiRootCache returns a cache initialized with the deterministic
+// managed Pi roots for stateDir.
+func NewManagedPiRootCache(stateDir string) *ManagedPiRootCache {
+	return &ManagedPiRootCache{
+		stateDir: stateDir,
+		roots:    staticManagedPiRoots(stateDir),
+	}
+}
+
+// Refresh recomputes the verified managed Pi roots for stateDir, stores a
+// cloned snapshot in the cache, and returns a cloned copy.
+func (c *ManagedPiRootCache) Refresh(baseEnv map[string]string) []string {
+	if c == nil {
+		return nil
+	}
+	roots := ManagedPiRoots(baseEnv, c.stateDir)
+	c.mu.Lock()
+	c.roots = slices.Clone(roots)
+	c.mu.Unlock()
+	return slices.Clone(roots)
+}
+
+// Set stores a normalized copy of roots in the cache, falling back to the
+// deterministic static roots for stateDir when no valid absolute root is given.
+func (c *ManagedPiRootCache) Set(roots []string) {
+	if c == nil {
+		return
+	}
+	normalized := normalizeManagedPiRoots(roots...)
+	if len(normalized) == 0 {
+		normalized = staticManagedPiRoots(c.stateDir)
+	}
+	c.mu.Lock()
+	c.roots = normalized
+	c.mu.Unlock()
+}
+
+// Roots returns a cloned copy of the cached managed Pi roots without reading
+// disk.
+func (c *ManagedPiRootCache) Roots() []string {
+	if c == nil {
+		return nil
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return slices.Clone(c.roots)
+}
+
 // GatewayRuntime reports whether a Runtime with this effective environment
 // reaches its model through the localmodels gateway, serving local models or a
 // BYOK endpoint, rather than its own provider: its profile is one localmodels
@@ -705,6 +800,7 @@ type ModelSource struct {
 	onApplied       func(context.Context) map[string][]RuntimeModelOption
 	librarySnapshot func() *wire.LocalModelsSnapshot
 	mu              sync.Mutex
+	settingsSyncMu  sync.RWMutex
 	// remountedAt and remountErr are the last gateway remount's finish time
 	// and outcome, under mu, so Runs that waited for it share its outcome.
 	remountedAt time.Time
@@ -923,6 +1019,24 @@ func (m *ModelSource) runEndpointCommand(ctx context.Context, input wire.ByokCon
 	return nil
 }
 
+// WithPiSettingsSync runs fn under a shared read lock that coordinates managed
+// Pi settings.json writes with source apply. If source apply holds the
+// exclusive write lock, WithPiSettingsSync skips fn without blocking.
+func (m *ModelSource) WithPiSettingsSync(fn func()) {
+	if fn == nil {
+		return
+	}
+	if m == nil {
+		fn()
+		return
+	}
+	if !m.settingsSyncMu.TryRLock() {
+		return
+	}
+	defer m.settingsSyncMu.RUnlock()
+	fn()
+}
+
 // Apply switches the Computer's active model source (unloading local models or
 // mounting BYOK on Bifrost as needed) and triggers synchronous Runtime refresh.
 func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.ModelSourceStatus, error) {
@@ -973,7 +1087,11 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 	runCtx, cancel := context.WithDeadline(ctx, toolDeadline)
 	defer cancel()
 	args := m.applyArgs(apply.Mode, apply.Runtime, apply.LocalModelID, len(stdin) > 0)
-	stdout, exitCode, runErr := m.runTool(runCtx, "source_apply", args, stdin)
+	stdout, exitCode, runErr := func() ([]byte, int, error) {
+		m.settingsSyncMu.Lock()
+		defer m.settingsSyncMu.Unlock()
+		return m.runTool(runCtx, "source_apply", args, stdin)
+	}()
 	if runErr != nil {
 		if errors.Is(runErr, context.DeadlineExceeded) || errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			return wire.ModelSourceStatus{}, &ModelSourceError{

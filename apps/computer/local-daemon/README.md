@@ -1576,6 +1576,15 @@ cancellation (which sends a bounded `abort` RPC) retire the process before
 returning; and a pre-RPC gateway or local model failure parks the untouched
 process back when its fence still admits it.
 
+Before Runs start and on model library updates, the Daemon writes computed
+`compaction.modelOverrides` (`reserveTokens` and `keepRecentTokens`) into
+Linger-managed `gateway-home`/`byok-home` `<agentDir>/settings.json` under
+Pi's `<settingsPath>.lock` directory lock, coordinated with `ModelSource.Apply`
+via a shared `RWMutex` and without modifying personal `~/.pi/agent`. During
+idle compaction, `compactPi` compares the active model's snapshotted launch
+thresholds against `<agentDir>/settings.json` before pre-flight checks and
+after preparation, retiring any stale parked Pi process with `no_process`.
+
 The compatibility probe of the pinned Playwright catalog is
 `TestPinnedPlaywrightCatalog`; it needs `LINGER_PLAYWRIGHT_COMPAT_ENTRY` and
 `LINGER_PLAYWRIGHT_COMPAT_NODE`. The macOS read-only probe is

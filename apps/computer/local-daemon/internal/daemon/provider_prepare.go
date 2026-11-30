@@ -194,6 +194,8 @@ func (d *Daemon) executeProviderPrepare(ctx context.Context, command protocol.Co
 		(spec.Model == "" && d.modelInvokeUnready != nil && d.modelInvokeUnready("pi"))) {
 		return "not_eligible", "Local model is on standby"
 	}
+	spec.ContextWindow = d.resolveLocalModelContextWindow(spec.Provider, spec.Model, spec.ContextWindow)
+	d.executor.SyncPiCompactionSettings(spec)
 	result, err := d.executor.PrepareProvider(ctx, spec)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {

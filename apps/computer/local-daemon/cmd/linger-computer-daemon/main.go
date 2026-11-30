@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -268,7 +269,10 @@ func run(args []string) (resultErr error) {
 	if err != nil {
 		return err
 	}
+	managedPiRoots := localmodels.NewManagedPiRootCache(localModelsStateDir)
+	initialRoots := managedPiRoots.Refresh(providerEnvironment)
 	providers, runtimes := providerInstallations(discovered, providerEnvironment, localModelsStateDir)
+	syncManagedPiCompactionThresholds(providerEnvironment, providers["pi"].ContextWindows, initialRoots, nil)
 	providerCatalog := lingercontext.NewProviderCatalog(providers)
 	workspaceGrants := make(map[string]lingercontext.WorkspaceGrant)
 	wireGrants := make([]map[string]any, 0, len(computer.WorkspaceGrants))
@@ -413,12 +417,18 @@ func run(args []string) (resultErr error) {
 	if toolManager != nil && resolver.ToolGuide != "" {
 		warmupMCPServers = localtools.OpenWarmupComputerMCP
 	}
+	var activeModelSource atomic.Pointer[localmodels.ModelSource]
+	withPiSettingsSync := func(fn func()) {
+		activeModelSource.Load().WithPiSettingsSync(fn)
+	}
 	localModels = localmodels.New(localmodels.Options{
 		Tool: localModelsTool, Environment: baseProviderEnvironment,
 		JobDirectory:        jobDir,
 		ProbeCacheDirectory: filepath.Join(computer.StateDirectory, "local-models"),
 		HarnessDirectory:    libraryHarnessDir,
 		NodePath:            nodePath,
+		ManagedPiRoots:      managedPiRoots,
+		WithPiSettingsSync:  withPiSettingsSync,
 		// The library publishes only from Act and Refresh, which the Daemon
 		// calls once it runs.
 		Publish: func(snapshot wire.LocalModelsSnapshot) { localDaemon.PublishLocalModels(snapshot) },
@@ -482,10 +492,13 @@ func run(args []string) (resultErr error) {
 		if antigravityExecutable.changed(next) && localDaemon != nil {
 			localDaemon.InvalidateAntigravityResidents("executable_changed")
 		}
+		env := currentProviderEnvironment()
+		roots := managedPiRoots.Refresh(env)
+		syncManagedPiCompactionThresholds(env, piDiscoveredContextWindows(next), roots, withPiSettingsSync)
 		return applyRuntimeDiscovery(
 			publishCtx,
 			next,
-			currentProviderEnvironment(),
+			env,
 			localModelsStateDir,
 			providerCatalog,
 			controller,
@@ -514,6 +527,7 @@ func run(args []string) (resultErr error) {
 			return catalogs
 		},
 	})
+	activeModelSource.Store(modelSource)
 	codexModelSessions := &provider.CodexSessions{Root: filepath.Join(computer.StateDirectory, "model-invoke", "codex-sessions")}
 	antigravityHome, _ := localworkspace.AntigravitySourceHome(providerEnvironment)
 	localDaemon, err = daemon.New(daemon.Options{
@@ -535,6 +549,8 @@ func run(args []string) (resultErr error) {
 			TempBase: operationTempBase, RuntimeHomeRoot: filepath.Join(computer.StateDirectory, "runtime-homes"),
 			CodexModelSessionHome: codexModelSessions.Home(),
 			PiMCPExtension:        piExtension,
+			ManagedPiRoots:        managedPiRoots.Roots,
+			WithPiSettingsSync:    withPiSettingsSync,
 			ShellTextHook:         executable,
 		}, OperationResolver: resolver,
 		Ledger: daemon.NewMemoryLedger(), Registrations: registrationStore, Assignments: assignmentStore, ContextViews: views,
@@ -1019,14 +1035,12 @@ func providerInstallations(discovered provider.DiscoveryResult, environment map[
 			}
 			runtimeEnvironment["PATH"] = diagnostic.ExecutionPath
 		}
-		contextWindows := make(map[string]int, len(diagnostic.Models))
+		contextWindows := piContextWindows(diagnostic)
 		defaultModel := ""
 		for _, model := range diagnostic.Models {
-			if model.ContextWindow > 0 {
-				contextWindows[model.ID] = model.ContextWindow
-			}
-			if model.IsDefault && defaultModel == "" {
+			if model.IsDefault {
 				defaultModel = model.ID
+				break
 			}
 		}
 		gateway := localmodels.GatewayRuntime(environment, localModelsStateDir, runtimeType)
@@ -1040,6 +1054,48 @@ func providerInstallations(discovered provider.DiscoveryResult, environment map[
 	}
 	sort.Strings(runtimes)
 	return providers, runtimes
+}
+
+func piContextWindows(diagnostic provider.RuntimeDiagnostic) map[string]int {
+	contextWindows := make(map[string]int, len(diagnostic.Models))
+	for _, model := range diagnostic.Models {
+		if model.ContextWindow > 0 {
+			contextWindows[model.ID] = model.ContextWindow
+		}
+	}
+	return contextWindows
+}
+
+func piDiscoveredContextWindows(discovered provider.DiscoveryResult) map[string]int {
+	piDiagnostic, ok := discovered.Installations["pi"]
+	if !ok {
+		return nil
+	}
+	return piContextWindows(piDiagnostic)
+}
+
+func syncManagedPiCompactionThresholds(environment map[string]string, contextWindows map[string]int, roots []string, withPiSettingsSync func(func())) {
+	if len(contextWindows) == 0 {
+		return
+	}
+	sourceEnv, err := localworkspace.PiSourceEnvironment(environment)
+	if err != nil {
+		return
+	}
+	agentDir := sourceEnv["PI_CODING_AGENT_DIR"]
+	if agentDir == "" {
+		return
+	}
+	sync := func() {
+		if err := native.SyncPiCompactionModelOverrides(agentDir, contextWindows, roots...); err != nil && !errors.Is(err, native.ErrUnmanagedPiAgentDir) {
+			slog.Warn("pi.compaction_settings_sync_failed", "error", err)
+		}
+	}
+	if withPiSettingsSync != nil {
+		withPiSettingsSync(sync)
+		return
+	}
+	sync()
 }
 
 func hostEnvironmentGuide(goos string) string {

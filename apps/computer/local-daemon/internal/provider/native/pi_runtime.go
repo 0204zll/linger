@@ -313,7 +313,9 @@ func (p *piRuntime) launchProcess(plan piLaunchPlan, lock *os.File) (*piProcess,
 	launched = true
 	proc.cancel = procCancel
 	proc.sessionID, proc.sessionDir, proc.contextDir = plan.sessionID, plan.sessionDir, spec.Dir
-	proc.compactionSettings = piLoadCompactionSettings(piAgentDirFromEnv(childEnvironment(p.profile.Env)))
+	agentDir := piAgentDirFromEnv(childEnvironment(p.profile.Env))
+	proc.agentDir = agentDir
+	proc.compactionSettings = piLoadCompactionSettings(agentDir)
 	proc.shape, proc.lock, proc.mcp, proc.front, proc.releaseTemp = plan.shape, lock, mcp, front, releaseTemp
 	proc.canSyncMCP = plan.canSyncMCP
 	proc.setModel(plan.spec.Model)

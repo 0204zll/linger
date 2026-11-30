@@ -100,11 +100,12 @@ func piShapeFor(program string, args []string, profile Profile, spec RunSpec, mc
 		return nil, err
 	}
 	prompt := sha256.Sum256([]byte(spec.SystemPrompt))
+	env := childEnvironment(profile.Env)
 	return &piShape{
 		execPath:        program,
 		cwd:             spec.Dir,
 		args:            strings.Join(args, "\x00"),
-		env:             strings.Join(piShapeEnv(childEnvironment(profile.Env)), "\x00"),
+		env:             strings.Join(piShapeEnv(env), "\x00"),
 		systemPrompt:    hex.EncodeToString(prompt[:]),
 		skills:          profile.ResidentSkillDigest,
 		settings:        profile.PiConfigDigest,

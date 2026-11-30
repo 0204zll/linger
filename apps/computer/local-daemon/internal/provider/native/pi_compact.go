@@ -27,10 +27,13 @@ func (s *ParkedSession) parkPiOrRetire() {
 }
 
 // compactPi compacts a parked Pi process through Pi's native RPC compact
-// command. Local pre-flight checks verify idle state, transcript validity, and
-// structural compactability (matching Pi's cut-point and snapshotted
-// keepRecentTokens rules without matching error prose) before invoking prepare
-// or the compact RPC. On a clean JSON-RPC rejection, a bounded idle probe
+// command. Local pre-flight checks verify idle state, transcript validity,
+// unchanged effective compaction settings, and structural compactability
+// (matching Pi's cut-point and snapshotted keepRecentTokens rules without
+// matching error prose) before invoking prepare or the compact RPC. If effective
+// compaction settings for the active model changed after process launch (before
+// pre-flight checks or during prepare), compactPi retires the parked process
+// and returns no_process. On a clean JSON-RPC rejection, a bounded idle probe
 // verifies the process is still healthy and parks it back when its fence admits
 // it; transport failures, unhealthy probes, timeouts, and cancellations retire
 // the process before returning. A non-canceled prepare error parks the
@@ -57,6 +60,10 @@ func (s *ParkedSession) compactPi(ctx context.Context, instructions string, prep
 		s.retirePi()
 		return CompactResult{Outcome: "failed", Reason: err.Error()}
 	}
+	if p.compactionSettingsStale(p.modelID()) {
+		s.retirePi()
+		return CompactResult{Outcome: "no_process", Reason: "Pi compaction settings changed after process launch"}
+	}
 	if state.MessageCount != nil && *state.MessageCount == 0 {
 		s.parkPiOrRetire()
 		return CompactResult{Outcome: "nothing_to_compact"}
@@ -81,6 +88,10 @@ func (s *ParkedSession) compactPi(ctx context.Context, instructions string, prep
 			}
 			s.parkPiOrRetire()
 			return CompactResult{Outcome: "failed", Reason: err.Error()}
+		}
+		if p.compactionSettingsStale(p.modelID()) {
+			s.retirePi()
+			return CompactResult{Outcome: "no_process", Reason: "Pi compaction settings changed after process launch"}
 		}
 	}
 	if ctx.Err() != nil {
@@ -145,6 +156,13 @@ func (s *ParkedSession) compactPi(ctx context.Context, instructions string, prep
 	}
 	s.parkPiOrRetire()
 	return CompactResult{Outcome: "compacted", PreTokens: data.TokensBefore}
+}
+
+func (p *piProcess) compactionSettingsStale(modelID string) bool {
+	if p.agentDir == "" {
+		return false
+	}
+	return piResolveCompactionThresholds(p.compactionSettings, modelID) != piResolveCompactionThresholds(piLoadCompactionSettings(p.agentDir), modelID)
 }
 
 // piCompactSessionFile validates the session transcript directory and prefers

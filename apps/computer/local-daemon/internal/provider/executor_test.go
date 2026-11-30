@@ -553,3 +553,173 @@ func TestExecutorDebouncesReasoningFlushWhileStreaming(t *testing.T) {
 		t.Fatalf("unexpected trailing events: %d", len(published))
 	}
 }
+
+func TestExecutorPiSyncsManagedCompactionBeforeDigestAndLeavesPersonalUntouched(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "localmodels", "state")
+	managedAgentDir := filepath.Join(root, "localmodels", "tools", "gateway-home", ".pi", "agent")
+	if err := os.MkdirAll(managedAgentDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(managedAgentDir, "settings.json"), []byte(`{"defaultModel":"qwen"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var capturedProfiles []native.Profile
+	executor := Executor{
+		RuntimeHomeRoot: t.TempDir(),
+		ManagedPiRoots:  func() []string { return []string{stateDir} },
+		NewBackend: func(_ string, profile native.Profile) (native.Runtime, error) {
+			capturedProfiles = append(capturedProfiles, profile)
+			messages := make(chan native.Event)
+			results := make(chan native.Outcome, 1)
+			close(messages)
+			results <- native.Outcome{Status: "completed"}
+			close(results)
+			return fakeBackend{session: &native.Run{Events: messages, Outcome: results}}, nil
+		},
+	}
+
+	specFor := func(env map[string]string, contextWindow int) OperationSpec {
+		return OperationSpec{
+			OperationKind: "run.start", Provider: "pi", ExecutablePath: "/bin/pi",
+			Model: "local-llama/qwen", ContextWindow: contextWindow,
+			WorkingDirectory: t.TempDir(), TaskID: fmt.Sprintf("task-%d", len(capturedProfiles)+1),
+			Environment: env,
+			TenantID:    "tenant-1", OwnerActorID: "owner-1", AgentID: "agent-1", ScopeID: "scope-1",
+		}
+	}
+	runWithEnv := func(env map[string]string, contextWindow int, syncFirst bool) native.Profile {
+		spec := specFor(env, contextWindow)
+		if syncFirst {
+			executor.SyncPiCompactionSettings(spec)
+		}
+		execution, err := executor.Start(t.Context(), spec, func(context.Context, protocol.Event) error { return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result := <-execution.Result; result.Status != "completed" {
+			t.Fatalf("result = %+v", result)
+		}
+		return capturedProfiles[len(capturedProfiles)-1]
+	}
+
+	env := map[string]string{"HOME": root, "PI_CODING_AGENT_DIR": managedAgentDir}
+	// Start alone stays read-only and does not mutate settings.json.
+	_ = runWithEnv(env, 16384, false)
+	rawBeforeSync, err := os.ReadFile(filepath.Join(managedAgentDir, "settings.json"))
+	if err != nil || string(rawBeforeSync) != `{"defaultModel":"qwen"}` {
+		t.Fatalf("Start unexpectedly modified settings.json: %q (%v)", rawBeforeSync, err)
+	}
+
+	first := runWithEnv(env, 16384, true)
+	second := runWithEnv(env, 16384, true)
+	if first.PiConfigDigest != second.PiConfigDigest {
+		t.Fatalf("PiConfigDigest changed across identical turns: %s vs %s", first.PiConfigDigest, second.PiConfigDigest)
+	}
+	rawManaged, err := os.ReadFile(filepath.Join(managedAgentDir, "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(rawManaged, &doc); err != nil {
+		t.Fatal(err)
+	}
+	override := doc["compaction"].(map[string]any)["modelOverrides"].(map[string]any)["local-llama/qwen"].(map[string]any)
+	if override["reserveTokens"] != float64(6144) || override["keepRecentTokens"] != float64(2048) {
+		t.Fatalf("managed override = %+v, want (6144, 2048)", override)
+	}
+
+	// Custom ManagedPiRoots overrides allow verified legacy directories while
+	// still refusing unverified directories outside those roots.
+	legacyRoot := filepath.Join(root, "legacy-share", "tools")
+	legacyAgentDir := filepath.Join(legacyRoot, "gateway-home", ".pi", "agent")
+	if err := os.MkdirAll(legacyAgentDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyAgentDir, "settings.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unverifiedDir := filepath.Join(root, "other", "localmodels", "tools", "gateway-home", ".pi", "agent")
+	if err := os.MkdirAll(unverifiedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(unverifiedDir, "settings.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacyExecutor := Executor{
+		ManagedPiRoots: func() []string {
+			return []string{stateDir, legacyRoot}
+		},
+	}
+	legacyExecutor.SyncPiCompactionSettings(specFor(map[string]string{"PI_CODING_AGENT_DIR": legacyAgentDir}, 32768))
+	rawLegacy, err := os.ReadFile(filepath.Join(legacyAgentDir, "settings.json"))
+	if err != nil || !strings.Contains(string(rawLegacy), "8192") {
+		t.Fatalf("expected verified legacy root to sync, got %q (%v)", rawLegacy, err)
+	}
+	legacyExecutor.SyncPiCompactionSettings(specFor(map[string]string{"PI_CODING_AGENT_DIR": unverifiedDir}, 32768))
+	rawUnverified, err := os.ReadFile(filepath.Join(unverifiedDir, "settings.json"))
+	if err != nil || string(rawUnverified) != `{}` {
+		t.Fatalf("unverified directory modified: %q (%v)", rawUnverified, err)
+	}
+
+	// A personal ~/.pi/agent directory is never modified.
+	personalDir := filepath.Join(root, "user-home", ".pi", "agent")
+	if err := os.MkdirAll(personalDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const personalOriginal = `{"defaultModel":"claude-sonnet"}`
+	if err := os.WriteFile(filepath.Join(personalDir, "settings.json"), []byte(personalOriginal), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = runWithEnv(map[string]string{"HOME": filepath.Join(root, "user-home")}, 16384, true)
+	rawPersonal, err := os.ReadFile(filepath.Join(personalDir, "settings.json"))
+	if err != nil || string(rawPersonal) != personalOriginal {
+		t.Fatalf("personal settings.json changed to %q (%v)", rawPersonal, err)
+	}
+
+	// SyncPiCompactionSettings delegates writes through WithPiSettingsSync so a
+	// skipped callback writes nothing and an invoked callback updates overrides.
+	allowSync := false
+	syncCalls := 0
+	guardedExecutor := Executor{
+		ManagedPiRoots: func() []string { return []string{stateDir} },
+		WithPiSettingsSync: func(fn func()) {
+			syncCalls++
+			if allowSync {
+				fn()
+			}
+		},
+	}
+	guardedExecutor.SyncPiCompactionSettings(specFor(env, 65536))
+	if syncCalls != 1 {
+		t.Fatalf("WithPiSettingsSync calls = %d, want 1", syncCalls)
+	}
+	rawGuarded, err := os.ReadFile(filepath.Join(managedAgentDir, "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(rawGuarded, &doc); err != nil {
+		t.Fatal(err)
+	}
+	override = doc["compaction"].(map[string]any)["modelOverrides"].(map[string]any)["local-llama/qwen"].(map[string]any)
+	if override["reserveTokens"] != float64(6144) || override["keepRecentTokens"] != float64(2048) {
+		t.Fatalf("blocked sync mutated override to %+v, want (6144, 2048)", override)
+	}
+	allowSync = true
+	guardedExecutor.SyncPiCompactionSettings(specFor(env, 65536))
+	if syncCalls != 2 {
+		t.Fatalf("WithPiSettingsSync calls = %d, want 2", syncCalls)
+	}
+	rawUnblocked, err := os.ReadFile(filepath.Join(managedAgentDir, "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(rawUnblocked, &doc); err != nil {
+		t.Fatal(err)
+	}
+	override = doc["compaction"].(map[string]any)["modelOverrides"].(map[string]any)["local-llama/qwen"].(map[string]any)
+	if override["reserveTokens"] != float64(16384) || override["keepRecentTokens"] != float64(8192) {
+		t.Fatalf("unblocked sync override = %+v, want (16384, 8192)", override)
+	}
+}

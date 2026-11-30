@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -294,12 +295,12 @@ func TestPiCompactionIgnoresProjectSettings(t *testing.T) {
 }
 
 func TestPiCompactionSnapshotsSettingsAtLaunch(t *testing.T) {
-	t.Run("settings edit from 20000 to 0 after launch does not change snapshotted budget", func(t *testing.T) {
+	t.Run("global keepRecentTokens edit from 20000 to 0 retires parked process", func(t *testing.T) {
 		agentDir := t.TempDir()
 		piWriteAgentSettings(t, agentDir, `{"compaction":{"keepRecentTokens":20000}}`)
 		h := piNewResidentHome(t, map[string]string{"PI_CODING_AGENT_DIR": agentDir})
-		const sessionID = "pi-compact-snapshot-20000"
-		proc := h.createParked(sessionID, RunSpec{})
+		const sessionID = "pi-compact-stale-20000-to-0"
+		h.createParked(sessionID, RunSpec{})
 
 		// Mutate global settings.json after Pi has already launched and parked.
 		piWriteAgentSettings(t, agentDir, `{"compaction":{"keepRecentTokens":0}}`)
@@ -311,22 +312,130 @@ func TestPiCompactionSnapshotsSettingsAtLaunch(t *testing.T) {
 			prepareCalls.Add(1)
 			return nil
 		})
-		if result.Outcome != "nothing_to_compact" || prepareCalls.Load() != 0 || h.lines("compact") != 0 {
-			t.Fatalf("compaction = %+v prepareCalls=%d compacts=%d, want nothing_to_compact/0/0", result, prepareCalls.Load(), h.lines("compact"))
+		if result.Outcome != "no_process" || prepareCalls.Load() != 0 || h.lines("compact") != 0 {
+			t.Fatalf("compaction = %+v prepareCalls=%d compacts=%d, want no_process/0/0", result, prepareCalls.Load(), h.lines("compact"))
 		}
-		if h.parked(sessionID) != proc {
-			t.Fatal("process was not parked back under snapshotted 20000 budget")
+		if h.parked(sessionID) != nil {
+			t.Fatal("stale parked process was not retired")
 		}
 	})
 
-	t.Run("settings edit from 0 to 20000 after launch keeps snapshotted zero budget", func(t *testing.T) {
+	t.Run("global keepRecentTokens edit from 0 to 20000 retires parked process", func(t *testing.T) {
 		agentDir := t.TempDir()
 		piWriteAgentSettings(t, agentDir, `{"compaction":{"keepRecentTokens":0}}`)
 		h := piNewResidentHome(t, map[string]string{"PI_CODING_AGENT_DIR": agentDir})
-		const sessionID = "pi-compact-snapshot-0"
-		proc := h.createParked(sessionID, RunSpec{})
+		const sessionID = "pi-compact-stale-0-to-20000"
+		h.createParked(sessionID, RunSpec{})
 
 		piWriteAgentSettings(t, agentDir, `{"compaction":{"keepRecentTokens":20000}}`)
+
+		var prepareCalls atomic.Int32
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		result := piTakeParkedForTest(t, h.profile.ContextKey).CompactWithPrepare(ctx, "", func(context.Context, string) error {
+			prepareCalls.Add(1)
+			return nil
+		})
+		if result.Outcome != "no_process" || prepareCalls.Load() != 0 || h.lines("compact") != 0 {
+			t.Fatalf("compaction = %+v prepareCalls=%d compacts=%d, want no_process/0/0", result, prepareCalls.Load(), h.lines("compact"))
+		}
+		if h.parked(sessionID) != nil {
+			t.Fatal("stale parked process was not retired")
+		}
+	})
+
+	t.Run("modelOverrides reload before compaction retires parked process", func(t *testing.T) {
+		const modelID = "localmodels-library/fixture-model"
+		agentDir := t.TempDir()
+		piWriteAgentSettings(t, agentDir, `{"compaction":{"modelOverrides":{"localmodels-library/fixture-model":{"reserveTokens":8192,"keepRecentTokens":4096}}}}`)
+		h := piNewResidentHome(t, map[string]string{"PI_CODING_AGENT_DIR": agentDir})
+		const sessionID = "pi-compact-stale-override-before"
+		h.createParked(sessionID, RunSpec{Model: modelID})
+
+		// Simulate a 32K -> 16K reload updating modelOverrides after launch.
+		piWriteAgentSettings(t, agentDir, `{"compaction":{"modelOverrides":{"localmodels-library/fixture-model":{"reserveTokens":6144,"keepRecentTokens":2048}}}}`)
+
+		var prepareCalls atomic.Int32
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		result := piTakeParkedForTest(t, h.profile.ContextKey).CompactWithPrepare(ctx, "", func(context.Context, string) error {
+			prepareCalls.Add(1)
+			return nil
+		})
+		if result.Outcome != "no_process" || prepareCalls.Load() != 0 || h.lines("compact") != 0 {
+			t.Fatalf("compaction = %+v prepareCalls=%d compacts=%d, want no_process/0/0", result, prepareCalls.Load(), h.lines("compact"))
+		}
+		if h.parked(sessionID) != nil {
+			t.Fatal("stale parked process was not retired")
+		}
+	})
+
+	t.Run("modelOverrides reload during prepare retires parked process", func(t *testing.T) {
+		const modelID = "localmodels-library/fixture-model"
+		agentDir := t.TempDir()
+		piWriteAgentSettings(t, agentDir, `{"compaction":{"modelOverrides":{"localmodels-library/fixture-model":{"reserveTokens":8192,"keepRecentTokens":4096}}}}`)
+		h := piNewResidentHome(t, map[string]string{"PI_CODING_AGENT_DIR": agentDir})
+		const sessionID = "pi-compact-stale-override-prepare"
+		h.createParked(sessionID, RunSpec{Model: modelID})
+
+		sessionFile := filepath.Join(h.sessionDir(sessionID), "fixture_"+sessionID+".jsonl")
+		parent := piLastJSONLID(t, sessionFile)
+		piAppendJSONLLines(t, sessionFile, []map[string]any{
+			{
+				"type":     "message",
+				"id":       "u-32k",
+				"parentId": parent,
+				"message":  map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": strings.Repeat("u", 20000)}}},
+			},
+			{
+				"type":     "message",
+				"id":       "a-32k",
+				"parentId": "u-32k",
+				"message":  map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": strings.Repeat("a", 20000)}}},
+			},
+		})
+
+		var prepareCalls atomic.Int32
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		result := piTakeParkedForTest(t, h.profile.ContextKey).CompactWithPrepare(ctx, "", func(context.Context, string) error {
+			prepareCalls.Add(1)
+			piWriteAgentSettings(t, agentDir, `{"compaction":{"modelOverrides":{"localmodels-library/fixture-model":{"reserveTokens":6144,"keepRecentTokens":2048}}}}`)
+			return nil
+		})
+		if result.Outcome != "no_process" || prepareCalls.Load() != 1 || h.lines("compact") != 0 {
+			t.Fatalf("compaction = %+v prepareCalls=%d compacts=%d, want no_process/1/0", result, prepareCalls.Load(), h.lines("compact"))
+		}
+		if h.parked(sessionID) != nil {
+			t.Fatal("stale parked process was not retired after prepare updated overrides")
+		}
+	})
+
+	t.Run("unrelated model override edit leaves parked process compactable", func(t *testing.T) {
+		const modelID = "localmodels-library/fixture-model"
+		agentDir := t.TempDir()
+		piWriteAgentSettings(t, agentDir, `{
+			"compaction": {
+				"keepRecentTokens": 0,
+				"modelOverrides": {
+					"localmodels-library/fixture-model": { "reserveTokens": 8192, "keepRecentTokens": 0 },
+					"other/model": { "reserveTokens": 8192, "keepRecentTokens": 4096 }
+				}
+			}
+		}`)
+		h := piNewResidentHome(t, map[string]string{"PI_CODING_AGENT_DIR": agentDir})
+		const sessionID = "pi-compact-unrelated-override"
+		proc := h.createParked(sessionID, RunSpec{Model: modelID})
+
+		piWriteAgentSettings(t, agentDir, `{
+			"compaction": {
+				"keepRecentTokens": 0,
+				"modelOverrides": {
+					"localmodels-library/fixture-model": { "reserveTokens": 8192, "keepRecentTokens": 0 },
+					"other/model": { "reserveTokens": 6144, "keepRecentTokens": 2048 }
+				}
+			}
+		}`)
 
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
@@ -335,7 +444,7 @@ func TestPiCompactionSnapshotsSettingsAtLaunch(t *testing.T) {
 			t.Fatalf("compaction = %+v compacts=%d, want compacted/1", result, h.lines("compact"))
 		}
 		if h.parked(sessionID) != proc {
-			t.Fatal("process was not parked back under snapshotted 0 budget")
+			t.Fatal("process was not parked back after unrelated model override changed")
 		}
 	})
 }
@@ -1044,6 +1153,309 @@ func TestPiSessionCanCompactStructuralCases(t *testing.T) {
 		can, err := piSessionCanCompact(path, 0)
 		if err != nil || can {
 			t.Fatalf("ID-less transcript = (%v, %v), want (false, nil)", can, err)
+		}
+	})
+}
+
+func TestPiCompactionThresholds(t *testing.T) {
+	cases := []struct {
+		contextWindow int
+		wantReserve   int
+		wantKeep      int
+	}{
+		{contextWindow: -1, wantReserve: 0, wantKeep: 0},
+		{contextWindow: 0, wantReserve: 0, wantKeep: 0},
+		{contextWindow: 2048, wantReserve: 1024, wantKeep: 512},
+		{contextWindow: 4096, wantReserve: 2048, wantKeep: 1024},
+		{contextWindow: 8192, wantReserve: 4096, wantKeep: 1024},
+		{contextWindow: 16384, wantReserve: 6144, wantKeep: 2048},
+		{contextWindow: 32768, wantReserve: 8192, wantKeep: 4096},
+		{contextWindow: 65536, wantReserve: 16384, wantKeep: 8192},
+		{contextWindow: 131072, wantReserve: 16384, wantKeep: 16384},
+		{contextWindow: 200000, wantReserve: 16384, wantKeep: 20000},
+		{contextWindow: 1000000, wantReserve: 16384, wantKeep: 20000},
+	}
+	for _, tc := range cases {
+		gotReserve, gotKeep := PiCompactionThresholds(tc.contextWindow)
+		if gotReserve != tc.wantReserve || gotKeep != tc.wantKeep {
+			t.Fatalf("PiCompactionThresholds(%d) = (%d, %d), want (%d, %d)",
+				tc.contextWindow, gotReserve, gotKeep, tc.wantReserve, tc.wantKeep)
+		}
+		if tc.contextWindow > 1 {
+			if tc.contextWindow-gotReserve <= 0 {
+				t.Fatalf("PiCompactionThresholds(%d) leaves non-positive headroom: reserve=%d", tc.contextWindow, gotReserve)
+			}
+			if gotKeep > (tc.contextWindow-gotReserve)/2 {
+				t.Fatalf("PiCompactionThresholds(%d) keepRecentTokens=%d exceeds half headroom", tc.contextWindow, gotKeep)
+			}
+		}
+	}
+}
+
+func TestSyncPiCompactionModelOverridesAndSafetyBoundary(t *testing.T) {
+	t.Run("atomically merges managed gateway and byok settings while preserving existing keys", func(t *testing.T) {
+		root := t.TempDir()
+		stateDir := filepath.Join(root, "localmodels", "state")
+		gatewayAgentDir := filepath.Join(root, "localmodels", "tools", "gateway-home", ".pi", "agent")
+		byokAgentDir := filepath.Join(stateDir, "byok-home", ".pi", "agent")
+
+		piWriteAgentSettings(t, gatewayAgentDir, `{
+  "defaultProvider": "local-llama",
+  "defaultModel": "qwen3.5-9b",
+  "customNumber": 1234567,
+  "compaction": {
+    "enabled": true,
+    "modelOverrides": {
+      "other/kept": { "reserveTokens": 9000, "keepRecentTokens": 3000 }
+    }
+  }
+}`)
+		err := SyncPiCompactionModelOverrides(gatewayAgentDir, map[string]int{
+			"local-llama/qwen3.5-9b":             16384,
+			"openrouter/anthropic/claude-sonnet": 200000,
+		}, stateDir)
+		if err != nil {
+			t.Fatalf("SyncPiCompactionModelOverrides(gateway) error = %v", err)
+		}
+
+		settingsPath := filepath.Join(gatewayAgentDir, "settings.json")
+		info, err := os.Stat(settingsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+			t.Fatalf("settings.json mode = %o, want 0600", info.Mode().Perm())
+		}
+
+		raw, err := os.ReadFile(settingsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(raw), `"customNumber": 1234567`) {
+			t.Fatalf("existing integer formatting was lost:\n%s", raw)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if doc["defaultProvider"] != "local-llama" || doc["defaultModel"] != "qwen3.5-9b" {
+			t.Fatalf("existing default provider/model lost: %+v", doc)
+		}
+		compaction := doc["compaction"].(map[string]any)
+		if compaction["enabled"] != true {
+			t.Fatalf("compaction.enabled lost: %+v", compaction)
+		}
+		overrides := compaction["modelOverrides"].(map[string]any)
+		if _, ok := overrides["other/kept"]; !ok {
+			t.Fatalf("unrelated modelOverrides entry lost: %+v", overrides)
+		}
+		qwen := overrides["local-llama/qwen3.5-9b"].(map[string]any)
+		if qwen["reserveTokens"] != float64(6144) || qwen["keepRecentTokens"] != float64(2048) {
+			t.Fatalf("16K override = %+v, want reserve=6144 keep=2048", qwen)
+		}
+		sonnet := overrides["openrouter/anthropic/claude-sonnet"].(map[string]any)
+		if sonnet["reserveTokens"] != float64(16384) || sonnet["keepRecentTokens"] != float64(20000) {
+			t.Fatalf("200K override = %+v, want reserve=16384 keep=20000", sonnet)
+		}
+
+		// Verify pi_compact_check reads the synced override and falls back to 20000 for other models.
+		loaded := piLoadCompactionSettings(gatewayAgentDir)
+		if got := piResolveKeepRecentTokens(loaded, "local-llama/qwen3.5-9b"); got != 2048 {
+			t.Fatalf("piResolveKeepRecentTokens(synced 16K) = %d, want 2048", got)
+		}
+		if got := piResolveKeepRecentTokens(loaded, "unlisted/model"); got != 20000 {
+			t.Fatalf("piResolveKeepRecentTokens(unlisted) = %d, want 20000", got)
+		}
+
+		// No-op repeat call preserves the exact file without rewriting.
+		past := time.Now().Add(-2 * time.Minute).Truncate(time.Second)
+		if err := os.Chtimes(settingsPath, past, past); err != nil {
+			t.Fatal(err)
+		}
+		if err := SyncPiCompactionModelOverrides(gatewayAgentDir, map[string]int{
+			"local-llama/qwen3.5-9b":             16384,
+			"openrouter/anthropic/claude-sonnet": 200000,
+		}, stateDir); err != nil {
+			t.Fatalf("repeat sync error = %v", err)
+		}
+		afterRepeat, err := os.Stat(settingsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !afterRepeat.ModTime().Equal(past) {
+			t.Fatalf("no-op repeat sync rewrote settings.json: mtime=%v want=%v", afterRepeat.ModTime(), past)
+		}
+
+		// Updating context window from 16K -> 32K updates existing override.
+		if err := SyncPiCompactionModelOverride(gatewayAgentDir, "local-llama/qwen3.5-9b", 32768, stateDir); err != nil {
+			t.Fatalf("update override error = %v", err)
+		}
+		loadedUpdated := piLoadCompactionSettings(gatewayAgentDir)
+		if got := piResolveKeepRecentTokens(loadedUpdated, "local-llama/qwen3.5-9b"); got != 4096 {
+			t.Fatalf("piResolveKeepRecentTokens(updated 32K) = %d, want 4096", got)
+		}
+
+		// Creates byok-home settings.json when absent.
+		if err := SyncPiCompactionModelOverride(byokAgentDir, "openai/gpt-4o", 131072, stateDir); err != nil {
+			t.Fatalf("SyncPiCompactionModelOverride(byok) error = %v", err)
+		}
+		loadedBYOK := piLoadCompactionSettings(byokAgentDir)
+		if got := piResolveKeepRecentTokens(loadedBYOK, "openai/gpt-4o"); got != 16384 {
+			t.Fatalf("piResolveKeepRecentTokens(byok 128K) = %d, want 16384", got)
+		}
+	})
+
+	t.Run("refuses to touch personal ~/.pi/agent or symlinks", func(t *testing.T) {
+		root := t.TempDir()
+		stateDir := filepath.Join(root, "localmodels", "state")
+		personalAgentDir := filepath.Join(root, "home", ".pi", "agent")
+		const personalBefore = "{\n  \"defaultProvider\": \"anthropic\",\n  \"theme\": \"dark\"\n}\n"
+		piWriteAgentSettings(t, personalAgentDir, personalBefore)
+
+		err := SyncPiCompactionModelOverride(personalAgentDir, "anthropic/claude-sonnet", 65536, stateDir)
+		if !errors.Is(err, ErrUnmanagedPiAgentDir) {
+			t.Fatalf("personal agent dir error = %v, want ErrUnmanagedPiAgentDir", err)
+		}
+		after, readErr := os.ReadFile(filepath.Join(personalAgentDir, "settings.json"))
+		if readErr != nil || string(after) != personalBefore {
+			t.Fatalf("personal settings.json was modified: %q (%v)", after, readErr)
+		}
+
+		// Reject symlink settings.json inside a managed directory.
+		managedDir := filepath.Join(stateDir, "byok-home", ".pi", "agent")
+		if err := os.MkdirAll(managedDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if symErr := os.Symlink(filepath.Join(personalAgentDir, "settings.json"), filepath.Join(managedDir, "settings.json")); symErr == nil {
+			err := SyncPiCompactionModelOverride(managedDir, "openai/gpt-4o", 32768, stateDir)
+			if !errors.Is(err, ErrUnmanagedPiAgentDir) {
+				t.Fatalf("symlink settings.json error = %v, want ErrUnmanagedPiAgentDir", err)
+			}
+			afterSym, _ := os.ReadFile(filepath.Join(personalAgentDir, "settings.json"))
+			if string(afterSym) != personalBefore {
+				t.Fatalf("personal settings.json modified through symlink: %q", afterSym)
+			}
+		}
+
+		// Reject symlinked agent directory escaping outside managed layout.
+		escapedDir := filepath.Join(root, "localmodels", "tools", "gateway-home", ".pi")
+		if err := os.MkdirAll(escapedDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if symErr := os.Symlink(personalAgentDir, filepath.Join(escapedDir, "agent")); symErr == nil {
+			err := SyncPiCompactionModelOverride(filepath.Join(escapedDir, "agent"), "openai/gpt-4o", 32768, stateDir)
+			if !errors.Is(err, ErrUnmanagedPiAgentDir) {
+				t.Fatalf("symlinked agentDir error = %v, want ErrUnmanagedPiAgentDir", err)
+			}
+		}
+
+		// Corrupt managed settings.json must not be clobbered.
+		corruptDir := filepath.Join(root, "corrupt-state", "byok-home", ".pi", "agent")
+		piWriteAgentSettings(t, corruptDir, "{not valid json")
+		if err := SyncPiCompactionModelOverride(corruptDir, "openai/gpt-4o", 32768, filepath.Join(root, "corrupt-state")); err == nil {
+			t.Fatal("expected error for malformed settings.json")
+		}
+		corruptAfter, _ := os.ReadFile(filepath.Join(corruptDir, "settings.json"))
+		if string(corruptAfter) != "{not valid json" {
+			t.Fatalf("malformed settings.json was clobbered: %q", corruptAfter)
+		}
+	})
+
+	t.Run("rejects unverified localmodels suffix paths outside explicit roots", func(t *testing.T) {
+		root := t.TempDir()
+		activeStateDir := filepath.Join(root, "active", "localmodels", "state")
+		unverifiedGatewayDir := filepath.Join(root, "other", "localmodels", "tools", "gateway-home", ".pi", "agent")
+		unverifiedByokDir := filepath.Join(root, "other", "localmodels", "state", "byok-home", ".pi", "agent")
+		legacyRoot := filepath.Join(root, "legacy-share", "custom-tools")
+		legacyGatewayDir := filepath.Join(legacyRoot, "gateway-home", ".pi", "agent")
+		siblingToolsDir := filepath.Join(root, "legacy-share", "tools", "gateway-home", ".pi", "agent")
+
+		for _, dir := range []string{unverifiedGatewayDir, unverifiedByokDir, legacyGatewayDir, siblingToolsDir} {
+			piWriteAgentSettings(t, dir, "{}\n")
+		}
+
+		for _, candidate := range []string{unverifiedGatewayDir, unverifiedByokDir} {
+			if IsManagedPiAgentDir(candidate) {
+				t.Fatalf("IsManagedPiAgentDir(%q) = true with empty roots, want false", candidate)
+			}
+			if IsManagedPiAgentDir(candidate, activeStateDir) {
+				t.Fatalf("IsManagedPiAgentDir(%q, %q) = true, want false", candidate, activeStateDir)
+			}
+			if err := SyncPiCompactionModelOverride(candidate, "openai/gpt-4o", 32768, activeStateDir); !errors.Is(err, ErrUnmanagedPiAgentDir) {
+				t.Fatalf("SyncPiCompactionModelOverride(%q) = %v, want ErrUnmanagedPiAgentDir", candidate, err)
+			}
+		}
+
+		// Passing a non-"state" root allows that exact root, without expanding sibling "tools".
+		if !IsManagedPiAgentDir(legacyGatewayDir, activeStateDir, legacyRoot) {
+			t.Fatalf("IsManagedPiAgentDir(%q) = false with explicit legacy root", legacyGatewayDir)
+		}
+		if IsManagedPiAgentDir(siblingToolsDir, activeStateDir, legacyRoot) {
+			t.Fatalf("IsManagedPiAgentDir(%q) expanded sibling tools from non-state root %q", siblingToolsDir, legacyRoot)
+		}
+	})
+
+	t.Run("coordinates settings.json with Pi directory lock and recovers stale locks", func(t *testing.T) {
+		root := t.TempDir()
+		stateDir := filepath.Join(root, "localmodels", "state")
+		agentDir := filepath.Join(root, "localmodels", "tools", "gateway-home", ".pi", "agent")
+		piWriteAgentSettings(t, agentDir, `{"defaultProvider":"local-llama"}`+"\n")
+		settingsPath := filepath.Join(agentDir, "settings.json")
+		lockPath := settingsPath + ".lock"
+
+		// Held lock is waited on and released.
+		if err := os.Mkdir(lockPath, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			time.Sleep(60 * time.Millisecond)
+			_ = os.Remove(lockPath)
+		}()
+		if err := SyncPiCompactionModelOverride(agentDir, "local-llama/qwen3.5-9b", 16384, stateDir); err != nil {
+			t.Fatalf("SyncPiCompactionModelOverride while lock released error = %v", err)
+		}
+		if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be removed after unlock (err=%v)", lockPath, err)
+		}
+
+		// Stale lock (>10s) is removed immediately and replaced.
+		if err := os.Mkdir(lockPath, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		stale := time.Now().Add(-15 * time.Second)
+		if err := os.Chtimes(lockPath, stale, stale); err != nil {
+			t.Fatal(err)
+		}
+		if err := SyncPiCompactionModelOverride(agentDir, "local-llama/qwen3.5-9b", 32768, stateDir); err != nil {
+			t.Fatalf("SyncPiCompactionModelOverride with stale lock error = %v", err)
+		}
+		if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
+			t.Fatalf("expected stale %s to be removed (err=%v)", lockPath, err)
+		}
+		loaded := piLoadCompactionSettings(agentDir)
+		if got := piResolveKeepRecentTokens(loaded, "local-llama/qwen3.5-9b"); got != 4096 {
+			t.Fatalf("keepRecentTokens after stale lock recovery = %d, want 4096", got)
+		}
+
+		// Already up-to-date sync returns immediately without acquiring a held lock.
+		if err := os.Mkdir(lockPath, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = os.Remove(lockPath) }()
+		if err := SyncPiCompactionModelOverride(agentDir, "local-llama/qwen3.5-9b", 32768, stateDir); err != nil {
+			t.Fatalf("up-to-date SyncPiCompactionModelOverride with held lock = %v, want nil", err)
+		}
+		if info, statErr := os.Stat(lockPath); statErr != nil || !info.IsDir() {
+			t.Fatalf("expected held %s to remain untouched on no-op sync (err=%v)", lockPath, statErr)
+		}
+
+		// Continuously held fresh lock still fails after retries when overrides change.
+		if err := SyncPiCompactionModelOverride(agentDir, "local-llama/qwen3.5-9b", 65536, stateDir); err == nil {
+			t.Fatal("expected lock acquisition error while lock remains held")
+		}
+		loadedAfterTimeout := piLoadCompactionSettings(agentDir)
+		if got := piResolveKeepRecentTokens(loadedAfterTimeout, "local-llama/qwen3.5-9b"); got != 4096 {
+			t.Fatalf("settings.json changed while lock held: keepRecentTokens=%d, want 4096", got)
 		}
 	})
 }

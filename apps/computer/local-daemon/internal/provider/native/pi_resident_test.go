@@ -679,3 +679,92 @@ func TestPiTempLeaseFollowsProcess(t *testing.T) {
 		t.Fatalf("temp directory after stop: %v", err)
 	}
 }
+
+func TestPiResidentRecyclesWhenContextWindowChanges(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "localmodels", "state")
+	agentDir := filepath.Join(root, "localmodels", "tools", "gateway-home", ".pi", "agent")
+	if err := os.MkdirAll(agentDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	h := piNewResidentHome(t, map[string]string{"PI_CODING_AGENT_DIR": agentDir})
+	refreshDigest := func() {
+		t.Helper()
+		digest, err := piFileFingerprint(filepath.Join(agentDir, "settings.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.profile.PiConfigDigest = digest
+	}
+
+	// First turn at 128K syncs thresholds (16384, 16384) off-lock and parks the process.
+	if err := SyncPiCompactionModelOverride(agentDir, "local-llama/qwen3.5", 131072, stateDir); err != nil {
+		t.Fatal(err)
+	}
+	refreshDigest()
+	_, firstOutcome := h.turn("first", RunSpec{
+		AssignSessionID: "cw-change-session",
+		Model:           "local-llama/qwen3.5",
+		ContextWindow:   131072,
+	})
+	if firstOutcome.Status != statusCompleted || h.lines("spawn") != 1 {
+		t.Fatalf("first outcome=%+v spawns=%d", firstOutcome, h.lines("spawn"))
+	}
+
+	// Second turn with the same 128K context window reuses the parked process.
+	if err := SyncPiCompactionModelOverride(agentDir, "local-llama/qwen3.5", 131072, stateDir); err != nil {
+		t.Fatal(err)
+	}
+	refreshDigest()
+	eventsSecond, secondOutcome := h.turn("second", RunSpec{
+		ResumeID:      "cw-change-session",
+		Model:         "local-llama/qwen3.5",
+		ContextWindow: 131072,
+	})
+	if reused, ok := piEventReused(eventsSecond); secondOutcome.Status != statusCompleted || h.lines("spawn") != 1 || !ok || !reused {
+		t.Fatalf("second outcome=%+v spawns=%d reused=(%v,%v)", secondOutcome, h.lines("spawn"), reused, ok)
+	}
+
+	// Model reloads with a 16K window: settings.json updates to (6144, 2048) and
+	// the refreshed PiConfigDigest recycles the stale parked process through settings.
+	if err := SyncPiCompactionModelOverride(agentDir, "local-llama/qwen3.5", 16384, stateDir); err != nil {
+		t.Fatal(err)
+	}
+	refreshDigest()
+	eventsThird, thirdOutcome := h.turn("third", RunSpec{
+		ResumeID:      "cw-change-session",
+		Model:         "local-llama/qwen3.5",
+		ContextWindow: 16384,
+	})
+	if reused, ok := piEventReused(eventsThird); thirdOutcome.Status != statusCompleted || h.lines("spawn") != 2 || (ok && reused) {
+		t.Fatalf("third outcome=%+v spawns=%d reused=(%v,%v)", thirdOutcome, h.lines("spawn"), reused, ok)
+	}
+
+	loaded := piLoadCompactionSettings(agentDir)
+	if got := piResolveKeepRecentTokens(loaded, "local-llama/qwen3.5"); got != 2048 {
+		t.Fatalf("updated keepRecentTokens = %d, want 2048", got)
+	}
+}
+
+func TestPiRuntimeNeverWritesPersonalSettings(t *testing.T) {
+	personalHome := t.TempDir()
+	personalAgentDir := filepath.Join(personalHome, ".pi", "agent")
+	const original = "{\"defaultProvider\":\"anthropic\",\"defaultModel\":\"claude-sonnet\"}\n"
+	piWriteAgentSettings(t, personalAgentDir, original)
+
+	h := piNewResidentHome(t, map[string]string{
+		"HOME":                personalHome,
+		"PI_CODING_AGENT_DIR": personalAgentDir,
+	})
+
+	if _, outcome := h.turn("hello", RunSpec{
+		Model:         "anthropic/claude-sonnet",
+		ContextWindow: 16384,
+	}); outcome.Status != statusCompleted {
+		t.Fatalf("outcome = %+v", outcome)
+	}
+	after, err := os.ReadFile(filepath.Join(personalAgentDir, "settings.json"))
+	if err != nil || string(after) != original {
+		t.Fatalf("personal settings.json changed to %q (%v)", after, err)
+	}
+}
