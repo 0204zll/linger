@@ -840,6 +840,7 @@ export async function installNativeRuntime(
           env: effectiveEnv,
           timeoutMs: 20 * 60000,
           onEvent: options.onEvent,
+          progressName: runtime,
         },
       );
       if (applied.code !== 0)
@@ -924,11 +925,69 @@ export interface RuntimeInspection {
   loginInstructions?: string;
   descriptor: RuntimeDescriptor;
 }
+/**
+ * Codex or Claude Code exactly as Local Computer sees it: the
+ * local-computer daemon's discovery, version floor and sign-in check
+ * (`probe-runtimes`), with nothing from localmodels. Undefined when no daemon
+ * binary is available.
+ */
+export async function inspectRuntimeWithDaemon(
+  runtime: NativeRuntime,
+  options: Omit<RuntimePreparationOptions, "onEvent">,
+  dependencies: RuntimeDependencies = {},
+): Promise<RuntimeInspection | undefined> {
+  const probe = dependencies.probeRuntimes ?? probeRuntimesWithDaemon;
+  const observations = await probe({
+    runtimes: [runtime],
+    includeBundled: true,
+    env: { ...process.env, ...options.env },
+    daemonExecutable: dependencies.daemonExecutable,
+    platform: options.platform,
+    signal: options.signal,
+  });
+  if (!observations) return undefined;
+  const obs = observations.find((item) => item.type === runtime);
+  const descriptor: RuntimeDescriptor = obs
+    ? descriptorFromDaemonObservation(runtime, obs)
+    : {
+        runtime,
+        executable: null,
+        argvPrefix: [],
+        installed: false,
+        authenticated: false,
+        authMode: null,
+        status: "not_installed",
+        loginCommand: null,
+      };
+  return inspectionFromDescriptor(runtime, descriptor, options.platform);
+}
+
+/**
+ * Whether localmodels ever installed a Harness under this home. Only such a
+ * computer has a private Codex or Claude Code (and its sign-in) that the
+ * daemon cannot find by itself.
+ */
+async function hasManagedHarness(home: string): Promise<boolean> {
+  return stat(root(home)).then(
+    (info) => info.isDirectory(),
+    () => false,
+  );
+}
+
+/**
+ * Codex and Claude Code come from the daemon alone unless localmodels
+ * installed a private copy here before; then its descriptor is read and
+ * reconciled with the daemon as before. Pi keeps its bundled path.
+ */
 export async function inspectRuntime(
   runtime: NativeRuntime,
   options: Omit<RuntimePreparationOptions, "onEvent">,
   dependencies: RuntimeDependencies = {},
 ): Promise<RuntimeInspection> {
+  if (runtime !== "pi" && !(await hasManagedHarness(options.home))) {
+    const seen = await inspectRuntimeWithDaemon(runtime, options, dependencies);
+    if (seen) return seen;
+  }
   let row: RuntimeDescriptor | undefined;
   try {
     const rows = await inspectRuntimeDescriptors(
@@ -960,31 +1019,8 @@ export async function inspectRuntime(
     if (runtimeVersionFailure(error)) throw error;
     // When localmodels no longer provides harness status (or is unavailable),
     // local-daemon still supplies authoritative host runtime discovery and auth.
-    const probe = dependencies.probeRuntimes ?? probeRuntimesWithDaemon;
-    const observations = await probe({
-      runtimes: [runtime],
-      includeBundled: true,
-      env: { ...process.env, ...options.env },
-      daemonExecutable: dependencies.daemonExecutable,
-      platform: options.platform,
-      signal: options.signal,
-    });
-    if (observations) {
-      const obs = observations.find((item) => item.type === runtime);
-      const descriptor: RuntimeDescriptor = obs
-        ? descriptorFromDaemonObservation(runtime, obs)
-        : {
-            runtime,
-            executable: null,
-            argvPrefix: [],
-            installed: false,
-            authenticated: false,
-            authMode: null,
-            status: "not_installed",
-            loginCommand: null,
-          };
-      return inspectionFromDescriptor(runtime, descriptor, options.platform);
-    }
+    const seen = await inspectRuntimeWithDaemon(runtime, options, dependencies);
+    if (seen) return seen;
     throw error;
   }
 }
@@ -993,13 +1029,25 @@ export async function prepareRuntime(
   options: RuntimePreparationOptions & {
     reuseInstalled?: boolean;
     reuseInstalledIfCompatible?: boolean;
+    // BYOK writes its model settings into the private Harness profile, so it
+    // keeps installing through localmodels instead of using the system copy.
+    managedHarness?: boolean;
     onDescriptor?: (descriptor: RuntimeDescriptor) => void;
   },
   dependencies: RuntimeDependencies = {},
 ): Promise<InstallOutcome> {
   let state: RuntimeInspection | undefined;
   let fallbackEnv = options.env;
-  if (options.reuseInstalled) {
+  // Codex and Claude Code already on this computer (as the daemon finds and
+  // checks them) are used as they are; only a missing or too old one is
+  // installed. Cross-version updates (`reuseInstalledIfCompatible`) use the
+  // baseline-checked reuse path below so outdated runtimes still upgrade.
+  if (
+    options.reuseInstalled ||
+    (runtime !== "pi" &&
+      !options.managedHarness &&
+      !options.reuseInstalledIfCompatible)
+  ) {
     try {
       const existing = await inspectRuntime(runtime, options, dependencies);
       if (existing.installed) {

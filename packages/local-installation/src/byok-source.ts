@@ -662,6 +662,7 @@ export async function prepareByokNativeRuntime(
       env: options.env,
       ...(options.resolveEnv ? { resolveEnv: options.resolveEnv } : {}),
       skipHarnessWhenBundledPiMatches: runtime === "pi",
+      managedHarness: true,
       ...(options.reuseInstalled ? { reuseInstalled: true } : {}),
       ...(options.reuseInstalledIfCompatible
         ? { reuseInstalledIfCompatible: true }

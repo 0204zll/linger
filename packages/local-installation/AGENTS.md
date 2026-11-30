@@ -172,14 +172,25 @@ the Go `local-daemon` via `linger-computer-daemon probe-runtimes --json`
 owns hardware/memory evaluation, local-model stack admission/lifecycle, and
 managed harness installation and profile descriptors. When no daemon binary is
 available, those entrypoints fall back cleanly to `localmodels` `harness`
-status. `managedRuntimeEnvironment` prefers `probeRuntimesWithDaemon` plus saved
-`model-source.json` profile directories and falls back to
-`inspectSelectedRuntimeDescriptors` (`localmodels harness status`) when the
-daemon probe is unavailable; `inspectRuntimeDescriptors` and `readManagedModel`
-still read `localmodels` descriptors only and never probe `local-daemon`.
-Cross-version updates pass `reuseInstalledIfCompatible: true`, reusing an
-already-installed runtime via daemon probe when its version meets the pinned
-`runtimeBaselines` (preserving saved profile directories and skipping
+status. On a home with no private Harness copy (`<home>/runtime/harness`
+missing, as on every fresh install), Codex and Claude Code are checked by the
+daemon alone (`inspectRuntimeWithDaemon`): `inspectRuntime` never starts the
+`localmodels` kit for them, and `prepareRuntime` reuses a runtime the daemon
+finds ready or awaiting sign-in instead of downloading a private copy. Only a
+runtime the daemon cannot find still installs through `localmodels harness
+apply` for now; BYOK passes `managedHarness: true` because it writes its
+model profile into that private copy. Legacy homes that already have a
+private Harness keep the `localmodels` plus daemon reconcile path. Byte
+progress carries `subject` (`bundled` for files copied from the package,
+`dependency`, `kit`, `harness` with `name`, `gateway`, `model`, `engine`) so
+callers word only real downloads as downloads. `managedRuntimeEnvironment`
+prefers `probeRuntimesWithDaemon` plus saved `model-source.json` profile
+directories and falls back to `inspectSelectedRuntimeDescriptors` (`localmodels
+harness status`) when the daemon probe is unavailable; `inspectRuntimeDescriptors`
+and `readManagedModel` still read `localmodels` descriptors only and never probe
+`local-daemon`. Cross-version updates pass `reuseInstalledIfCompatible: true`,
+reusing an already-installed runtime via daemon probe when its version meets
+the pinned `runtimeBaselines` (preserving saved profile directories and skipping
 `harness plan/apply`) while resolving `managedRuntimeEnvironment` lazily only
 when falling through to `harness plan/apply`. Local bundled `.tar.gz` native
 dependencies and cold `localmodels` kit unpacks compute per-file SHA-256 hashes

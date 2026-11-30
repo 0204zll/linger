@@ -825,8 +825,8 @@ it("refuses to reuse an incompatible local runtime and passes managed harness pa
     { localmodels, probeRuntimes },
   );
   expect(outcome.state).toBe("ready");
+  // No private Harness here yet, so the check is the daemon's alone.
   expect(localmodels.mock.calls.map(([, args]) => args[1])).toEqual([
-    "status",
     "plan",
     "apply",
   ]);
@@ -1350,3 +1350,80 @@ it.each([
     });
   },
 );
+
+it("uses the Codex the daemon finds on a fresh install instead of installing a private copy", async () => {
+  const options = await fixture();
+  const localmodels = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+  const probeRuntimes = vi.fn(async () => [
+    {
+      type: "codex" as const,
+      status: "ready" as const,
+      installed: true,
+      authenticated: true,
+      version: "0.171.0",
+      requiredVersion: "0.166.0",
+      executable: "/usr/local/bin/codex",
+    },
+  ]);
+  const outcome = await prepareRuntime("codex", options, {
+    localmodels,
+    probeRuntimes,
+  });
+  expect(outcome.state).toBe("ready");
+  expect(localmodels).not.toHaveBeenCalled();
+  expect(probeRuntimes).toHaveBeenCalledTimes(1);
+  expect(
+    (outcome.details as { executable?: string } | undefined)?.executable,
+  ).toBe("/usr/local/bin/codex");
+});
+
+it("asks for sign-in, without installing, when the daemon finds Claude Code signed out", async () => {
+  const options = await fixture();
+  const localmodels = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+  const probeRuntimes = vi.fn(async () => [
+    {
+      type: "claude" as const,
+      status: "authentication_required" as const,
+      installed: true,
+      authenticated: false,
+      version: "2.1.310 (Claude Code)",
+      requiredVersion: "2.1.282",
+      executable: "/usr/local/bin/claude",
+    },
+  ]);
+  const outcome = await prepareRuntime("claude", options, {
+    localmodels,
+    probeRuntimes,
+  });
+  expect(outcome.code).toBe(4);
+  expect((outcome.details as { code?: string }).code).toBe(
+    "RUNTIME_AUTH_REQUIRED",
+  );
+  expect(localmodels).not.toHaveBeenCalled();
+});
+
+it("keeps installing the private Harness copy for BYOK even when the daemon finds one", async () => {
+  const options = await fixture();
+  const probeRuntimes = vi.fn(async () => [
+    {
+      type: "codex" as const,
+      status: "ready" as const,
+      installed: true,
+      authenticated: true,
+      version: "0.171.0",
+      requiredVersion: "0.166.0",
+      executable: "/usr/local/bin/codex",
+    },
+  ]);
+  const localmodels = vi.fn(async (_home: string, _args: string[]) => ({
+    code: 1,
+    stdout: "",
+    stderr: "stop here",
+  }));
+  await prepareRuntime(
+    "codex",
+    { ...options, managedHarness: true },
+    { localmodels, probeRuntimes },
+  ).catch(() => undefined);
+  expect(localmodels.mock.calls.map(([, args]) => args[1])).toContain("plan");
+});
