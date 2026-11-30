@@ -485,10 +485,18 @@ func (op *operation) releaseChromeProfile() {
 var errUserChromeRejected = errors.New("BROWSER_CONNECTION_INVALID: the saved connection to the user's Chrome no longer works. Run `teamhub browser connect` to ask them to reconnect through a chat card, then end your turn. Do not use another browser or tool instead, and never ask for the token in a message")
 
 // BrowserCallNotRun names a browser call that never ran because the owner's
-// Chrome is not connected, its saved connection no longer works, another
-// task or call holds it, or the Computer has no browser for the Agent
-// profile; "" for any other failure.
+// Chrome is not connected, was disconnected, its saved connection no longer
+// works, the extension did not connect in time, another task or call holds it,
+// or the Computer has no browser to drive; "" for any other failure or when
+// the action's outcome is unknown.
 func BrowserCallNotRun(err error) string {
+	if errors.Is(err, errOutcomeUnknown) {
+		return ""
+	}
+	var commandErr *BrowserCommandError
+	if errors.As(err, &commandErr) && commandErr.Code == "BROWSER_UNAVAILABLE" {
+		return "browser_unavailable"
+	}
 	switch {
 	case errors.Is(err, errBrowserBusy):
 		return "browser_busy"
@@ -496,6 +504,10 @@ func BrowserCallNotRun(err error) string {
 		return "browser_connection_required"
 	case errors.Is(err, errUserChromeRejected):
 		return "browser_connection_invalid"
+	case errors.Is(err, errUserChromeDisconnected):
+		return "browser_disconnected"
+	case errors.Is(err, errUserChromeTransient):
+		return "browser_connection_failed"
 	case errors.Is(err, errNoManagedBrowser):
 		return "browser_unavailable"
 	}

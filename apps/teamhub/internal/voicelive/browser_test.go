@@ -143,12 +143,18 @@ func TestBrowserPageURLReadsWhereThePageIs(t *testing.T) {
 }
 
 func TestBrowserConnectionDetailSendsTheUserToConnectChrome(t *testing.T) {
-	for _, code := range []string{"browser_connection_required", "browser_connection_invalid"} {
+	for _, code := range []string{"browser_connection_required", "browser_connection_invalid", "browser_disconnected"} {
 		detail, ok := BrowserConnectionDetail(code)
-		if !ok || !strings.Contains(detail, "Settings under Computers") || !strings.Contains(detail, "Connect Chrome") ||
-			!strings.Contains(detail, "Playwright Extension") || !strings.Contains(detail, "start_task") {
+		if !ok || !strings.Contains(detail, "Settings, Computers") || !strings.Contains(detail, "Connect Chrome") ||
+			!strings.Contains(detail, "Linger Chrome Extension") || !strings.Contains(detail, "4-digit code") ||
+			!strings.Contains(detail, "start_task") || strings.Contains(detail, "Playwright Extension") {
 			t.Fatalf("%s: %q", code, detail)
 		}
+	}
+	if detail, ok := BrowserConnectionDetail("browser_connection_failed"); !ok ||
+		!strings.Contains(detail, "Linger Chrome Extension") || !strings.Contains(detail, "Google Chrome is open") ||
+		strings.Contains(detail, "Playwright Extension") {
+		t.Fatalf("browser_connection_failed: %q", detail)
 	}
 	if detail, ok := BrowserConnectionDetail("browser_unavailable"); !ok || !strings.Contains(detail, "Google Chrome") || strings.Contains(detail, "Connect Chrome") {
 		t.Fatalf("browser_unavailable: %q", detail)

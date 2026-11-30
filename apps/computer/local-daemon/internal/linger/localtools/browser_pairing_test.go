@@ -1307,6 +1307,54 @@ func TestCallLiveBrowserCapturesDisconnectGenerationAfterReconnect(t *testing.T)
 	}
 }
 
+func TestCallLiveBrowserReportsDisconnectedAfterLingerExtensionDisconnect(t *testing.T) {
+	if runtime.GOOS == "linux" {
+		t.Skip("everyday Chrome is not enabled on Linux")
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(Options{
+		StateDirectory:  t.TempDir(),
+		NodePath:        executable,
+		PlaywrightEntry: fixtureEntry(t),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	m.noEverydayChrome = false
+	m.env = append(chromeHome(t, "0.6.0_0"), "LINGER_LOCAL_TOOL_FIXTURE=image")
+
+	if err := m.storeBrowserConnection(&browserConnection{
+		TenantID:       "tenant-1",
+		OwnerActorID:   "owner-1",
+		ExtensionKind:  browserExtensionLinger,
+		ExtensionID:    PrimaryLingerExtensionID(),
+		Profile:        "Default",
+		GrantID:        "grant-live-1",
+		InstallationID: "install-live-1",
+		State:          browserConnected,
+		ConfiguredAt:   time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("store Linger connection failed: %v", err)
+	}
+	if _, err := m.CallLiveBrowser(t.Context(), "tenant-1", "owner-1", "agent-1", "live-session-linger", "browser_snapshot", json.RawMessage(`{}`)); err != nil {
+		t.Fatalf("initial CallLiveBrowser failed: %v", err)
+	}
+	if _, err := m.BrowserConnection(t.Context(), "tenant-1", "owner-1", "disconnect", "", ""); err != nil {
+		t.Fatalf("disconnect failed: %v", err)
+	}
+	_, err = m.CallLiveBrowser(t.Context(), "tenant-1", "owner-1", "agent-1", "live-session-linger", "browser_snapshot", json.RawMessage(`{}`))
+	if !errors.Is(err, errUserChromeDisconnected) {
+		t.Fatalf("CallLiveBrowser after disconnect err = %v, want errUserChromeDisconnected", err)
+	}
+	if got := BrowserCallNotRun(err); got != "browser_disconnected" {
+		t.Fatalf("BrowserCallNotRun(%v) = %q, want browser_disconnected", err, got)
+	}
+}
+
 func TestNativeBrowserCallDropsRelayClosedSessionBeforeNextCall(t *testing.T) {
 	if runtime.GOOS == "linux" {
 		t.Skip("everyday Chrome is not enabled on Linux")
