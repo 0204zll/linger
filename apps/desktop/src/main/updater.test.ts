@@ -94,6 +94,7 @@ const setup = async (
   mkdirSync(bundle, { recursive: true });
   writeFileSync(path.join(bundle, "version"), "0.16.7");
   const downloads = path.join(root, "updates");
+  const logs = path.join(root, "logs");
   let running = 0;
   let restarts = 0;
   let quits = 0;
@@ -109,6 +110,7 @@ const setup = async (
     arch: "arm64",
     install: { kind: "app-bundle", appBundle: bundle },
     downloadDirectory: downloads,
+    logDirectory: logs,
     restart: async () => {
       restarts += 1;
     },
@@ -142,6 +144,7 @@ const setup = async (
     bundle,
     applications,
     downloads,
+    logs,
     setRunning,
     opened,
     announced,
@@ -196,6 +199,7 @@ describe("UpdaterModule", () => {
       arch: "arm64",
       install: { kind: "app-bundle", appBundle: bundle },
       downloadDirectory: tempDirectory(),
+      logDirectory: path.join(tempDirectory(), "logs"),
       restart: async () => {},
       quit: async () => {},
       openExternal: async () => {},
@@ -284,6 +288,7 @@ describe("UpdaterModule", () => {
         arch: "arm64",
         install: { kind: "download" },
         downloadDirectory: path.join(root, "updates"),
+        logDirectory: path.join(tempDirectory(), "logs"),
         restart: async () => {},
         quit: async () => {},
         openExternal: async () => {},
@@ -397,6 +402,7 @@ describe("UpdaterModule", () => {
         arch: "arm64",
         install: { kind: "download" },
         downloadDirectory: path.join(root, "updates"),
+        logDirectory: path.join(tempDirectory(), "logs"),
         restart: async () => {},
         quit: async () => {},
         openExternal: async () => {},
@@ -458,6 +464,7 @@ describe("UpdaterModule", () => {
         arch: "arm64",
         install: { kind: "download" },
         downloadDirectory: path.join(tempDirectory(), "updates"),
+        logDirectory: path.join(tempDirectory(), "logs"),
         restart: async () => {},
         quit: async () => {},
         openExternal: async () => {},
@@ -834,6 +841,7 @@ describe("UpdaterModule with Windows archive self-update", () => {
       programs,
       installDir,
       downloads,
+      logs,
       setRunning,
       quits,
       restarts,
@@ -909,7 +917,7 @@ describe("UpdaterModule with Windows archive self-update", () => {
       installDir,
       stagedDir: expectedStaged,
       version: "0.17.0",
-      logPath: path.join(downloads, "update-apply-0.17.0.log"),
+      logPath: path.join(logs, "update-apply-0.17.0.log"),
     });
     await host.stop("update");
   });
@@ -1016,7 +1024,7 @@ describe("UpdaterModule with Windows archive self-update", () => {
     },
   );
 
-  it("cleans .Linger-old-* and .Linger-update-* case-insensitively beside installDir and preserves fallback apply logs on Windows", async () => {
+  it("cleans .Linger-old-* and .Linger-update-* case-insensitively beside installDir on Windows", async () => {
     const feed = windowsRelease("0.16.7");
     const { host, programs, downloads } = await setupWin(feed, {
       cleanupDelayMs: 0,
@@ -1030,7 +1038,6 @@ describe("UpdaterModule with Windows archive self-update", () => {
     mkdirSync(downloads, { recursive: true });
     writeFileSync(path.join(downloads, "update-helper-old.exe"), "old");
     writeFileSync(path.join(downloads, "update-apply-old.json"), "{}");
-    writeFileSync(path.join(downloads, "update-apply-0.16.6.log"), "diag");
 
     const next = new UpdaterModule({
       version: "0.17.0",
@@ -1041,6 +1048,7 @@ describe("UpdaterModule with Windows archive self-update", () => {
         installDir: path.join(programs, "Linger"),
       },
       downloadDirectory: downloads,
+      logDirectory: path.join(tempDirectory(), "logs"),
       restart: async () => {},
       quit: async () => {},
       openExternal: async () => {},
@@ -1056,14 +1064,13 @@ describe("UpdaterModule with Windows archive self-update", () => {
     await waitFor(
       () =>
         readdirSync(programs).length === 1 &&
-        readdirSync(downloads).length === 1,
+        readdirSync(downloads).length === 0,
     );
     expect(readdirSync(programs)).toEqual(["Linger"]);
-    expect(readdirSync(downloads)).toEqual(["update-apply-0.16.6.log"]);
     await nextHost.stop("quit");
   });
 
-  it("writes Windows apply helper log into logDirectory when configured so diagnostics retain it across cleanup", async () => {
+  it("writes Windows apply helper log into logDirectory so diagnostics retain it across cleanup", async () => {
     const feed = windowsRelease("0.17.0");
     const logDir = path.join(tempDirectory(), "logs");
     const { calls, spawn } = recorder();
@@ -1484,6 +1491,7 @@ describe("UpdaterModule deferred startup cleanup", () => {
       arch: "arm64",
       install: { kind: "app-bundle", appBundle: bundle },
       downloadDirectory: downloads,
+      logDirectory: path.join(tempDirectory(), "logs"),
       restart: async () => {
         restarts += 1;
       },

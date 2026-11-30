@@ -75,9 +75,8 @@ export interface UpdaterOptions {
   // Downloads live here until they are installed.
   readonly downloadDirectory: string;
   // Directory where Windows apply helper logs are preserved across restarts
-  // (e.g. <userData>/logs for DiagnosticsModule). Falls back to
-  // downloadDirectory when omitted.
-  readonly logDirectory?: string;
+  // (e.g. <userData>/logs for DiagnosticsModule).
+  readonly logDirectory: string;
   // Stops modules, including the daemon, and relaunches the app from
   // the app bundle, which by then holds the new version and its daemon.
   readonly restart: () => Promise<void>;
@@ -157,7 +156,6 @@ const STAGED_PREFIX = ".Linger-update-";
 const OLD_PREFIX = ".Linger-old-";
 const WINDOWS_APPLY_COMMAND = "apply-windows-update";
 const WINDOWS_RM_RETRY = { maxRetries: 10, retryDelay: 200 } as const;
-const WINDOWS_APPLY_LOG_PATTERN = /^update-apply-.*\.log$/i;
 const SPAWN_RETRY_CODES = new Set(["EBUSY", "EPERM", "EACCES"]);
 const SPAWN_MAX_ATTEMPTS = 10;
 const SPAWN_RETRY_DELAY_MS = 200;
@@ -581,8 +579,7 @@ export class UpdaterModule implements Module {
       this.#options.downloadDirectory,
       `update-apply-${nonce}.json`,
     );
-    const logDirectory =
-      this.#options.logDirectory ?? this.#options.downloadDirectory;
+    const logDirectory = this.#options.logDirectory;
     const logPath = path.join(
       logDirectory,
       `update-apply-${staged.version}.log`,
@@ -591,9 +588,7 @@ export class UpdaterModule implements Module {
       recursive: true,
       mode: 0o700,
     });
-    if (logDirectory !== this.#options.downloadDirectory) {
-      await mkdir(logDirectory, { recursive: true, mode: 0o700 });
-    }
+    await mkdir(logDirectory, { recursive: true, mode: 0o700 });
     try {
       await verifyStagedWindowsApp(staged.path);
       await copyFile(sourceHelper, helperPath);
@@ -764,11 +759,8 @@ export class UpdaterModule implements Module {
   // unused stages.
   async #cleanup(): Promise<void> {
     const leftovers: string[] = [];
-    const preserveFallbackLogs = this.#options.logDirectory === undefined;
     try {
       for (const name of await readdir(this.#options.downloadDirectory)) {
-        if (preserveFallbackLogs && WINDOWS_APPLY_LOG_PATTERN.test(name))
-          continue;
         leftovers.push(path.join(this.#options.downloadDirectory, name));
       }
     } catch (error) {
