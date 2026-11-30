@@ -69,28 +69,69 @@ whenever a packaging Dockerfile changes, with automatic fallback to local
 `docker build`), notarize and staple `Linger.app` (`Contents/CodeResources`)
 before building the DMG and then sign, notarize, and staple the DMG in a second
 Apple submission (overlapping `.app.tar.gz` creation with DMG packaging so both
-the DMG and the nested app work offline without CloudKit lookup), and upload
-each release file once as an uncompressed workflow
-artifact for 14 days (under its exact filename, such as the `.dmg`, the
-`-setup.exe`, or the Linux `.tar.gz`), so testers download the installer
-directly and `windows-smoke` / `release` consume the same artifact without
-duplicate uploads. `windows-smoke` depends only on `prepare` and `build-win32`,
-so it starts as soon as `win32-x64` finishes without waiting for `darwin-arm64`;
-it downloads `Linger-<version>-windows-x64-setup.exe` and `windows-setup.sha256`,
-verifies the Setup against `windows-setup.sha256`, and installs those bytes
-silently under a fresh standard user on `windows-2022`. It requests only
-packaged Pi preparation and checks the real Pi RPC handshake (`get_state`,
-`get_commands`) and the registered `mcp` command from the bundled managed MCP
-extension, with no `NODE_PATH` override. It starts no full Linger services,
-uses no model credentials, downloads no model weights, and does not verify the
-graphical installer, model inference, restart persistence, or uninstallation.
-`release` requires `windows-smoke` to pass, downloads every `Linger-<version>-*`
-artifact and `windows-setup.sha256`, checks the same digest before removing
-that file, writes `SHA256SUMS.txt`, and creates the GitHub Release (as a draft
-for stable tags or published prerelease for hyphenated tags; reruns upload
-files to an existing release with `--clobber`). A manual run creates a release
-only with `publish` set, and a `publish=false` run still executes
-`windows-smoke`.
+the DMG and the nested app work offline without CloudKit lookup), record
+per-target SHA-256 handoff files (`macos-arm64.sha256`, `linux-x64.sha256`, and
+`windows-setup.sha256`), and upload each release file once as an uncompressed
+workflow artifact for 14 days (under its exact filename, such as the `.dmg`,
+the `-setup.exe`, or the Linux `.tar.gz`), so testers download the installer
+directly and the smoke jobs and `release` consume the same artifact without
+duplicate uploads.
+
+Before `release` publishes anything, three deterministic, credential-free
+packaged smoke jobs verify every target (and also run on `publish=false` manual
+runs):
+
+- **`macos-smoke` (`macos-15`, needs `prepare` and `build`)**: downloads
+  `Linger-<version>-macos-arm64.app.tar.gz`,
+  `Linger-<version>-macos-arm64.dmg`, and `macos-arm64.sha256`; checks both
+  digests with `shasum -a 256 -c`; unpacks `Linger.app` and runs
+  [`scripts/ci/posix-desktop-smoke.mjs`](../scripts/ci/posix-desktop-smoke.mjs)
+  with the packaged Node.js runtime to verify the packaged layout and binary
+  execute bits, macOS code signatures (`codesign --verify --strict` on
+  `Linger.app`, `linger-computer-daemon`, `LingerWindowShare.app`, bundled
+  `node`, and `CuaDriver.app`, plus `Contents/CodeResources`,
+  `xcrun stapler validate` on both `Linger.app` and the `.dmg`, and
+  `spctl --assess` on official `simplexai-labs/linger` publishes), live
+  packaged installer security (loopback-only origin and `lsof` TCP listener
+  audit, unauthenticated `GET /api/instances` returning `401`, cross-origin
+  `POST /api/session` refusal, one-use bootstrap token replay returning `401`),
+  bundled Pi reuse without a fresh harness download, and the real Pi RPC
+  handshake (`get_state`, `get_commands`, and registered `mcp` extension
+  command); and runs
+  [`.agents/skills/verify-linger/scripts/verify-network-faults.mjs`](../.agents/skills/verify-linger/scripts/verify-network-faults.mjs)
+  `--mode self-test` under the packaged Node.js runtime.
+- **`linux-smoke` (`ubuntu-24.04`, needs `prepare` and `build`)**: downloads
+  `Linger-<version>-linux-x64.tar.gz` and `linux-x64.sha256`; verifies the
+  digest with `sha256sum -c`; unpacks the archive and runs
+  [`scripts/ci/posix-desktop-smoke.mjs`](../scripts/ci/posix-desktop-smoke.mjs)
+  under the packaged Node.js runtime to verify the packaged layout and binary
+  execute bits, live packaged installer security and `ss` loopback-only TCP
+  listener audit, bundled Pi reuse, and the real Pi RPC and managed MCP
+  extension handshake; and runs `verify-network-faults.mjs --mode self-test`
+  under the packaged Node.js runtime.
+- **`windows-smoke` (`windows-2022`, needs `prepare` and `build-win32`)**:
+  starts as soon as `win32-x64` finishes without waiting for `darwin-arm64`;
+  downloads `Linger-<version>-windows-x64-setup.exe` and
+  `windows-setup.sha256`, verifies the Setup against `windows-setup.sha256`,
+  and installs those bytes silently under a fresh standard user. It checks
+  bundled PowerShell 7.6.10, live packaged installer security (loopback-only
+  origin and `Get-NetTCPConnection` TCP listener audit, unauthenticated `401`,
+  cross-origin refusal, and bootstrap token replay `401`), bundled Pi reuse,
+  and the real Pi RPC handshake (`get_state`, `get_commands`, and the
+  registered `mcp` command from the bundled managed MCP extension) with no
+  `NODE_PATH` override, followed by `verify-network-faults.mjs --mode self-test`.
+
+None of the smoke jobs starts full Linger services, uses model credentials,
+downloads model weights, or verifies the graphical installer, model inference,
+restart persistence, or uninstallation. `release` requires `macos-smoke`,
+`linux-smoke`, and `windows-smoke` to pass, downloads every
+`Linger-<version>-*` artifact plus `macos-arm64.sha256`, `linux-x64.sha256`,
+and `windows-setup.sha256`, verifies all three handoff digest files with
+`sha256sum -c` before removing them, signs the update manifest, writes
+`SHA256SUMS.txt`, and creates the GitHub Release (as a draft for stable tags or
+published prerelease for hyphenated tags; reruns upload files to an existing
+release with `--clobber`). A manual run creates a release only with `publish`
+set, and a `publish=false` run still executes all three smoke jobs.
 
 The release goes to `RELEASE_REPO`, `simplexai-labs/linger` by default:
 

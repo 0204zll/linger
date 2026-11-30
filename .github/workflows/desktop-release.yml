@@ -193,6 +193,106 @@ jobs:
           windows-signing-p12-base64: ${{ secrets.WINDOWS_SIGNING_P12_BASE64 }}
           windows-signing-password: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
 
+  macos-smoke:
+    needs: [prepare, build]
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: Linger-${{ needs.prepare.outputs.version }}-macos-arm64.app.tar.gz
+          path: candidate
+          skip-decompress: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: Linger-${{ needs.prepare.outputs.version }}-macos-arm64.dmg
+          path: candidate
+          skip-decompress: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-arm64.sha256
+          path: candidate
+          skip-decompress: true
+      - name: Verify macOS package digests
+        working-directory: candidate
+        run: shasum -a 256 -c macos-arm64.sha256
+      - name: Extract macOS app bundle
+        env:
+          DESKTOP_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/macos-smoke"
+          /usr/bin/tar -xzf "candidate/Linger-$DESKTOP_VERSION-macos-arm64.app.tar.gz" -C "$RUNNER_TEMP/macos-smoke"
+      - name: Smoke the packaged macOS app, signature, installer security, and Pi RPC
+        env:
+          DESKTOP_VERSION: ${{ needs.prepare.outputs.version }}
+          REQUIRE_NOTARIZED: ${{ needs.prepare.outputs.publish == 'true' && env.RELEASE_REPO == 'simplexai-labs/linger' }}
+        run: |
+          set -euo pipefail
+          args=(
+            scripts/ci/posix-desktop-smoke.mjs
+            --target darwin-arm64
+            --package-root "$RUNNER_TEMP/macos-smoke/Linger.app"
+            --dmg "candidate/Linger-$DESKTOP_VERSION-macos-arm64.dmg"
+            --verify-codesign
+          )
+          if [ "$REQUIRE_NOTARIZED" = true ]; then
+            args+=(--require-notarized)
+          fi
+          "$RUNNER_TEMP/macos-smoke/Linger.app/Contents/Resources/runtime/bin/node" "${args[@]}"
+      - name: Verify network fault resilience self-test
+        run: >-
+          "$RUNNER_TEMP/macos-smoke/Linger.app/Contents/Resources/runtime/bin/node"
+          .agents/skills/verify-linger/scripts/verify-network-faults.mjs
+          --mode self-test
+
+  linux-smoke:
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: Linger-${{ needs.prepare.outputs.version }}-linux-x64.tar.gz
+          path: candidate
+          skip-decompress: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-x64.sha256
+          path: candidate
+          skip-decompress: true
+      - name: Verify Linux package digest
+        working-directory: candidate
+        run: sha256sum -c linux-x64.sha256
+      - name: Extract Linux package
+        env:
+          DESKTOP_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/linux-smoke"
+          tar -xzf "candidate/Linger-$DESKTOP_VERSION-linux-x64.tar.gz" -C "$RUNNER_TEMP/linux-smoke"
+      - name: Smoke the packaged Linux app, installer security, and Pi RPC
+        env:
+          DESKTOP_VERSION: ${{ needs.prepare.outputs.version }}
+        run: >-
+          "$RUNNER_TEMP/linux-smoke/Linger-$DESKTOP_VERSION-linux-x64/resources/runtime/bin/node"
+          scripts/ci/posix-desktop-smoke.mjs
+          --target linux-x64
+          --package-root "$RUNNER_TEMP/linux-smoke/Linger-$DESKTOP_VERSION-linux-x64"
+      - name: Verify network fault resilience self-test
+        env:
+          DESKTOP_VERSION: ${{ needs.prepare.outputs.version }}
+        run: >-
+          "$RUNNER_TEMP/linux-smoke/Linger-$DESKTOP_VERSION-linux-x64/resources/runtime/bin/node"
+          .agents/skills/verify-linger/scripts/verify-network-faults.mjs
+          --mode self-test
+
   windows-smoke:
     needs: [prepare, build-win32]
     runs-on: windows-2022
@@ -219,9 +319,13 @@ jobs:
           $setup = "candidate\Linger-$env:DESKTOP_VERSION-windows-x64-setup.exe"
           $digest = (Get-Content -LiteralPath 'candidate\windows-setup.sha256' -Raw).Split(' ')[0]
           scripts/ci/windows-desktop-smoke.ps1 -Setup $setup -ExpectedSha256 $digest
+      - name: Verify network fault resilience self-test
+        shell: powershell
+        run: node .agents/skills/verify-linger/scripts/verify-network-faults.mjs --mode self-test
 
   release:
-    needs: [prepare, build, build-win32, windows-smoke]
+    needs:
+      [prepare, build, build-win32, macos-smoke, linux-smoke, windows-smoke]
     if: needs.prepare.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -237,12 +341,22 @@ jobs:
           skip-decompress: true
       - uses: actions/download-artifact@v8
         with:
+          name: macos-arm64.sha256
+          path: release
+          skip-decompress: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-x64.sha256
+          path: release
+          skip-decompress: true
+      - uses: actions/download-artifact@v8
+        with:
           name: windows-setup.sha256
           path: release
           skip-decompress: true
-      - name: Verify the Windows Setup that passed smoke
+      - name: Verify packages that passed smoke
         working-directory: release
-        run: sha256sum -c windows-setup.sha256 && rm windows-setup.sha256
+        run: sha256sum -c macos-arm64.sha256 linux-x64.sha256 windows-setup.sha256 && rm macos-arm64.sha256 linux-x64.sha256 windows-setup.sha256
       # The signed update manifest over every platform's package. Official
       # simplexai-labs/linger releases require the key (prepare checks early);
       # forks without the key still publish with a warning and no manifest.

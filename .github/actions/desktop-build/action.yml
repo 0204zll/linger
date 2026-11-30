@@ -214,6 +214,18 @@ runs:
       with:
         path: ~/.cache/go-build
         key: ${{ steps.gobuild.outputs.cache-primary-key }}
+    - name: Record macOS package digests
+      if: inputs.target == 'darwin-arm64'
+      shell: bash
+      run: |
+        cd "$RELEASE_OUT/assets"
+        sha256sum "Linger-$DESKTOP_VERSION-macos-arm64.dmg" "Linger-$DESKTOP_VERSION-macos-arm64.app.tar.gz" > macos-arm64.sha256
+    - name: Record Linux package digest
+      if: inputs.target == 'linux-x64'
+      shell: bash
+      run: |
+        cd "$RELEASE_OUT/assets"
+        sha256sum "Linger-$DESKTOP_VERSION-linux-x64.tar.gz" > linux-x64.sha256
     - name: Record Windows Setup digest
       if: inputs.target == 'win32-x64'
       shell: bash
@@ -242,9 +254,23 @@ runs:
         if-no-files-found: error
         retention-days: 14
     - uses: actions/upload-artifact@v7
+      if: inputs.target == 'darwin-arm64'
+      with:
+        path: ${{ env.RELEASE_OUT }}/assets/macos-arm64.sha256
+        archive: false
+        if-no-files-found: error
+        retention-days: 14
+    - uses: actions/upload-artifact@v7
       if: inputs.target == 'linux-x64'
       with:
         path: ${{ env.RELEASE_OUT }}/assets/Linger-${{ env.DESKTOP_VERSION }}-linux-x64.tar.gz
+        archive: false
+        if-no-files-found: error
+        retention-days: 14
+    - uses: actions/upload-artifact@v7
+      if: inputs.target == 'linux-x64'
+      with:
+        path: ${{ env.RELEASE_OUT }}/assets/linux-x64.sha256
         archive: false
         if-no-files-found: error
         retention-days: 14

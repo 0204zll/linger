@@ -54,7 +54,7 @@ try {
   New-Item -ItemType Directory -Path $scratch | Out-Null
   & icacls.exe $scratch /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' "*$($account.SID.Value):(OI)(CI)RX" | Out-Null
   if ($LASTEXITCODE -ne 0) { throw 'Could not isolate the smoke staging directory' }
-  Copy-Item -LiteralPath $PSCommandPath,(Join-Path $PSScriptRoot 'windows-pi-smoke.mjs') -Destination $scratch
+  Copy-Item -LiteralPath $PSCommandPath,(Join-Path $PSScriptRoot 'windows-pi-smoke.mjs'),(Join-Path $PSScriptRoot 'desktop-smoke-helpers.mjs') -Destination $scratch
   $candidate = Join-Path $scratch 'Setup.exe'
   Copy-Item -LiteralPath $Setup -Destination $candidate
   $stdout = Join-Path $scratch 'stdout.log'
