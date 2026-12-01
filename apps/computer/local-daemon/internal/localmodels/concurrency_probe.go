@@ -32,6 +32,10 @@ const (
 
 	maxProbedConcurrency = uint64(2)
 
+	// maxSingleConcurrencyDiscreteGPUBytes caps discrete GPUs at or below 8 GiB
+	// to single-request concurrency in Daemon snapshots and skips probing.
+	maxSingleConcurrencyDiscreteGPUBytes = uint64(8) << 30
+
 	defaultProbeReadinessTimeout      = 10 * time.Second
 	defaultProbeReadinessPollInterval = 200 * time.Millisecond
 	defaultProbeBaselineTimeout       = 30 * time.Second
@@ -685,11 +689,37 @@ type activeProbe struct {
 	cancel context.CancelFunc
 }
 
-// reconcileProbes applies cached probe concurrency results and overlays
-// state="loading" with concurrency_probing=true while a one-time loopback
-// probe runs for a loaded model whose configured concurrency exceeds 1.
+func discreteGPUTotalBytes(snapshot *wire.LocalModelsSnapshot, poolID string) (uint64, bool) {
+	kind, gpuIndex, err := poolKind(poolID)
+	if err != nil || kind != "gpu" || gpuIndex == nil {
+		return 0, false
+	}
+	for _, pool := range snapshot.Pools {
+		if pool.ID == poolID && pool.Kind == "gpu" && pool.TotalBytes > 0 {
+			return pool.TotalBytes, true
+		}
+	}
+	if snapshot.Host != nil {
+		for _, gpu := range snapshot.Host.Gpus {
+			if gpu.Index == *gpuIndex && gpu.TotalBytes > 0 {
+				return gpu.TotalBytes, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func isConcurrencyDisabledDiscreteGPU(snapshot *wire.LocalModelsSnapshot, poolID string) bool {
+	totalBytes, ok := discreteGPUTotalBytes(snapshot, poolID)
+	return ok && totalBytes <= maxSingleConcurrencyDiscreteGPUBytes
+}
+
+// reconcileProbes caps concurrency to 1 on <=8 GiB discrete GPUs, applies
+// cached probe concurrency results elsewhere, and overlays state="loading"
+// with concurrency_probing=true while a one-time loopback probe runs for a
+// loaded model whose configured concurrency exceeds 1.
 func (l *Library) reconcileProbes(snapshot *wire.LocalModelsSnapshot) {
-	if l.prober == nil || !snapshot.Available {
+	if !snapshot.Available {
 		return
 	}
 	type pendingTarget struct {
@@ -702,7 +732,14 @@ func (l *Library) reconcileProbes(snapshot *wire.LocalModelsSnapshot) {
 	for i := range snapshot.Models {
 		model := &snapshot.Models[i]
 		model.ConcurrencyProbing = nil
-		if model.State != "loaded" || model.Concurrency == nil || *model.Concurrency <= 1 {
+		if isConcurrencyDisabledDiscreteGPU(snapshot, model.Pool) {
+			if model.State == "loaded" || (model.Concurrency != nil && *model.Concurrency > 1) {
+				one := uint64(1)
+				model.Concurrency = &one
+			}
+			continue
+		}
+		if l.prober == nil || model.State != "loaded" || model.Concurrency == nil || *model.Concurrency <= 1 {
 			continue
 		}
 		fp := probeFingerprintFor(snapshot.ToolVersion, *model)

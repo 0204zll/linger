@@ -1115,3 +1115,218 @@ func TestLibraryProbeTimeoutNotCachedAndRetriesOnReload(t *testing.T) {
 		t.Fatalf("expected probe cache file after measured reload: %v", err)
 	}
 }
+
+func TestLibraryCapsConcurrencyOnEightGiBDiscreteGPU(t *testing.T) {
+	newEightGiBServer := func(t *testing.T, calls *atomic.Int32) *httptest.Server {
+		t.Helper()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			switch r.URL.Path {
+			case "/v1/models":
+				w.WriteHeader(http.StatusOK)
+			case "/v1/chat/completions":
+				_, _ = io.Copy(io.Discard, r.Body)
+				time.Sleep(15 * time.Millisecond)
+				_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"OK"}}]}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(server.Close)
+		return server
+	}
+
+	withGPUBytes := func(doc map[string]any, totalBytes uint64, includePool bool) map[string]any {
+		host := doc["host"].(map[string]any)
+		host["gpus"] = []any{
+			map[string]any{"index": 0, "uuid": "GPU-1", "name": "RTX 5060", "total_bytes": totalBytes, "free_bytes": totalBytes - (1 << 30)},
+		}
+		if includePool {
+			doc["pools"] = []any{
+				map[string]any{"id": "gpu:0", "total_bytes": totalBytes, "used_bytes": 0, "holders": []any{}},
+			}
+		} else {
+			doc["pools"] = []any{}
+		}
+		return doc
+	}
+
+	for _, tc := range []struct {
+		name        string
+		totalBytes  uint64
+		state       string
+		concurrency any
+		includePool bool
+		seedCache   bool
+	}{
+		{name: "exact 8 GiB loaded configured 2", totalBytes: 8 << 30, state: "loaded", concurrency: 2, includePool: true},
+		{name: "real 8 GB WDDM card loaded configured 2", totalBytes: 8546942976, state: "loaded", concurrency: 2, includePool: true},
+		{name: "overrides cached detected=2 on 8 GiB", totalBytes: 8 << 30, state: "loaded", concurrency: 2, includePool: true, seedCache: true},
+		{name: "loaded nil concurrency on 8 GiB", totalBytes: 8 << 30, state: "loaded", concurrency: nil, includePool: true},
+		{name: "idle configured 2 capped on 8 GiB", totalBytes: 8 << 30, state: "idle", concurrency: 2, includePool: true},
+		{name: "falls back to Host.Gpus when pool omitted", totalBytes: 8 << 30, state: "loaded", concurrency: 2, includePool: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var httpCalls atomic.Int32
+			server := newEightGiBServer(t, &httpCalls)
+			fake := newFakeTool(t)
+
+			var m map[string]any
+			if tc.state == "loaded" {
+				m = loadedModelWithConcurrency(server.URL, "polystrata", tc.concurrency)
+			} else {
+				m = model(testModel, "idle")
+				m["engine"] = "polystrata"
+				if tc.concurrency != nil {
+					m["concurrency"] = tc.concurrency
+				}
+			}
+			fake.write("status.json", withGPUBytes(status(m), tc.totalBytes, tc.includePool))
+
+			cacheDir := t.TempDir()
+			if tc.seedCache {
+				fp := probeFingerprintFor("0.9.0", wire.LocalModel{
+					ID:            testModel,
+					Engine:        "polystrata",
+					EngineLabel:   "llama.cpp b11370",
+					Pool:          "gpu:0",
+					ContextTokens: 32768,
+					Concurrency:   uint64Ptr(2),
+				})
+				newProbeCache(cacheDir).put(fp, 2, time.Unix(1700000000, 0).UTC())
+			}
+
+			record := &recorder{}
+			library := newProbeTestLibrary(t, fake, cacheDir, record)
+			library.progressInterval = time.Hour
+
+			snap := library.Refresh(context.Background())
+			row := modelState(snap, testModel)
+			if row == nil || row.State != tc.state || row.ConcurrencyProbing != nil {
+				t.Fatalf("row = %+v, want state=%s and nil concurrency_probing", row, tc.state)
+			}
+			if row.Concurrency == nil || *row.Concurrency != 1 {
+				t.Fatalf("Concurrency = %v, want 1", row.Concurrency)
+			}
+			if httpCalls.Load() != 0 {
+				t.Fatalf("httpCalls = %d, want 0", httpCalls.Load())
+			}
+			if !tc.seedCache {
+				if _, err := os.Stat(filepath.Join(cacheDir, concurrencyProbeFileName)); !os.IsNotExist(err) {
+					t.Fatalf("expected no probe cache file on <=8 GiB GPU, stat err = %v", err)
+				}
+			}
+		})
+	}
+
+	t.Run("zero pool TotalBytes falls back to Host.Gpus", func(t *testing.T) {
+		snap := wire.LocalModelsSnapshot{
+			Available: true,
+			Host: &wire.LocalModelHost{
+				Gpus: []wire.LocalModelGpu{{Index: 0, Name: "RTX 5060", TotalBytes: 8 << 30}},
+			},
+			Pools: []wire.LocalModelPool{{ID: "gpu:0", Kind: "gpu", GpuIndex: uint64Ptr(0), TotalBytes: 0}},
+			Models: []wire.LocalModel{
+				{ID: testModel, Fit: "gpu", Pool: "gpu:0", State: "loaded", Concurrency: uint64Ptr(2)},
+			},
+		}
+		(&Library{}).reconcileProbes(&snap)
+		if snap.Models[0].Concurrency == nil || *snap.Models[0].Concurrency != 1 {
+			t.Fatalf("Concurrency = %v, want 1", snap.Models[0].Concurrency)
+		}
+	})
+
+	t.Run("12 GiB discrete GPU is not capped and probes normally", func(t *testing.T) {
+		var httpCalls atomic.Int32
+		server := newEightGiBServer(t, &httpCalls)
+		fake := newFakeTool(t)
+		m := loadedModelWithConcurrency(server.URL, "polystrata", 2)
+		fake.write("status.json", withGPUBytes(status(m), 12<<30, true))
+
+		record := &recorder{}
+		library := newProbeTestLibrary(t, fake, t.TempDir(), record)
+		library.progressInterval = time.Hour
+
+		first := library.Refresh(context.Background())
+		if row := modelState(first, testModel); row == nil || row.ConcurrencyProbing == nil || !*row.ConcurrencyProbing {
+			t.Fatalf("expected probing on 12 GiB GPU, got %+v", row)
+		}
+		waitFor(t, "12 GiB GPU probe finishes at 2", func() bool {
+			row := modelState(record.last(), testModel)
+			return row != nil && row.State == "loaded" && row.Concurrency != nil && *row.Concurrency == 2
+		})
+		if httpCalls.Load() == 0 {
+			t.Fatal("expected HTTP probe calls on 12 GiB GPU")
+		}
+	})
+
+	t.Run("multi-GPU caps only 8 GiB pool and probes 24 GiB pool", func(t *testing.T) {
+		var httpCalls atomic.Int32
+		server := newEightGiBServer(t, &httpCalls)
+		fake := newFakeTool(t)
+
+		smallModel := loadedModelWithConcurrency(server.URL, "polystrata", 2)
+		smallModel["id"] = "small-gpu-model:Q4_K_M"
+		smallModel["pool"] = "gpu:0"
+
+		largeModel := loadedModelWithConcurrency(server.URL, "polystrata", 2)
+		largeModel["id"] = "large-gpu-model:Q4_K_M"
+		largeModel["pool"] = "gpu:1"
+
+		doc := status(smallModel, largeModel)
+		doc["host"].(map[string]any)["gpus"] = []any{
+			map[string]any{"index": 0, "uuid": "GPU-0", "name": "RTX 5060", "total_bytes": 8 << 30, "free_bytes": 7 << 30},
+			map[string]any{"index": 1, "uuid": "GPU-1", "name": "RTX 4090", "total_bytes": 24 << 30, "free_bytes": 20 << 30},
+		}
+		doc["pools"] = []any{
+			map[string]any{"id": "gpu:0", "total_bytes": 8 << 30, "used_bytes": 0, "holders": []any{}},
+			map[string]any{"id": "gpu:1", "total_bytes": 24 << 30, "used_bytes": 0, "holders": []any{}},
+		}
+		fake.write("status.json", doc)
+
+		record := &recorder{}
+		library := newProbeTestLibrary(t, fake, t.TempDir(), record)
+		library.progressInterval = time.Hour
+
+		library.Refresh(context.Background())
+		waitFor(t, "multi-GPU probes complete cleanly", func() bool {
+			snap := record.last()
+			small := modelState(snap, "small-gpu-model:Q4_K_M")
+			large := modelState(snap, "large-gpu-model:Q4_K_M")
+			return small != nil && small.State == "loaded" && small.Concurrency != nil && *small.Concurrency == 1 &&
+				large != nil && large.State == "loaded" && large.Concurrency != nil && *large.Concurrency == 2
+		})
+	})
+
+	t.Run("unified 8 GiB pool is not capped", func(t *testing.T) {
+		var httpCalls atomic.Int32
+		server := newEightGiBServer(t, &httpCalls)
+		fake := newFakeTool(t)
+
+		m := loadedModelWithConcurrency(server.URL, "polystrata", 2)
+		m["fit"] = "unified"
+		m["pool"] = "unified"
+		doc := status(m)
+		doc["host"].(map[string]any)["gpus"] = []any{}
+		doc["pools"] = []any{
+			map[string]any{"id": "unified", "total_bytes": 8 << 30, "used_bytes": 0, "holders": []any{}},
+		}
+		fake.write("status.json", doc)
+
+		record := &recorder{}
+		library := newProbeTestLibrary(t, fake, t.TempDir(), record)
+		library.progressInterval = time.Hour
+
+		first := library.Refresh(context.Background())
+		if row := modelState(first, testModel); row == nil || row.ConcurrencyProbing == nil || !*row.ConcurrencyProbing {
+			t.Fatalf("expected probing on unified pool, got %+v", row)
+		}
+		waitFor(t, "unified pool probe finishes at 2", func() bool {
+			row := modelState(record.last(), testModel)
+			return row != nil && row.State == "loaded" && row.Concurrency != nil && *row.Concurrency == 2
+		})
+		if httpCalls.Load() == 0 {
+			t.Fatal("expected HTTP probe calls on unified pool")
+		}
+	})
+}

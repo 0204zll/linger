@@ -384,7 +384,9 @@ downloaded model that Run's Agent names.
   sets `concurrency` (`1` or `2`); transient probe errors or timeouts are not
   cached, omit `concurrency` for that load so scheduling falls back to
   adaptive limits, and retry on the next load. Models with omitted or `<= 1`
-  configured concurrency skip probing.
+  configured concurrency skip probing. Models placed on discrete GPUs with total
+  VRAM `<= 8 GiB` are capped to `concurrency: 1` in the Daemon snapshot
+  (overriding configured or cached values) and skip probing.
   After a PolyStrata model (`engine` `"polystrata"` or `"strata"`) reaches
   `loaded` and any concurrency probe completes, the Daemon runs an asynchronous
   prefix warm-up: it fetches `GET <contentURL>/static-prefixes/v1`, opens a
