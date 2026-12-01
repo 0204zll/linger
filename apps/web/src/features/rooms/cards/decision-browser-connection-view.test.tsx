@@ -24,8 +24,7 @@ const card: Card = {
   decision_id: "browser-1",
   kind: "browser_connection",
   status: "pending",
-  title:
-    "Please connect your everyday Chrome so I can continue the browser task. The extension token goes only to your Computer.",
+  title: "Connect Chrome to continue.",
   browser_connection: { computer_id: "computer-mac" },
   decision_owner: { id: "alice", display_name: "Alice", kind: "human" },
   requester: { id: "writer", display_name: "Writer", kind: "agent" },
@@ -102,16 +101,12 @@ describe("Browser connection card", () => {
     expect(
       within(box).getByRole("heading", {
         level: 3,
-        name: "Please connect your everyday Chrome so I can continue the browser task. The extension token goes only to your Computer.",
+        name: "Connect Chrome to continue",
       }),
     ).toBeVisible();
-    expect(
-      screen.getAllByText(
-        "Please connect your everyday Chrome so I can continue the browser task. The extension token goes only to your Computer.",
-      ),
-    ).toHaveLength(1);
+    expect(screen.getAllByText("Connect Chrome to continue")).toHaveLength(1);
     expect(document.querySelector(".card-prompt")).toBeNull();
-    expect(box).toHaveTextContent("Everyday Chrome");
+    expect(box).toHaveTextContent("Chrome");
     expect(screen.getByRole("button", { name: "Not now" })).toHaveClass(
       "bg-secondary",
     );
@@ -188,7 +183,7 @@ describe("Browser connection card", () => {
       expect(line.closest("p")?.querySelector("svg")).toHaveClass(tone);
       expect(
         screen.getByRole("region", { name: "Browser connection requested" }),
-      ).toHaveTextContent("Everyday Chrome");
+      ).toHaveTextContent("Chrome");
       expect(screen.queryByRole("button")).not.toBeInTheDocument();
     },
   );

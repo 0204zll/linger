@@ -7,9 +7,6 @@ import { computersMessages } from "../computers.messages";
 export const LINGER_EXTENSION_URL =
   "https://chromewebstore.google.com/detail/linger/iimfdanpgnpccnaobfpiiofkegjeckjh";
 
-export const PLAYWRIGHT_EXTENSION_URL =
-  "https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm";
-
 type BrowserConnectionTone = "success" | "warning" | "neutral";
 
 export function browserConnectionStateCopy(
@@ -75,8 +72,6 @@ export function browserConnectionErrorMessage(
 ): string {
   const code = error instanceof TeamHubError ? error.code : undefined;
   switch (code) {
-    case "INVALID_BROWSER_TOKEN":
-      return t(computersMessages.browserInvalidToken);
     case "LOCAL_COMPUTER_OFFLINE":
       return t(computersMessages.browserComputerOffline);
     case "LOCAL_COMPUTER_NOT_FOUND":
@@ -85,8 +80,6 @@ export function browserConnectionErrorMessage(
       return t(computersMessages.browserOutdated);
     case "BROWSER_CONNECTION_TIMEOUT":
       return t(computersMessages.browserTimeout);
-    case "BROWSER_TOKEN_REJECTED":
-      return t(computersMessages.browserTokenRejected);
     case "BROWSER_EXTENSION_UNAVAILABLE":
       return t(computersMessages.extensionNotFound);
     case "BROWSER_UNAVAILABLE":
@@ -95,6 +88,8 @@ export function browserConnectionErrorMessage(
       return t(computersMessages.browserBusy);
     case "BROWSER_CONNECTION_INVALID":
       return t(computersMessages.browserConnectionDamaged);
+    case "BROWSER_TOKEN_REJECTED":
+      return t(computersMessages.browserConnectionRejected);
     case "BROWSER_PAIRING_EXPIRED":
       return t(computersMessages.browserPairingExpired);
     case "BROWSER_PAIRING_UNSUPPORTED":

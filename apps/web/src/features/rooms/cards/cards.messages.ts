@@ -227,7 +227,7 @@ export const cardsMessages = defineMessages("cards", {
 
   // A browser connection.
   labelBrowserConnection: "Browser connection requested",
-  everydayChrome: "Everyday Chrome",
+  everydayChrome: "Chrome",
   skipAndRemember: "Skip and remember",
   skippedBuiltInBrowser: "Skipped · built-in browser",
   browserConnectionFailed: "Failed: the connection did not complete",

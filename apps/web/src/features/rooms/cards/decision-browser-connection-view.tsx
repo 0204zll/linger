@@ -2,13 +2,13 @@ import {
   AlertCircleIcon,
   Cancel01Icon,
   Clock01Icon,
-  Globe02Icon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { lazy, Suspense, useState } from "react";
 
 import { Button } from "@/components/ui/button";
-import { Icon, type IconSvgElement } from "@/components/ui/icon";
+import type { IconSvgElement } from "@/components/ui/icon";
+import chromeLogo from "@/features/local-computer/logos/chrome.svg";
 import { translate } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
@@ -27,10 +27,10 @@ const BrowserConnectionDialog = lazy(() =>
 );
 
 /**
- * Asks the owner of an Agent's Local Computer to connect their everyday
- * Chrome. The token goes from the dialog to that Computer only; TeamHub
- * resolves the card once the Computer confirms the connection, and that wakes
- * the Agent. Closing the dialog leaves the card waiting.
+ * Asks the owner of an Agent's Local Computer to connect their Chrome through
+ * the Linger Chrome Extension. TeamHub resolves the card once the Computer
+ * confirms the connection, which wakes the Agent. Closing the dialog leaves
+ * the card waiting.
  */
 export function BrowserConnectionDecision({
   card,
@@ -80,7 +80,14 @@ export function BrowserConnectionDecision({
         label={t(cardsMessages.labelBrowserConnection)}
       >
         <CardRow
-          icon={<Icon icon={Globe02Icon} size={16} />}
+          icon={
+            <img
+              alt=""
+              aria-hidden
+              className="size-6 shrink-0 object-contain"
+              src={chromeLogo}
+            />
+          }
           title={t(cardsMessages.everydayChrome)}
         />
         {result ? (

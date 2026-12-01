@@ -22,8 +22,7 @@ export const cardPromptsMessages = defineMessages("cardPrompts", {
     "The free {backend} trial is used up. Please add a {backend} API key so I can keep searching.",
   searchKeyFreeLimitSuggested:
     "The free web search trial is used up. Please add a web search API key so I can keep searching; {backend} is suggested.",
-  browserConnection:
-    "Please connect your everyday Chrome so I can continue the browser task. The extension token goes only to your Computer.",
+  browserConnection: "Connect Chrome to continue",
   computerPermission: "System permission needed on your Mac",
   roomCreation: "Request to create a collaboration Room: {name}",
   agentCreate: "Create Agent “{name}”",

@@ -21,8 +21,7 @@ export function browserConnectionQueryKey(
   ] as const;
 }
 
-// The cached value is the status only. The token never enters a query key,
-// query data, or mutation variables.
+// The cached value is the status only.
 export function browserConnectionQueryOptions(
   client: TeamHubClient,
   tenantId: string,
@@ -40,21 +39,6 @@ export function browserConnectionQueryOptions(
     retry: false,
     staleTime: 10_000,
   });
-}
-
-/** Sends the pasted extension text once; TeamHub normalizes and never stores it. */
-export function configureBrowserConnection(
-  client: TeamHubClient,
-  tenantId: string,
-  computerId: string,
-  pastedToken: string,
-) {
-  return teamHubData(
-    client.api.PUT(browserConnectionPath, {
-      params: { path: { tenantId, computerId } },
-      body: { extension_token: pastedToken },
-    }),
-  );
 }
 
 export function disconnectBrowserConnection(

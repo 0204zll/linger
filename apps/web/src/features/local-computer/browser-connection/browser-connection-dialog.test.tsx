@@ -14,16 +14,19 @@ import type { TeamHubBrowserConnectionStatus } from "@/features/teamhub/teamhub-
 import { BrowserConnectionDialog } from "./browser-connection-dialog";
 
 const tenantId = "tenant-northstar";
-const token = "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U_-";
-const isolated: TeamHubBrowserConnectionStatus = {
+const isolatedPairingReady: TeamHubBrowserConnectionStatus = {
+  extension_installed: true,
   mode: "isolated",
+  pairing_supported: true,
   platform: "darwin",
   state: "isolated",
 };
 const connected: TeamHubBrowserConnectionStatus = {
   browser: "chrome",
+  extension: "linger",
   message: "Chrome 147 connected",
   mode: "user_chrome",
+  pairing_supported: true,
   platform: "darwin",
   state: "connected",
 };
@@ -89,57 +92,48 @@ function setup(browser: BrowserRoute, computers = [mac]) {
 }
 
 describe("BrowserConnectionDialog", () => {
-  it("connects with the pasted line and keeps the token out of caches and storage", async () => {
-    const { queryClient, request, route } = setup(async (method) =>
-      method === "PUT" ? connected : isolated,
-    );
+  it("starts and cancels Linger Chrome Extension pairing without Playwright Extension controls", async () => {
+    const pairingPending: TeamHubBrowserConnectionStatus = {
+      ...isolatedPairingReady,
+      pairing: {
+        code: "4821",
+        expires_at: "2026-10-22T10:05:00.000Z",
+        request_id: "pair-1",
+        state: "pending",
+      },
+    };
+    const { route } = setup(async (method, _body, suffix) => {
+      if (suffix === "/pairing" && method === "POST") return pairingPending;
+      if (suffix === "/pairing" && method === "DELETE")
+        return isolatedPairingReady;
+      return isolatedPairingReady;
+    });
 
-    const input = await screen.findByLabelText("Extension token");
     // The subtitle names the only Computer, so there is nothing to pick.
-    expect(screen.getByText("Alice's Mac")).toBeVisible();
+    expect(await screen.findByText("Alice's Mac")).toBeVisible();
     expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.queryByText(/Playwright/i)).toBeNull();
+    expect(screen.queryByLabelText("Extension token")).toBeNull();
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Connect Chrome" }),
+    );
+    expect(await screen.findByText("4821")).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Confirm this code in Chrome.",
+    );
+    expect(route).toHaveBeenCalledWith("POST", {}, "/pairing");
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(
-      screen.getByRole("link", { name: /Playwright Extension/ }),
-    ).toHaveAttribute(
-      "href",
-      "https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm",
-    );
-    expect(input).toHaveAttribute("type", "password");
-    expect(input).toHaveAttribute("autocomplete", "off");
-    const pasted = ` PLAYWRIGHT_MCP_EXTENSION_TOKEN=${token} `;
-    fireEvent.change(input, { target: { value: pasted } });
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
-
-    expect(input).toHaveValue("");
-    expect(await screen.findByRole("status")).toHaveTextContent("Connected");
-    // A healthy connection needs no detail.
-    expect(screen.queryByText("Chrome 147 connected")).toBeNull();
-    expect(screen.getByRole("button", { name: "Replace token" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "Disconnect" })).toBeVisible();
-    expect(route).toHaveBeenCalledWith("PUT", { extension_token: pasted }, "");
-    expect(request).not.toHaveBeenCalledWith(
-      expect.stringContaining(token),
-      expect.anything(),
-    );
-
-    const cached = JSON.stringify([
-      queryClient
-        .getQueryCache()
-        .getAll()
-        .map((query) => [query.queryKey, query.state.data]),
-      queryClient
-        .getMutationCache()
-        .getAll()
-        .map((mutation) => mutation.state.variables),
-    ]);
-    expect(cached).not.toContain(token);
-    expect(JSON.stringify({ ...localStorage })).not.toContain(token);
-    expect(JSON.stringify({ ...sessionStorage })).not.toContain(token);
+      await screen.findByRole("button", { name: "Connect Chrome" }),
+    ).toBeVisible();
+    expect(route).toHaveBeenCalledWith("DELETE", undefined, "/pairing");
   });
 
   it("offers a picker when there are several Computers and reads the chosen one", async () => {
     const { request } = setup(
-      async () => isolated,
+      async () => isolatedPairingReady,
       [
         mac,
         {
@@ -165,64 +159,36 @@ describe("BrowserConnectionDialog", () => {
 
   it("disconnects a connected Chrome", async () => {
     const { route } = setup(async (method) =>
-      method === "DELETE" ? isolated : connected,
+      method === "DELETE" ? isolatedPairingReady : connected,
     );
 
-    fireEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
+    const disconnect = await screen.findByRole("button", {
+      name: "Disconnect",
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("Connected");
+    // A healthy connection needs no detail.
+    expect(screen.queryByText("Chrome 147 connected")).toBeNull();
+    expect(screen.getByRole("button", { name: "Reconnect" })).toBeVisible();
+    fireEvent.click(disconnect);
 
-    expect(await screen.findByLabelText("Extension token")).toBeVisible();
+    expect(
+      await screen.findByRole("button", { name: "Connect Chrome" }),
+    ).toBeVisible();
     expect(route).toHaveBeenCalledWith("DELETE", undefined, "");
   });
 
-  it("explains a rejected token and asks for a new paste", async () => {
-    setup(async (method) => {
-      if (method === "GET") return { ...connected, state: "token_invalid" };
-      throw new TeamHubError({
-        code: "INVALID_BROWSER_TOKEN",
-        message: "Paste the token shown by the Playwright Extension",
-        status: 400,
-      });
-    });
-
-    expect(
-      await screen.findByText(
-        "Copy a new token from the extension, then reconnect.",
-      ),
-    ).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Replace token" }));
-    const input = screen.getByLabelText("Extension token");
-    fireEvent.change(input, { target: { value: "not a token" } });
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
-
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Can't read this token",
-    );
-    expect(input).toHaveValue("");
-  });
-
-  it("tells a token the extension refused apart from a retryable failure", async () => {
-    setup(async (method) => {
-      if (method === "GET") return isolated;
-      throw new TeamHubError({
-        code: "BROWSER_TOKEN_REJECTED",
-        message: "The Playwright Extension did not accept this token",
-        status: 502,
-      });
-    });
-
-    fireEvent.change(await screen.findByLabelText("Extension token"), {
-      target: { value: token },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
-
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "The extension didn't accept this token",
-    );
-  });
-
-  it("lets a new paste replace a damaged saved connection", async () => {
-    const { route } = setup(async (method) => {
-      if (method === "PUT") return connected;
+  it("lets pairing replace a damaged saved connection", async () => {
+    const pairingPending: TeamHubBrowserConnectionStatus = {
+      ...isolatedPairingReady,
+      pairing: {
+        code: "7391",
+        expires_at: "2026-10-22T10:05:00.000Z",
+        request_id: "pair-replace-damaged",
+        state: "pending",
+      },
+    };
+    const { route } = setup(async (method, _body, suffix) => {
+      if (suffix === "/pairing" && method === "POST") return pairingPending;
       throw new TeamHubError({
         code: "BROWSER_CONNECTION_INVALID",
         message:
@@ -231,19 +197,50 @@ describe("BrowserConnectionDialog", () => {
       });
     });
 
-    fireEvent.change(await screen.findByLabelText("Extension token"), {
-      target: { value: token },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
-
-    expect(
-      await screen.findByRole("button", { name: "Replace token" }),
-    ).toBeVisible();
-    expect(route).toHaveBeenCalledWith("PUT", { extension_token: token }, "");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Connect Chrome" }),
+    );
+    expect(await screen.findByText("7391")).toBeVisible();
+    expect(route).toHaveBeenCalledWith("POST", {}, "/pairing");
   });
 
-  it("offers no form when the Computer cannot reuse Chrome", async () => {
-    setup(async () => ({ ...isolated, state: "unsupported" }));
+  it("asks to update Linger Computer when pairing is unsupported instead of showing a Playwright token form", async () => {
+    setup(async () => ({
+      mode: "isolated",
+      pairing_supported: false,
+      platform: "darwin",
+      state: "isolated",
+    }));
+
+    expect(
+      await screen.findByText(
+        /Linger Computer on this Computer is out of date/,
+      ),
+    ).toBeVisible();
+    expect(screen.queryByLabelText("Extension token")).toBeNull();
+    expect(screen.queryByText(/Playwright/i)).toBeNull();
+  });
+
+  it("lets a linked user cancel out of the outdated-daemon notice back to Disconnect", async () => {
+    setup(async () => ({
+      ...connected,
+      pairing_supported: false,
+    }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Reconnect" }));
+    expect(
+      await screen.findByText(
+        /Linger Computer on this Computer is out of date/,
+      ),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(
+      await screen.findByRole("button", { name: "Disconnect" }),
+    ).toBeVisible();
+  });
+
+  it("offers no actions when the Computer cannot reuse Chrome", async () => {
+    setup(async () => ({ ...isolatedPairingReady, state: "unsupported" }));
 
     expect(
       await screen.findByText(
@@ -251,76 +248,27 @@ describe("BrowserConnectionDialog", () => {
       ),
     ).toBeVisible();
     await waitFor(() =>
-      expect(screen.queryByLabelText("Extension token")).toBeNull(),
+      expect(
+        screen.queryByRole("button", { name: "Connect Chrome" }),
+      ).toBeNull(),
     );
   });
 
-  it("starts and cancels async Linger pairing and allows switching to legacy token", async () => {
-    const pairingIdle: TeamHubBrowserConnectionStatus = {
-      ...isolated,
-      extension_installed: true,
-      pairing_supported: true,
-    };
-    const pairingPending: TeamHubBrowserConnectionStatus = {
-      ...pairingIdle,
-      pairing: {
-        code: "4821",
-        expires_at: "2026-10-22T10:05:00.000Z",
-        request_id: "pair-1",
-        state: "pending",
-      },
-    };
-    const { route } = setup(async (method, _body, suffix) => {
-      if (suffix === "/pairing" && method === "POST") return pairingPending;
-      if (suffix === "/pairing" && method === "DELETE") return pairingIdle;
-      return pairingIdle;
-    });
-
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Connect Chrome" }),
-    );
-    expect(await screen.findByText("4821")).toBeVisible();
-    expect(route).toHaveBeenCalledWith("POST", {}, "/pairing");
-
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(
-      await screen.findByRole("button", { name: "Connect Chrome" }),
-    ).toBeVisible();
-    expect(route).toHaveBeenCalledWith("DELETE", undefined, "/pairing");
-
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Use Playwright Extension token instead",
-      }),
-    );
-    expect(await screen.findByLabelText("Extension token")).toBeVisible();
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Use Linger extension pairing instead",
-      }),
-    );
-    expect(
-      await screen.findByRole("button", { name: "Connect Chrome" }),
-    ).toBeVisible();
-  });
-
-  it("shows file-access hint for Linger connections without file URL access", async () => {
+  it("shows a concise file-access hint for Linger connections without file URL access", async () => {
     setup(async () => ({
       ...connected,
       extension: "linger",
       file_access_allowed: false,
-      pairing_supported: true,
     }));
 
     expect(await screen.findByText(/Allow access to file URLs/)).toBeVisible();
     expect(screen.getByRole("button", { name: "Reconnect" })).toBeVisible();
   });
 
-  it("links to the Linger Chrome Web Store listing when the extension is not installed", async () => {
+  it("shows a single install link without an info banner when the extension is not installed", async () => {
     setup(async () => ({
-      ...isolated,
+      ...isolatedPairingReady,
       extension_installed: false,
-      pairing_supported: true,
     }));
 
     expect(
@@ -331,24 +279,41 @@ describe("BrowserConnectionDialog", () => {
       "href",
       "https://chromewebstore.google.com/detail/linger/iimfdanpgnpccnaobfpiiofkegjeckjh",
     );
+    expect(screen.queryByText(/Linger Browser Bridge/i)).toBeNull();
+    expect(screen.queryByText(/Playwright/i)).toBeNull();
   });
 
   it("keeps Disconnect visible when a replacement pairing failed on an active connection", async () => {
     setup(async () => ({
       ...connected,
-      extension: "linger",
       pairing: {
         error_code: "BROWSER_CONNECTION_TIMEOUT",
         message: "Chrome did not answer in time.",
         request_id: "pair-replace-1",
         state: "failed",
       },
-      pairing_supported: true,
     }));
 
     expect(
       await screen.findByRole("button", { name: "Disconnect" }),
     ).toBeVisible();
     expect(screen.getByRole("button", { name: "Reconnect" })).toBeVisible();
+  });
+
+  it("shows extension rejection copy when pairing fails with BROWSER_TOKEN_REJECTED", async () => {
+    setup(async () => ({
+      ...isolatedPairingReady,
+      pairing: {
+        error_code: "BROWSER_TOKEN_REJECTED",
+        request_id: "pair-rejected",
+        state: "failed",
+      },
+    }));
+
+    expect(
+      await screen.findByText(
+        "The Chrome extension rejected this connection. Try connecting Chrome again.",
+      ),
+    ).toBeVisible();
   });
 });

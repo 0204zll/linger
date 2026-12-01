@@ -1,10 +1,9 @@
 import { Cancel01Icon, LinkSquare02Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/ui/icon";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useReducer } from "react";
+import { useReducer } from "react";
 
 import { Button } from "@/components/ui/button";
-import { fieldControlClassName } from "@/components/ui/field";
 import { FormFeedback } from "@/components/ui/form-feedback";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { Select, SelectItem } from "@/components/ui/select";
@@ -21,7 +20,6 @@ import {
   browserConnectionQueryKey,
   browserConnectionQueryOptions,
   cancelBrowserPairing,
-  configureBrowserConnection,
   disconnectBrowserConnection,
   startBrowserPairing,
 } from "./browser-connection-api";
@@ -29,31 +27,21 @@ import {
   browserConnectionErrorMessage,
   browserConnectionStateCopy,
   LINGER_EXTENSION_URL,
-  PLAYWRIGHT_EXTENSION_URL,
 } from "./browser-connection-copy";
 
-type PendingAction =
-  | "configure"
-  | "disconnect"
-  | "start_pairing"
-  | "cancel_pairing"
-  | null;
+type PendingAction = "disconnect" | "start_pairing" | "cancel_pairing" | null;
 
 interface DialogState {
   editing: boolean;
   failure: { error: unknown } | null;
-  pastedToken: string;
   pending: PendingAction;
   requestedComputerId: string | undefined;
-  useLegacyToken: boolean;
 }
 
 type DialogAction =
   | { computerId: string; type: "select_computer" }
   | { type: "begin_replace" }
   | { type: "cancel_editing" }
-  | { type: "set_legacy"; value: boolean }
-  | { type: "set_token"; value: string }
   | { action: Exclude<PendingAction, null>; type: "start_request" }
   | { type: "request_succeeded" }
   | { error: unknown; type: "request_failed" };
@@ -65,28 +53,16 @@ function dialogReducer(state: DialogState, action: DialogAction): DialogState {
         ...state,
         editing: false,
         failure: null,
-        pastedToken: "",
         requestedComputerId: action.computerId,
-        useLegacyToken: false,
       };
     case "begin_replace":
-      return { ...state, editing: true, failure: null, useLegacyToken: false };
+      return { ...state, editing: true, failure: null };
     case "cancel_editing":
-      return { ...state, editing: false, failure: null, pastedToken: "" };
-    case "set_legacy":
-      return {
-        ...state,
-        failure: null,
-        pastedToken: "",
-        useLegacyToken: action.value,
-      };
-    case "set_token":
-      return { ...state, failure: null, pastedToken: action.value };
+      return { ...state, editing: false, failure: null };
     case "start_request":
       return {
         ...state,
         failure: null,
-        pastedToken: action.action === "configure" ? "" : state.pastedToken,
         pending: action.action,
       };
     case "request_succeeded":
@@ -98,8 +74,7 @@ function dialogReducer(state: DialogState, action: DialogAction): DialogState {
 
 /**
  * Connects browser tools on one of the user's Local Computers to their own
- * Chrome. The pasted token lives only in this component's input state until
- * it is sent; it never enters a Message, Card, query cache, or storage.
+ * Chrome through the Linger Chrome Extension pairing flow.
  */
 export function BrowserConnectionDialog({
   computerId: lockedComputerId,
@@ -119,19 +94,10 @@ export function BrowserConnectionDialog({
   const [state, dispatch] = useReducer(dialogReducer, {
     editing: false,
     failure: null,
-    pastedToken: "",
     pending: null,
     requestedComputerId: lockedComputerId,
-    useLegacyToken: false,
   });
-  const {
-    editing,
-    failure,
-    pastedToken,
-    pending,
-    requestedComputerId,
-    useLegacyToken,
-  } = state;
+  const { editing, failure, pending, requestedComputerId } = state;
   // A locked Computer never falls back to another one.
   const computer = lockedComputerId
     ? computers.find(({ computer_id }) => computer_id === lockedComputerId)
@@ -181,23 +147,13 @@ export function BrowserConnectionDialog({
     }
   }
 
-  function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!computer || pending || !pastedToken.trim()) return;
-    const token = pastedToken;
-    // Clear the field before the request so the token does not stay in state.
-    void run("configure", () =>
-      configureBrowserConnection(client, tenantId, computer.computer_id, token),
-    );
-  }
-
   function requestClose() {
     if (!pending) onClose();
   }
 
   const current = status.data;
   const unsupported = current?.state === "unsupported";
-  // A damaged saved connection fails the status read; a new paste replaces it.
+  // A damaged saved connection fails the status read; starting pairing replaces it.
   const savedConnectionInvalid =
     status.error instanceof TeamHubError &&
     status.error.code === "BROWSER_CONNECTION_INVALID";
@@ -210,12 +166,11 @@ export function BrowserConnectionDialog({
     (status.isSuccess || savedConnectionInvalid) &&
     !unsupported &&
     (editing || !linked || activePairing);
-  const showPairing =
+  const pairingUnavailable =
     canConnect &&
-    Boolean(current?.pairing_supported) &&
-    !useLegacyToken &&
-    !savedConnectionInvalid;
-  const showTokenForm = canConnect && !showPairing;
+    !savedConnectionInvalid &&
+    current?.pairing_supported !== true;
+  const showPairing = canConnect && !pairingUnavailable;
   const failureText = failure
     ? browserConnectionErrorMessage(failure.error, t)
     : null;
@@ -223,7 +178,7 @@ export function BrowserConnectionDialog({
   return (
     <ModalDialog
       ariaLabel={t(computersMessages.connectChrome)}
-      className="fixed inset-0 z-50 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-[480px] overflow-auto rounded-[var(--app-modal-radius)] border-0 bg-popover p-0 shadow-lg backdrop:bg-[var(--app-overlay)]"
+      className="fixed inset-0 z-50 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-[440px] overflow-auto rounded-[var(--app-modal-radius)] border-0 bg-popover p-0 shadow-lg backdrop:bg-[var(--app-overlay)]"
       onClose={requestClose}
     >
       <div className="p-5">
@@ -321,7 +276,25 @@ export function BrowserConnectionDialog({
                 />
               ) : null}
 
-              {showPairing && current ? (
+              {pairingUnavailable ? (
+                <div className="space-y-3">
+                  <FormFeedback tone="info">
+                    {t(computersMessages.browserOutdated)}
+                  </FormFeedback>
+                  {editing ? (
+                    <div className="flex justify-end">
+                      <Button
+                        disabled={pending !== null}
+                        onClick={() => dispatch({ type: "cancel_editing" })}
+                      >
+                        {t(commonMessages.cancel)}
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {showPairing ? (
                 <BrowserPairingPanel
                   cancelling={pending === "cancel_pairing"}
                   disabled={pending !== null}
@@ -346,122 +319,20 @@ export function BrowserConnectionDialog({
                       ),
                     )
                   }
-                  onUseLegacyToken={() =>
-                    dispatch({ type: "set_legacy", value: true })
-                  }
                   starting={pending === "start_pairing"}
                   status={current}
                 />
-              ) : null}
-
-              {showTokenForm ? (
-                <form className="space-y-3" onSubmit={submit}>
-                  <div>
-                    <div className="ui-field-frame">
-                      <input
-                        aria-describedby={
-                          failureText ? "browser-token-error" : undefined
-                        }
-                        aria-invalid={failureText ? true : undefined}
-                        aria-label={t(computersMessages.extensionToken)}
-                        autoCapitalize="off"
-                        autoComplete="off"
-                        autoCorrect="off"
-                        className={fieldControlClassName}
-                        data-1p-ignore=""
-                        data-lpignore="true"
-                        disabled={pending !== null}
-                        name="playwright-extension-token"
-                        onChange={(event) =>
-                          dispatch({
-                            type: "set_token",
-                            value: event.target.value,
-                          })
-                        }
-                        placeholder={t(
-                          computersMessages.pasteTokenFromExtension,
-                        )}
-                        spellCheck={false}
-                        type="password"
-                        value={pastedToken}
-                      />
-                    </div>
-                    {failureText ? (
-                      <p
-                        className="mt-1.5 text-xs text-destructive"
-                        id="browser-token-error"
-                        role="alert"
-                      >
-                        {failureText}
-                      </p>
-                    ) : null}
-                  </div>
-                  <div className="flex gap-2">
-                    {editing ? (
-                      <Button
-                        className="flex-1"
-                        disabled={pending !== null}
-                        onClick={() => dispatch({ type: "cancel_editing" })}
-                        size="large"
-                      >
-                        {t(commonMessages.cancel)}
-                      </Button>
-                    ) : null}
-                    <Button
-                      className="flex-1"
-                      disabled={pending !== null || !pastedToken.trim()}
-                      size="large"
-                      tone="primary"
-                      type="submit"
-                    >
-                      {pending === "configure"
-                        ? t(computersMessages.connectingUpToMinute)
-                        : t(computersMessages.connect)}
-                    </Button>
-                  </div>
-                  {current?.pairing_supported ? (
-                    <div className="pt-1">
-                      <Button
-                        disabled={pending !== null}
-                        onClick={() =>
-                          dispatch({ type: "set_legacy", value: false })
-                        }
-                        size="compact"
-                        tone="ghost"
-                      >
-                        {t(computersMessages.useLingerPairingInstead)}
-                      </Button>
-                    </div>
-                  ) : null}
-                </form>
-              ) : !showPairing && failureText ? (
+              ) : failureText ? (
                 <FormFeedback tone="danger">{failureText}</FormFeedback>
               ) : null}
             </>
           )}
         </div>
 
-        {showTokenForm ? (
-          <p className="mt-4 pt-3 text-sm text-muted-foreground">
-            <RichMessage
-              message={computersMessages.noExtensionYet}
-              tags={{
-                link: (text) => (
-                  <a
-                    className="inline-flex items-center gap-1 font-medium text-app-link underline-offset-2 hover:underline"
-                    href={PLAYWRIGHT_EXTENSION_URL}
-                    rel="noreferrer"
-                    target="_blank"
-                  >
-                    {text}
-                    <Icon icon={LinkSquare02Icon} size={14} />
-                  </a>
-                ),
-              }}
-            />
-          </p>
-        ) : showPairing && current?.extension_installed !== true ? (
-          <p className="mt-4 pt-3 text-sm text-muted-foreground">
+        {showPairing &&
+        !activePairing &&
+        current?.extension_installed !== true ? (
+          <p className="mt-3 text-xs text-muted-foreground">
             <RichMessage
               message={computersMessages.noLingerExtensionYet}
               tags={{
@@ -473,7 +344,7 @@ export function BrowserConnectionDialog({
                     target="_blank"
                   >
                     {text}
-                    <Icon icon={LinkSquare02Icon} size={14} />
+                    <Icon icon={LinkSquare02Icon} size={13} />
                   </a>
                 ),
               }}
@@ -485,7 +356,7 @@ export function BrowserConnectionDialog({
   );
 }
 
-/** Asynchronous 4-digit pairing flow through the Linger Chrome extension. */
+/** Asynchronous 4-digit pairing flow through the Linger Chrome Extension. */
 function BrowserPairingPanel({
   cancelling,
   disabled,
@@ -494,7 +365,6 @@ function BrowserPairingPanel({
   onCancelEditing,
   onCancelPairing,
   onStartPairing,
-  onUseLegacyToken,
   starting,
   status,
 }: {
@@ -505,12 +375,11 @@ function BrowserPairingPanel({
   onCancelEditing: () => void;
   onCancelPairing: () => void;
   onStartPairing: () => void;
-  onUseLegacyToken: () => void;
   starting: boolean;
-  status: TeamHubBrowserConnectionStatus;
+  status: TeamHubBrowserConnectionStatus | undefined;
 }) {
   const t = useT();
-  const pairing = status.pairing;
+  const pairing = status?.pairing;
   const active = pairing?.state === "pending" || pairing?.state === "verifying";
   const pairingFailure =
     pairing && (pairing.state === "failed" || pairing.state === "expired")
@@ -563,11 +432,6 @@ function BrowserPairingPanel({
         </>
       ) : (
         <>
-          {status.extension_installed === false ? (
-            <FormFeedback tone="info">
-              {t(computersMessages.lingerExtensionNotDetected)}
-            </FormFeedback>
-          ) : null}
           {failureText ? (
             <FormFeedback tone="danger">{failureText}</FormFeedback>
           ) : pairingFailure ? (
@@ -600,23 +464,13 @@ function BrowserPairingPanel({
           </div>
         </>
       )}
-      <div className="pt-1">
-        <Button
-          disabled={disabled}
-          onClick={onUseLegacyToken}
-          size="compact"
-          tone="ghost"
-        >
-          {t(computersMessages.usePlaywrightTokenInstead)}
-        </Button>
-      </div>
     </div>
   );
 }
 
 /**
  * What stands in the way of a connection. A Computer that can simply be
- * connected shows nothing: the form below is the whole message.
+ * connected shows nothing: the button below is the whole message.
  */
 function BrowserConnectionNotice({
   current,
@@ -695,9 +549,7 @@ function LinkedBrowser({
             size="compact"
             tone="ghost"
           >
-            {status.extension === "linger"
-              ? t(computersMessages.reconnect)
-              : t(computersMessages.replaceToken)}
+            {t(computersMessages.reconnect)}
           </Button>
           <Button
             disabled={disabled}
@@ -718,9 +570,9 @@ function LinkedBrowser({
       {healthy &&
       status.extension === "linger" &&
       status.file_access_allowed === false ? (
-        <FormFeedback tone="info">
+        <p className="text-xs text-muted-foreground">
           {t(computersMessages.fileAccessHint)}
-        </FormFeedback>
+        </p>
       ) : null}
       {!healthy && status.message ? (
         <p className="text-sm text-muted-foreground">{status.message}</p>

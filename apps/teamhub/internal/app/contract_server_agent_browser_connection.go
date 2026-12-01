@@ -14,7 +14,7 @@ import (
 	api "github.com/simplexai-labs/linger/contracts-go/teamhubagentapi"
 )
 
-const browserConnectionPrompt = "Please connect your everyday Chrome so I can continue the browser task. The extension token goes only to your Computer."
+const browserConnectionPrompt = "Connect Chrome to continue."
 
 // requestAgentBrowserConnection posts a browser_connection card that asks the
 // owner of the Agent's Local Computer to connect their everyday Chrome. The

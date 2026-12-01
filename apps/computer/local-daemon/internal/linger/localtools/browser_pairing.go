@@ -357,7 +357,13 @@ func (m *Manager) startBrowserPairing(tenantID, ownerActorID, requestedProfile s
 	}
 
 	m.browserMu.Lock()
-	connection, _ := m.loadBrowserConnection(tenantID, ownerActorID)
+	connection, loadErr := m.loadBrowserConnection(tenantID, ownerActorID)
+	if loadErr != nil {
+		// Remove a corrupted saved connection when starting a fresh pairing so
+		// status polling during pairing does not fail with BROWSER_CONNECTION_INVALID.
+		_ = os.Remove(m.browserConnectionPath(tenantID, ownerActorID))
+		connection = nil
+	}
 	m.browserMu.Unlock()
 	return m.browserStatusForOwner(tenantID, ownerActorID, connection), nil
 }

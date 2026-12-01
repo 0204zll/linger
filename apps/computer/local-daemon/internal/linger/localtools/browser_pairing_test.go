@@ -1885,3 +1885,37 @@ func TestNativeMessagingHostSubscribeHandoffPreservesHealthyStreamAndOrdering(t 
 		t.Fatalf("unexpected event after subscribe burst: %+v", evtFinal)
 	}
 }
+
+func TestStartBrowserPairingClearsCorruptConnectionFile(t *testing.T) {
+	stateDir := t.TempDir()
+	homeDir := t.TempDir()
+	m := newPairingTestManager(t, stateDir, homeDir, "comp-corrupt", "Corrupt Test Mac")
+
+	path := m.browserConnectionPath("tenant-1", "owner-1")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{not valid json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := m.BrowserConnection(t.Context(), "tenant-1", "owner-1", "status", "", ""); err == nil {
+		t.Fatal("expected corrupt saved browser connection to fail status before pairing")
+	}
+
+	started, err := m.BrowserConnection(t.Context(), "tenant-1", "owner-1", "start_pairing", "", "")
+	if err != nil {
+		t.Fatalf("start_pairing failed over corrupt saved file: %v", err)
+	}
+	if started.Pairing == nil || started.Pairing.State != "pending" || started.Pairing.Code == "" {
+		t.Fatalf("expected pending pairing state after start_pairing, got %+v", started)
+	}
+
+	polled, err := m.BrowserConnection(t.Context(), "tenant-1", "owner-1", "status", "", "")
+	if err != nil {
+		t.Fatalf("status poll during pairing failed after corrupt file removal: %v", err)
+	}
+	if polled.Pairing == nil || polled.Pairing.State != "pending" || polled.Pairing.Code != started.Pairing.Code {
+		t.Fatalf("expected status poll to preserve pending pairing, got %+v", polled)
+	}
+}
