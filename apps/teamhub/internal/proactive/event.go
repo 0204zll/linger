@@ -31,17 +31,13 @@ type Event struct {
 	Kind       string     `json:"kind"`
 	Summary    string     `json:"summary"`
 	OccursAt   *time.Time `json:"occurs_at,omitempty"`
-	// Urgent events (a cancellation, a boarding call) pass the quiet hours and
-	// the daily limit.
+	// Urgent events (a cancellation, a boarding call) pass quiet hours.
 	Urgent bool `json:"urgent,omitempty"`
 }
 
 const (
 	maxEventSummaryRunes = 12000
-	// maxEventWakesPerDay bounds how often events may ask AnotherMe for a
-	// reminder for one Human; later ones only ask it to record them.
-	maxEventWakesPerDay = 5
-	eventMaxAttempts    = 8
+	eventMaxAttempts     = 8
 )
 
 // ErrInvalidEvent means an event lacks what is needed to judge it.
@@ -118,8 +114,8 @@ var ErrNoJudge = errors.New("proactive event judge is unavailable")
 // HandleEvent wakes the Human's AnotherMe with one new event and the rules it
 // judges it by: remind them, record or update a Tracking Item without
 // replying, or stay silent. An event queued while an earlier event's wake still
-// waits out reminder.EventSettle shares its Run. Quiet hours and the daily
-// limit leave a non-urgent event only tracking.
+// waits out reminder.EventSettle shares its Run. Quiet hours leave a
+// non-urgent event only tracking.
 func (s *Service) HandleEvent(ctx context.Context, event Event) (Outcome, error) {
 	if err := event.validate(); err != nil {
 		return Outcome{}, err
@@ -181,19 +177,10 @@ func (s *Service) HandleEvent(ctx context.Context, event Event) (Outcome, error)
 		return Outcome{}, err
 	}
 	outcome := Outcome{Candidate: candidate}
-	if !event.Urgent {
-		woken, err := queries.CountProactiveRemindedEvents(ctx, store.CountProactiveRemindedEventsParams{
-			TenantID: owner.TenantID, OwnerActorID: owner.ActorID,
-		})
-		if err != nil {
-			return Outcome{}, err
-		}
-		// AnotherMe may tell, so quiet hours and the daily limit leave it only
-		// tracking; a woken decision counts toward the limit.
-		if gated(now, woken) {
-			outcome.Skipped = "gated_to_tracking"
-			instructions += "\n" + reminder.Prompt(reminder.EventTrackOnly, nil)
-		}
+	// Quiet hours leave a non-urgent event only tracking.
+	if !event.Urgent && quietHour(now) {
+		outcome.Skipped = "gated_to_tracking"
+		instructions += "\n" + reminder.Prompt(reminder.EventTrackOnly, nil)
 	}
 	err = s.wake(ctx, owner, candidate, eventText(instructions+"\n"+reminder.Prompt(reminder.Arranging, nil), event, accountLabel, now), outcome.Skipped == "", event.Grant)
 	if errors.Is(err, reminder.ErrGrantRevoked) {
@@ -201,12 +188,6 @@ func (s *Service) HandleEvent(ctx context.Context, event Event) (Outcome, error)
 		return outcome, nil
 	}
 	return outcome, err
-}
-
-// gated reports whether a non-urgent event may only be tracked: during quiet
-// hours or once the Human has had maxEventWakesPerDay event reminders today.
-func gated(now time.Time, remindedToday int64) bool {
-	return quietHour(now) || remindedToday >= maxEventWakesPerDay
 }
 
 // quietHour is 22:00-08:00 local time, when nothing non-urgent interrupts.
@@ -217,7 +198,7 @@ func quietHour(now time.Time) bool {
 
 // wake queues a hidden message for the Human's AnotherMe in their direct Room,
 // spoken by the Human so it is not ignored as AnotherMe's own, and records the
-// day's judgment of the event; reminded counts toward the daily limit.
+// day's judgment of the event; reminded marks whether the wake may remind.
 func (s *Service) wake(ctx context.Context, owner Owner, candidate Candidate, body string, reminded bool, grant *reminder.GrantReference) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {

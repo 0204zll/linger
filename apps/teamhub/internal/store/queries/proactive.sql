@@ -69,12 +69,6 @@ WHERE tenant_id=sqlc.arg(tenant_id)::text AND owner_actor_id=sqlc.arg(owner_acto
 ORDER BY due_at NULLS LAST,created_at
 LIMIT 100;
 
--- name: CountProactiveRemindedEvents :one
--- Events that woke AnotherMe today; the day's records are emptied each night.
-SELECT count(*)::bigint FROM proactive_potential_items
-WHERE tenant_id=sqlc.arg(tenant_id)::text AND owner_actor_id=sqlc.arg(owner_actor_id)::text
-  AND source='event' AND reminded;
-
 -- name: LockConnectionAutoReminders :one
 -- Share-locks a connection against its auto reminders switch and reads the
 -- switch, for the listener sweep's install.

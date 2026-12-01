@@ -11,25 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const countProactiveRemindedEvents = `-- name: CountProactiveRemindedEvents :one
-SELECT count(*)::bigint FROM proactive_potential_items
-WHERE tenant_id=$1::text AND owner_actor_id=$2::text
-  AND source='event' AND reminded
-`
-
-type CountProactiveRemindedEventsParams struct {
-	TenantID     string `json:"tenant_id"`
-	OwnerActorID string `json:"owner_actor_id"`
-}
-
-// Events that woke AnotherMe today; the day's records are emptied each night.
-func (q *Queries) CountProactiveRemindedEvents(ctx context.Context, arg CountProactiveRemindedEventsParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countProactiveRemindedEvents, arg.TenantID, arg.OwnerActorID)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const createProactiveOutput = `-- name: CreateProactiveOutput :exec
 INSERT INTO proactive_outputs(message_id,tenant_id,owner_actor_id,room_id,source,local_run_id)
 VALUES ($1::text,$2::text,$3::text,

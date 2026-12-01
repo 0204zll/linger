@@ -131,27 +131,24 @@ func TestAgentEventJudgeSendsTheHumansRulesAndOpenItems(t *testing.T) {
 	}
 }
 
-func TestQuietHoursAndTheDailyLimitLeaveOnlyTracking(t *testing.T) {
+func TestQuietHoursLeaveOnlyTracking(t *testing.T) {
 	beijingAt := func(hour, minute int) time.Time {
 		return time.Date(2026, 10, 26, hour, minute, 0, 0, time.Local)
 	}
 	for _, test := range []struct {
-		name     string
-		now      time.Time
-		reminded int64
-		want     bool
+		name string
+		now  time.Time
+		want bool
 	}{
-		{"day", beijingAt(10, 0), 0, false},
-		{"last minute of the day", beijingAt(21, 59), 0, false},
-		{"quiet hours start", beijingAt(22, 0), 0, true},
-		{"after midnight", beijingAt(3, 0), 0, true},
-		{"last quiet minute", beijingAt(7, 59), 0, true},
-		{"quiet hours end", beijingAt(8, 0), 0, false},
-		{"fourth and fifth reminder", beijingAt(10, 0), 4, false},
-		{"sixth reminder", beijingAt(10, 0), 5, true},
+		{"day", beijingAt(10, 0), false},
+		{"last minute of the day", beijingAt(21, 59), false},
+		{"quiet hours start", beijingAt(22, 0), true},
+		{"after midnight", beijingAt(3, 0), true},
+		{"last quiet minute", beijingAt(7, 59), true},
+		{"quiet hours end", beijingAt(8, 0), false},
 	} {
-		if got := gated(test.now, test.reminded); got != test.want {
-			t.Errorf("%s: gated=%v, want %v", test.name, got, test.want)
+		if got := quietHour(test.now); got != test.want {
+			t.Errorf("%s: quietHour=%v, want %v", test.name, got, test.want)
 		}
 	}
 }

@@ -34,7 +34,7 @@ func main() {
 	flag.StringVar(&event.Kind, "kind", "", "what happened, e.g. new_mail, meeting_soon, delay (required)")
 	flag.StringVar(&event.Summary, "summary", "", "what the event says (required)")
 	occursAt := flag.String("occurs-at", "", "RFC 3339 time the event is about, if any")
-	flag.BoolVar(&event.Urgent, "urgent", false, "pass quiet hours and the daily limit")
+	flag.BoolVar(&event.Urgent, "urgent", false, "pass quiet hours")
 	flag.Parse()
 	if *connectionID == "" {
 		fail(fmt.Errorf("--connection is required"))
