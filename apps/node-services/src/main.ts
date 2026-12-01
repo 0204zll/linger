@@ -93,6 +93,9 @@ const roles = {
       },
     };
   },
+  // Keep voice mounted last on HttpHost so /readyz only returns
+  // voice_worker_reconnecting once memory, llm-wiki, and agent are all ready;
+  // native-source.ts relies on this while LiveKit startup is deferred.
   voice: async (host: RoleHost) =>
     (await import("./voice/service.js")).startVoiceService({
       logger: host.logger,

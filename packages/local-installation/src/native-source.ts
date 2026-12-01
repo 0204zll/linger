@@ -568,11 +568,62 @@ interface HttpEndpointProbe {
   owner: ProbeEndpoint[1];
   port: number;
   ok: boolean;
+  deferredVoiceReconnecting: boolean;
 }
 interface ServiceReadiness {
   service: ProbeEndpoint[0];
   ready: boolean;
 }
+interface ProbeEndpointOptions {
+  readonly allowDeferredVoiceReconnecting?: boolean;
+}
+// Voice readiness is mounted last on node-services' HttpHost, so 503 with this
+// reason means startup finished and every earlier role (memory, llm-wiki,
+// agent) is already ready while voice workers wait for LiveKit.
+const DEFERRED_VOICE_NOT_READY_REASON = "voice_worker_reconnecting";
+
+/**
+ * Reports whether the effective service environment (host `process.env`
+ * overlaid with instance `configured.env`, matching `baseEnv`) activates voice
+ * workers at startup via a Soniox/xAI key or `VOICE_LOCAL_ASR_URL` while local
+ * speech is enabled. Returns false when `TEAMHUB_VOICE_MEDIA=off`.
+ */
+export function hasVoiceProviderKey(
+  configuredEnv: Readonly<Record<string, string | undefined>>,
+  hostEnv: Readonly<NodeJS.ProcessEnv> = process.env,
+): boolean {
+  const effectiveEnv: NodeJS.ProcessEnv = {
+    ...hostEnv,
+    ...configuredEnv,
+  };
+  if (effectiveEnv.TEAMHUB_VOICE_MEDIA?.trim() === "off") return false;
+  const localSpeechEnabled = effectiveEnv.LINGER_LOCAL_SPEECH?.trim() !== "off";
+  return Boolean(
+    effectiveEnv.SONIOX_API_KEY?.trim() ||
+    effectiveEnv.XAI_API_KEY?.trim() ||
+    (localSpeechEnabled && effectiveEnv.VOICE_LOCAL_ASR_URL?.trim()),
+  );
+}
+
+async function isDeferredVoiceReconnectingResponse(
+  response: Response,
+): Promise<boolean> {
+  if (response.status !== 503) return false;
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    return false;
+  }
+  return (
+    typeof body === "object" &&
+    body !== null &&
+    !Array.isArray(body) &&
+    (body as Record<string, unknown>).status === "not_ready" &&
+    (body as Record<string, unknown>).reason === DEFERRED_VOICE_NOT_READY_REASON
+  );
+}
+
 // Interval between listener snapshots while endpoints remain unready, avoiding
 // per-tick OS process enumeration during startup.
 const LISTENER_SNAPSHOT_INTERVAL_MS = 5_000;
@@ -580,7 +631,8 @@ async function probeHttpEndpoint(
   port: number,
   endpoint: string,
   signal?: AbortSignal,
-): Promise<boolean> {
+  options: ProbeEndpointOptions = {},
+): Promise<{ ok: boolean; deferredVoiceReconnecting: boolean }> {
   try {
     const response = await fetch(`http://127.0.0.1:${port}${endpoint}`, {
       redirect: "error",
@@ -589,23 +641,40 @@ async function probeHttpEndpoint(
         AbortSignal.timeout(2_000),
       ]),
     });
+    if (response.ok) {
+      await response.body?.cancel();
+      return { ok: true, deferredVoiceReconnecting: false };
+    }
+    if (options.allowDeferredVoiceReconnecting && response.status === 503) {
+      const deferredVoiceReconnecting =
+        await isDeferredVoiceReconnectingResponse(response);
+      return { ok: deferredVoiceReconnecting, deferredVoiceReconnecting };
+    }
     await response.body?.cancel();
-    return response.ok;
+    return { ok: false, deferredVoiceReconnecting: false };
   } catch {
-    return false;
+    return { ok: false, deferredVoiceReconnecting: false };
   }
 }
 async function probeHttpEndpoints(
   endpoints: ProbeEndpoints,
   signal?: AbortSignal,
+  options: ProbeEndpointOptions = {},
 ): Promise<HttpEndpointProbe[]> {
   return Promise.all(
-    endpoints.map(async ([service, owner, port, endpoint]) => ({
-      service,
-      owner,
-      port,
-      ok: await probeHttpEndpoint(port, endpoint, signal),
-    })),
+    endpoints.map(async ([service, owner, port, endpoint]) => {
+      const probed = await probeHttpEndpoint(port, endpoint, signal, {
+        allowDeferredVoiceReconnecting:
+          options.allowDeferredVoiceReconnecting && service === "node-services",
+      });
+      return {
+        service,
+        owner,
+        port,
+        ok: probed.ok,
+        deferredVoiceReconnecting: probed.deferredVoiceReconnecting,
+      };
+    }),
   );
 }
 async function snapshotNativeListeners(
@@ -634,7 +703,7 @@ export async function probeNativeSourceServices(
       if (!running) return { service, ready: false };
       return {
         service,
-        ready: await probeHttpEndpoint(port, endpoint, signal),
+        ready: (await probeHttpEndpoint(port, endpoint, signal)).ok,
       };
     }),
   );
@@ -718,8 +787,12 @@ async function waitHealthy(
   signal: AbortSignal,
   onEvent: (event: InstallerEvent) => void,
   ends: Map<string, number>,
+  options: { readonly voiceDeferred?: boolean } = {},
 ): Promise<ServiceReadiness[]> {
   const endpoints = probeEndpoints(requireNative(instance));
+  const probeOptions: ProbeEndpointOptions = {
+    allowDeferredVoiceReconnecting: Boolean(options.voiceDeferred),
+  };
   const startedAt = Date.now();
   const deadline = startedAt + 20 * 60_000;
   let last = 0;
@@ -739,7 +812,11 @@ async function waitHealthy(
   };
   for (;;) {
     signal.throwIfAborted();
-    const httpChecks = await probeHttpEndpoints(endpoints, signal);
+    const httpChecks = await probeHttpEndpoints(
+      endpoints,
+      signal,
+      probeOptions,
+    );
     signal.throwIfAborted();
     const allHttpOk = httpChecks.every((check) => check.ok);
     // Confirm listener ownership once all HTTP probes pass, track an active
@@ -775,11 +852,23 @@ async function waitHealthy(
           // Confirm HTTP readiness after the listener snapshot so a foreign
           // process that answered before exiting cannot satisfy readiness for
           // a service that has not bound its port yet.
-          const confirmed = await probeHttpEndpoints(endpoints, signal);
+          const confirmed = await probeHttpEndpoints(
+            endpoints,
+            signal,
+            probeOptions,
+          );
           signal.throwIfAborted();
           if (confirmed.every((check) => check.ok)) {
             const confirmedAt = Date.now();
             for (const check of checks) recordReady(check.service, confirmedAt);
+            if (confirmed.some((check) => check.deferredVoiceReconnecting)) {
+              onEvent({
+                kind: "log",
+                stage: "services",
+                message:
+                  "Native service node-services is ready; voice workers are waiting for deferred LiveKit startup.\n",
+              });
+            }
             const summary = checks
               .map(
                 ({ service }) => `${service} ${readyAt.get(service) ?? "0.0"}`,
@@ -1071,9 +1160,9 @@ async function runNativeSource(
         backgroundVoice.abort();
       };
       const hadProvisionedAccount = await localAccountProvisioned(current.root);
-      const hasVoiceProviderKey = Boolean(
-        configured.env.SONIOX_API_KEY?.trim() ||
-        configured.env.XAI_API_KEY?.trim(),
+      const hasVoiceProviderConfig = hasVoiceProviderKey(
+        configured.env,
+        process.env,
       );
       const voiceLauncher =
         options.launchVoiceToolsBackground === false
@@ -1096,10 +1185,12 @@ async function runNativeSource(
         });
       }
       // Only defer voice tools on true cold first installs with no voice
-      // provider keys: node-services /readyz waits on LiveKit whenever a voice
-      // key exists in user.env or Postgres. Reserve LiveKit's port before the
-      // parallel runtime starts so BYOK Bifrost or foundation services cannot
-      // take it, while keeping worker spawn after reclaimEarlierProcesses.
+      // provider keys or local ASR URL in the effective service environment:
+      // node-services /readyz waits on LiveKit whenever a voice provider is
+      // active in process.env, user.env, or Postgres. Reserve LiveKit's port
+      // before the parallel runtime starts so BYOK Bifrost or foundation
+      // services cannot take it, while keeping worker spawn after
+      // reclaimEarlierProcesses.
       const canDeferVoice = Boolean(
         configured.liveKit &&
         voicePlan &&
@@ -1107,7 +1198,7 @@ async function runNativeSource(
         !voicePlan.damaged &&
         voiceLauncher &&
         !hadProvisionedAccount &&
-        !hasVoiceProviderKey,
+        !hasVoiceProviderConfig,
       );
       if (canDeferVoice && configured.liveKit && voicePlan) {
         let reservation = await reserveLoopbackPort(
@@ -2124,7 +2215,10 @@ async function runNativeSource(
           try {
             probed = await timed(
               "Waiting for native collaboration services",
-              () => waitHealthy(current, signal, emit, ends),
+              () =>
+                waitHealthy(current, signal, emit, ends, {
+                  voiceDeferred,
+                }),
               { stage: "services" },
             );
           } catch (error) {

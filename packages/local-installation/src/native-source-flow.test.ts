@@ -27,6 +27,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import {
   compileFailureExcerpt,
   createVoiceToolsBackgroundLauncher,
+  hasVoiceProviderKey,
   installNativeSource,
   prepareVoiceToolsAndStartLiveKit,
   stopNativeSource,
@@ -230,10 +231,16 @@ const roots: string[] = [];
 afterEach(async () => {
   vi.resetAllMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   for (const root of roots.splice(0))
     await rm(root, { recursive: true, force: true });
 });
 async function fixture() {
+  vi.stubEnv("SONIOX_API_KEY", undefined);
+  vi.stubEnv("XAI_API_KEY", undefined);
+  vi.stubEnv("VOICE_LOCAL_ASR_URL", undefined);
+  vi.stubEnv("TEAMHUB_VOICE_MEDIA", undefined);
+  vi.stubEnv("LINGER_LOCAL_SPEECH", undefined);
   const home = await mkdtemp(path.join(os.tmpdir(), "native-flow-"));
   roots.push(home);
   // A region resolved earlier, so no test probes the registries.
@@ -3566,11 +3573,54 @@ test("prepareVoiceToolsAndStartLiveKit starts LiveKit only on go when the instan
   );
 });
 
-test("existing provisioned account, configured voice key, or damaged cache keeps voice tools synchronous", async () => {
+test("hasVoiceProviderKey inspects the effective service environment including process.env and VOICE_LOCAL_ASR_URL", () => {
+  expect(hasVoiceProviderKey({}, {})).toBe(false);
+  expect(
+    hasVoiceProviderKey({}, { SONIOX_API_KEY: "   ", XAI_API_KEY: "" }),
+  ).toBe(false);
+  expect(hasVoiceProviderKey({}, { SONIOX_API_KEY: "host-soniox" })).toBe(true);
+  expect(hasVoiceProviderKey({}, { XAI_API_KEY: "host-xai" })).toBe(true);
+  expect(
+    hasVoiceProviderKey({}, { VOICE_LOCAL_ASR_URL: "http://127.0.0.1:18771" }),
+  ).toBe(true);
+  expect(
+    hasVoiceProviderKey(
+      {
+        LINGER_LOCAL_SPEECH: "on",
+        VOICE_LOCAL_ASR_URL: "http://127.0.0.1:18771",
+      },
+      {},
+    ),
+  ).toBe(true);
+  // Local speech disabled ignores VOICE_LOCAL_ASR_URL (matching TeamHub).
+  expect(
+    hasVoiceProviderKey(
+      { LINGER_LOCAL_SPEECH: "off" },
+      { VOICE_LOCAL_ASR_URL: "http://127.0.0.1:18771" },
+    ),
+  ).toBe(false);
+  // Explicit empty override in configured.env shadows host env (matching baseEnv).
+  expect(
+    hasVoiceProviderKey({ SONIOX_API_KEY: "" }, { SONIOX_API_KEY: "host-key" }),
+  ).toBe(false);
+  // TEAMHUB_VOICE_MEDIA=off disables voice regardless of keys.
+  expect(
+    hasVoiceProviderKey(
+      { TEAMHUB_VOICE_MEDIA: "off" },
+      { XAI_API_KEY: "host-xai" },
+    ),
+  ).toBe(false);
+});
+
+test("existing provisioned account, configured voice key, host env voice config, or damaged cache keeps voice tools synchronous", async () => {
   for (const scenario of [
     "provisioned_account",
     "soniox_key",
     "xai_key",
+    "host_soniox_key",
+    "host_xai_key",
+    "host_local_asr_url",
+    "checkout_local_asr_url",
     "damaged_cache",
   ] as const) {
     const f = await fixture();
@@ -3606,6 +3656,17 @@ test("existing provisioned account, configured voice key, or damaged cache keeps
       await updateUserKeys(instanceRoot, { SONIOX_API_KEY: "soniox-key" });
     } else if (scenario === "xai_key") {
       await updateUserKeys(instanceRoot, { XAI_API_KEY: "xai-key" });
+    } else if (scenario === "host_soniox_key") {
+      vi.stubEnv("SONIOX_API_KEY", "host-soniox-key");
+    } else if (scenario === "host_xai_key") {
+      vi.stubEnv("XAI_API_KEY", "host-xai-key");
+    } else if (scenario === "host_local_asr_url") {
+      vi.stubEnv("VOICE_LOCAL_ASR_URL", "http://127.0.0.1:18771");
+    } else if (scenario === "checkout_local_asr_url") {
+      await writeFile(
+        path.join(f.repo, ".env"),
+        "VOICE_LOCAL_ASR_URL=http://127.0.0.1:18771\n",
+      );
     }
 
     const bin = path.join(f.home, "voice", "bin");
@@ -3624,7 +3685,7 @@ test("existing provisioned account, configured voice key, or damaged cache keeps
       repo: f.repo,
       name: instanceName,
       setupChoice: "pi",
-      externalComputer: true,
+      externalComputer: scenario !== "checkout_local_asr_url",
       signal: new AbortController().signal,
       onEvent: () => {},
       launchVoiceToolsBackground,
@@ -3637,6 +3698,219 @@ test("existing provisioned account, configured voice key, or damaged cache keeps
     vi.mocked(prepareNativeVoiceTools).mockClear();
     vi.mocked(startNativeLiveKit).mockClear();
   }
+});
+
+test("VOICE_LOCAL_ASR_URL with LINGER_LOCAL_SPEECH=off still allows deferred voice startup", async () => {
+  const f = await fixture();
+  const actual = await vi.importActual<typeof import("./native-livekit.js")>(
+    "./native-livekit.js",
+  );
+  vi.mocked(readLiveKitSettings).mockImplementation(actual.readLiveKitSettings);
+  vi.mocked(prepareRuntime).mockResolvedValue({
+    code: 0,
+    state: "ready",
+    message: "ready",
+  });
+  vi.stubEnv("VOICE_LOCAL_ASR_URL", "http://127.0.0.1:18771");
+  vi.stubEnv("LINGER_LOCAL_SPEECH", "off");
+  const bin = path.join(f.home, "voice", "bin");
+  vi.mocked(resolveNativeVoiceToolsPlan).mockResolvedValue({
+    bin,
+    livekit: path.join(bin, "livekit-server"),
+    prepared: false,
+    damaged: false,
+  });
+  const commit = vi.fn();
+  const abort = vi.fn();
+  const launchVoiceToolsBackground = vi.fn(() => ({ commit, abort }));
+
+  const result = await installNativeSource({
+    home: f.home,
+    repo: f.repo,
+    name: "native-voice-local-speech-off",
+    setupChoice: "pi",
+    externalComputer: true,
+    signal: new AbortController().signal,
+    onEvent: () => {},
+    launchVoiceToolsBackground,
+  });
+
+  expect(result.code, result.message).toBe(0);
+  expect(launchVoiceToolsBackground).toHaveBeenCalledTimes(1);
+  expect(commit).toHaveBeenCalledTimes(1);
+  expect(abort).not.toHaveBeenCalled();
+  expect(startNativeLiveKit).not.toHaveBeenCalled();
+});
+
+test("deferred voice does not deadlock on node-services 503 voice_worker_reconnecting, while rejecting other 503 reasons and other endpoints", async () => {
+  const f = await fixture();
+  const actual = await vi.importActual<typeof import("./native-livekit.js")>(
+    "./native-livekit.js",
+  );
+  vi.mocked(readLiveKitSettings).mockImplementation(actual.readLiveKitSettings);
+  vi.mocked(prepareRuntime).mockResolvedValue({
+    code: 0,
+    state: "ready",
+    message: "ready",
+  });
+  const bin = path.join(f.home, "voice", "bin");
+  vi.mocked(resolveNativeVoiceToolsPlan).mockResolvedValue({
+    bin,
+    livekit: path.join(bin, "livekit-server"),
+    prepared: false,
+    damaged: false,
+  });
+
+  let nodePort: number | undefined;
+  let docPort: number | undefined;
+  vi.mocked(startNativeProcess).mockImplementation(async (options) => {
+    f.running.add(options.name);
+    if (options.name === "node-services") {
+      nodePort = Number(options.env.NODE_SERVICES_HTTP_PORT);
+      docPort = Number(options.env.DOCUMENT_RUNTIME_HTTP_PORT);
+    }
+    return { running: true, pid: 100 };
+  });
+
+  const baseFetch = globalThis.fetch;
+  let nodeReadyzCalls = 0;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url, init?: RequestInit) => {
+      const text = String(url);
+      if (nodePort && text === `http://127.0.0.1:${nodePort}/readyz`) {
+        nodeReadyzCalls += 1;
+        if (nodeReadyzCalls === 1) {
+          return Response.json(
+            { status: "not_ready", reason: "starting" },
+            { status: 503 },
+          );
+        }
+        if (nodeReadyzCalls === 2) {
+          return Response.json(
+            { status: "not_ready", reason: "dependency_check_failed" },
+            { status: 503 },
+          );
+        }
+        if (nodeReadyzCalls === 3) {
+          return new Response("not json", { status: 503 });
+        }
+        return Response.json(
+          { status: "not_ready", reason: "voice_worker_reconnecting" },
+          { status: 503 },
+        );
+      }
+      if (docPort && text === `http://127.0.0.1:${docPort}/readyz`) {
+        // Call 4 tests that document-runtime never bypasses on voice_worker_reconnecting.
+        if (nodeReadyzCalls <= 4) {
+          return Response.json(
+            { status: "not_ready", reason: "voice_worker_reconnecting" },
+            { status: 503 },
+          );
+        }
+        return Response.json({ status: "ok" }, { status: 200 });
+      }
+      return baseFetch(url, init);
+    }),
+  );
+
+  const commit = vi.fn();
+  const abort = vi.fn();
+  const events: string[] = [];
+  const result = await installNativeSource({
+    home: f.home,
+    repo: f.repo,
+    name: "native-voice-deferred-readyz",
+    setupChoice: "pi",
+    externalComputer: true,
+    signal: new AbortController().signal,
+    onEvent: (event) => events.push(event.message),
+    launchVoiceToolsBackground: () => ({ commit, abort }),
+  });
+
+  expect(result.code, result.message).toBe(0);
+  // Calls 1-3 rejected non-voice 503s, call 4 rejected document-runtime 503,
+  // call 5 + confirmation call 6 accepted node-services voice_worker_reconnecting.
+  expect(nodeReadyzCalls).toBeGreaterThanOrEqual(6);
+  expect(commit).toHaveBeenCalledTimes(1);
+  expect(abort).not.toHaveBeenCalled();
+  expect(events.join("")).toContain(
+    "Native service node-services is ready; voice workers are waiting for deferred LiveKit startup.",
+  );
+});
+
+test("synchronous voice startup still waits when node-services /readyz returns voice_worker_reconnecting", async () => {
+  const f = await fixture();
+  const actual = await vi.importActual<typeof import("./native-livekit.js")>(
+    "./native-livekit.js",
+  );
+  vi.mocked(readLiveKitSettings).mockImplementation(actual.readLiveKitSettings);
+  vi.mocked(prepareRuntime).mockResolvedValue({
+    code: 0,
+    state: "ready",
+    message: "ready",
+  });
+  vi.stubEnv("XAI_API_KEY", "host-xai-key");
+  const bin = path.join(f.home, "voice", "bin");
+  const livekit = path.join(bin, "livekit-server");
+  vi.mocked(resolveNativeVoiceToolsPlan).mockResolvedValue({
+    bin,
+    livekit,
+    prepared: false,
+    damaged: false,
+  });
+  vi.mocked(prepareNativeVoiceTools).mockResolvedValue({ bin, livekit });
+
+  let nodePort: number | undefined;
+  vi.mocked(startNativeProcess).mockImplementation(async (options) => {
+    f.running.add(options.name);
+    if (options.name === "node-services") {
+      nodePort = Number(options.env.NODE_SERVICES_HTTP_PORT);
+    }
+    return { running: true, pid: 100 };
+  });
+
+  const baseFetch = globalThis.fetch;
+  let nodeReadyzCalls = 0;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url, init?: RequestInit) => {
+      if (nodePort && String(url) === `http://127.0.0.1:${nodePort}/readyz`) {
+        nodeReadyzCalls += 1;
+        if (nodeReadyzCalls <= 2) {
+          return Response.json(
+            { status: "not_ready", reason: "voice_worker_reconnecting" },
+            { status: 503 },
+          );
+        }
+        return Response.json({ status: "ok" }, { status: 200 });
+      }
+      return baseFetch(url, init);
+    }),
+  );
+
+  const events: string[] = [];
+  const launchVoiceToolsBackground = vi.fn();
+  const result = await installNativeSource({
+    home: f.home,
+    repo: f.repo,
+    name: "native-voice-sync-readyz",
+    setupChoice: "pi",
+    externalComputer: true,
+    signal: new AbortController().signal,
+    onEvent: (event) => events.push(event.message),
+    launchVoiceToolsBackground,
+  });
+
+  expect(result.code, result.message).toBe(0);
+  expect(launchVoiceToolsBackground).not.toHaveBeenCalled();
+  expect(startNativeLiveKit).toHaveBeenCalled();
+  // Calls 1-2 returned voice_worker_reconnecting and must NOT satisfy readiness;
+  // call 3 + confirmation call 4 saw HTTP 200.
+  expect(nodeReadyzCalls).toBeGreaterThanOrEqual(4);
+  expect(events.join("")).not.toContain(
+    "voice workers are waiting for deferred LiveKit startup",
+  );
 });
 
 test("persistent EADDRINUSE on LiveKit port disables voice instead of deferring unreserved", async () => {
