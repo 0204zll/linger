@@ -39,6 +39,30 @@ func TestEmptyDatabaseAmbiguousCreateIsReclaimed(t *testing.T) {
 	}
 }
 
+func TestEmptyDatabaseSkipsTemplatePreparation(t *testing.T) {
+	var statements []string
+	control := &probeDatabaseControl{execute: func(_ context.Context, statement string) error {
+		statements = append(statements, statement)
+		return nil
+	}}
+	suite := newTestDatabaseSuite()
+	suite.controlOnce.Do(func() {})
+	suite.controlConfig = mustParseControlConfig(t)
+	suite.controlPool = control
+	if _, err := suite.emptyDatabase(t.Context(), "migration"); err != nil {
+		t.Fatalf("emptyDatabase: %v", err)
+	}
+	if suite.templateDatabaseName() != "" || suite.bareTemplateDatabaseName() != "" {
+		t.Fatalf("emptyDatabase prepared templates: template=%q bare=%q", suite.templateDatabaseName(), suite.bareTemplateDatabaseName())
+	}
+	if len(statements) != 1 || !strings.HasPrefix(statements[0], "create database ") || strings.Contains(statements[0], " template ") {
+		t.Fatalf("unexpected control statements: %v", statements)
+	}
+	if err := suite.close(t.Context()); err != nil {
+		t.Fatalf("close suite: %v", err)
+	}
+}
+
 func (suite *testDatabaseSuite) emptyDatabase(ctx context.Context, purpose string) (string, error) {
 	control, err := suite.testControlPool(ctx)
 	if err != nil {

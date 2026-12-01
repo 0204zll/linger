@@ -75,16 +75,8 @@ func TestMain(m *testing.M) {
 	// Control pool sizing reads the effective -parallel value, so flags must be parsed first.
 	flag.Parse()
 
-	if testControlDatabaseURL() != "" {
-		if err := integrationDatabaseSuite.prepareTemplate(context.Background()); err != nil {
-			fmt.Fprintf(os.Stderr, "FAIL: prepare integration database template: %v\n", err)
-			if cleanupErr := integrationDatabaseSuite.close(context.Background()); cleanupErr != nil {
-				fmt.Fprintf(os.Stderr, "FAIL: clean integration databases after template preparation failure: %v\n", cleanupErr)
-			}
-			os.Exit(1)
-		}
-	}
-
+	// Templates are prepared lazily on first clone or template artifact read so
+	// empty-database migration tests do not seed demo identities or built-in Skills.
 	status := m.Run()
 	cleanupErr := integrationDatabaseSuite.close(context.Background())
 	if cleanupErr != nil {

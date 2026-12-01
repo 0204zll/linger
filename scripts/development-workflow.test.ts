@@ -821,5 +821,15 @@ ${scripts[name].replace(/^node scripts\/with-local-env\.mjs -- sh -c '(.*)'$/s, 
       );
       expect(compose, composeFile).not.toContain("pg_textsearch");
     }
+
+    const testCompose = await readRepositoryFile(
+      "apps/teamhub/deployments/compose/docker-compose.test.yml",
+    );
+    const testComposeImage = testCompose.match(
+      /^\s*image:\s*"?(pgvector\/pgvector:[^\s"]+)"?/m,
+    )?.[1];
+    expect(testComposeImage).toBeTruthy();
+    const ciWorkflow = await readRepositoryFile(".github/workflows/ci.yml");
+    expect(ciWorkflow).toContain(`image: ${testComposeImage}`);
   });
 });

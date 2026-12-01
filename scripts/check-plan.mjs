@@ -198,6 +198,7 @@ export const TARGETS = [
       "apps/teamhub/tests/integration/fresh_postgres_migration_test.go",
       "apps/teamhub/tests/integration/database_migration_history_helpers_test.go",
       "apps/teamhub/tests/integration/database_test.go",
+      "apps/teamhub/tests/integration/repository_path_test.go",
       "apps/teamhub/tests/testsupport/database/",
       "apps/teamhub/scripts/with-test-database.sh",
       "apps/teamhub/go.mod",

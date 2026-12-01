@@ -119,6 +119,12 @@ func integrationSkillArtifactRoot() string {
 // template object.
 func integrationArtifactRoot(t *testing.T) string {
 	t.Helper()
+	if testControlDatabaseURL() != "" {
+		// Use a background context so one test's cancellation cannot poison the shared once.
+		if err := integrationDatabaseSuite.prepareTemplate(context.Background()); err != nil {
+			t.Fatalf("prepare integration database template: %v", err)
+		}
+	}
 	template := integrationSkillArtifactRoot()
 	dir := t.TempDir()
 	root := filepath.Join(dir, "clone")

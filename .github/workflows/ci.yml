@@ -292,7 +292,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
-      # The image deployments/compose/docker-compose.test.yml pins; keep them equal.
+      # The image apps/teamhub/deployments/compose/docker-compose.test.yml pins; keep them equal.
       postgres:
         image: pgvector/pgvector:0.8.6-pg17-bookworm@sha256:cf134a767f474095eeba57e0117be8e568e011a63f33fbf252f14c9b760f8e6f
         env:
@@ -335,17 +335,20 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.cache/go-build
-          key: go-teamhub-${{ runner.os }}-${{ github.sha }}
-          restore-keys: go-teamhub-${{ runner.os }}-
+          key: go-teamhub-${{ runner.os }}-${{ hashFiles('apps/teamhub/go.sum', 'apps/computer/local-daemon/go.sum', 'contracts/generated/go/go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-teamhub-${{ runner.os }}-${{ hashFiles('apps/teamhub/go.sum', 'apps/computer/local-daemon/go.sum', 'contracts/generated/go/go.sum') }}-
+            go-teamhub-${{ runner.os }}-
       # with-test-database.sh's caller-managed mode requires the sentinel row
       # that binds the control database to this run's token.
       - name: Bind the control database to this run
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
-          docker exec "$POSTGRES_CONTAINER" psql -U teamhub -d teamhub_test_control -v ON_ERROR_STOP=1 \
-            -c 'create table teamhub_test_sentinel(run_token text primary key)' \
-            -c "insert into teamhub_test_sentinel(run_token) values ('$TEAMHUB_TEST_RUN_TOKEN')"
+          docker exec -i "$POSTGRES_CONTAINER" psql -U teamhub -d teamhub_test_control -v ON_ERROR_STOP=1 -v run_token="$TEAMHUB_TEST_RUN_TOKEN" <<'SQL'
+          create table teamhub_test_sentinel(run_token text primary key);
+          insert into teamhub_test_sentinel(run_token) values (:'run_token');
+          SQL
       - name: Apply every migration to an empty database
         working-directory: apps/teamhub
         run: ./scripts/with-test-database.sh go test -tags=integration_migration_history ./tests/integration -count=1 -timeout 15m -run '^TestFreshPostgresMigration$'
