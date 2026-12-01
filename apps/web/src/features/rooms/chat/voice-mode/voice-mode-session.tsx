@@ -75,6 +75,7 @@ export interface VoiceModeSession {
   closing: boolean;
   entered: boolean;
   live?: VoiceModeLivePresentation;
+  microphoneSilent?: boolean;
   muted: boolean;
   prefix: VoiceTurnPrefix;
   sourceId: string;

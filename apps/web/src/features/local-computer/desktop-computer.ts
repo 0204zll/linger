@@ -132,6 +132,11 @@ export function useDesktopComputer(): DesktopComputer | undefined {
   return api ? { status, connecting, error, connect } : undefined;
 }
 
+export type DesktopPermissionId =
+  | "screen_recording"
+  | "accessibility"
+  | "microphone";
+
 // A permission step the desktop app takes on its own Mac without TeamHub.
 // It runs Linger's own steps and opens any System Settings pane; CuaDriver's
 // prompt and restart need the daemon.
@@ -139,12 +144,12 @@ export type DesktopPermissionStep =
   | {
       readonly action: "prompt";
       readonly subject: "linger";
-      readonly permission: "screen_recording" | "accessibility";
+      readonly permission: DesktopPermissionId;
     }
   | {
       readonly action: "open_settings";
       readonly subject: "linger" | "computer_use";
-      readonly permission: "screen_recording" | "accessibility";
+      readonly permission: DesktopPermissionId;
     }
   | { readonly action: "relaunch"; readonly subject: "linger" };
 
@@ -158,4 +163,14 @@ export function desktopPermissions(): DesktopPermissions | undefined {
     ? undefined
     : (window as { lingerDesktop?: { permissions?: DesktopPermissions } })
         .lingerDesktop?.permissions;
+}
+
+// The desktop shell's operating system, or undefined when running in a browser.
+export function desktopPlatform(): "darwin" | "win32" | "linux" | undefined {
+  if (typeof window === "undefined") return undefined;
+  const platform = (window as { lingerDesktop?: { platform?: unknown } })
+    .lingerDesktop?.platform;
+  return platform === "darwin" || platform === "win32" || platform === "linux"
+    ? platform
+    : undefined;
 }

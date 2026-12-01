@@ -67,6 +67,7 @@ export async function openVoiceMode(input: {
   receive: (event: VoiceModeEvent) => void;
   fail: (error: unknown) => void;
   level: (level: number) => void;
+  onSilenceChange?: (silent: boolean) => void;
   microphone?: (microphone: VoiceModeMicrophone | undefined) => void;
   signal: AbortSignal;
 }): Promise<VoiceModeConnection> {
@@ -105,6 +106,7 @@ export async function openVoiceMode(input: {
     meter = undefined;
     track?.stop();
     input.level(0);
+    input.onSilenceChange?.(false);
     input.microphone?.(undefined);
   };
   const detachInput = async () => {
@@ -227,7 +229,9 @@ export async function openVoiceMode(input: {
     track = media.track;
     expectedTrackSid = publication.trackSid;
     input.adoptDevice?.(track.mediaStreamTrack.getSettings().deviceId);
-    meter = observeAudioLevel(track.mediaStreamTrack, input.level);
+    meter = observeAudioLevel(track.mediaStreamTrack, input.level, {
+      onSilenceChange: input.onSilenceChange,
+    });
     // Local capture is usable independently of the Runtime readiness handshake.
     // Expose mute now, while transcription continues connecting in the background.
     const microphone: VoiceModeMicrophone = {

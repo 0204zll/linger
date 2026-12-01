@@ -85,6 +85,12 @@ export const recordingMessages = defineMessages("recording", {
     "Audio is not being saved yet; only the transcript is. Retrying the recording.",
   statusMicrophoneMuted:
     "Microphone muted. Your voice is not recorded until you resume.",
+  statusSilentMicrophoneMac:
+    "No microphone audio detected. Check macOS Microphone permission or restart Linger.",
+  statusSilentMicrophone:
+    "No microphone audio detected. Check your microphone connection, mute switch, or permission settings.",
+  openMicrophoneSettings: "Microphone Settings",
+  restartLinger: "Restart Linger",
   statusUnconfirmedAfterStop:
     "Some transcript segments are unconfirmed. Recovery will be attempted after stopping.",
   statusUnconfirmed:

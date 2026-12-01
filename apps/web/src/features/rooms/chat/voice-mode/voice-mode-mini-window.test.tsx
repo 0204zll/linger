@@ -817,4 +817,47 @@ describe("Voice Mode mini window", () => {
       clampPosition({ left: 200, top: 300 }, { ...size, height: 5000 }),
     ).toEqual({ left: 200, top: 16 });
   });
+
+  it("warns when microphone capture remains all-zero and exposes macOS actions", () => {
+    const actDesktop = vi.fn(async () => undefined);
+    const previousDesktop = (window as { lingerDesktop?: unknown })
+      .lingerDesktop;
+    (window as { lingerDesktop?: unknown }).lingerDesktop = {
+      platform: "darwin",
+      permissions: { act: actDesktop },
+    };
+    try {
+      voice.session!.microphoneSilent = true;
+      renderWindow({ conversation: false });
+
+      expect(screen.getByText("No mic audio")).toBeVisible();
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "No microphone audio detected. Check macOS Microphone permission or restart Linger.",
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "Microphone Settings" }),
+      );
+      expect(actDesktop).toHaveBeenCalledWith({
+        action: "open_settings",
+        subject: "linger",
+        permission: "microphone",
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Restart Linger" }));
+      expect(actDesktop).toHaveBeenCalledWith({
+        action: "relaunch",
+        subject: "linger",
+      });
+    } finally {
+      (window as { lingerDesktop?: unknown }).lingerDesktop = previousDesktop;
+    }
+  });
+
+  it("suppresses the silent-mic warning while muted", () => {
+    voice.session!.microphoneSilent = true;
+    voice.session!.muted = true;
+    renderWindow({ conversation: false });
+
+    expect(screen.getByText("Mic off")).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 });

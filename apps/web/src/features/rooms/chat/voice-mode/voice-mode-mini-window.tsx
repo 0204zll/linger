@@ -1,4 +1,5 @@
 import {
+  AlertCircleIcon,
   ArrowDown01Icon,
   Mic01Icon,
   MicOff01Icon,
@@ -32,6 +33,10 @@ import { useT } from "@/i18n/use-translation";
 import { isRunWorking } from "@/features/teamhub/run-status";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubMessage } from "@/features/teamhub/teamhub-types";
+import {
+  desktopPermissions,
+  desktopPlatform,
+} from "@/features/local-computer/desktop-computer";
 import {
   readRoomComposerDraft,
   subscribeRoomComposerDrafts,
@@ -321,6 +326,9 @@ function MiniWindow({
     Boolean(state.speechLoading) ||
     Boolean(session.live?.waking);
   const listening = Boolean(state.microphoneActive) && !muted && !waking;
+  const silentMicWarning = listening && Boolean(session.microphoneSilent);
+  const isMacDesktop = desktopPlatform() === "darwin";
+  const desktopPerms = isMacDesktop ? desktopPermissions() : undefined;
   // Another Me leans in once each time the call wakes up.
   const [cheer, setCheer] = useState(0);
   const [wasWaking, setWasWaking] = useState(waking);
@@ -331,13 +339,16 @@ function MiniWindow({
   const status = t(
     voiceWindowStatus(
       { ...state, entered: session.entered },
-      { muted, waking: session.live?.waking },
+      { muted, silent: silentMicWarning, waking: session.live?.waking },
     ),
   );
   // The conversation is as tall as its words up to a preset; a dragged or
   // floated window gives it whatever its own height leaves below the island.
+  const silentBannerHeight = silentMicWarning ? (desktopPerms ? 68 : 44) : 0;
   const footerHeight =
-    (notice ? statusRowHeight : 0) + (pendingMaterials ? statusRowHeight : 0);
+    silentBannerHeight +
+    (notice ? statusRowHeight : 0) +
+    (pendingMaterials ? statusRowHeight : 0);
   const conversationSize: CSSProperties = pip
     ? {
         height:
@@ -495,7 +506,14 @@ function MiniWindow({
             {status}
           </button>
           <span className="sr-only" role="status">
-            {voiceModeStatusLabel({ ...state, entered: session.entered }, t)}
+            {voiceModeStatusLabel(
+              {
+                ...state,
+                entered: session.entered,
+                microphoneSilent: silentMicWarning,
+              },
+              t,
+            )}
           </span>
           <IslandWave active={listening} />
           <span
@@ -563,6 +581,55 @@ function MiniWindow({
             </button>
           </span>
         </header>
+        {silentMicWarning ? (
+          <div
+            className="flex shrink-0 flex-col gap-1 border-t border-app-border bg-app-canvas px-3 py-1.5 text-[12px] leading-4 text-app-muted"
+            data-voice-silent-mic=""
+            role="alert"
+          >
+            <p className="flex items-start gap-1.5">
+              <Icon
+                className="mt-[2px] shrink-0 text-app-warning"
+                icon={AlertCircleIcon}
+                size={12}
+              />
+              <span>
+                {t(isMacDesktop ? m.silentMicMac : m.silentMicGeneral)}
+              </span>
+            </p>
+            {desktopPerms ? (
+              <div className="flex flex-wrap items-center gap-2 pl-[18px]">
+                <button
+                  className="rounded text-[11px] font-medium leading-4 text-app-ink underline decoration-app-border underline-offset-2 hover:decoration-app-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-focus"
+                  onClick={() =>
+                    void desktopPerms
+                      .act({
+                        action: "open_settings",
+                        subject: "linger",
+                        permission: "microphone",
+                      })
+                      .catch(() => undefined)
+                  }
+                  type="button"
+                >
+                  {t(m.openMicrophoneSettings)}
+                </button>
+                <button
+                  className="rounded text-[11px] font-medium leading-4 text-app-ink underline decoration-app-border underline-offset-2 hover:decoration-app-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-focus"
+                  data-voice-risk="confirm"
+                  onClick={() =>
+                    void desktopPerms
+                      .act({ action: "relaunch", subject: "linger" })
+                      .catch(() => undefined)
+                  }
+                  type="button"
+                >
+                  {t(m.restartLinger)}
+                </button>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
         {/* In the page the conversation slides open and shut under the
             island with the chat's own resize timing; a floated window moves
             itself, with the same timing, over a conversation that holds

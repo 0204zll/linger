@@ -648,6 +648,13 @@ Gateway and runs Agents. The daemon exits with the app.
   `installDir`, but exit with the main process within the swap helper's
   rename retry window. A failure logs `app.chdir_failed` and startup
   continues.
+  On packaged macOS builds (`app-bundle`), update and permission restarts use a
+  detached LaunchServices helper (`src/main/macos-relaunch.ts`) instead of
+  `app.relaunch()`: after `host.stop("update")`, the helper waits for the
+  outgoing PID to exit, runs `lsregister -f` on the `.app` bundle, and launches
+  it via `/usr/bin/open -n` (falling back to `app.relaunch()` only if spawning
+  the helper fails), so macOS assigns a fresh LaunchServices/TCC identity to the
+  replaced bundle.
 - `src/main/diagnostics.ts`: Diagnostics, "Show Logs" (opens
   `<userData>/logs`) and "Save Diagnostics" (a redacted
   `linger-diagnostics-<time>.zip` in Downloads) for the setup page's failed
@@ -844,9 +851,16 @@ Gateway and runs Agents. The daemon exits with the app.
   On macOS it writes `{"type":"hello","features":["permissions.v1"]}` to
   the daemon's stdin after spawn and answers `permission.request` lines with
   `permission.response` from `src/main/system-permissions.ts` (the app's
-  own Screen Recording and Accessibility, which shell commands of Agents
-  are attributed to); a `relaunch` request is answered, then quits and
-  relaunches the app. The permission card in the SPA running this
+  own Screen Recording, Accessibility, and Microphone permissions; Screen
+  Recording and Accessibility are what shell commands of Agents are attributed
+  to, and Microphone is exposed over `lingerDesktop.permissions.act` so Web
+  voice surfaces can open `Privacy_Microphone` or relaunch the app); a
+  `relaunch` request is answered, then quits and relaunches the app. On macOS,
+  `WindowManagerModule` also gates `session.defaultSession` audio `media`
+  checks and requests against `systemPreferences.getMediaAccessStatus("microphone")`
+  and `askForMediaAccess("microphone")`, prompting once on `not-determined` and
+  denying `denied`/`restricted` rather than allowing Chromium to receive
+  silent zero-filled PCM buffers from CoreAudio. The permission card in the SPA running this
   computer's own Computer takes Linger's steps (prompt, System Settings,
   relaunch) through `lingerDesktop.permissions.act`. The permission subject
   selects the settings action. Linger registers its own screen capture before

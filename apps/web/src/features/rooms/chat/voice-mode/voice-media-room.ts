@@ -74,10 +74,90 @@ export function smoothVoiceLevel(previous: number, raw: number) {
   return previous + (normalized - previous) * coefficient;
 }
 
+/** Strictly digital-zero PCM ceiling (~-120 dBFS), well below real mic noise. */
+export const SILENT_MICROPHONE_ZERO_EPSILON = 1e-6;
+/** Sustained all-zero duration before warning that microphone capture is silenced. */
+export const SILENT_MICROPHONE_THRESHOLD_MS = 5_500;
+const SILENT_MICROPHONE_MIN_SAMPLES = 10;
+const SILENT_MICROPHONE_MAX_STEP_MS = 250;
+const AUDIO_LEVEL_SAMPLE_MS = 50;
+
+export interface SilentMicrophoneDetectorOptions {
+  readonly thresholdMs?: number;
+  readonly epsilon?: number;
+  readonly minSamples?: number;
+  readonly maxStepMs?: number;
+}
+
+export interface SilentMicrophoneDetector {
+  /**
+   * Feeds one raw time-domain PCM frame. Returns true once active capture stays
+   * strictly at digital zero across the threshold window, and clears as soon as
+   * capture becomes inactive (muted/suspended) or any non-zero sample arrives.
+   */
+  sample(samples: ArrayLike<number>, nowMs: number, active: boolean): boolean;
+  reset(): boolean;
+  isSilent(): boolean;
+}
+
+export function createSilentMicrophoneDetector(
+  options: SilentMicrophoneDetectorOptions = {},
+): SilentMicrophoneDetector {
+  const thresholdMs = options.thresholdMs ?? SILENT_MICROPHONE_THRESHOLD_MS;
+  const epsilon = options.epsilon ?? SILENT_MICROPHONE_ZERO_EPSILON;
+  const minSamples = options.minSamples ?? SILENT_MICROPHONE_MIN_SAMPLES;
+  const maxStepMs = options.maxStepMs ?? SILENT_MICROPHONE_MAX_STEP_MS;
+
+  let silent = false;
+  let silentMs = 0;
+  let silentSamples = 0;
+  let lastActiveAt: number | undefined;
+
+  const clear = (): boolean => {
+    silentMs = 0;
+    silentSamples = 0;
+    lastActiveAt = undefined;
+    silent = false;
+    return false;
+  };
+
+  return {
+    sample(samples, nowMs, active) {
+      if (!active || samples.length === 0) return clear();
+      let peak = 0;
+      for (let i = 0; i < samples.length; i += 1) {
+        const magnitude = Math.abs(samples[i] ?? 0);
+        if (magnitude > peak) peak = magnitude;
+      }
+      if (peak > epsilon) return clear();
+      const step =
+        lastActiveAt === undefined
+          ? 0
+          : Math.min(maxStepMs, Math.max(0, nowMs - lastActiveAt));
+      lastActiveAt = nowMs;
+      silentMs += step;
+      silentSamples += 1;
+      if (silentMs >= thresholdMs && silentSamples >= minSamples) {
+        silent = true;
+      }
+      return silent;
+    },
+    reset: clear,
+    isSilent: () => silent,
+  };
+}
+
+export interface ObserveAudioLevelOptions {
+  /** Notified when sustained digital-zero capture starts or recovers. */
+  readonly onSilenceChange?: (silent: boolean) => void;
+  readonly silenceThresholdMs?: number;
+}
+
 /** Analyse a track already in the page; never request a second microphone. */
 export function observeAudioLevel(
   track: MediaStreamTrack,
   update: (level: number) => void,
+  options?: ObserveAudioLevelOptions,
 ) {
   if (typeof AudioContext === "undefined") return () => undefined;
   const context = new AudioContext();
@@ -86,29 +166,63 @@ export function observeAudioLevel(
   const source = context.createMediaStreamSource(new MediaStream([track]));
   source.connect(analyser);
   const data = new Float32Array(analyser.fftSize);
-  let frame = 0;
+  const detector = options?.onSilenceChange
+    ? createSilentMicrophoneDetector({
+        thresholdMs: options.silenceThresholdMs,
+      })
+    : undefined;
   let smoothed = 0;
-  let previous = 0;
-  const sample = (time: number) => {
-    if (time - previous > 50) {
-      previous = time;
-      analyser.getFloatTimeDomainData(data);
-      const rms = Math.sqrt(
-        data.reduce((sum, value) => sum + value * value, 0) / data.length,
-      );
-      smoothed = smoothVoiceLevel(smoothed, Math.min(1, rms * 8));
-      update(smoothed);
+  let reportedSilent = false;
+  let disposed = false;
+  const notifySilence = (next: boolean) => {
+    if (next === reportedSilent) return;
+    reportedSilent = next;
+    options?.onSilenceChange?.(next);
+  };
+  const sample = () => {
+    if (disposed) return;
+    analyser.getFloatTimeDomainData(data);
+    let sumSquares = 0;
+    for (let i = 0; i < data.length; i += 1) {
+      const value = data[i] ?? 0;
+      sumSquares += value * value;
     }
-    frame = requestAnimationFrame(sample);
+    const rms = Math.sqrt(sumSquares / data.length);
+    smoothed = smoothVoiceLevel(smoothed, Math.min(1, rms * 8));
+    update(smoothed);
+    if (detector) {
+      const active =
+        context.state === "running" &&
+        track.readyState === "live" &&
+        track.enabled &&
+        !track.muted;
+      notifySilence(detector.sample(data, performance.now(), active));
+    }
   };
   void context.resume().catch(() => undefined);
-  frame = requestAnimationFrame(sample);
+  // Interval polling keeps running while a floating voice window holds the
+  // hidden main window unthrottled, where requestAnimationFrame can pause.
+  const timer = globalThis.setInterval(sample, AUDIO_LEVEL_SAMPLE_MS);
   return () => {
-    cancelAnimationFrame(frame);
+    disposed = true;
+    globalThis.clearInterval(timer);
+    if (reportedSilent) notifySilence(false);
     source.disconnect();
     analyser.disconnect();
     void context.close().catch(() => undefined);
   };
+}
+
+/** Watches an active microphone track for sustained all-zero PCM input. */
+export function observeMicrophoneSilence(
+  track: MediaStreamTrack,
+  onSilenceChange: (silent: boolean) => void,
+  options?: { readonly silenceThresholdMs?: number },
+) {
+  return observeAudioLevel(track, () => undefined, {
+    onSilenceChange,
+    silenceThresholdMs: options?.silenceThresholdMs,
+  });
 }
 
 export { bounded } from "@/features/rooms/voice-control/voice-media-connection";

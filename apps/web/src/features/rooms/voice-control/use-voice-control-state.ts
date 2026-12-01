@@ -47,6 +47,7 @@ export interface VoiceControlRefs {
   mountedRef: RefObject<boolean>;
   roomRef: RefObject<Room | undefined>;
   trackRef: RefObject<LocalAudioTrack | undefined>;
+  silenceCleanupRef: RefObject<(() => void) | undefined>;
   connectionControllerRef: RefObject<AbortController | undefined>;
   voiceSessionRef: RefObject<TeamHubVoiceSession | undefined>;
   voiceSessionGenerationRef: RefObject<number>;
@@ -109,6 +110,8 @@ export interface VoiceControlState {
   setListenerStatus: Dispatch<SetStateAction<VoiceListenerStatus>>;
   microphoneMuted: boolean;
   setMicrophoneMutedState: Dispatch<SetStateAction<boolean>>;
+  microphoneSilent: boolean;
+  setMicrophoneSilent: Dispatch<SetStateAction<boolean>>;
   selectedDeviceId: string;
   setSelectedDeviceId: Dispatch<SetStateAction<string>>;
   targetAgentName: string | undefined;
@@ -138,6 +141,7 @@ function createVoiceControlRefs(
     mountedRef: { current: true },
     roomRef: { current: undefined },
     trackRef: { current: undefined },
+    silenceCleanupRef: { current: undefined },
     connectionControllerRef: { current: undefined },
     voiceSessionRef: { current: undefined },
     voiceSessionGenerationRef: { current: 0 },
@@ -196,6 +200,7 @@ export function useVoiceControlState(
   const [listenerStatus, setListenerStatus] =
     useState<VoiceListenerStatus>("disabled");
   const [microphoneMuted, setMicrophoneMutedState] = useState(false);
+  const [microphoneSilent, setMicrophoneSilent] = useState(false);
   const [selectedDeviceId, setSelectedDeviceId] = useState(
     initial.binding?.deviceId ?? "",
   );
@@ -278,6 +283,8 @@ export function useVoiceControlState(
     setListenerStatus,
     microphoneMuted,
     setMicrophoneMutedState,
+    microphoneSilent,
+    setMicrophoneSilent,
     selectedDeviceId,
     setSelectedDeviceId,
     targetAgentName,

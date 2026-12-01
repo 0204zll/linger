@@ -24,6 +24,10 @@ import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 import {
+  desktopPermissions,
+  desktopPlatform,
+} from "@/features/local-computer/desktop-computer";
+import {
   isTranscriptRecoveryPaused,
   useOptionalVoiceControl,
   type VoiceCaptureState,
@@ -235,6 +239,14 @@ export function VoiceFocusSurface({
     !paused &&
     !transcriptIncomplete &&
     !surfaceError;
+  const silentMicWarning =
+    captureActive &&
+    connected &&
+    !paused &&
+    !surfaceError &&
+    Boolean(voice.microphoneSilent);
+  const isMacDesktop = desktopPlatform() === "darwin";
+  const desktopPerms = isMacDesktop ? desktopPermissions() : undefined;
   // Stop ends the recording and releases the microphone; saving continues in
   // the background while the window shows its progress.
   const leave = async () => {
@@ -443,9 +455,29 @@ export function VoiceFocusSurface({
         gapDurationMs={capture?.gap_duration_ms ?? 0}
         finalizing={finalizing}
         notice={notice}
+        onOpenMicrophoneSettings={
+          silentMicWarning && desktopPerms
+            ? () =>
+                void desktopPerms
+                  .act({
+                    action: "open_settings",
+                    subject: "linger",
+                    permission: "microphone",
+                  })
+                  .catch(() => undefined)
+            : undefined
+        }
         onReconnect={
           Boolean(livekit) && captureActive && inputInterrupted
             ? () => void run(reconnect)
+            : undefined
+        }
+        onRestartLinger={
+          silentMicWarning && desktopPerms
+            ? () =>
+                void desktopPerms
+                  .act({ action: "relaunch", subject: "linger" })
+                  .catch(() => undefined)
             : undefined
         }
         onRetryStop={
@@ -454,6 +486,15 @@ export function VoiceFocusSurface({
             : undefined
         }
         reconnecting={actionPending}
+        silentMicrophoneMessage={
+          silentMicWarning
+            ? t(
+                isMacDesktop
+                  ? m.statusSilentMicrophoneMac
+                  : m.statusSilentMicrophone,
+              )
+            : undefined
+        }
         statusMessage={statusMessage}
         subtitle={subtitle}
         surfaceError={surfaceError}
@@ -642,9 +683,12 @@ function VoiceFocusNotices({
   gapCount,
   gapDurationMs,
   notice,
+  onOpenMicrophoneSettings,
   onReconnect,
+  onRestartLinger,
   onRetryStop,
   reconnecting,
+  silentMicrophoneMessage,
   statusMessage,
   subtitle,
   surfaceError,
@@ -653,9 +697,12 @@ function VoiceFocusNotices({
   gapCount: number;
   gapDurationMs: number;
   notice?: string;
+  onOpenMicrophoneSettings?: () => void;
   onReconnect?: () => void;
+  onRestartLinger?: () => void;
   onRetryStop?: () => void;
   reconnecting: boolean;
+  silentMicrophoneMessage?: string;
   statusMessage: string | false | undefined;
   subtitle?: string;
   surfaceError?: string;
@@ -665,6 +712,7 @@ function VoiceFocusNotices({
     !notice &&
     !subtitle &&
     !statusMessage &&
+    !silentMicrophoneMessage &&
     !surfaceError &&
     gapCount === 0 &&
     !onReconnect
@@ -689,6 +737,45 @@ function VoiceFocusNotices({
           />
           {statusMessage}
         </p>
+      ) : null}
+      {silentMicrophoneMessage ? (
+        <div
+          className="flex flex-col gap-1"
+          data-voice-silent-mic=""
+          role="alert"
+        >
+          <p className="flex items-start gap-1.5">
+            <Icon
+              icon={AlertCircleIcon}
+              className="mt-[3px] shrink-0 text-app-warning"
+              size={12}
+            />
+            <span>{silentMicrophoneMessage}</span>
+          </p>
+          {onOpenMicrophoneSettings || onRestartLinger ? (
+            <div className="flex flex-wrap items-center gap-2 pl-[18px]">
+              {onOpenMicrophoneSettings ? (
+                <Button
+                  onClick={onOpenMicrophoneSettings}
+                  size="compact"
+                  tone="ghost"
+                >
+                  {t(m.openMicrophoneSettings)}
+                </Button>
+              ) : null}
+              {onRestartLinger ? (
+                <Button
+                  data-voice-risk="confirm"
+                  onClick={onRestartLinger}
+                  size="compact"
+                  tone="ghost"
+                >
+                  {t(m.restartLinger)}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
       ) : null}
       {gapCount > 0 ? (
         // Audio the service never received stays visible, not hidden by the timer.

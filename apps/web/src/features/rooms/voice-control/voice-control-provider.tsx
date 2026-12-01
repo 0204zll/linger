@@ -72,6 +72,7 @@ function useVoiceControlProviderValue(
     listenerError,
     listenerStatus,
     microphoneMuted,
+    microphoneSilent,
     partialTranscript,
     selectedDeviceId,
     stopFailure,
@@ -86,8 +87,13 @@ function useVoiceControlProviderValue(
     tenantId,
     activeRoomId,
   );
-  const { cleanupMedia, failMedia, restoreActiveCapture, adoptMicrophone } =
-    useVoiceMedia(state, runtime, tenantId);
+  const {
+    cleanupMedia,
+    failMedia,
+    observeTrackSilence,
+    restoreActiveCapture,
+    adoptMicrophone,
+  } = useVoiceMedia(state, runtime, tenantId);
   const enable = useVoiceListener({
     state,
     runtime,
@@ -96,6 +102,7 @@ function useVoiceControlProviderValue(
     cleanupMedia,
     ensureTarget,
     failMedia,
+    observeTrackSilence,
     resolveVoiceSession,
     restoreActiveCapture,
   });
@@ -106,7 +113,13 @@ function useVoiceControlProviderValue(
     connectDevice,
     setMicrophoneMuted,
     disable,
-  } = useVoiceDevices(state, tenantId, enable, cleanupMedia);
+  } = useVoiceDevices(
+    state,
+    tenantId,
+    enable,
+    cleanupMedia,
+    observeTrackSilence,
+  );
   const { startCapture, startNewCapture, stopCapture } =
     useVoiceCaptureCommands({
       state,
@@ -282,6 +295,7 @@ function useVoiceControlProviderValue(
       listenerError,
       listenerStatus,
       microphoneMuted,
+      microphoneSilent,
       partialTranscript:
         captureState.status === "completed" ? undefined : partialTranscript,
       retryStop,
@@ -314,6 +328,7 @@ function useVoiceControlProviderValue(
       listenerError,
       listenerStatus,
       microphoneMuted,
+      microphoneSilent,
       partialTranscript,
       retryStop,
       selectedDeviceId,

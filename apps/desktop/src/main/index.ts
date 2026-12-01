@@ -54,6 +54,7 @@ import {
   retireLegacyBridge,
 } from "./legacy-migration.js";
 import { fileLogger, type Logger } from "./log.js";
+import { macRelaunchEnv, scheduleMacAppRelaunch } from "./macos-relaunch.js";
 import { MacPermissions } from "./mac-permissions.js";
 import { EventBus, ModuleHost, type Module } from "./modules.js";
 import { parseServerUrl } from "./navigation.js";
@@ -277,6 +278,15 @@ async function main(): Promise<void> {
     shellPreload: path.join(here, "../preload/shell.cjs"),
     background: background || needsSetup,
     localServerResumable: (url) => localServer.isStarting(url),
+    ...(process.platform === "darwin"
+      ? {
+          microphoneAccess: {
+            getStatus: () =>
+              systemPreferences.getMediaAccessStatus("microphone"),
+            ask: () => systemPreferences.askForMediaAccess("microphone"),
+          },
+        }
+      : {}),
   });
   const openExternal = (url: string): Promise<void> =>
     process.platform === "linux" ? openWithXdg(url) : shell.openExternal(url);
@@ -342,13 +352,16 @@ async function main(): Promise<void> {
   let relaunch = false;
   // Set once the setup program of an update runs; it starts the new version.
   let updating = false;
+  const updateInstall = app.isPackaged
+    ? updateInstallFor(process.platform, process.execPath, existsSync)
+    : undefined;
+  const macAppBundle =
+    updateInstall?.kind === "app-bundle" ? updateInstall.appBundle : undefined;
   const updater = new UpdaterModule({
     version: VERSION,
     platform: process.platform,
     arch: process.arch,
-    install: app.isPackaged
-      ? updateInstallFor(process.platform, process.execPath, existsSync)
-      : undefined,
+    install: updateInstall,
     downloadDirectory: path.join(userData, "updates"),
     logDirectory: path.join(userData, "logs"),
     fetch: outboundFetch,
@@ -378,6 +391,10 @@ async function main(): Promise<void> {
           permissions: new SystemPermissions({
             screenAccessStatus: () =>
               systemPreferences.getMediaAccessStatus("screen"),
+            microphoneAccessStatus: () =>
+              systemPreferences.getMediaAccessStatus("microphone"),
+            askForMicrophoneAccess: () =>
+              systemPreferences.askForMediaAccess("microphone"),
             isTrustedAccessibilityClient: (prompt) =>
               systemPreferences.isTrustedAccessibilityClient(prompt),
             captureScreens: () =>
@@ -489,6 +506,28 @@ async function main(): Promise<void> {
   app.on("activate", showApp);
   // Closing the window only hides it; the tray keeps the app running.
   app.on("window-all-closed", () => {});
+  const relaunchApp = async (): Promise<void> => {
+    if (!macAppBundle) {
+      app.relaunch();
+      return;
+    }
+    try {
+      await scheduleMacAppRelaunch({
+        appBundle: macAppBundle,
+        env: macRelaunchEnv(process.env),
+      });
+      log.info("desktop.relaunch_scheduled", {
+        method: "launch_services",
+        app_bundle: macAppBundle,
+      });
+    } catch (error) {
+      log.warn("desktop.relaunch_fallback", {
+        app_bundle: macAppBundle,
+        error: String(error),
+      });
+      app.relaunch();
+    }
+  };
   let quitting = false;
   app.on("before-quit", (event) => {
     windows.prepareQuit();
@@ -499,8 +538,8 @@ async function main(): Promise<void> {
     // themselves right after --quit; a stop from here would race theirs.
     void host
       .stop(relaunch || updating || replacing ? "update" : "quit")
-      .finally(() => {
-        if (relaunch) app.relaunch();
+      .finally(async () => {
+        if (relaunch) await relaunchApp();
         app.exit(0);
       });
   });

@@ -10,6 +10,10 @@ describe("Voice Mode visible status", () => {
     [{ status: "connecting" }, "Connecting microphone…"],
     [{ status: "listening" }, "Listening · Sends when you finish speaking"],
     [
+      { status: "listening", microphoneSilent: true },
+      "No microphone audio detected · Check microphone permission or restart Linger",
+    ],
+    [
       { status: "listening", speechLoading: true },
       "Loading speech model… Keep speaking; your words appear once it is ready",
     ],
@@ -42,7 +46,7 @@ describe("Voice Mode window status", () => {
   it.each<
     [
       Partial<VoiceModePresentation>,
-      { muted?: boolean; waking?: boolean },
+      { muted?: boolean; silent?: boolean; waking?: boolean },
       string,
     ]
   >([
@@ -51,6 +55,8 @@ describe("Voice Mode window status", () => {
     [{ status: "listening" }, { waking: true }, "Waking up"],
     [{ status: "listening" }, { waking: false }, "Listening"],
     [{ status: "listening" }, {}, "Listening"],
+    [{ status: "listening" }, { silent: true }, "No mic audio"],
+    [{ status: "listening" }, { muted: true, silent: true }, "Mic off"],
     [{ status: "listening", speechLoading: true }, {}, "Loading speech model"],
     [{ status: "listening" }, { muted: true }, "Mic off"],
     [{ status: "listening", sending: true }, {}, "Sending…"],

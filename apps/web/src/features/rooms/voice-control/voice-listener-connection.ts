@@ -61,6 +61,7 @@ export interface VoiceListenerConnection {
     status: "error" | "device_disconnected",
     error?: unknown,
   ) => void;
+  observeTrackSilence: (track: LocalAudioTrack) => void;
   resolveVoiceSession: (roomId: string) => Promise<TeamHubVoiceSession>;
   restoreActiveCapture: (roomId: string, signal?: AbortSignal) => Promise<void>;
 }
@@ -201,6 +202,7 @@ async function joinVoiceSession(
   void connection.adoptMicrophone(
     track.mediaStreamTrack.getSettings().deviceId,
   );
+  connection.observeTrackSilence(track);
   // The session clock starts where audio starts, which is also the
   // Start offset a Capture opened from here reports.
   refs.sessionStartedAtRef.current = performance.now();

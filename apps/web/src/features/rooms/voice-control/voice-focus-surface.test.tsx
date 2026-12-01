@@ -897,6 +897,68 @@ describe("VoiceFocusSurface", () => {
       expect(await screen.findByText(allowAccess)).toBeVisible();
     });
   });
+
+  describe("sustained silent microphone warning", () => {
+    it("warns during active recording on macOS desktop and offers Settings and Restart", () => {
+      const actDesktop = vi.fn(async () => undefined);
+      defineGlobalProperty(window, "lingerDesktop", {
+        configurable: true,
+        value: {
+          platform: "darwin",
+          permissions: { act: actDesktop },
+        },
+      });
+
+      render(
+        <VoiceControlContext value={voiceValue({ microphoneSilent: true })}>
+          <VoiceFocusSurface onExit={vi.fn()} />
+        </VoiceControlContext>,
+      );
+
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "No microphone audio detected. Check macOS Microphone permission or restart Linger.",
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "Microphone Settings" }),
+      );
+      expect(actDesktop).toHaveBeenCalledWith({
+        action: "open_settings",
+        subject: "linger",
+        permission: "microphone",
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Restart Linger" }));
+      expect(actDesktop).toHaveBeenCalledWith({
+        action: "relaunch",
+        subject: "linger",
+      });
+    });
+
+    it("shows general microphone guidance in a browser and hides it while paused", async () => {
+      defineGlobalProperty(window, "lingerDesktop", {
+        configurable: true,
+        value: undefined,
+      });
+
+      render(
+        <VoiceControlContext value={voiceValue({ microphoneSilent: true })}>
+          <VoiceFocusSurface onExit={vi.fn()} />
+        </VoiceControlContext>,
+      );
+
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "No microphone audio detected. Check your microphone connection, mute switch, or permission settings.",
+      );
+      expect(
+        screen.queryByRole("button", { name: "Microphone Settings" }),
+      ).not.toBeInTheDocument();
+
+      // Pausing the recording suppresses the warning.
+      fireEvent.click(screen.getByRole("button", { name: "Pause recording" }));
+      await vi.waitFor(() => {
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      });
+    });
+  });
 });
 
 function stubMicrophonePermission(result: Promise<PermissionStatus>) {

@@ -1,4 +1,4 @@
-import type { Room } from "livekit-client";
+import type { LocalAudioTrack, Room } from "livekit-client";
 import { useCallback, useEffect } from "react";
 
 import { abortVoiceRequest } from "@/features/teamhub/voice-request-scope";
@@ -22,6 +22,7 @@ export function useVoiceDevices(
   tenantId: string,
   enable: (automatic?: boolean) => Promise<void>,
   cleanupMedia: () => Promise<void>,
+  observeTrackSilence?: (track: LocalAudioTrack) => void,
 ) {
   const {
     devices,
@@ -30,6 +31,7 @@ export function useVoiceDevices(
     setDevices,
     setListenerStatus,
     setMicrophoneMutedState,
+    setMicrophoneSilent,
     setSelectedDeviceId,
   } = state;
 
@@ -64,10 +66,20 @@ export function useVoiceDevices(
       setSelectedDeviceId(device.deviceId);
       setDevices(available);
       writeStorage(deviceStorageKey(tenantId), JSON.stringify(device));
-      if (refs.trackRef.current)
+      if (refs.trackRef.current) {
         await refs.trackRef.current.setDeviceId(device.deviceId);
+        observeTrackSilence?.(refs.trackRef.current);
+      }
     },
-    [devices, refs, setBoundDevice, setDevices, setSelectedDeviceId, tenantId],
+    [
+      devices,
+      observeTrackSilence,
+      refs,
+      setBoundDevice,
+      setDevices,
+      setSelectedDeviceId,
+      tenantId,
+    ],
   );
 
   const connectDevice = useCallback(
@@ -93,10 +105,11 @@ export function useVoiceDevices(
     async (muted: boolean) => {
       refs.microphoneMutedRef.current = muted;
       setMicrophoneMutedState(muted);
+      if (muted) setMicrophoneSilent(false);
       const track = refs.trackRef.current;
       if (track) await setVoiceMicrophoneMuted(track, muted);
     },
-    [refs, setMicrophoneMutedState],
+    [refs, setMicrophoneMutedState, setMicrophoneSilent],
   );
 
   const disable = useCallback(async () => {

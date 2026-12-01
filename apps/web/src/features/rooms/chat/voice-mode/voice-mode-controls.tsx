@@ -264,7 +264,14 @@ export function VoiceModeControls(props: {
         </span>
       ) : null}
       <span className="sr-only" role="status">
-        {voiceModeStatusLabel({ ...state, entered }, t)}
+        {voiceModeStatusLabel(
+          {
+            ...state,
+            entered,
+            microphoneSilent: active && Boolean(here!.microphoneSilent),
+          },
+          t,
+        )}
       </span>
       {state.canRetry ? (
         <Button

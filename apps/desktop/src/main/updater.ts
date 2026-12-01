@@ -81,6 +81,8 @@ export interface UpdaterOptions {
   readonly logDirectory: string;
   // Stops modules, including the daemon, and relaunches the app from
   // the app bundle, which by then holds the new version and its daemon.
+  // On macOS, callers cold-launch the bundle through LaunchServices after this
+  // process exits so macOS assigns a fresh TCC context to the new binary.
   readonly restart: () => Promise<void>;
   // Stops modules and quits without relaunching: the setup program, already
   // running, replaces the files and starts the new version.

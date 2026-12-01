@@ -74,6 +74,7 @@ export async function openVoiceLive(input: {
   runtime: (event: TeamHubVoiceLiveRuntimeEvent) => void;
   fail: (error: unknown) => void;
   level: (level: number) => void;
+  onSilenceChange?: (silent: boolean) => void;
   microphone?: (microphone: VoiceModeMicrophone | undefined) => void;
   /** The data channel is usable, before runtime readiness completes. */
   channel?: (connection: VoiceLiveConnection) => void;
@@ -120,6 +121,7 @@ export async function openVoiceLive(input: {
     meter = undefined;
     track?.stop();
     input.level(0);
+    input.onSilenceChange?.(false);
     input.microphone?.(undefined);
     replyAudible = false;
     clearInterval(audioStats);
@@ -303,7 +305,9 @@ export async function openVoiceLive(input: {
       signal,
     );
     signal.throwIfAborted();
-    meter = observeAudioLevel(track.mediaStreamTrack, input.level);
+    meter = observeAudioLevel(track.mediaStreamTrack, input.level, {
+      onSilenceChange: input.onSilenceChange,
+    });
     const microphone: VoiceModeMicrophone = {
       async setMuted(muted) {
         if (!live() || !track) return;

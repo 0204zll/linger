@@ -249,7 +249,11 @@ import { LanguageModule } from "./language.js";
 import { EventBus, ModuleHost, type Module } from "./modules.js";
 import { PreviewViews } from "./preview-views.js";
 import { tempDirectory } from "./test-support.js";
-import { WindowManagerModule, clampWindowBounds } from "./window-manager.js";
+import {
+  WindowManagerModule,
+  clampWindowBounds,
+  type MicrophoneAccessApi,
+} from "./window-manager.js";
 
 const flush = (): Promise<void> =>
   new Promise((resolve) => setImmediate(resolve));
@@ -259,6 +263,7 @@ function setup(
   options: {
     background?: boolean;
     localServerResumable?: (serverUrl: string) => Promise<boolean>;
+    microphoneAccess?: MicrophoneAccessApi;
   } = {},
 ) {
   const logs: Array<{
@@ -285,6 +290,9 @@ function setup(
     background: options.background ?? false,
     ...(options.localServerResumable
       ? { localServerResumable: options.localServerResumable }
+      : {}),
+    ...(options.microphoneAccess
+      ? { microphoneAccess: options.microphoneAccess }
       : {}),
   });
   const host = new ModuleHost(
@@ -1581,5 +1589,161 @@ describe("clampWindowBounds", () => {
   it("returns bounds unchanged when the display list is empty", () => {
     const bounds = { x: 2400, y: 120, width: 1280, height: 820 };
     expect(clampWindowBounds(bounds, [])).toEqual(bounds);
+  });
+});
+
+describe("WindowManagerModule macOS microphone permissions", () => {
+  beforeEach(() => {
+    state.windows.length = 0;
+    state.views.length = 0;
+    state.netFetch.mockReset();
+    state.screen.reset();
+    vi.mocked(session.defaultSession.setPermissionRequestHandler).mockClear();
+    vi.mocked(session.defaultSession.setPermissionCheckHandler).mockClear();
+  });
+
+  function handlers() {
+    const request = vi
+      .mocked(session.defaultSession.setPermissionRequestHandler)
+      .mock.calls.at(-1)?.[0] as (
+      contents: unknown,
+      permission: string,
+      done: (granted: boolean) => void,
+      details: { requestingUrl: string; mediaTypes?: string[] },
+    ) => void;
+    const check = vi
+      .mocked(session.defaultSession.setPermissionCheckHandler)
+      .mock.calls.at(-1)?.[0] as (
+      contents: unknown,
+      permission: string,
+      origin: string,
+      details: { mediaType?: string },
+    ) => boolean;
+    return { request, check };
+  }
+
+  it("allows audio when macOS microphone access is granted and denies when denied or restricted", async () => {
+    let status = "granted";
+    const ask = vi.fn(async () => true);
+    const { host, logs } = setup(
+      { serverUrl: "http://127.0.0.1:3000" },
+      { microphoneAccess: { getStatus: () => status, ask } },
+    );
+    await host.start();
+    const { request, check } = handlers();
+
+    expect(
+      check(null, "media", "http://127.0.0.1:3000", { mediaType: "audio" }),
+    ).toBe(true);
+    const grantedDone = vi.fn();
+    request(null, "media", grantedDone, {
+      requestingUrl: "http://127.0.0.1:3000/rooms/1",
+      mediaTypes: ["audio"],
+    });
+    await flush();
+    expect(grantedDone).toHaveBeenCalledWith(true);
+    expect(ask).not.toHaveBeenCalled();
+
+    for (const blocked of ["denied", "restricted"]) {
+      status = blocked;
+      expect(
+        check(null, "media", "http://127.0.0.1:3000", { mediaType: "audio" }),
+      ).toBe(false);
+      const done = vi.fn();
+      request(null, "media", done, {
+        requestingUrl: "http://127.0.0.1:3000/rooms/1",
+        mediaTypes: ["audio"],
+      });
+      await flush();
+      expect(done).toHaveBeenCalledWith(false);
+    }
+    expect(ask).not.toHaveBeenCalled();
+    expect(
+      logs.filter((l) => l.event === "window.microphone_permission_denied"),
+    ).toHaveLength(2);
+    await host.stop("quit");
+  });
+
+  it("prompts macOS once for concurrent audio requests when status is not-determined", async () => {
+    let resolvePrompt!: (granted: boolean) => void;
+    const ask = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolvePrompt = resolve;
+        }),
+    );
+    const { host } = setup(
+      { serverUrl: "http://127.0.0.1:3000" },
+      { microphoneAccess: { getStatus: () => "not-determined", ask } },
+    );
+    await host.start();
+    const { request, check } = handlers();
+
+    expect(
+      check(null, "media", "http://127.0.0.1:3000", { mediaType: "audio" }),
+    ).toBe(false);
+
+    const first = vi.fn();
+    const second = vi.fn();
+    request(null, "media", first, {
+      requestingUrl: "http://127.0.0.1:3000/rooms/1",
+      mediaTypes: ["audio"],
+    });
+    request(null, "media", second, {
+      requestingUrl: "http://127.0.0.1:3000/rooms/1",
+      mediaTypes: ["audio"],
+    });
+    await flush();
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(first).not.toHaveBeenCalled();
+    expect(second).not.toHaveBeenCalled();
+
+    resolvePrompt(true);
+    await flush();
+    expect(first).toHaveBeenCalledWith(true);
+    expect(second).toHaveBeenCalledWith(true);
+    await host.stop("quit");
+  });
+
+  it("denies audio when askForMediaAccess rejects and keeps non-audio and untrusted checks untouched", async () => {
+    const ask = vi.fn(async () => {
+      throw new Error("prompt failed");
+    });
+    const getStatus = vi.fn(() => "not-determined");
+    const { host } = setup(
+      { serverUrl: "http://127.0.0.1:3000" },
+      { microphoneAccess: { getStatus, ask } },
+    );
+    await host.start();
+    const { request, check } = handlers();
+
+    // Untrusted origin and video never touch systemPreferences.
+    const evilDone = vi.fn();
+    request(null, "media", evilDone, {
+      requestingUrl: "https://evil.example.com/",
+      mediaTypes: ["audio"],
+    });
+    const videoDone = vi.fn();
+    request(null, "media", videoDone, {
+      requestingUrl: "http://127.0.0.1:3000/",
+      mediaTypes: ["audio", "video"],
+    });
+    expect(evilDone).toHaveBeenCalledWith(false);
+    expect(videoDone).toHaveBeenCalledWith(false);
+    expect(getStatus).not.toHaveBeenCalled();
+
+    // Notifications stay unaffected by microphone status.
+    expect(check(null, "notifications", "http://127.0.0.1:3000", {})).toBe(
+      true,
+    );
+
+    const failedDone = vi.fn();
+    request(null, "media", failedDone, {
+      requestingUrl: "http://127.0.0.1:3000/",
+      mediaTypes: ["audio"],
+    });
+    await flush();
+    expect(failedDone).toHaveBeenCalledWith(false);
+    await host.stop("quit");
   });
 });

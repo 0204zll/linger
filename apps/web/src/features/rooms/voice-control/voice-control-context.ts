@@ -83,6 +83,8 @@ export interface VoiceControlContextValue {
   listenerError?: string;
   listenerStatus: VoiceListenerStatus;
   microphoneMuted: boolean;
+  /** True while active capture stays strictly at digital zero. */
+  microphoneSilent?: boolean;
   partialTranscript?: string;
   /** Present once Stop gave up with the Capture still recording; tries again. */
   retryStop?(): Promise<void>;

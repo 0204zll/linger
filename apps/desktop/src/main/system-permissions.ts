@@ -3,10 +3,11 @@ import type {
   DesktopPermissionStep,
 } from "../shared/api.js";
 
-// The macOS Screen Recording and Accessibility permissions of Linger.app
-// itself. Shell commands the daemon starts (screencapture, osascript) are
-// attributed to the app, so the Go daemon, which cannot call these APIs,
-// asks this module over its stdio channel.
+// The macOS Screen Recording, Accessibility and Microphone permissions of
+// Linger.app itself. Shell commands the daemon starts (screencapture,
+// osascript) are attributed to the app, so the Go daemon, which cannot call
+// these APIs, asks this module over its stdio channel, and the Web UI invokes
+// permission steps over IPC.
 
 export type SystemPermissionId = DesktopPermissionId;
 export type SystemPermissionState =
@@ -23,6 +24,7 @@ export interface SystemPermission {
 export const SYSTEM_PERMISSION_IDS: readonly SystemPermissionId[] = [
   "screen_recording",
   "accessibility",
+  "microphone",
 ];
 
 export const SYSTEM_SETTINGS_URL: Readonly<Record<SystemPermissionId, string>> =
@@ -31,12 +33,18 @@ export const SYSTEM_SETTINGS_URL: Readonly<Record<SystemPermissionId, string>> =
       "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
     accessibility:
       "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+    microphone:
+      "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
   };
 
 // The Electron calls this needs; tests use fakes.
 export interface SystemPermissionApi {
   // systemPreferences.getMediaAccessStatus("screen")
   screenAccessStatus(): string;
+  // systemPreferences.getMediaAccessStatus("microphone")
+  microphoneAccessStatus(): string;
+  // systemPreferences.askForMediaAccess("microphone")
+  askForMicrophoneAccess(): Promise<boolean>;
   // systemPreferences.isTrustedAccessibilityClient(prompt)
   isTrustedAccessibilityClient(prompt: boolean): boolean;
   // desktopCapturer.getSources for screens; the first call shows the system
@@ -45,7 +53,7 @@ export interface SystemPermissionApi {
   openExternal(url: string): Promise<void>;
 }
 
-const screenState = (status: string): SystemPermissionState => {
+const mediaAccessState = (status: string): SystemPermissionState => {
   switch (status) {
     case "granted":
       return "granted";
@@ -70,7 +78,7 @@ export class SystemPermissions {
   }
 
   status(): SystemPermission[] {
-    const screen = screenState(this.#api.screenAccessStatus());
+    const screen = mediaAccessState(this.#api.screenAccessStatus());
     return [
       {
         id: "screen_recording",
@@ -84,6 +92,11 @@ export class SystemPermissions {
           : "denied",
         relaunch_required: false,
       },
+      {
+        id: "microphone",
+        state: mediaAccessState(this.#api.microphoneAccessStatus()),
+        relaunch_required: false,
+      },
     ];
   }
 
@@ -94,6 +107,17 @@ export class SystemPermissions {
           this.#screenAsked = true;
       } catch {
         await this.#api.openExternal(SYSTEM_SETTINGS_URL[id]);
+      }
+    } else if (id === "microphone") {
+      const status = this.#api.microphoneAccessStatus();
+      if (status === "denied" || status === "restricted") {
+        await this.#api.openExternal(SYSTEM_SETTINGS_URL[id]);
+      } else if (status !== "granted") {
+        try {
+          await this.#api.askForMicrophoneAccess();
+        } catch {
+          await this.#api.openExternal(SYSTEM_SETTINGS_URL[id]);
+        }
       }
     } else {
       this.#api.isTrustedAccessibilityClient(true);

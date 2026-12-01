@@ -11,6 +11,7 @@ export interface VoiceModePresentation {
   sending?: boolean;
   flushing?: boolean;
   microphoneActive?: boolean;
+  microphoneSilent?: boolean;
   speechLoading?: boolean;
   error?: string;
   expectedText?: string;
@@ -40,6 +41,8 @@ export function voiceModeStatusLabel(
   if (state.flushing) return text(voiceModeMessages.statusFlushing);
   if (state.sending) return text(voiceModeMessages.statusSending);
   if (state.speechLoading) return text(voiceModeMessages.statusLoadingSpeech);
+  if (state.microphoneSilent)
+    return text(voiceModeMessages.statusSilentMicrophone);
   return text(voiceModeMessages.statusListening);
 }
 
@@ -49,7 +52,7 @@ export function voiceModeStatusLabel(
  */
 export function voiceWindowStatus(
   state: VoiceModePresentation,
-  call: { muted: boolean; waking?: boolean },
+  call: { muted: boolean; silent?: boolean; waking?: boolean },
 ): Message<string> {
   if (state.error || state.status === "error")
     return voiceWindowMessages.statusStopped;
@@ -61,5 +64,6 @@ export function voiceWindowStatus(
   if (state.speechLoading) return voiceWindowMessages.statusLoadingSpeech;
   if (call.muted) return voiceWindowMessages.statusMicOff;
   if (state.sending || state.flushing) return voiceWindowMessages.statusSending;
+  if (call.silent) return voiceWindowMessages.statusNoMicAudio;
   return voiceWindowMessages.statusListening;
 }

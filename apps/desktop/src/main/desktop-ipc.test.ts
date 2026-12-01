@@ -33,6 +33,25 @@ const fixture = async (
     signInWithAccount?: () => Promise<void>;
   } = {},
 ) => {
+  const permissionCalls: string[] = [];
+  const permissions = {
+    permissions: {
+      prompt: vi.fn(async (id: string) => {
+        permissionCalls.push(`prompt:${id}`);
+        return [];
+      }),
+      openSettings: vi.fn(async (id: string) => {
+        permissionCalls.push(`open_settings:${id}`);
+        return [];
+      }),
+    },
+    openExternal: vi.fn(async (url: string) => {
+      permissionCalls.push(`external:${url}`);
+    }),
+    relaunch: vi.fn(() => {
+      permissionCalls.push("relaunch");
+    }),
+  };
   const local = {
     ...stubModule("LocalServer"),
     ownsWindow: vi.fn(localServer.ownsWindow ?? (async () => true)),
@@ -110,6 +129,7 @@ const fixture = async (
       local as never,
       new DesktopIpcModule({
         defaultDisplayName: "Desk",
+        permissions,
         driverUpdater,
         localModelsStorage,
       }),
@@ -148,6 +168,8 @@ const fixture = async (
     diagnostics,
     driverUpdater,
     localModelsStorage,
+    permissionCalls,
+    permissions,
     language,
     local,
     power,
@@ -484,6 +506,34 @@ describe("DesktopIpcModule localModelsStorage", () => {
     }
     expect(f.localModelsStorage.openFolder).not.toHaveBeenCalled();
     expect(f.localModelsStorage.revealPath).not.toHaveBeenCalled();
+    await f.host.stop("quit");
+  });
+});
+
+describe("DesktopIpcModule permissions", () => {
+  it("accepts microphone permission steps and rejects unknown permissions", async () => {
+    const f = await fixture();
+    await f.invoke(IPC.permissionAct, SERVER, {
+      action: "prompt",
+      subject: "linger",
+      permission: "microphone",
+    });
+    await f.invoke(IPC.permissionAct, SERVER, {
+      action: "open_settings",
+      subject: "linger",
+      permission: "microphone",
+    });
+    expect(f.permissionCalls).toEqual([
+      "prompt:microphone",
+      "open_settings:microphone",
+    ]);
+    expect(() =>
+      f.invoke(IPC.permissionAct, SERVER, {
+        action: "open_settings",
+        subject: "linger",
+        permission: "camera",
+      }),
+    ).toThrow();
     await f.host.stop("quit");
   });
 });

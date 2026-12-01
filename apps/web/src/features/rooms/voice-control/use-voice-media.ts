@@ -1,6 +1,7 @@
-import type { Room } from "livekit-client";
+import type { LocalAudioTrack, Room } from "livekit-client";
 import { useCallback } from "react";
 
+import { observeMicrophoneSilence } from "@/features/rooms/chat/voice-mode/voice-media-room";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { TeamHubError } from "@/features/teamhub/teamhub-client";
 import type { TeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
@@ -24,8 +25,26 @@ export function useVoiceMedia(
     setCapture,
     setListenerError,
     setListenerStatus,
+    setMicrophoneSilent,
     setSelectedDeviceId,
   } = state;
+
+  const observeTrackSilence = useCallback(
+    (track: LocalAudioTrack) => {
+      refs.silenceCleanupRef.current?.();
+      refs.silenceCleanupRef.current = undefined;
+      setMicrophoneSilent(false);
+      refs.silenceCleanupRef.current = observeMicrophoneSilence(
+        track.mediaStreamTrack,
+        (silent) => {
+          if (!refs.mountedRef.current || refs.trackRef.current !== track)
+            return;
+          setMicrophoneSilent(silent && !refs.microphoneMutedRef.current);
+        },
+      );
+    },
+    [refs, setMicrophoneSilent],
+  );
 
   const cleanupMedia = useCallback(async () => {
     abortVoiceRequest(
@@ -33,6 +52,9 @@ export function useVoiceMedia(
       "Microphone connection closed",
     );
     refs.connectionControllerRef.current = undefined;
+    refs.silenceCleanupRef.current?.();
+    refs.silenceCleanupRef.current = undefined;
+    setMicrophoneSilent(false);
     const room = refs.roomRef.current;
     const track = refs.trackRef.current;
     refs.roomRef.current = undefined;
@@ -42,7 +64,7 @@ export function useVoiceMedia(
       room && track ? room.localParticipant.unpublishTrack(track) : undefined,
       room?.disconnect(),
     ]);
-  }, [refs]);
+  }, [refs, setMicrophoneSilent]);
 
   const failMedia = useCallback(
     (room: Room, status: "error" | "device_disconnected", error?: unknown) => {
@@ -112,5 +134,11 @@ export function useVoiceMedia(
     [refs, setBoundDevice, setSelectedDeviceId, tenantId],
   );
 
-  return { cleanupMedia, failMedia, restoreActiveCapture, adoptMicrophone };
+  return {
+    cleanupMedia,
+    failMedia,
+    observeTrackSilence,
+    restoreActiveCapture,
+    adoptMicrophone,
+  };
 }

@@ -62,11 +62,19 @@ export const registerAppScheme = (): void => {
   ]);
 };
 
+export interface MicrophoneAccessApi {
+  readonly getStatus: () => string;
+  readonly ask: () => Promise<boolean>;
+}
+
 export interface WindowManagerOptions {
   readonly preload: string;
   readonly shellPreload: string;
   readonly background: boolean;
   readonly localServerResumable?: (serverUrl: string) => Promise<boolean>;
+  // macOS system microphone permission gate so getUserMedia asks or denies
+  // instead of silently receiving zero-filled PCM buffers from CoreAudio.
+  readonly microphoneAccess?: MicrophoneAccessApi;
 }
 
 export interface WindowBounds {
@@ -269,6 +277,7 @@ export class WindowManagerModule implements Module {
   #revealTimer: NodeJS.Timeout | undefined;
   // Closes the floating voice window, when there is one.
   #closeVoiceWindow: (() => void) | undefined;
+  #microphonePrompt: Promise<boolean> | undefined;
   readonly #previews = new PreviewViews({
     window: () => this.#window,
     content: () => this.#content,
@@ -1020,11 +1029,65 @@ export class WindowManagerModule implements Module {
     });
   }
 
+  #checkMicrophoneAccess(access: MicrophoneAccessApi): boolean {
+    try {
+      return access.getStatus() === "granted";
+    } catch (error) {
+      this.#ctx?.log.warn("window.microphone_permission_check_failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+  }
+
+  async #authorizeMicrophone(access: MicrophoneAccessApi): Promise<boolean> {
+    let status: string;
+    try {
+      status = access.getStatus();
+    } catch (error) {
+      this.#ctx?.log.warn("window.microphone_permission_check_failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+    if (status === "granted") return true;
+    if (status === "denied" || status === "restricted") {
+      this.#ctx?.log.warn("window.microphone_permission_denied", { status });
+      return false;
+    }
+    if (status === "not-determined") {
+      // Share one in-flight OS prompt so concurrent getUserMedia calls wait on
+      // the same dialog instead of queuing duplicate TCC requests.
+      if (!this.#microphonePrompt) {
+        const request = Promise.resolve()
+          .then(() => access.ask())
+          .catch((error: unknown) => {
+            this.#ctx?.log.warn("window.microphone_permission_prompt_failed", {
+              error: error instanceof Error ? error.message : String(error),
+            });
+            return false;
+          })
+          .finally(() => {
+            if (this.#microphonePrompt === request)
+              this.#microphonePrompt = undefined;
+          });
+        this.#microphonePrompt = request;
+      }
+      const granted = await this.#microphonePrompt;
+      if (!granted)
+        this.#ctx?.log.warn("window.microphone_permission_denied", {
+          status: "not-determined",
+        });
+      return granted;
+    }
+    return true;
+  }
+
   #secureSession(): void {
     const target = session.defaultSession;
-    target.setPermissionRequestHandler((_contents, permission, done, details) =>
-      done(
-        permissionAllowed(
+    target.setPermissionRequestHandler(
+      (_contents, permission, done, details) => {
+        const allowed = permissionAllowed(
           permission,
           {
             requestingUrl: details.requestingUrl,
@@ -1033,18 +1096,35 @@ export class WindowManagerModule implements Module {
               : {}),
           },
           this.#serverUrl(),
-        ),
-      ),
+        );
+        if (!allowed) {
+          done(false);
+          return;
+        }
+        if (permission === "media" && this.#options.microphoneAccess) {
+          void this.#authorizeMicrophone(this.#options.microphoneAccess).then(
+            done,
+          );
+          return;
+        }
+        done(true);
+      },
     );
-    target.setPermissionCheckHandler((_contents, permission, origin, details) =>
-      permissionAllowed(
-        permission,
-        {
-          requestingUrl: origin,
-          ...(details.mediaType ? { mediaTypes: [details.mediaType] } : {}),
-        },
-        this.#serverUrl(),
-      ),
+    target.setPermissionCheckHandler(
+      (_contents, permission, origin, details) => {
+        const allowed = permissionAllowed(
+          permission,
+          {
+            requestingUrl: origin,
+            ...(details.mediaType ? { mediaTypes: [details.mediaType] } : {}),
+          },
+          this.#serverUrl(),
+        );
+        if (!allowed) return false;
+        if (permission === "media" && this.#options.microphoneAccess)
+          return this.#checkMicrophoneAccess(this.#options.microphoneAccess);
+        return true;
+      },
     );
     // Frames in the app's own page, such as the link preview panel.
     target.webRequest.onHeadersReceived((details, done) => {

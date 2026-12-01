@@ -9,6 +9,7 @@ import { createVoiceModeSessionEngine } from "./voice-mode-session-engine";
 interface Opened {
   receive: (event: VoiceModeEvent) => void;
   fail: (error: unknown) => void;
+  onSilenceChange?: (silent: boolean) => void;
   microphone?: (microphone: {
     setMuted: (muted: boolean) => Promise<void>;
   }) => void;
@@ -190,6 +191,37 @@ describe("Voice Mode session engine live mode", () => {
     expect(live.connection.setMuted).toHaveBeenCalledWith(true);
     expect(session()?.live?.soundOff).toBe(true);
     expect(live.connection.setSoundOff).toHaveBeenCalledOnce();
+    engine.dispose();
+  });
+
+  it("tracks sustained microphone silence and clears it when muted or falling back", async () => {
+    const { engine, session } = start();
+    await vi.waitFor(() => expect(session()?.state.status).toBe("listening"));
+    expect(session()?.microphoneSilent).toBe(false);
+
+    live.opened!.onSilenceChange?.(true);
+    expect(session()?.microphoneSilent).toBe(true);
+
+    // Muting clears the warning immediately and ignores silent updates while muted.
+    await engine.setMuted(true);
+    expect(session()?.microphoneSilent).toBe(false);
+    live.opened!.onSilenceChange?.(true);
+    expect(session()?.microphoneSilent).toBe(false);
+
+    await engine.setMuted(false);
+    live.opened!.onSilenceChange?.(true);
+    expect(session()?.microphoneSilent).toBe(true);
+
+    // Falling back to dictation clears the live silence flag.
+    live.opened!.fail(new Error("session_failure"));
+    await vi.waitFor(() => expect(dictation.open).toHaveBeenCalledOnce());
+    expect(session()?.microphoneSilent).toBe(false);
+
+    // Dictation also forwards silence updates.
+    dictation.opened!.onSilenceChange?.(true);
+    expect(session()?.microphoneSilent).toBe(true);
+    dictation.opened!.onSilenceChange?.(false);
+    expect(session()?.microphoneSilent).toBe(false);
     engine.dispose();
   });
 });

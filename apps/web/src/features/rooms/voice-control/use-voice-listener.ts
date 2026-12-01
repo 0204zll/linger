@@ -1,4 +1,4 @@
-import type { Room } from "livekit-client";
+import type { LocalAudioTrack, Room } from "livekit-client";
 import { useCallback, useEffect } from "react";
 
 import type { TeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
@@ -23,6 +23,7 @@ interface VoiceListenerInput {
     status: "error" | "device_disconnected",
     error?: unknown,
   ) => void;
+  observeTrackSilence: (track: LocalAudioTrack) => void;
   resolveVoiceSession: (roomId: string) => Promise<TeamHubVoiceSession>;
   restoreActiveCapture: (roomId: string, signal?: AbortSignal) => Promise<void>;
 }
@@ -39,6 +40,7 @@ export function useVoiceListener({
   cleanupMedia,
   ensureTarget,
   failMedia,
+  observeTrackSilence,
   resolveVoiceSession,
   restoreActiveCapture,
 }: VoiceListenerInput) {
@@ -72,6 +74,7 @@ export function useVoiceListener({
         cleanupMedia,
         ensureTarget,
         failMedia,
+        observeTrackSilence,
         resolveVoiceSession,
         restoreActiveCapture,
       });
@@ -104,6 +107,7 @@ export function useVoiceListener({
       cleanupMedia,
       ensureTarget,
       failMedia,
+      observeTrackSilence,
       refs,
       requests,
       resolveVoiceSession,

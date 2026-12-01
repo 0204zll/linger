@@ -236,7 +236,14 @@ build:assets` to check the initial JS budget.
   `local_asr_local_computer_offline`, and otherwise as local speech
   recognition that is not responding.
   In the Room the Human's live words fade in phrase by phrase as in the
-  window, and leave the moment the turn shows in the outbox. Both Meeting and
+  window, and leave the moment the turn shows in the outbox. Active microphone
+  capture in Voice Mode (Live and dictation) and Meeting recordings monitors
+  raw PCM energy through `observeAudioLevel` / `observeMicrophoneSilence`; if
+  unmuted active capture stays strictly at digital zero for ~5.5 s, Voice Mode
+  changes its island state to `No mic audio` and both surfaces show a warning
+  guiding the Human to check Microphone settings or restart Linger (offering
+  direct `Microphone Settings` and `Restart Linger` actions on macOS Desktop,
+  and clearing immediately on mute or non-zero audio). Both Meeting and
   Voice Mode stay in the page in browsers: neither opens browser picture-in-picture,
   whose title bar and controls the page cannot hide or style. The desktop app floats
   them in its own always-on-top window, which stays up while the main window

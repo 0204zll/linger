@@ -61,6 +61,7 @@ export function runVoiceModeSession({
   modes,
   onLevel,
   onLive,
+  onSilenceChange,
   onState,
   prefix,
   present,
@@ -80,6 +81,8 @@ export function runVoiceModeSession({
   onLevel: (level: number) => void;
   /** The live connection and its transcript, or undefined for dictation. */
   onLive: (live: LiveView | undefined) => void;
+  /** Whether active microphone capture has remained strictly all-zero. */
+  onSilenceChange?: (silent: boolean) => void;
   onState: (state: VoiceModeState) => void;
   prefix: VoiceTurnPrefix;
   present: (state: VoiceModeState) => VoiceModePresentation;
@@ -135,6 +138,7 @@ export function runVoiceModeSession({
     arbiter?.dispose();
     arbiter = undefined;
     connection = undefined;
+    onSilenceChange?.(false);
     onLive(undefined);
   };
   const acquireMicrophone = async () => {
@@ -190,6 +194,9 @@ export function runVoiceModeSession({
         );
       },
       level: onLevel,
+      onSilenceChange: (silent) => {
+        if (arbiter === live) onSilenceChange?.(silent);
+      },
       microphone,
       channel: (opened) => {
         if (arbiter !== live) return;
@@ -231,6 +238,7 @@ export function runVoiceModeSession({
         fail,
         signal: abort.signal,
         level: onLevel,
+        onSilenceChange,
         microphone,
         deviceId: hardware()?.boundDevice?.deviceId,
         acquireMicrophone,
@@ -341,6 +349,7 @@ export function createVoiceModeSessionEngine({
   let run: Run | undefined;
   let state = idleState;
   let muted = false;
+  let microphoneSilent = false;
   let soundOff = false;
   let live: LiveView | undefined;
   let entered = false;
@@ -357,6 +366,7 @@ export function createVoiceModeSessionEngine({
         closing,
         entered,
         live: live && liveView(),
+        microphoneSilent,
         muted,
         prefix: run.prefix,
         sourceId: run.sourceId,
@@ -407,6 +417,7 @@ export function createVoiceModeSessionEngine({
       run = current;
       entered = true;
       muted = false;
+      microphoneSilent = false;
       soundOff = false;
       live = undefined;
       state = { ...idleState, status: "connecting" };
@@ -426,8 +437,16 @@ export function createVoiceModeSessionEngine({
           live = next;
           snapshot();
         },
+        onSilenceChange: (silent) => {
+          const next = silent && !muted;
+          if (next === microphoneSilent) return;
+          microphoneSilent = next;
+          snapshot();
+        },
         onState: (next) => {
           state = next;
+          if (!next.microphoneActive && microphoneSilent)
+            microphoneSilent = false;
           snapshot();
         },
         prefix,
@@ -485,6 +504,7 @@ export function createVoiceModeSessionEngine({
           stop = undefined;
           run = undefined;
           closing = false;
+          microphoneSilent = false;
           state = idleState;
           live = undefined;
           publishLevel(0);
@@ -507,6 +527,7 @@ export function createVoiceModeSessionEngine({
     },
     async setMuted(next: boolean) {
       muted = next;
+      if (next) microphoneSilent = false;
       snapshot();
       try {
         await controller?.setMuted(next);

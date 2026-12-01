@@ -21,12 +21,21 @@ export const voiceWindowMessages = defineMessages("voiceWindow", {
   // The call's state, short enough for the window's one line.
   statusWakingUp: "Waking up",
   statusListening: "Listening",
+  statusNoMicAudio: "No mic audio",
   statusLoadingSpeech: "Loading speech model",
   statusMicOff: "Mic off",
   statusSending: "Sending…",
   statusPaused: "Paused",
   statusFinishing: "Finishing…",
   statusStopped: "Stopped",
+
+  // Guardrail when active microphone capture stays strictly digital zero.
+  silentMicMac:
+    "No microphone audio detected. Check macOS Microphone permission or restart Linger.",
+  silentMicGeneral:
+    "No microphone audio detected. Check your microphone connection, mute switch, or permission settings.",
+  openMicrophoneSettings: "Microphone Settings",
+  restartLinger: "Restart Linger",
 
   // The conversation in the window.
   conversation: "Voice Mode conversation",
