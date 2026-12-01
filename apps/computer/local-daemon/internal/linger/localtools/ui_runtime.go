@@ -87,6 +87,11 @@ type uiExecution struct {
 	lastFailErrSig   string
 	failPairStreak   int
 	failErrStreak    int
+	// Zero-action loop guard across ui_exec calls (intentionally NOT cleared by ui_reset).
+	helpCalled       bool
+	anyDriverAction  bool
+	noActionStreak   int
+	lastNoActionHash string
 	// Lazy first-call OS-scoped playbook state (reset by ui_reset).
 	guideInjected bool
 	// goos overrides runtime.GOOS in tests.
@@ -148,6 +153,21 @@ func unifiedUITools() []tool {
 	}
 }
 
+var pureUIHelpPattern = regexp.MustCompile(`^(?:return\s+)?await\s+ui\.help\((?:\s*['"][A-Za-z0-9_-]*['"]\s*)?\)\s*;?$`)
+
+func isPureUIHelpScript(code string) bool {
+	return pureUIHelpPattern.MatchString(strings.TrimSpace(code))
+}
+
+func outputHasRetainedImage(outputs []json.RawMessage) bool {
+	for _, item := range outputs {
+		if bytes.Contains(item, []byte(`"image_id"`)) {
+			return true
+		}
+	}
+	return false
+}
+
 func (u *uiExecution) targetOS() string {
 	if u.goos != "" {
 		return u.goos
@@ -203,6 +223,10 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	if u.failPairStreak >= 2 && codeHash == u.lastFailCodeHash {
 		return u.loopGuardReply("UI_LOOP_GUARD: this exact script already failed identically " + strconv.Itoa(u.failPairStreak) + " times in a row (calling ui_reset does not fix script or target errors). Stop retrying the same script; inspect ui.help(), read fresh state, try a different route, or report the blocker to the user."), nil
 	}
+	allowHelpLookup := isPureUIHelpScript(input.Code)
+	if !allowHelpLookup && ((!u.anyDriverAction && u.noActionStreak >= 3) || (u.noActionStreak >= 5) || (u.noActionStreak >= 2 && codeHash == u.lastNoActionHash)) {
+		return u.loopGuardReply("UI_LOOP_GUARD: ui_exec was called " + strconv.Itoa(u.noActionStreak) + " times in a row with zero browser or desktop actions. ui_exec cannot send chat messages, ask-user cards, or run shell/teamhub commands. Stop calling ui_exec; use bash/teamhub or reply directly to the user."), nil
+	}
 	budget := 165 * time.Second
 	if input.TimeoutMS != nil {
 		if *input.TimeoutMS < minUIExecutionBudget.Milliseconds() || *input.TimeoutMS > (9*time.Minute).Milliseconds() {
@@ -215,6 +239,7 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	scheduling, stop := schedulingContext(ctx)
 	defer stop()
 	u.receipts = nil
+	u.helpCalled = false
 	u.driverFailed = false
 	u.lastDriverErr = nil
 	u.lastDriverCode = ""
@@ -225,8 +250,35 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	defer func() {
 		u.syncImageGeneration(u.engine.Generation(), !u.browserDispatched && u.viewportDelivered)
 	}()
+	if len(u.receipts) > 0 {
+		u.anyDriverAction = true
+	}
+	hasRetainedImage := outputHasRetainedImage(result.Output)
+	isPureHelp := u.helpCalled && isPureUIHelpScript(input.Code)
+	// console.log() and plain-text ui.emit() populate result.Output without
+	// executing any browser/desktop action; only driver receipts, retained
+	// image handles, or pure ui.help() calls count as non-zero-action work.
+	isZeroAction := err == nil && len(u.receipts) == 0 && !isPureHelp && !hasRetainedImage
+	if isZeroAction {
+		u.noActionStreak++
+		sameNoAction := u.noActionStreak >= 2 && codeHash == u.lastNoActionHash
+		u.lastNoActionHash = codeHash
+		haltNoAction := (!u.anyDriverAction && u.noActionStreak >= 3) || u.noActionStreak >= 5
+		hardNoAction := (!u.anyDriverAction && u.noActionStreak >= 2) || u.noActionStreak >= 4 || sameNoAction
+		if haltNoAction {
+			err = errors.New("UI_LOOP_GUARD: ui_exec was called " + strconv.Itoa(u.noActionStreak) + " times in a row with zero browser or desktop actions. ui_exec cannot send chat messages, ask-user cards, or run shell/teamhub commands. Stop calling ui_exec; use bash/teamhub or reply directly to the user.")
+		} else if hardNoAction {
+			err = errors.New("UI_NO_ACTION: script ran 0 browser/desktop actions. ui_exec only automates live browsers (ui.page) or desktop windows (ui.app/ui.window/ui.computer); it cannot send chat messages, ask-user cards, or run shell/teamhub commands. Use bash/teamhub or reply directly to the user.")
+		}
+	} else if len(u.receipts) > 0 || hasRetainedImage {
+		u.noActionStreak = 0
+		u.lastNoActionHash = ""
+	}
 	summary := map[string]any{"generation": result.Generation, "value": result.Value, "receipts": u.receipts}
-	if !u.guideInjected {
+	if isZeroAction && err == nil {
+		summary["note"] = "This script ran 0 browser/desktop actions. ui_exec cannot send chat messages, ask-user cards, or run shell/teamhub commands; use bash/teamhub or reply directly in chat."
+	}
+	if !u.guideInjected && !(isZeroAction && err != nil) {
 		summary["ui_guide"] = u.playbook()
 		u.guideInjected = true
 	}
@@ -278,10 +330,10 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 			summary["error_code"] = errCode
 		}
 		summary["last_results"] = u.lastResults
-		// A failed driver call carries its own code, such as a missing
-		// permission; only a failure of the script itself gets this hint.
-		if !u.driverFailed {
-			summary["hint"] = "The script threw, so fix the script: a JavaScript error is neither an OS permission problem nor a site block. State was already reset after the throw, so do not call ui_reset. View helpers: ui.page() has text, observe(), capture(), clickAt(x,y,{visual}), click(refOrRole,name?), type(refOrRole,nameOrText,text?), select(refOrRole,nameOrValues,values?), hover(refOrRole,name?), press(key), scroll(deltaY?), drag(fromRef,toRef), fill(fields), screenshot() (and ui.clickAt(x,y,{visual}) acts directly on the last delivered capture); ui.window(pid,window_id).observe() has text, observe(opts?), click(idxOrRole,name?,{visual?}), type(idxOrRole,nameOrText,text?), setValue(idxOrRole,nameOrVal,val?), paste(text), press(key), hotkey(keys), screenshot(). Receipts with status confirmed happened; do not repeat them. last_results holds each namespace's latest driver result, not the cause of the error."
+		// A failed driver call, UI_NO_ACTION, or UI_LOOP_GUARD carries its own
+		// guidance; only a JavaScript runtime throw gets the concise script-fix hint.
+		if !u.driverFailed && errCode != "UI_NO_ACTION" && errCode != "UI_LOOP_GUARD" {
+			summary["hint"] = "The script threw a JS error (not an OS permission problem or site block), and state was already reset—do not call ui_reset. Helpers: ui.page(url?) for browsers; ui.app(name) or ui.window(pid,window_id).observe() for desktop apps; ui.help() for schemas. Confirmed receipts already ran."
 		}
 		if !isTransient && (u.failPairStreak >= 2 || u.failErrStreak >= 3) {
 			summary["loop_warning"] = fmt.Sprintf("UI_LOOP_GUARD warning: repeated failure detected (%d identical script+error failures, %d identical error signatures). Do not retry the same code or call ui_reset; change your approach, call ui.help(), or report the blocker.", u.failPairStreak, u.failErrStreak)
@@ -475,7 +527,8 @@ func classifyUIEscalation(err error, code string) string {
 			code == "BROWSER_CONNECTION_TIMEOUT",
 			code == "BROWSER_DISCONNECTED":
 			return "ask_user"
-		case code == "COMPUTER_BOT_WALL",
+		case code == "UI_NO_ACTION",
+			code == "COMPUTER_BOT_WALL",
 			code == "COMPUTER_ROUTE_HUMANLIKE",
 			code == "COMPUTER_SITE_BLOCKED",
 			code == "COMPUTER_UNAVAILABLE",
@@ -556,6 +609,7 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		return nil, err
 	}
 	if call.Namespace == "help" {
+		u.helpCalled = true
 		return u.help(ctx, call.Method)
 	}
 	endpoint, ok := u.endpoints[call.Namespace]

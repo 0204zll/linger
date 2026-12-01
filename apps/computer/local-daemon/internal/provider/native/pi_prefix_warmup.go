@@ -71,7 +71,7 @@ func WarmupPiPrefix(ctx context.Context, profile Profile, dir, instructionsFile,
 	tools := piBaseToolsFor(runtime.GOOS)
 	if mcp.wired() {
 		env[piMCPConfigEnvKey] = mcp.configPath
-		tools += ",mcp__*"
+		tools += ",tool_search,mcp__*"
 	}
 
 	args := append([]string{"--mode", "rpc", "--no-session"}, PiRPCResourceArgs(instructionsFile)...)

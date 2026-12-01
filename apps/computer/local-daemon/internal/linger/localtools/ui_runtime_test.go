@@ -514,9 +514,8 @@ func TestUnifiedUIToolGuidanceAndInvalidHelpTopic(t *testing.T) {
 		{
 			os: "darwin",
 			want: []string{
-				"explicitly asks to browse or search in a browser or their local browser",
-				"macOS desktop: discover and read a named window in one call:",
-				"copying exact role/name from v.text.",
+				"never for chat replies, ask-user cards, web search, shell/teamhub commands, or delivering generated HTML files",
+				"macOS desktop: open/attach with const app=await ui.app(nameOrBundle);",
 				"ui.help('guide')",
 				"ui.help('computer'), ui.help('browser'), or ui.help()",
 			},
@@ -525,7 +524,7 @@ func TestUnifiedUIToolGuidanceAndInvalidHelpTopic(t *testing.T) {
 		{
 			os: "windows",
 			want: []string{
-				"Windows desktop: discover and read a named window in one call:",
+				"Windows desktop: open/attach with const app=await ui.app(name);",
 				"All input stays in the background.",
 				"ui.help('guide')",
 			},
@@ -605,7 +604,7 @@ func TestUnifiedUILazyPlaybookInjectionAndGuideHelp(t *testing.T) {
 	defer clear()
 
 	// First ui_exec call lazily attaches the OS- and surface-scoped playbook once.
-	first := f.execute(t, `return "first";`)
+	first := f.execute(t, `await ui.browser.snapshot({}); return "first";`)
 	if !strings.Contains(string(first), `"ui_guide":`) || !strings.Contains(string(first), "Browser surface") {
 		t.Fatalf("first ui_exec did not attach ui_guide: %s", first)
 	}
@@ -614,7 +613,7 @@ func TestUnifiedUILazyPlaybookInjectionAndGuideHelp(t *testing.T) {
 	}
 
 	// Second ui_exec call does not repeat ui_guide.
-	second := f.execute(t, `return "second";`)
+	second := f.execute(t, `await ui.browser.snapshot({}); return "second";`)
 	if strings.Contains(string(second), `"ui_guide":`) {
 		t.Fatalf("second ui_exec repeated ui_guide: %s", second)
 	}
@@ -629,7 +628,7 @@ func TestUnifiedUILazyPlaybookInjectionAndGuideHelp(t *testing.T) {
 
 	// ui_reset re-arms lazy first-call playbook injection.
 	_ = f.rpc(t, t.Context(), "tools/call", map[string]any{"name": "ui_reset", "arguments": map[string]any{}})
-	afterReset := f.execute(t, `return "after-reset";`)
+	afterReset := f.execute(t, `await ui.browser.snapshot({}); return "after-reset";`)
 	if !strings.Contains(string(afterReset), `"ui_guide":`) {
 		t.Fatalf("first ui_exec after ui_reset did not re-attach ui_guide: %s", afterReset)
 	}
@@ -966,6 +965,7 @@ func TestClassifyUIEscalationMatrix(t *testing.T) {
 		{"cleanup unconfirmed runtime", uiruntime.ErrCleanupUnconfirmed, "", "stop"},
 		{"outcome unknown sentinel", errOutcomeUnknown, "", "stop"},
 		{"loop guard halt", nil, "UI_LOOP_GUARD", "stop"},
+		{"zero-action script", nil, "UI_NO_ACTION", "use_different_tool"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1186,5 +1186,114 @@ func TestReviewDenialSuppressesAutoViewContextAndPreservesAskUser(t *testing.T) 
 	}
 	if reply.Structured.Escalation != "ask_user" {
 		t.Fatalf("escalation = %q, want ask_user (error=%q)", reply.Structured.Escalation, reply.Structured.Error)
+	}
+}
+
+func TestUINoActionErrorAndZeroActionLoopGuard(t *testing.T) {
+	f := newUIRuntimeFixture(t, false, func(context.Context, string, json.RawMessage) (json.RawMessage, error) {
+		return uiTextResult("ok"), nil
+	})
+	clear, err := f.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear()
+
+	parse := func(raw json.RawMessage) (isErr bool, code, esc, note, guide string) {
+		t.Helper()
+		var reply struct {
+			IsError    bool `json:"isError"`
+			Structured struct {
+				ErrorCode  string `json:"error_code"`
+				Escalation string `json:"escalation"`
+				Note       string `json:"note"`
+				Guide      string `json:"ui_guide"`
+			} `json:"structuredContent"`
+		}
+		if err := json.Unmarshal(raw, &reply); err != nil {
+			t.Fatalf("unmarshal %s: %v", raw, err)
+		}
+		return reply.IsError, reply.Structured.ErrorCode, reply.Structured.Escalation, reply.Structured.Note, reply.Structured.Guide
+	}
+
+	// 1st zero-action script (including console.log) warns via note without failing.
+	isErr, code, _, note, _ := parse(f.execute(t, `console.log("Final answer to user");`))
+	if isErr || code != "" || !strings.Contains(note, "0 browser/desktop actions") {
+		t.Fatalf("1st zero-action console.log call: isErr=%v code=%q note=%q", isErr, code, note)
+	}
+
+	// Interleaving a JS throw or ui_reset must NOT clear the zero-action streak.
+	_ = f.execute(t, `throw new Error("interleaved throw");`)
+	_ = f.rpc(t, t.Context(), "tools/call", map[string]any{"name": "ui_reset", "arguments": map[string]any{}})
+
+	// 2nd zero-action script (including plain-text ui.emit or mixed ui.help + noop)
+	// returns UI_NO_ACTION without re-injecting the verbose ui_guide.
+	isErr, code, esc, _, guide := parse(f.execute(t, `await ui.help('guide'); ui.emit("plain text"); return "still no action";`))
+	if !isErr || code != "UI_NO_ACTION" || esc != "use_different_tool" || guide != "" {
+		t.Fatalf("2nd zero-action call: isErr=%v code=%q esc=%q guideLen=%d", isErr, code, esc, len(guide))
+	}
+
+	// A genuine driver call recovers cleanly right after UI_NO_ACTION.
+	realResp := f.execute(t, `return await ui.browser.snapshot({});`)
+	if strings.Contains(string(realResp), `"isError":true`) {
+		t.Fatalf("real driver action after UI_NO_ACTION failed: %s", realResp)
+	}
+
+	// After a genuine driver action (anyDriverAction == true), 4 distinct
+	// zero-action calls escalate on call 4 to recoverable UI_NO_ACTION, and
+	// call 5 can still recover with a genuine driver call.
+	for i := 1; i <= 3; i++ {
+		isErr, code, _, note, _ = parse(f.execute(t, fmt.Sprintf(`return "post-action noop %d";`, i)))
+		if isErr || code != "" || !strings.Contains(note, "0 browser/desktop actions") {
+			t.Fatalf("post-action zero-action call %d: isErr=%v code=%q note=%q", i, isErr, code, note)
+		}
+	}
+	isErr, code, esc, _, _ = parse(f.execute(t, `return "post-action noop 4";`))
+	if !isErr || code != "UI_NO_ACTION" || esc != "use_different_tool" {
+		t.Fatalf("4th post-action zero-action call: isErr=%v code=%q esc=%q, want UI_NO_ACTION/use_different_tool", isErr, code, esc)
+	}
+	realResp = f.execute(t, `return await ui.browser.snapshot({});`)
+	if strings.Contains(string(realResp), `"isError":true`) {
+		t.Fatalf("call 5 genuine driver action after post-action UI_NO_ACTION failed: %s", realResp)
+	}
+
+	// 5 consecutive distinct zero-action calls after a driver action halt on call 5
+	// with UI_LOOP_GUARD/stop and block a 6th non-help call pre-dispatch.
+	for i := 1; i <= 4; i++ {
+		_, _, _, _, _ = parse(f.execute(t, fmt.Sprintf(`return "post-action halt %d";`, i)))
+	}
+	isErr, code, esc, _, _ = parse(f.execute(t, `return "post-action halt 5";`))
+	if !isErr || code != "UI_LOOP_GUARD" || esc != "stop" {
+		t.Fatalf("5th post-action zero-action call: isErr=%v code=%q esc=%q, want UI_LOOP_GUARD/stop", isErr, code, esc)
+	}
+	isErr, code, esc, _, _ = parse(f.execute(t, `return await ui.browser.snapshot({});`))
+	if !isErr || code != "UI_LOOP_GUARD" || esc != "stop" {
+		t.Fatalf("call after 5th post-action zero-action halt should be blocked pre-dispatch: isErr=%v code=%q esc=%q", isErr, code, esc)
+	}
+
+	// On a fresh fixture (never executed any driver action), 3 consecutive
+	// zero-action calls (including comment-spoofed ui.help) escalate to
+	// UI_LOOP_GUARD/stop and block subsequent non-help calls even after pure ui.help().
+	f2 := newUIRuntimeFixture(t, false, func(context.Context, string, json.RawMessage) (json.RawMessage, error) {
+		return uiTextResult("ok"), nil
+	})
+	clear2, err := f2.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear2()
+	_, _, _, _, _ = parse(f2.execute(t, `console.log("noop 1");`))
+	_, _, _, _, _ = parse(f2.execute(t, `console.log("noop 2");`))
+	isErr, code, esc, _, _ = parse(f2.execute(t, "// ui.help(\nreturn \"third no-op\";"))
+	if !isErr || code != "UI_LOOP_GUARD" || esc != "stop" {
+		t.Fatalf("3rd zero-action spoofed ui.help call: isErr=%v code=%q esc=%q, want UI_LOOP_GUARD/stop", isErr, code, esc)
+	}
+	helpResp := f2.execute(t, `return await ui.help('guide');`)
+	if strings.Contains(string(helpResp), `"isError":true`) || !strings.Contains(string(helpResp), `"topic":"guide"`) {
+		t.Fatalf("pure ui.help('guide') blocked by zero-action guard: %s", helpResp)
+	}
+	isErr, code, esc, _, _ = parse(f2.execute(t, `console.log("after help");`))
+	if !isErr || code != "UI_LOOP_GUARD" || esc != "stop" {
+		t.Fatalf("no-op after pure ui.help should remain blocked: isErr=%v code=%q esc=%q", isErr, code, esc)
 	}
 }

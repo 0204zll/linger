@@ -619,12 +619,18 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   `powershell_51` for `teamhub` commands containing `"` or `<<`, refusing POSIX
   heredocs (`<<'EOF'`) on all PowerShell versions and embedded double quotes in
   native `teamhub` arguments (outside PowerShell here-strings) on Windows
-  PowerShell 5.1 (`powershell.exe`). Across both `bash` and `powershell`,
-  `pi-mcp.mjs` also runs a per-Run consecutive-failure loop guard (reset on
-  `before_agent_start`, exempting `--help`/`-h`/`--schema`, warning on the 3rd
-  consecutive failure and blocking further retries after 5 consecutive
-  failures) so repeated failing retries of the same `teamhub` subcommand or
-  shell command stop early.
+  PowerShell 5.1 (`powershell.exe`). Across `bash`, `powershell`, and
+  `mcp__computer__ui_exec`, `pi-mcp.mjs` also runs a per-Run consecutive-failure
+  loop guard (reset on `before_agent_start`, exempting `--help`/`-h`/`--schema`
+  on shell tools and pure `ui.help(...)` on `ui_exec`, and never cleared by
+  `mcp__computer__ui_reset`): shell tools warn on the 3rd consecutive failure
+  and block after 5, while `ui_exec` warns on the 2nd identical failing script
+  and blocks after 3 (`MCP_UI_IDENTICAL_WARN_THRESHOLD = 2`,
+  `MCP_UI_IDENTICAL_BLOCK_THRESHOLD = 3`), warns on the 4th consecutive
+  distinct `ui_exec` error and blocks after 6 (`MCP_UI_TOTAL_WARN_THRESHOLD = 4`,
+  `MCP_UI_TOTAL_BLOCK_THRESHOLD = 6`), and blocks after 2 consecutive guard
+  failures (`UI_NO_ACTION` / `UI_LOOP_GUARD`,
+  `MCP_UI_GUARD_BLOCK_THRESHOLD = 2`) so repeated failing retries stop early.
 - Antigravity runs the same `permission.ShellTextRewritten` check inside its
   managed `PreToolUse` hook for `run_command` (except on Windows, where shells
   are PowerShell), returning `{"decision":"deny","reason":...}` so the model
@@ -865,9 +871,12 @@ through the standard-input protocol.
 
 Each Operation with installed drivers exposes two Model Context Protocol (MCP)
 tools, `computer.ui_exec` and `computer.ui_reset`. The Daemon keeps the native
-desktop service and the Playwright browser service private. Only the public
-entry appears in the model's tool catalog. Each nested action keeps its original
-permission check, arguments, evidence collector, operation lease and receipt.
+desktop service and the Playwright browser service private. On Pi, the
+`computer` MCP server registers with `exposure: "deferred"` behind Pi's native
+`tool_search` tool (and is unloaded automatically at the start of each Run so
+non-UI chats never see `ui_exec` in Turn-0 tool schemas unless loaded on demand).
+Each nested action keeps its original permission check, arguments, evidence
+collector, operation lease and receipt.
 
 `ui_exec` runs an async JavaScript function body. The bundled Node child hosts
 QuickJS compiled to WebAssembly. A separate engine compiles the script. The
@@ -878,20 +887,24 @@ calls within one Operation. An uncaught script error resets `state` by
 disposing and recreating the QuickJS guest VM in-process (reusing the compiled
 WASM module and bumping `generation`); timeouts, cancellations, fatal errors,
 and RSS breaches terminate and replace the Node child. `ui_reset` discards
-`state` and image handles without clearing unknown action records or the
-`UI_LOOP_GUARD` streak, which warns on a second identical failing script+error
-and blocks a third identical retry before dispatch.
+`state` and image handles without clearing unknown action records, the
+`UI_LOOP_GUARD` identical-failure streak (which warns on a second identical
+failing script+error and blocks a third identical retry before dispatch), or the
+zero-action streak (`UI_NO_ACTION` on a 2nd zero-action call before any driver
+action or a 4th after one, escalating to `UI_LOOP_GUARD`/`stop` on the 3rd
+before any driver action, the 5th after one, or a repeated identical zero-action
+script; pure `ui.help(...)` calls remain exempt).
 Applications and action records survive a reset. An unknown write outcome
 blocks further writes to its driver in this Operation. Every `ui_exec` and
 `ui_reset` result lists the Operation's unknown actions. Failed `ui_exec`
 replies include a deterministic `escalation` field (`"retry"` when safe to
 adjust and retry, `"use_different_tool"` when another tool or channel such as
-`humanlike-browse` is required, `"ask_user"` for permissions, screen locks,
-user takeover, or browser connection prompts, and `"stop"` when a write must
-not be replayed—including `UI_LOOP_GUARD`, `COMPUTER_ACTION_UNKNOWN`,
-`COMPUTER_INPUT_PARTIAL`, `COMPUTER_POLICY_DENIED`, `COMPUTER_INPUT_BUDGET`,
-and `COMPUTER_SITE_COOLDOWN`) alongside an optional UPPER_SNAKE `error_code`
-when a driver or guard produced one. Retained images share
+`humanlike-browse` is required—including `UI_NO_ACTION`—, `"ask_user"` for
+permissions, screen locks, user takeover, or browser connection prompts, and
+`"stop"` when a write must not be replayed—including `UI_LOOP_GUARD`,
+`COMPUTER_ACTION_UNKNOWN`, `COMPUTER_INPUT_PARTIAL`, `COMPUTER_POLICY_DENIED`,
+`COMPUTER_INPUT_BUDGET`, and `COMPUTER_SITE_COOLDOWN`) alongside an optional
+UPPER_SNAKE `error_code` when a driver or guard produced one. Retained images share
 a 12 MiB budget; once it is spent, an action returns a text note in place of
 its image until `ui_reset`, so a completed action never reports an error.
 
@@ -1561,10 +1574,11 @@ startup, so the extension then restores the value Pi inherited, and the
 commands Pi starts never resolve a package from the bundle.
 
 The same extension carries Pi's bash `pipefail` wrapper, permission review,
-dynamic MCP attachment, and the Windows PowerShell UTF-8 override, so every Pi
-Run loads it with `NODE_PATH` pointing at the tools' `node_modules` (and
-`mcp__*` in `--tools` when MCP is wired or syncable; Windows Pi passes
-`powershell` in `--tools` instead of `bash`). On Room-presence
+dynamic MCP attachment, per-Run deferred-tool unloading (via both
+`/linger-sync-mcp` and `before_agent_start`), and the Windows PowerShell UTF-8
+override, so every Pi Run loads it with `NODE_PATH` pointing at the tools'
+`node_modules` (and `mcp__*` plus `tool_search` in `--tools` when MCP is wired
+or syncable; Windows Pi passes `powershell` in `--tools` instead of `bash`). On Room-presence
 `provider.prepare`, Pi starts with a 40-second timeout, verifies `get_state`
 and applies any clamped thinking level, then parks without submitting a prompt.
 When a Run adopts a parked Pi process whose MCP server set changed, the Daemon

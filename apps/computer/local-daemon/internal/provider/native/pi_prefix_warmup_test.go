@@ -53,7 +53,7 @@ func TestWarmupPiPrefix(t *testing.T) {
 		{
 			name:      "with_mcp",
 			mcpConfig: json.RawMessage(`{"mcpServers":{"computer":{"type":"http","url":"http://127.0.0.1:4321/mcp/warmup","tool_timeout_sec":600}}}`),
-			wantTools: baseTools + ",mcp__*",
+			wantTools: baseTools + ",tool_search,mcp__*",
 			wantMCP:   true,
 		},
 	} {

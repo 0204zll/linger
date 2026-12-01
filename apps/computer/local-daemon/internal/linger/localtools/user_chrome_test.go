@@ -951,6 +951,9 @@ func TestToolGuidesStayLeanWithoutPlaybookDuplication(t *testing.T) {
 		"teamhub computer permissions status",
 		"teamhub computer permissions request",
 		"teamhub browser connect",
+		"tool_search",
+		"ui.page/Chrome need no macOS permissions",
+		"never pair with permissions",
 	} {
 		if !strings.Contains(MacToolGuide, want) {
 			t.Fatalf("MacToolGuide missing essential entry point %q", want)

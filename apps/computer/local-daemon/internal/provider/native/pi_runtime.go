@@ -385,7 +385,7 @@ func (p *piRuntime) args(plan piLaunchPlan, instructions string, wired bool) []s
 		args = append(args, "--extension", p.profile.ManagedMCPExtension)
 	}
 	if wired {
-		tools += ",mcp__*"
+		tools += ",tool_search,mcp__*"
 	}
 	return append(args, "--tools", tools)
 }

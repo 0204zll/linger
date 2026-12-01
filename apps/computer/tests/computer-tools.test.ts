@@ -31,11 +31,14 @@ it("keeps Pi's public MCP extension bound to private Operation proxies", async (
       import { chmodSync, writeFileSync } from "node:fs";
       import { loadManagedMcpConfig } from ${JSON.stringify(new URL("../tools/pi-mcp.mjs", import.meta.url).href)};
       const file = ${JSON.stringify(path.join(root, "mcp.json"))};
-      const write = (server) => writeFileSync(file, JSON.stringify({mcpServers:{computer:server}}),{mode:0o600});
-      write({type:"http",url:"http://127.0.0.1:1234/mcp/fixture"});
+      const write = (server, extra = {}) => writeFileSync(file, JSON.stringify({mcpServers:{computer:server,...extra}}),{mode:0o600});
+      write({type:"http",url:"http://127.0.0.1:1234/mcp/fixture"}, {docs:{type:"http",url:"http://127.0.0.1:1234/mcp/docs"}});
       const config=loadManagedMcpConfig(file);
       assert.equal(config.autoEnableCodemode,false);
-      assert.equal(config.servers[0].config.exposure,"direct");
+      const byName=Object.fromEntries(config.servers.map((s)=>[s.name,s.config]));
+      assert.equal(byName.computer.exposure,"deferred");
+      assert.ok(typeof byName.computer.description==="string" && byName.computer.description.length > 0 && byName.computer.description.length <= 250);
+      assert.equal(byName.docs.exposure,"direct");
       for(const server of [
         {type:"http",url:"https://example.com"},
         {type:"http",url:"http://localhost:1234"},
@@ -303,9 +306,20 @@ it("synchronizes managed MCP servers dynamically and reports structured verdicts
       }
     };
 
+    let activeTools = ["read", "bash", "tool_search", "mcp__computer__ui_exec"];
     const fakePi = {
       on: (event: string, handler: EventHandler) => {
         handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+      },
+      getAllTools: () => [
+        { name: "read" },
+        { name: "bash" },
+        { name: "tool_search" },
+        { name: "mcp__computer__ui_exec" },
+      ],
+      getActiveTools: () => [...activeTools],
+      setActiveTools: (next: string[]) => {
+        activeTools = [...next];
       },
       getMcpServers: () =>
         [...registered.entries()].map(([name, config]) => ({
@@ -365,12 +379,25 @@ it("synchronizes managed MCP servers dynamically and reports structured verdicts
     });
     expect(await runSync()).toEqual(ok);
     expect([...registered.keys()].sort()).toEqual(["computer", "docs"]);
+    // Syncing into a new Run resets previously loaded deferred computer tools
+    // while keeping tool_search active.
+    expect(activeTools).toEqual(["read", "bash", "tool_search"]);
 
     // Replace one server and drop the other.
     await writeConfig({ computer: proxy(4102, "computer") });
     expect(await runSync()).toEqual(ok);
     expect([...registered.keys()]).toEqual(["computer"]);
     expect(registered.get("computer")?.url).toBe(proxy(4102, "computer").url);
+
+    // Dropping all deferred servers removes tool_search as well.
+    await writeConfig({ docs: proxy(4102, "docs") });
+    expect(await runSync()).toEqual(ok);
+    expect(activeTools).toEqual(["read", "bash"]);
+
+    // Re-attaching computer restores tool_search without leaking ui_exec.
+    await writeConfig({ computer: proxy(4102, "computer") });
+    expect(await runSync()).toEqual(ok);
+    expect(activeTools).toEqual(["read", "bash", "tool_search"]);
 
     // Per-server connection warnings pass through without failing warm attach.
     nextNotice = {
@@ -702,6 +729,7 @@ it("stages a compact self-contained computer-tools bundle with bundled Pi MCP, j
       const handlers = new Map();
       const commands = new Map();
       const tools = new Map();
+      let activeTools = [];
       const renderers = [];
       const notices = [];
       const fakePi = {
@@ -725,19 +753,27 @@ it("stages a compact self-contained computer-tools bundle with bundled Pi MCP, j
         },
         registerTool: (def) => {
           tools.set(def.name, def);
+          if (def.defaultActive !== false && def.exposure !== "deferred" && def.exposure !== "hidden") {
+            if (!activeTools.includes(def.name)) activeTools.push(def.name);
+          } else {
+            activeTools = activeTools.filter((n) => n !== def.name);
+          }
         },
         registerToolRenderer: (renderer) => {
           renderers.push(renderer);
         },
         getAllTools: () => [...tools.values()],
-        getActiveTools: () => [...tools.keys()],
-        setActiveTools: () => {},
+        getActiveTools: () => [...activeTools],
+        setActiveTools: (next) => {
+          activeTools = [...next];
+        },
         events: { emit: () => {}, on: () => () => {} },
       };
 
       await piMcp.default(fakePi);
       assert.ok(commands.has("mcp"), "real createMcpExtension registers /mcp command");
       assert.ok(commands.has(piMcp.MCP_SYNC_COMMAND), "registers managed sync command");
+      assert.ok(tools.has("tool_search"), "real createToolSearchExtension registers tool_search");
       assert.ok(renderers.length > 0, "registers MCP tool renderers");
       assert.deepEqual([...registered.keys()], ["computer"]);
 
@@ -749,16 +785,28 @@ it("stages a compact self-contained computer-tools bundle with bundled Pi MCP, j
           notify: (message, type) => {
             notices.push({ message: String(message), type });
           },
+          input: async () => JSON.stringify({ allow: true }),
         },
       };
       for (const start of handlers.get("session_start") ?? []) {
         await start({}, ctx);
       }
-      // before_agent_start awaits direct MCP servers, exercising lazy
-      // loadMcpRuntime() -> runtime.js -> StreamableHttpTransport -> tools/list.
+      const promptOpts = { sections: {} };
       for (const before of handlers.get("before_agent_start") ?? []) {
-        await before({ systemPromptOptions: { sections: {} } }, ctx);
+        await before({ systemPromptOptions: promptOpts }, ctx);
       }
+      assert.ok(activeTools.includes("tool_search"), "tool_search is active for deferred computer server");
+      assert.ok(!activeTools.includes("mcp__computer__echo_ping"), "deferred computer tool is not active before tool_search");
+      assert.match(promptOpts.sections.mcp_servers ?? "", /computer \\(tool_search\\)/);
+
+      // Calling tool_search triggers createMcpExtension's tool_call hook to
+      // wait for the deferred server's initialize + tools/list, then loads it.
+      for (const onCall of handlers.get("tool_call") ?? []) {
+        await onCall({ toolName: "tool_search", input: { query: "echo_ping" } }, ctx);
+      }
+      const searchResult = await tools.get("tool_search").execute("call_search", { query: "echo_ping" });
+      assert.match(searchResult.content?.[0]?.text ?? "", /mcp__computer__echo_ping/);
+      assert.ok(activeTools.includes("mcp__computer__echo_ping"), "tool_search activates deferred computer tool");
 
       const tool = tools.get("mcp__computer__echo_ping");
       assert.ok(tool, "registered MCP tool from loopback server");
@@ -1649,6 +1697,180 @@ it("warns at 3 consecutive failures, blocks at 5, preserves structuredContent, e
       input: { command: "npm test" },
     }),
   ).toBeUndefined();
+
+  // Managed computer MCP tools:
+  // 1) Guard errors (UI_NO_ACTION / UI_LOOP_GUARD) in Pi's nested
+  //    convertMcpResult shape block after 2 errors; neither ui_reset nor pure
+  //    ui.help() clears the guard streak, while pure ui.help() stays reachable.
+  for (let i = 0; i < 2; i += 1) {
+    const call = {
+      toolCallId: `ui_guard_${i}`,
+      toolName: "mcp__computer__ui_exec",
+      input: { code: `console.log("noop ${i}")` },
+    };
+    expect(tracker.beforeToolCall(call)).toBeUndefined();
+    tracker.onToolResult({
+      ...call,
+      isError: true,
+      content: [{ type: "text", text: "UI_NO_ACTION" }],
+      structuredContent: {
+        isError: true,
+        content: [{ type: "text", text: "UI_NO_ACTION" }],
+        structuredContent: {
+          error_code: i === 0 ? "UI_NO_ACTION" : "UI_LOOP_GUARD",
+        },
+      },
+    });
+  }
+  // ui_reset succeeding must NOT clear the ui_exec streak.
+  tracker.onToolResult({
+    toolCallId: "ui_reset_bypass",
+    toolName: "mcp__computer__ui_reset",
+    isError: false,
+    content: [{ type: "text", text: '{"reset":true}' }],
+  });
+  expect(
+    tracker.beforeToolCall({
+      toolCallId: "ui_guard_blocked",
+      toolName: "mcp__computer__ui_exec",
+      input: { code: 'console.log("noop 3")' },
+    }),
+  ).toEqual({
+    block: true,
+    reason: expect.stringContaining(
+      "Blocked after 2 consecutive guard failures of mcp__computer__ui_exec.",
+    ),
+  });
+  // Pure ui.help() stays reachable even when blocked, and succeeding does NOT
+  // clear the guard lockout for a subsequent non-help script.
+  const helpUiCall = {
+    toolCallId: "ui_help_ok",
+    toolName: "mcp__computer__ui_exec",
+    input: { code: "return await ui.help('guide');" },
+  };
+  expect(tracker.beforeToolCall(helpUiCall)).toBeUndefined();
+  tracker.onToolResult({
+    ...helpUiCall,
+    isError: false,
+    content: [{ type: "text", text: '{"topic":"guide"}' }],
+  });
+  expect(
+    tracker.beforeToolCall({
+      toolCallId: "ui_guard_still_blocked_after_help",
+      toolName: "mcp__computer__ui_exec",
+      input: { code: 'console.log("noop 4")' },
+    }),
+  ).toEqual({
+    block: true,
+    reason: expect.stringContaining(
+      "Blocked after 2 consecutive guard failures of mcp__computer__ui_exec.",
+    ),
+  });
+  tracker.reset();
+
+  // 2) Distinct transient ui_exec failures do not falsely block after 3 calls,
+  //    but identical failing scripts warn at 2 and block after 3, and 6
+  //    consecutive errors across any scripts hit the safety cap.
+  for (let i = 0; i < 3; i += 1) {
+    const call = {
+      toolCallId: `ui_distinct_${i}`,
+      toolName: "mcp__computer__ui_exec",
+      input: { code: `await step(${i})` },
+    };
+    expect(tracker.beforeToolCall(call)).toBeUndefined();
+    tracker.onToolResult({
+      ...call,
+      isError: true,
+      content: [{ type: "text", text: "transient" }],
+    });
+  }
+  expect(
+    tracker.beforeToolCall({
+      toolCallId: "ui_distinct_4_allowed",
+      toolName: "mcp__computer__ui_exec",
+      input: { code: "await step(3)" },
+    }),
+  ).toBeUndefined();
+  for (let i = 3; i < 6; i += 1) {
+    const call = {
+      toolCallId: `ui_distinct_${i}`,
+      toolName: "mcp__computer__ui_exec",
+      input: { code: `await step(${i})` },
+    };
+    const res = tracker.onToolResult({
+      ...call,
+      isError: true,
+      content: [{ type: "text", text: "still failing" }],
+    });
+    if (i === 3) {
+      expect(res?.content?.[1]?.text).toContain("failed 4 times in a row");
+    }
+  }
+  expect(
+    tracker.beforeToolCall({
+      toolCallId: "ui_total_cap_blocked",
+      toolName: "mcp__computer__ui_exec",
+      input: { code: "await step(6)" },
+    }),
+  ).toEqual({
+    block: true,
+    reason: expect.stringContaining(
+      "Blocked after 6 consecutive mcp__computer__ui_exec errors.",
+    ),
+  });
+  tracker.reset();
+
+  for (let i = 0; i < 3; i += 1) {
+    const call = {
+      toolCallId: `ui_same_${i}`,
+      toolName: "mcp__computer__ui_exec",
+      input: { code: "await broken()" },
+    };
+    expect(tracker.beforeToolCall(call)).toBeUndefined();
+    const structuredContent = { error_code: "COMPUTER_STALE_SNAPSHOT" };
+    const res = tracker.onToolResult({
+      ...call,
+      isError: true,
+      content: [{ type: "text", text: "same err" }],
+      structuredContent,
+    });
+    if (i === 1) {
+      expect(res).toEqual({
+        content: [
+          { type: "text", text: "same err" },
+          {
+            type: "text",
+            text: expect.stringContaining(
+              "mcp__computer__ui_exec failed 2 times in a row with the same script.",
+            ),
+          },
+        ],
+        structuredContent,
+      });
+    } else {
+      expect(res).toBeUndefined();
+    }
+  }
+  expect(
+    tracker.beforeToolCall({
+      toolCallId: "ui_same_blocked",
+      toolName: "mcp__computer__ui_exec",
+      input: { code: "await broken()" },
+    }),
+  ).toEqual({
+    block: true,
+    reason: expect.stringContaining(
+      "Blocked after 3 consecutive failures of the same mcp__computer__ui_exec script.",
+    ),
+  });
+  tracker.reset();
+  expect(
+    tracker.beforeToolCall({
+      toolCallId: "ui_after_reset",
+      toolName: "mcp__computer__ui_exec",
+      input: { code: "await fresh()" },
+    }),
+  ).toBeUndefined();
 });
 
 it("wires loop guard reset on before_agent_start and blocks before review in managedExtension", async () => {
@@ -1821,13 +2043,14 @@ it("injects strata_pin and Bifrost passthrough headers during prefix warm-up", a
   expect(result.stdout).toContain("strata pin hooks passed");
 }, 30_000);
 
-it("waits for cold-start MCP initialize and tools/list before sending a prefix warm-up prompt", async () => {
+it("waits for direct MCP servers during prefix warm-up while keeping computer deferred behind tool_search", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "linger-pi-warmup-mcp-"));
-  const mcpMethods: string[] = [];
+  const docsMethods: string[] = [];
   const llmRequests: Array<{
     headers: Record<string, string | string[] | undefined>;
     body: {
       strata_pin?: Record<string, unknown>;
+      messages?: Array<{ role?: string; content?: unknown }>;
       tools?: Array<{ function?: { name?: string } }>;
     };
   }> = [];
@@ -1841,13 +2064,14 @@ it("waits for cold-start MCP initialize and tools/list before sending a prefix w
           response.end();
           return;
         }
+        const isDocs = request.url?.includes("/docs") ?? false;
         const chunks: Buffer[] = [];
         for await (const chunk of request) chunks.push(Buffer.from(chunk));
         const message = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
           id?: number | string;
           method?: string;
         };
-        if (message.method) mcpMethods.push(message.method);
+        if (isDocs && message.method) docsMethods.push(message.method);
         if (message.method === "notifications/initialized") {
           response.writeHead(202);
           response.end();
@@ -1863,31 +2087,42 @@ it("waits for cold-start MCP initialize and tools/list before sending a prefix w
           reply({
             protocolVersion: "2025-03-26",
             capabilities: { tools: { listChanged: false } },
-            serverInfo: { name: "linger-local-tools", version: "0.0.0-test" },
+            serverInfo: {
+              name: isDocs ? "fixture-docs" : "linger-local-tools",
+              version: "0.0.0-test",
+            },
           });
           return;
         }
         if (message.method === "tools/list") {
           // Delay tools/list briefly so cold-start session_start has returned
-          // before MCP registration finishes, proving prompt waits for it.
+          // before MCP registration finishes, proving prompt waits for direct servers.
           await new Promise((resolve) => setTimeout(resolve, 60));
           reply({
-            tools: [
-              {
-                name: "ui_exec",
-                description: "Execute UI script",
-                inputSchema: {
-                  type: "object",
-                  properties: { code: { type: "string" } },
-                  required: ["code"],
-                },
-              },
-              {
-                name: "ui_reset",
-                description: "Reset UI state",
-                inputSchema: { type: "object", properties: {} },
-              },
-            ],
+            tools: isDocs
+              ? [
+                  {
+                    name: "lookup",
+                    description: "Look up docs",
+                    inputSchema: { type: "object", properties: {} },
+                  },
+                ]
+              : [
+                  {
+                    name: "ui_exec",
+                    description: "Execute UI script",
+                    inputSchema: {
+                      type: "object",
+                      properties: { code: { type: "string" } },
+                      required: ["code"],
+                    },
+                  },
+                  {
+                    name: "ui_reset",
+                    description: "Reset UI state",
+                    inputSchema: { type: "object", properties: {} },
+                  },
+                ],
           });
           return;
         }
@@ -1910,6 +2145,7 @@ it("waits for cold-start MCP initialize and tools/list before sending a prefix w
         for await (const chunk of request) chunks.push(Buffer.from(chunk));
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
           strata_pin?: Record<string, unknown>;
+          messages?: Array<{ role?: string; content?: unknown }>;
           tools?: Array<{ function?: { name?: string } }>;
         };
         llmRequests.push({ headers: request.headers, body });
@@ -1966,7 +2202,12 @@ it("waits for cold-start MCP initialize and tools/list before sending a prefix w
         mcpServers: {
           computer: {
             type: "http",
-            url: `http://127.0.0.1:${mcpAddr.port}/mcp/warmup`,
+            url: `http://127.0.0.1:${mcpAddr.port}/mcp/warmup/computer`,
+            tool_timeout_sec: 600,
+          },
+          docs: {
+            type: "http",
+            url: `http://127.0.0.1:${mcpAddr.port}/mcp/warmup/docs`,
             tool_timeout_sec: 600,
           },
         },
@@ -2006,7 +2247,7 @@ it("waits for cold-start MCP initialize and tools/list before sending a prefix w
         "--extension",
         piMcpPath,
         "--tools",
-        `read,${shellTool},edit,write,grep,find,ls,mcp__*`,
+        `read,${shellTool},edit,write,grep,find,ls,tool_search,mcp__*`,
       ],
       {
         cwd: root,
@@ -2083,7 +2324,7 @@ it("waits for cold-start MCP initialize and tools/list before sending a prefix w
     child.stdin.end();
     await new Promise<void>((resolve) => child.once("exit", () => resolve()));
 
-    expect(mcpMethods).toEqual([
+    expect(docsMethods).toEqual([
       "initialize",
       "notifications/initialized",
       "tools/list",
@@ -2100,6 +2341,14 @@ it("waits for cold-start MCP initialize and tools/list before sending a prefix w
       resident: "ram",
       anchor: "<!-- LINGER_STATIC_PREFIX_END -->",
     });
+    const systemContent = llmRequest.body.messages?.find(
+      (m) => m.role === "system",
+    )?.content;
+    const systemMsg =
+      typeof systemContent === "string"
+        ? systemContent
+        : JSON.stringify(systemContent ?? "");
+    expect(systemMsg).toContain("computer (tool_search):");
     const toolNames = (llmRequest.body.tools ?? []).map(
       (tool) => tool.function?.name,
     );
@@ -2111,9 +2360,335 @@ it("waits for cold-start MCP initialize and tools/list before sending a prefix w
       "grep",
       "find",
       "ls",
-      "mcp__computer__ui_exec",
-      "mcp__computer__ui_reset",
+      "tool_search",
+      "mcp__docs__lookup",
     ]);
+  } finally {
+    if (mcpServer) {
+      await new Promise<void>((resolve) => mcpServer!.close(() => resolve()));
+    }
+    if (llmServer) {
+      await new Promise<void>((resolve) => llmServer!.close(() => resolve()));
+    }
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("loads deferred computer tools on demand via tool_search in real Pi RPC without exposing ui_exec on turn 0", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "linger-pi-deferred-ui-"));
+  const llmRequests: Array<{
+    tools: string[];
+    systemPrompt: string;
+  }> = [];
+  let mcpServer: Server | undefined;
+  let llmServer: Server | undefined;
+  try {
+    mcpServer = createServer((request, response) => {
+      void (async () => {
+        if (request.method !== "POST") {
+          response.writeHead(405);
+          response.end();
+          return;
+        }
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        const message = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+          id?: number | string;
+          method?: string;
+        };
+        if (message.method === "notifications/initialized") {
+          response.writeHead(202);
+          response.end();
+          return;
+        }
+        const reply = (result: Record<string, unknown>) => {
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(
+            JSON.stringify({ jsonrpc: "2.0", id: message.id, result }),
+          );
+        };
+        if (message.method === "initialize") {
+          reply({
+            protocolVersion: "2025-03-26",
+            capabilities: { tools: { listChanged: false } },
+            serverInfo: { name: "linger-local-tools", version: "0.0.0-test" },
+          });
+          return;
+        }
+        if (message.method === "tools/list") {
+          reply({
+            tools: [
+              {
+                name: "ui_exec",
+                description: "Execute UI automation script",
+                inputSchema: {
+                  type: "object",
+                  properties: { code: { type: "string" } },
+                  required: ["code"],
+                },
+              },
+              {
+                name: "ui_reset",
+                description: "Reset UI automation state",
+                inputSchema: { type: "object", properties: {} },
+              },
+            ],
+          });
+          return;
+        }
+        reply({
+          isError: true,
+          content: [{ type: "text", text: "unexpected call" }],
+        });
+      })();
+    });
+    await new Promise<void>((resolve) =>
+      mcpServer!.listen(0, "127.0.0.1", resolve),
+    );
+    const mcpAddr = mcpServer.address();
+    if (!mcpAddr || typeof mcpAddr === "string")
+      throw new Error("MCP server did not bind TCP port");
+
+    let turn = 0;
+    llmServer = createServer((request, response) => {
+      void (async () => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+          messages?: Array<{ role?: string; content?: unknown }>;
+          tools?: Array<{ function?: { name?: string } }>;
+        };
+        const sysContent = body.messages?.find(
+          (m) => m.role === "system",
+        )?.content;
+        llmRequests.push({
+          tools: (body.tools ?? []).map((t) => t.function?.name ?? ""),
+          systemPrompt:
+            typeof sysContent === "string"
+              ? sysContent
+              : JSON.stringify(sysContent ?? ""),
+        });
+        response.writeHead(200, {
+          "content-type": "text/event-stream",
+          "cache-control": "no-cache",
+        });
+        turn += 1;
+        if (turn === 1) {
+          response.end(
+            `data: ${JSON.stringify({
+              id: "chatcmpl-1",
+              object: "chat.completion.chunk",
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    role: "assistant",
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "call_ts_1",
+                        type: "function",
+                        function: {
+                          name: "tool_search",
+                          arguments: JSON.stringify({ query: "ui_exec" }),
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            })}\n\ndata: ${JSON.stringify({
+              id: "chatcmpl-1",
+              object: "chat.completion.chunk",
+              choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+              usage: {
+                prompt_tokens: 10,
+                completion_tokens: 5,
+                total_tokens: 15,
+              },
+            })}\n\ndata: [DONE]\n\n`,
+          );
+          return;
+        }
+        response.end(
+          `data: ${JSON.stringify({
+            id: "chatcmpl-2",
+            object: "chat.completion.chunk",
+            choices: [
+              {
+                index: 0,
+                delta: { role: "assistant", content: "Loaded ui_exec." },
+              },
+            ],
+          })}\n\ndata: ${JSON.stringify({
+            id: "chatcmpl-2",
+            object: "chat.completion.chunk",
+            choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+            usage: {
+              prompt_tokens: 20,
+              completion_tokens: 5,
+              total_tokens: 25,
+            },
+          })}\n\ndata: [DONE]\n\n`,
+        );
+      })();
+    });
+    await new Promise<void>((resolve) =>
+      llmServer!.listen(0, "127.0.0.1", resolve),
+    );
+    const llmAddr = llmServer.address();
+    if (!llmAddr || typeof llmAddr === "string")
+      throw new Error("LLM server did not bind TCP port");
+
+    const agentDir = path.join(root, "agent");
+    await mkdir(agentDir, { recursive: true });
+    await writeFile(
+      path.join(agentDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          localmodels: {
+            baseUrl: `http://127.0.0.1:${llmAddr.port}/v1`,
+            api: "openai-completions",
+            apiKey: "test-key",
+            models: [{ id: "test-qwen" }],
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+
+    const mcpConfigPath = path.join(root, "linger-mcp.json");
+    await writeFile(
+      mcpConfigPath,
+      JSON.stringify({
+        mcpServers: {
+          computer: {
+            type: "http",
+            url: `http://127.0.0.1:${mcpAddr.port}/mcp/computer`,
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+    const systemPromptPath = path.join(root, "prompt.md");
+    await writeFile(systemPromptPath, "Base prompt", { mode: 0o600 });
+
+    const piCliPath = fileURLToPath(
+      new URL(
+        "../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
+        import.meta.url,
+      ),
+    );
+    const piMcpPath = fileURLToPath(
+      new URL("../tools/pi-mcp.mjs", import.meta.url),
+    );
+    const shellTool = process.platform === "win32" ? "powershell" : "bash";
+
+    const { spawn } = await import("node:child_process");
+    const child = spawn(
+      process.execPath,
+      [
+        piCliPath,
+        "--mode",
+        "rpc",
+        "--no-session",
+        "--system-prompt",
+        systemPromptPath,
+        "--model",
+        "localmodels/test-qwen",
+        "--extension",
+        piMcpPath,
+        "--tools",
+        `read,${shellTool},edit,write,grep,find,ls,tool_search,mcp__*`,
+      ],
+      {
+        cwd: root,
+        env: {
+          ...process.env,
+          PI_CODING_AGENT_DIR: agentDir,
+          LINGER_PI_MANAGED_MCP_CONFIG: mcpConfigPath,
+        },
+        stdio: ["pipe", "pipe", "pipe"],
+      },
+    );
+
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+
+    let settledCount = 0;
+    const waitForNextSettled = () => {
+      const target = settledCount + 1;
+      return new Promise<Record<string, unknown>>((resolve, reject) => {
+        const timer = setTimeout(
+          () =>
+            reject(
+              new Error(
+                `Timed out waiting for agent_settled #${target}. stdout=${stdout} stderr=${stderr}`,
+              ),
+            ),
+          15_000,
+        );
+        const check = () => {
+          let seen = 0;
+          for (const raw of stdout.split("\n")) {
+            if (!raw.trim()) continue;
+            try {
+              const parsed = JSON.parse(raw) as Record<string, unknown>;
+              if (parsed.type === "agent_settled") {
+                seen += 1;
+                if (seen >= target) {
+                  settledCount = seen;
+                  clearTimeout(timer);
+                  child.stdout.off("data", check);
+                  resolve(parsed);
+                  return;
+                }
+              }
+            } catch {
+              // ignore partial line
+            }
+          }
+        };
+        child.stdout.on("data", check);
+        check();
+      });
+    };
+
+    child.stdin.write(
+      JSON.stringify({ id: "1", type: "prompt", message: "Open Calculator" }) +
+        "\n",
+    );
+    const settled1 = await waitForNextSettled();
+    expect(settled1.aborted).toBe(false);
+
+    // A second prompt on the same resident Pi process (without calling
+    // /linger-sync-mcp) must unload deferred computer tools on Turn 0.
+    child.stdin.write(
+      JSON.stringify({ id: "2", type: "prompt", message: "Summarize text" }) +
+        "\n",
+    );
+    const settled2 = await waitForNextSettled();
+    expect(settled2.aborted).toBe(false);
+
+    child.stdin.end();
+    await new Promise<void>((resolve) => child.once("exit", () => resolve()));
+
+    expect(llmRequests).toHaveLength(3);
+    // Run 1 Turn 0: tool_search is present, ui_exec is NOT declared.
+    expect(llmRequests[0]!.tools).toContain("tool_search");
+    expect(llmRequests[0]!.tools).not.toContain("mcp__computer__ui_exec");
+    expect(llmRequests[0]!.systemPrompt).toContain("computer (tool_search):");
+    // Run 1 Turn 1 (after tool_search): mcp__computer__ui_exec is declared.
+    expect(llmRequests[1]!.tools).toContain("mcp__computer__ui_exec");
+    // Run 2 Turn 0 (reused process without sync): deferred ui_exec is unloaded again.
+    expect(llmRequests[2]!.tools).toContain("tool_search");
+    expect(llmRequests[2]!.tools).not.toContain("mcp__computer__ui_exec");
   } finally {
     if (mcpServer) {
       await new Promise<void>((resolve) => mcpServer!.close(() => resolve()));

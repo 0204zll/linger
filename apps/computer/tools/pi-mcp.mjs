@@ -23,6 +23,7 @@ delete process.env.LINGER_PI_STRATA_PIN;
 const {
   createMcpExtension,
   createPowerShellToolDefinition,
+  createToolSearchExtension,
   getPowerShellConfig,
 } = await import(
   new URL(
@@ -65,6 +66,15 @@ export function registerWindowsPowerShellTool(
   return true;
 }
 
+export const DEFERRED_COMPUTER_SERVER_DESCRIPTION =
+  "Desktop window and live browser automation (ui_exec, ui_reset). Load via tool_search ONLY when automating a live webpage or desktop app; never for chat, ask-user, web search, shell commands, or generated HTML.";
+
+// Defer the managed `computer` MCP server (ui_exec, ui_reset) behind Pi's
+// native tool_search so non-UI turns never declare ui_exec to the model.
+function managedServerExposure(name) {
+  return name === "computer" ? "deferred" : "direct";
+}
+
 // This explicit extension uses Pi's public MCP implementation. It does not
 // discover ambient configuration or create another Agent execution loop.
 export function loadManagedMcpConfig(configPath) {
@@ -96,12 +106,16 @@ export function loadManagedMcpConfig(configPath) {
       ) {
         throw new Error("Managed Pi MCP requires a bound local proxy");
       }
+      const exposure = managedServerExposure(name);
       return {
         name,
         config: {
           type: "http",
           url: url.href,
-          exposure: "direct",
+          exposure,
+          ...(name === "computer"
+            ? { description: DEFERRED_COMPUTER_SERVER_DESCRIPTION }
+            : {}),
           timeout: config.tool_timeout_sec ?? 180,
         },
         source: configPath,
@@ -370,17 +384,69 @@ export function shellFailureSignature(toolName, command) {
 
 const FAILURE_LOOP_WARN_THRESHOLD = 3;
 const FAILURE_LOOP_BLOCK_THRESHOLD = 5;
+const MCP_UI_GUARD_BLOCK_THRESHOLD = 2;
+const MCP_UI_IDENTICAL_WARN_THRESHOLD = 2;
+const MCP_UI_IDENTICAL_BLOCK_THRESHOLD = 3;
+const MCP_UI_TOTAL_WARN_THRESHOLD = 4;
+const MCP_UI_TOTAL_BLOCK_THRESHOLD = 6;
+const PURE_UI_HELP_PATTERN =
+  /^(?:return\s+)?await\s+ui\.help\((?:\s*['"][A-Za-z0-9_-]*['"]\s*)?\)\s*;?$/u;
+
+function isPureUiHelpCall(input) {
+  return (
+    typeof input?.code === "string" &&
+    PURE_UI_HELP_PATTERN.test(input.code.trim())
+  );
+}
+
+function uiExecCodeSignature(input) {
+  const code = typeof input?.code === "string" ? input.code.trim() : "";
+  return `mcp__computer__ui_exec:code:${code}`;
+}
 
 class FailureLoopTracker {
   #streakSignature = "";
   #streakCount = 0;
+  #uiConsecutiveErrors = 0;
 
   reset() {
     this.#streakSignature = "";
     this.#streakCount = 0;
+    this.#uiConsecutiveErrors = 0;
   }
 
   beforeToolCall(event) {
+    if (event?.toolName === "mcp__computer__ui_exec") {
+      if (isPureUiHelpCall(event.input)) {
+        return undefined;
+      }
+      if (
+        this.#streakSignature === "mcp__computer__ui_exec:guard" &&
+        this.#streakCount >= MCP_UI_GUARD_BLOCK_THRESHOLD
+      ) {
+        return {
+          block: true,
+          reason: `[Linger loop guard] Blocked after ${this.#streakCount} consecutive guard failures of mcp__computer__ui_exec. Stop calling ui_exec; switch to bash/teamhub or reply directly to the user.`,
+        };
+      }
+      const codeSig = uiExecCodeSignature(event.input);
+      if (
+        codeSig === this.#streakSignature &&
+        this.#streakCount >= MCP_UI_IDENTICAL_BLOCK_THRESHOLD
+      ) {
+        return {
+          block: true,
+          reason: `[Linger loop guard] Blocked after ${this.#streakCount} consecutive failures of the same mcp__computer__ui_exec script. Stop retrying it; inspect ui.help(), change approach, or explain the blocker to the user.`,
+        };
+      }
+      if (this.#uiConsecutiveErrors >= MCP_UI_TOTAL_BLOCK_THRESHOLD) {
+        return {
+          block: true,
+          reason: `[Linger loop guard] Blocked after ${this.#uiConsecutiveErrors} consecutive mcp__computer__ui_exec errors. Stop calling ui_exec; inspect ui.help(), switch to bash/teamhub, or explain the blocker to the user.`,
+        };
+      }
+      return undefined;
+    }
     if (event?.toolName !== "bash" && event?.toolName !== "powershell") {
       return undefined;
     }
@@ -406,8 +472,62 @@ class FailureLoopTracker {
 
   onToolResult(event) {
     if (event?.isError !== true) {
+      // Never let ui_reset defeat an active ui_exec failure streak, and keep
+      // pure ui.help() lookups from clearing an active zero-action guard streak.
+      if (event?.toolName === "mcp__computer__ui_reset") {
+        return undefined;
+      }
+      if (
+        event?.toolName === "mcp__computer__ui_exec" &&
+        this.#streakSignature === "mcp__computer__ui_exec:guard" &&
+        isPureUiHelpCall(event.input)
+      ) {
+        return undefined;
+      }
       this.#streakSignature = "";
       this.#streakCount = 0;
+      this.#uiConsecutiveErrors = 0;
+      return undefined;
+    }
+    if (event.toolName === "mcp__computer__ui_exec") {
+      this.#uiConsecutiveErrors += 1;
+      // Pi's convertMcpResult wraps the entire MCP CallToolResult inside
+      // event.structuredContent, so MCP structuredContent is nested one level.
+      const innerStructured =
+        event.structuredContent?.structuredContent ?? event.structuredContent;
+      const errorCode =
+        typeof innerStructured?.error_code === "string"
+          ? innerStructured.error_code
+          : "";
+      const isGuardErr =
+        errorCode === "UI_NO_ACTION" || errorCode === "UI_LOOP_GUARD";
+      const sig = isGuardErr
+        ? "mcp__computer__ui_exec:guard"
+        : uiExecCodeSignature(event.input);
+      if (sig === this.#streakSignature) {
+        this.#streakCount += 1;
+      } else {
+        this.#streakSignature = sig;
+        this.#streakCount = 1;
+      }
+      const warnIdentical =
+        !isGuardErr && this.#streakCount === MCP_UI_IDENTICAL_WARN_THRESHOLD;
+      const warnTotal =
+        this.#uiConsecutiveErrors === MCP_UI_TOTAL_WARN_THRESHOLD;
+      if (warnIdentical || warnTotal) {
+        const existingContent = Array.isArray(event.content)
+          ? event.content
+          : [];
+        const msg = warnIdentical
+          ? `\n\n[Linger loop guard] mcp__computer__ui_exec failed ${this.#streakCount} times in a row with the same script. Do not retry the same code or call ui_reset; inspect ui.help(), change approach, or reply directly to the user.`
+          : `\n\n[Linger loop guard] mcp__computer__ui_exec has failed ${this.#uiConsecutiveErrors} times in a row. Stop guessing; inspect ui.help(), switch to bash/teamhub, or report the blocker to the user.`;
+        return {
+          content: [...existingContent, { type: "text", text: msg }],
+          ...(event.structuredContent !== undefined
+            ? { structuredContent: event.structuredContent }
+            : {}),
+        };
+      }
       return undefined;
     }
     if (event.toolName !== "bash" && event.toolName !== "powershell") {
@@ -527,6 +647,32 @@ export async function reviewToolCall(event, ui, signal) {
   };
 }
 
+function computeDeferredActiveTools(pi, servers, current) {
+  const deferredPrefixes = servers
+    .filter((server) => server?.config?.exposure === "deferred")
+    .map((server) => `mcp__${server.name.replace(/[^A-Za-z0-9_]/g, "_")}__`);
+  const hasDirect = servers.some(
+    (server) => server?.config?.exposure === "direct",
+  );
+  const hasDeferred = deferredPrefixes.length > 0;
+  let next = hasDeferred
+    ? current.filter(
+        (name) => !deferredPrefixes.some((prefix) => name.startsWith(prefix)),
+      )
+    : current;
+  if (hasDeferred && !next.includes("tool_search")) {
+    const hasToolSearch =
+      typeof pi.getAllTools === "function" &&
+      pi.getAllTools().some((tool) => tool.name === "tool_search");
+    if (hasToolSearch) {
+      next = [...next, "tool_search"];
+    }
+  } else if (!hasDeferred && next.includes("tool_search")) {
+    next = next.filter((name) => name !== "tool_search");
+  }
+  return { next, hasDirect, hasDeferred };
+}
+
 /**
  * Mounts Pi's MCP extension behind the managed config file and registers the
  * sync command a resident Pi process uses when a Run attaches or changes its
@@ -628,6 +774,25 @@ export async function mountManagedMcp(
       added += 1;
     }
     await awaitChanges(added, "registration");
+    // Reset deferred MCP tools between Runs on a resident Pi process so a
+    // subsequent non-UI Run starts clean without inheriting ui_exec.
+    if (
+      typeof pi.getActiveTools === "function" &&
+      typeof pi.setActiveTools === "function"
+    ) {
+      const current = pi.getActiveTools();
+      const servers = [...desired.entries()].map(([name, config]) => ({
+        name,
+        config,
+      }));
+      const { next } = computeDeferredActiveTools(pi, servers, current);
+      if (
+        next.length !== current.length ||
+        next.some((name, idx) => name !== current[idx])
+      ) {
+        pi.setActiveTools(next);
+      }
+    }
     return syncError ? { ok: false, error: syncError } : { ok: true };
   };
 
@@ -822,6 +987,12 @@ export default async function managedExtension(pi) {
   });
   pi.on("tool_result", (event) => failureLoop.onToolResult(event));
   if (process.env.LINGER_PI_MANAGED_MCP_CONFIG) {
+    if (
+      typeof createToolSearchExtension === "function" &&
+      typeof pi.registerTool === "function"
+    ) {
+      createToolSearchExtension()(pi);
+    }
     await mountManagedMcp(pi, process.env.LINGER_PI_MANAGED_MCP_CONFIG);
   }
   // Register after mountManagedMcp so createMcpExtension's before_agent_start
@@ -835,25 +1006,40 @@ export default async function managedExtension(pi) {
     ) {
       return undefined;
     }
-    const current = pi.getActiveTools();
+    let current = pi.getActiveTools();
     if (
-      strataPinConfig &&
       process.env.LINGER_PI_MANAGED_MCP_CONFIG &&
-      typeof pi.getMcpServers === "function" &&
-      pi.getMcpServers().length > 0 &&
-      !current.some((name) => name.startsWith("mcp__"))
+      typeof pi.getMcpServers === "function"
     ) {
-      ctx?.ui?.notify?.(
-        "Managed MCP tools did not register before prefix warm-up",
-        "error",
+      const servers = pi.getMcpServers();
+      // Always start each new Run (prompt) with deferred MCP tools unloaded,
+      // covering resident Pi reuse (when sync() is skipped) and session resumes
+      // (where Pi restores previously loaded tools from the transcript).
+      const { next, hasDirect, hasDeferred } = computeDeferredActiveTools(
+        pi,
+        servers,
+        current,
       );
-      ctx?.abort?.();
-      return undefined;
+      current = next;
+      if (strataPinConfig) {
+        const missingDirect =
+          hasDirect && !current.some((name) => name.startsWith("mcp__"));
+        const missingDeferred = hasDeferred && !current.includes("tool_search");
+        if (missingDirect || missingDeferred) {
+          ctx?.ui?.notify?.(
+            "Managed MCP tools did not register before prefix warm-up",
+            "error",
+          );
+          ctx?.abort?.();
+          return undefined;
+        }
+      }
     }
     const sorted = sortActiveToolNames(current);
+    const activeBefore = pi.getActiveTools();
     if (
-      sorted.length !== current.length ||
-      sorted.some((name, index) => name !== current[index])
+      sorted.length !== activeBefore.length ||
+      sorted.some((name, index) => name !== activeBefore[index])
     ) {
       pi.setActiveTools(sorted);
     }

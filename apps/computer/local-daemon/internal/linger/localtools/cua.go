@@ -297,9 +297,9 @@ var macKeyDescriptions = map[string]string{
 }
 
 // MacToolGuide describes macOS targeting, permissions, and Chrome entry points.
-const MacToolGuide = `Use computer.ui_exec: ui.window for macOS windows, ui.page for the browser, ui.computer for native actions (humanlike-browse skill for watched/signed-in sites). Search with ` + "`teamhub web search`" + ` (use ui.page when asked to search in a browser); finish explicit desktop tasks with app defaults.
-Permissions: ui.page needs none; ui.window/ui.computer need CuaDriver Accessibility+Screen Recording, shell screenshots need Linger Screen Recording. Run ` + "`teamhub computer permissions status`" + `, request missing grants via ` + "`teamhub computer permissions request`" + ` (e.g. ` + "`--for shell --permissions screen_recording`" + `), and end the turn (never System Settings).
-Everyday Chrome: to connect, or on BROWSER_CONNECTION_REQUIRED/BROWSER_CONNECTION_INVALID, run ` + "`teamhub browser connect`" + ` and end the turn (never ask for tokens or --remote-debugging-port).`
+const MacToolGuide = `UI automation (computer.ui_exec): load via tool_search('ui_exec'); ui.page for live web pages (use ui.page when asked to search in a browser), ui.app/ui.window/ui.computer for macOS apps (humanlike-browse for watched/signed-in sites); finish explicit desktop tasks with app defaults. Never use ui_exec for chat, ask-user cards, web search (` + "`teamhub web search`" + `), or HTML/reports (attach the file).
+macOS permissions: ui.page/Chrome need no macOS permissions—never request proactively. Only run ` + "`teamhub computer permissions status`" + `/` + "`teamhub computer permissions request`" + ` on COMPUTER_PERMISSION_REQUIRED or blank shell screenshots (` + "`--for shell --permissions screen_recording`" + `), then end turn.
+Everyday Chrome: only on BROWSER_CONNECTION_REQUIRED/BROWSER_CONNECTION_INVALID, run ` + "`teamhub browser connect`" + ` and end turn (never pair with permissions or ask for tokens/--remote-debugging-port).`
 
 // macCompactTool is the macOS shape of one Cua tool: the fields the Computer
 // routes, without Cua's delivery modes, scopes and capture ids.
