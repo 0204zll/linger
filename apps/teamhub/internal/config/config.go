@@ -394,8 +394,13 @@ func applyEnvironment(cfg *Config) {
 	setNonemptyEnvironment(&cfg.Voice.LocalASRURL, "VOICE_LOCAL_ASR_URL")
 	setNonemptyEnvironment(&cfg.Voice.LiveKitURL, "LIVEKIT_URL")
 	if value, ok := os.LookupEnv("TEAMHUB_MOBILE_RELAY_URL"); ok {
-		cfg.Mobile.RelayURL = strings.TrimSpace(value)
-		cfg.Mobile.RelayLinksOff = cfg.Mobile.RelayURL == ""
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" || strings.EqualFold(trimmed, "off") {
+			cfg.Mobile.RelayURL = ""
+			cfg.Mobile.RelayLinksOff = true
+		} else {
+			cfg.Mobile.RelayURL = trimmed
+		}
 	}
 	setNonemptyEnvironment(&cfg.Mobile.PushServiceURL, "TEAMHUB_MOBILE_PUSH_SERVICE_URL")
 	if value, ok := os.LookupEnv("TEAMHUB_MOBILE_LAN_ADDRESS"); ok {

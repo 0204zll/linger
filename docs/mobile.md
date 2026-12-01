@@ -210,7 +210,8 @@ official nodes, `wss://relay.heylinger.com` abroad and
 `ws://120.26.232.218:7787` in mainland China, which TeamHub adds at start, and
 custom nodes the Human adds. Official nodes can be turned off but not removed.
 `TEAMHUB_MOBILE_RELAY_URL` adds one more node at start (a Quick Install sets it
-in the instance's `user.env`); set empty, TeamHub keeps no Relay link at all.
+in the instance's `user.env`); set to `off` (or empty in the process
+environment), TeamHub keeps no Relay link at all.
 A TeamHub on the public development seed of `pnpm dev` keeps none either:
 every such checkout has the same computer key, so phones reach it on the
 local network only, and a developer testing a Relay sets a private

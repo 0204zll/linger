@@ -517,6 +517,30 @@ func TestMobileEnabledFlag(t *testing.T) {
 	}
 }
 
+func TestMobileRelayURLOffAndEmpty(t *testing.T) {
+	clearTeamHubEnvironment(t)
+	t.Setenv("TEAMHUB_DATABASE_URL", "postgres://fixture.example/teamhub")
+	t.Setenv("LINGER_SECRET_SEED", testSecretSeed)
+	for _, value := range []string{"", "off", "OFF", " off "} {
+		t.Setenv("TEAMHUB_MOBILE_RELAY_URL", value)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("value=%q err=%v", value, err)
+		}
+		if !cfg.Mobile.RelayLinksOff || cfg.Mobile.RelayURL != "" {
+			t.Fatalf("value=%q got RelayLinksOff=%v RelayURL=%q, want true and empty", value, cfg.Mobile.RelayLinksOff, cfg.Mobile.RelayURL)
+		}
+	}
+	t.Setenv("TEAMHUB_MOBILE_RELAY_URL", "wss://relay.example.com")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Mobile.RelayLinksOff || cfg.Mobile.RelayURL != "wss://relay.example.com" {
+		t.Fatalf("explicit URL got RelayLinksOff=%v RelayURL=%q", cfg.Mobile.RelayLinksOff, cfg.Mobile.RelayURL)
+	}
+}
+
 // ForTest is the defaults plus the values tests need, then the caller's edits.
 func TestForTestStartsFromDefaults(t *testing.T) {
 	cfg := ForTest(func(cfg *Config) { cfg.DatabaseURL = "postgres://test.example/teamhub" })

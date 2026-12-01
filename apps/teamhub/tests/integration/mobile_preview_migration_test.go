@@ -66,8 +66,23 @@ func TestMobileMigrationsUpgradeEarlierVersionHistories(t *testing.T) {
 				}
 			}
 
+			if _, err := db.ExecContext(ctx,
+				`INSERT INTO mobile_relay_nodes (id, url, label, kind, enabled, position) VALUES
+				 ('relay_legacy_domain', 'wss://legacy-phone-relay.example.com', 'Legacy Domain', 'custom', true, 10),
+				 ('relay_legacy_lan', 'ws://192.168.1.44:7787', 'Legacy LAN', 'custom', true, 11)
+				 ON CONFLICT (id) DO NOTHING`); err != nil {
+				t.Fatalf("seed pre-00908 custom relay nodes: %v", err)
+			}
+
 			if err := migrations.UpFrom(ctx, databaseURL, directory); err != nil {
 				t.Fatal(err)
+			}
+			var domainPublicOnly, lanPublicOnly bool
+			if err := db.QueryRowContext(ctx, `SELECT public_only FROM mobile_relay_nodes WHERE id = 'relay_legacy_domain'`).Scan(&domainPublicOnly); err != nil || !domainPublicOnly {
+				t.Errorf("legacy domain relay public_only = %v, err = %v; want true", domainPublicOnly, err)
+			}
+			if err := db.QueryRowContext(ctx, `SELECT public_only FROM mobile_relay_nodes WHERE id = 'relay_legacy_lan'`).Scan(&lanPublicOnly); err != nil || lanPublicOnly {
+				t.Errorf("legacy LAN relay public_only = %v, err = %v; want false", lanPublicOnly, err)
 			}
 			for _, check := range []string{
 				`SELECT count(*) FROM runtime_local_computers`,
