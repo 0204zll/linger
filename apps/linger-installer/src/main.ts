@@ -16,6 +16,7 @@ export { launchInstaller } from "./server/launch.js";
 export function parseInstallerArguments(args: string[]) {
   const options: {
     home: string;
+    extraHomes?: string[];
     sourceRepo?: string;
     externalComputer?: boolean;
     instanceName?: string;
@@ -30,7 +31,6 @@ export function parseInstallerArguments(args: string[]) {
     userKeys?: boolean;
     migrate?: boolean;
     stop?: boolean;
-    stopLocalModels?: boolean;
     prepareVoiceTools?: boolean;
     // Setup commands the desktop runs before anything is installed.
     runtimeStatus?: boolean;
@@ -77,10 +77,6 @@ export function parseInstallerArguments(args: string[]) {
       options.stop = true;
       continue;
     }
-    if (flag === "--stop-local-models") {
-      options.stopLocalModels = true;
-      continue;
-    }
     if (flag === "--prepare-voice-tools") {
       options.prepareVoiceTools = true;
       continue;
@@ -108,6 +104,7 @@ export function parseInstallerArguments(args: string[]) {
     if (
       ![
         "--home",
+        "--extra-home",
         "--port",
         "--source-repo",
         "--instance",
@@ -123,7 +120,10 @@ export function parseInstallerArguments(args: string[]) {
     if (!value || value.startsWith("--"))
       throw new Error("Installer option is missing a value.");
     if (flag === "--home") options.home = path.resolve(value);
-    else if (flag === "--inspect-target")
+    else if (flag === "--extra-home") {
+      options.extraHomes ??= [];
+      options.extraHomes.push(path.resolve(value));
+    } else if (flag === "--inspect-target")
       options.inspectTarget = path.resolve(value);
     else if (flag === "--source-repo") options.sourceRepo = path.resolve(value);
     else if (flag === "--prepare-runtime" || flag === "--runtime-login") {
@@ -156,7 +156,6 @@ export function parseInstallerArguments(args: string[]) {
     !options.userKeys &&
     !options.migrate &&
     !options.stop &&
-    !options.stopLocalModels &&
     !options.prepareVoiceTools &&
     !setupCommand(options)
   )
@@ -177,6 +176,8 @@ export function parseInstallerArguments(args: string[]) {
     throw new Error("Keys need an instance.");
   if (options.stop && !options.instanceName)
     throw new Error("Stop needs an instance.");
+  if (options.extraHomes && !options.stop)
+    throw new Error("--extra-home requires --stop.");
   if (options.prepareVoiceTools && !options.instanceName)
     throw new Error("Voice tools preparation needs an instance.");
   return options;
@@ -503,6 +504,7 @@ async function stopInstallation(
   }, 150_000).unref();
   const outcome = await stopDesktopInstallation({
     home: options.home,
+    ...(options.extraHomes ? { extraHomes: options.extraHomes } : {}),
     instanceName: options.instanceName!,
     signal: AbortSignal.timeout(120_000),
     log: (message) => process.stderr.write(message.replace(/\n?$/, "\n")),
@@ -521,29 +523,6 @@ async function stopInstallation(
   if (expired) return;
   clearTimeout(watchdog);
   await save();
-  process.stdout.write(`${JSON.stringify(outcome)}\n`, () =>
-    process.exit(outcome.failed.length ? 1 : 0),
-  );
-}
-// Headless stop of the local models for the desktop's quit: the outcome as
-// one JSON line on stdout. The desktop does not wait for it to finish.
-async function stopLocalModels(
-  options: ReturnType<typeof parseInstallerArguments>,
-) {
-  const { stopDesktopLocalModels } = await import("./server/stop.js");
-  setTimeout(() => process.exit(1), 150_000).unref();
-  const outcome = await stopDesktopLocalModels({
-    home: options.home,
-    signal: AbortSignal.timeout(120_000),
-    log: (message) => process.stderr.write(message.replace(/\n?$/, "\n")),
-  }).catch((error: unknown) => ({
-    failed: [
-      {
-        home: options.home,
-        message: error instanceof Error ? error.message : String(error),
-      },
-    ],
-  }));
   process.stdout.write(`${JSON.stringify(outcome)}\n`, () =>
     process.exit(outcome.failed.length ? 1 : 0),
   );
@@ -724,7 +703,6 @@ if (
     !options.inspect &&
     !options.prefetchBifrost &&
     !options.stop &&
-    !options.stopLocalModels &&
     !options.prepareVoiceTools &&
     !setupCommand(options)
   )
@@ -740,7 +718,6 @@ if (
         options = undefined;
       });
   if (options?.stop) await stopInstallation(options);
-  else if (options?.stopLocalModels) await stopLocalModels(options);
   else if (options?.prepareVoiceTools) await prepareVoiceTools(options);
   else if (options?.migrate)
     process.stdout.write(`${JSON.stringify({ skipped })}\n`, () =>

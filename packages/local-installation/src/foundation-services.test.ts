@@ -2,8 +2,12 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { afterEach, expect, test, vi } from "vitest";
-import { prepareFoundationServices } from "./foundation-services.js";
+import {
+  prepareFoundationServices,
+  revokeFoundationGpuSharing,
+} from "./foundation-services.js";
 import type { Instance } from "./instance.js";
+import { withLocalModelsLock } from "./local-models-lock.js";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -143,4 +147,61 @@ test("the background controller shares GPUs unless sharing was declined", async 
     { run },
   );
   expect(run.mock.calls[2]?.[1]).not.toContain("--share-gpu");
+});
+
+test("prepareFoundationServices waits on withLocalModelsLock when runtime state exists, and revokeFoundationGpuSharing does not deadlock under the lock", async () => {
+  const { home, instance } = await fixture();
+  const control = path.join(home, "runtime/model-services");
+  await mkdir(path.join(home, "runtime/localmodels"), {
+    recursive: true,
+    mode: 0o700,
+  });
+  await mkdir(control, { recursive: true, mode: 0o700 });
+  const binding = {
+    schema: "localmodels.service-controller-binding/v1",
+    baseUrl: "http://127.0.0.1:18300",
+    keyFile: path.join(control, "control.key"),
+    bridgeRoot: path.join(control, "bridge"),
+  };
+
+  let releaseLock!: () => void;
+  const lockAcquired = new Promise<void>((resolve) => {
+    const held = new Promise<void>((done) => {
+      releaseLock = done;
+    });
+    void withLocalModelsLock(home, async () => {
+      resolve();
+      await held;
+    });
+  });
+  await lockAcquired;
+
+  const calls: string[] = [];
+  const run = vi.fn(async (_home: string, args: string[]) => {
+    calls.push(args.join(" "));
+    return { code: 0, stdout: JSON.stringify(binding), stderr: "" };
+  });
+
+  const pending = prepareFoundationServices(
+    instance,
+    "claude",
+    { home, signal: new AbortController().signal, lockWaitMs: 5_000 },
+    { run },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  expect(calls).toEqual([]);
+  releaseLock();
+  await pending;
+  expect(calls).toHaveLength(1);
+
+  // Calling revokeFoundationGpuSharing while already holding withLocalModelsLock
+  // (as prepareLocalModels does) must succeed immediately without deadlocking.
+  await withLocalModelsLock(home, async () => {
+    await revokeFoundationGpuSharing(
+      instance,
+      { home, mainPlan: true, signal: new AbortController().signal },
+      { run },
+    );
+  });
+  expect(calls).toHaveLength(2);
 });

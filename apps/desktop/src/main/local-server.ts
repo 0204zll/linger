@@ -527,6 +527,9 @@ export interface LocalServerOptions {
   // WATCH_MS and UNREACHABLE_GRACE_MS by default.
   readonly watchMs?: number;
   readonly unreachableGraceMs?: number;
+  // How long an explicit quit waits for the installer to stop local background
+  // services before detaching and exiting; QUIT_STOP_WAIT_MS by default.
+  readonly quitStopWaitMs?: number;
   // Runs the installer's headless setup commands; spawns installer.js by
   // default.
   readonly setupCommand?: SetupCommandRunner;
@@ -544,6 +547,12 @@ const WATCH_MS = 30_000;
 // Longer than a service supervisor's restart delays (1, 2 and 5 seconds)
 // plus a web start, so a restart it has under way is not doubled.
 const UNREACHABLE_GRACE_MS = 20_000;
+// How long an explicit quit waits for the detached stop helper to finish
+// stopping all local background services before exiting anyway.
+const QUIT_STOP_WAIT_MS = 20_000;
+// How long an explicit quit waits for an aborted resume subprocess to release
+// the instance lock before spawning `--stop`.
+const RESUME_ABORT_WAIT_MS = 3_000;
 // A ready server counts as stopped only after this many unanswered checks in
 // a row, spread over the grace, each waiting longer than a launch's fast
 // check: one under heavy load (such as local model inference) can answer
@@ -649,9 +658,12 @@ export class LocalServerModule implements Module {
   #attempt = 0;
   #origin: string | undefined;
   #resuming = false;
+  #activeResume: Promise<void> | undefined;
+  #activeReconcile: Promise<void> | undefined;
   #busyCount = 0;
   #started = false;
   #running: Promise<void> | undefined;
+  #hadRunningInstallAtStop = false;
   #check: LocalModelsCheck = { state: "unchecked" };
   #checkedAt: number | undefined;
   // Read once from the bundled installer's distribution.
@@ -719,6 +731,7 @@ export class LocalServerModule implements Module {
   #installAbort: AbortController | undefined;
   #source: LocalServerStatus["source"];
   #installer: InstallerApi | undefined;
+  #installerHome: string | undefined;
 
   constructor(options: LocalServerOptions) {
     this.#options = options;
@@ -825,7 +838,7 @@ export class LocalServerModule implements Module {
     this.#watch.unref?.();
   }
 
-  async stop(reason: StopReason): Promise<void> {
+  async stop(_reason: StopReason): Promise<void> {
     this.#offRetry?.();
     this.#offUnreachable?.();
     clearInterval(this.#watch);
@@ -834,9 +847,13 @@ export class LocalServerModule implements Module {
     this.#offDaemon?.();
     this.#offDaemonConnection?.();
     this.#offComputerChanged?.();
-    // The installer manager keeps running a started installation; it exits
-    // by itself once idle. Setup's own runtime installs and sign-ins stop,
-    // and so does a background model download (Settings › Models resumes it).
+    // Stop in-process work right away (setup runtime installs/sign-ins,
+    // prestage, background model downloads, and any in-flight resume/reconcile).
+    // On explicit Quit, `index.ts` calls `stopLocalServicesOnQuit()` after
+    // `ModuleHost.stop()` finishes so ComputerDaemon and WindowManager are
+    // already stopped and the bounded `--stop` wait is not clipped by
+    // ModuleHost's 5 s module timeout.
+    this.#hadRunningInstallAtStop = this.#running !== undefined;
     this.#cancelPrestage("stopped");
     this.#cancelBackgroundReconcile();
     this.#runtimes.stopAll();
@@ -846,7 +863,14 @@ export class LocalServerModule implements Module {
       this.#busyCount = 0;
       this.#ctx?.bus.emit("local-server.busy", false);
     }
-    if (reason === "quit") await this.#stopLocalModels();
+  }
+
+  // Runs after `ModuleHost.stop("quit")` completes so ComputerDaemon and
+  // WindowManager are already stopped and the bounded shutdown wait is not
+  // capped by ModuleHost's 5 s per-module timeout.
+  async stopLocalServicesOnQuit(): Promise<void> {
+    await this.#waitForInFlightResume();
+    await this.#stopLocalServices();
   }
 
   #acquireBusy(): void {
@@ -860,66 +884,135 @@ export class LocalServerModule implements Module {
     if (this.#busyCount === 0) this.#ctx?.bus.emit("local-server.busy", false);
   }
 
-  // The Computer exits with the app, so after a quit nothing uses the local
-  // models: the bundled installer unloads the model library's models and
-  // stops the stack with the gateway the localmodels tool started, which
-  // would otherwise keep their memory and ports until the next reboot. The
-  // services and the model controller keep running, as after every quit;
-  // the next launch's resume brings the approved stack up again while the
-  // model source is still local. The stop runs on
-  // after the app is gone, its output in the installer's folder. An update
-  // or an uninstall stops the models with the services instead.
-  async #stopLocalModels(): Promise<void> {
-    if (!(await this.#readRecord()) || !existsSync(this.#installerScript()))
-      return;
+  async #waitForInFlightResume(): Promise<void> {
+    const active = [this.#activeResume, this.#activeReconcile].filter(
+      (task): task is Promise<void> => task !== undefined,
+    );
+    if (active.length === 0) return;
+    await Promise.race([
+      Promise.allSettled(active),
+      new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, RESUME_ABORT_WAIT_MS);
+        timer.unref?.();
+      }),
+    ]);
+  }
+
+  // Closing the main window only hides it to the tray for warm reopen; an
+  // explicit Quit stops every local background service (teamhub, livekit,
+  // node-services, web, postgres, model controller, and local models/speech)
+  // through the bundled installer's `--stop --instance desktop` command.
+  // Waits bounded so processes and ports are released before exit, detaching
+  // only if shutdown takes longer than `quitStopWaitMs`. Updates, relaunches,
+  // and uninstaller `--quit` pass `reason = "update"` and skip this so they
+  // never race the updater or uninstaller.
+  async #stopLocalServices(): Promise<void> {
+    const hasLocalState =
+      (await this.#readRecord()) !== undefined ||
+      this.#running !== undefined ||
+      this.#hadRunningInstallAtStop ||
+      this.#installer !== undefined;
+    this.#hadRunningInstallAtStop = false;
+    if (!hasLocalState || !existsSync(this.#installerScript())) return;
+    const extraHomes: string[] = [];
+    const defaultHomeResolved = path.resolve(this.#options.home);
+    for (const candidate of [this.#location, this.#home, this.#installerHome]) {
+      if (!candidate) continue;
+      const resolved = path.resolve(candidate);
+      if (resolved !== defaultHomeResolved && !extraHomes.includes(resolved)) {
+        extraHomes.push(resolved);
+      }
+    }
     const directory = path.join(this.#options.home, "installer");
     let output: number;
     try {
       await mkdir(directory, { recursive: true, mode: 0o700 });
-      output = openSync(
-        path.join(directory, "local-models-stop.log"),
-        "w",
-        0o600,
-      );
+      output = openSync(path.join(directory, "quit-stop.log"), "w", 0o600);
     } catch (error) {
-      this.#ctx?.log.warn("local_server.local_models_stop_failed", {
+      this.#ctx?.log.warn("local_server.quit_stop_failed", {
         error: String(error),
       });
       return;
     }
+    const waitMs = this.#options.quitStopWaitMs ?? QUIT_STOP_WAIT_MS;
+    const startedAt = Date.now();
+    let child: ReturnType<typeof spawn>;
     try {
-      const child = spawn(
+      child = spawn(
         process.execPath,
         [
           ...linuxNodeFdHygieneArgs(this.#options.platform),
           this.#installerScript(),
           "--home",
           this.#options.home,
-          "--stop-local-models",
+          ...extraHomes.flatMap((extraHome) => ["--extra-home", extraHome]),
+          "--stop",
+          "--instance",
+          LOCAL_INSTANCE,
         ],
         {
           detached: true,
           // A detached Windows process otherwise opens its own console window.
           windowsHide: true,
-          // It runs after the app quits, maybe during an update's swap, and
-          // Windows refuses to rename a directory that is a process's cwd.
+          // Keep cwd outside the app install directory so Windows never holds a
+          // directory handle open if a later update renames the install folder.
           cwd: directory,
           stdio: ["ignore", output, output],
           env: { ...this.#daemonEnv(), ELECTRON_RUN_AS_NODE: "1" },
         },
       );
-      child.once("error", (error) =>
-        this.#ctx?.log.warn("local_server.local_models_stop_failed", {
-          error: String(error),
-        }),
-      );
-      child.unref();
-      this.#ctx?.log.info("local_server.local_models_stopping", {
-        home: this.#options.home,
+    } catch (error) {
+      this.#ctx?.log.warn("local_server.quit_stop_failed", {
+        error: String(error),
       });
+      return;
     } finally {
       closeSync(output);
     }
+    this.#ctx?.log.info("local_server.quit_stopping", {
+      home: this.#options.home,
+      instance: LOCAL_INSTANCE,
+    });
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = (): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        child.off("exit", onExit);
+        child.off("error", onError);
+        resolve();
+      };
+      const onExit = (
+        code: number | null,
+        signal: NodeJS.Signals | null,
+      ): void => {
+        this.#ctx?.log.info("local_server.quit_stop_completed", {
+          home: this.#options.home,
+          code,
+          ...(signal ? { signal } : {}),
+          duration_ms: Date.now() - startedAt,
+        });
+        finish();
+      };
+      const onError = (error: Error): void => {
+        this.#ctx?.log.warn("local_server.quit_stop_failed", {
+          error: String(error),
+        });
+        finish();
+      };
+      const timer = setTimeout(() => {
+        this.#ctx?.log.warn("local_server.quit_stop_timed_out", {
+          home: this.#options.home,
+          wait_ms: waitMs,
+        });
+        child.unref();
+        finish();
+      }, waitMs);
+      timer.unref?.();
+      child.once("exit", onExit);
+      child.once("error", onError);
+    });
   }
 
   async resumable(serverUrl: string): Promise<boolean> {
@@ -2302,6 +2395,7 @@ export class LocalServerModule implements Module {
         this.#launchInstaller(node, home, repo, signal),
       );
       this.#installer = installer;
+      this.#installerHome = home;
       let prewarmedOrigin: string | undefined;
       const prewarm = (origin: string): void => {
         if (prewarmedOrigin && sameOrigin(prewarmedOrigin, origin)) return;
@@ -4507,7 +4601,15 @@ export class LocalServerModule implements Module {
   // brings a newer source package (it was installed over an older one), the
   // services move to it first: the window and the Computer already are this
   // version, and the older services would serve the older interface.
-  async #resume(record: LocalRecord, signal: AbortSignal): Promise<void> {
+  #resume(record: LocalRecord, signal: AbortSignal): Promise<void> {
+    const task = this.#resumeInner(record, signal).finally(() => {
+      if (this.#activeResume === task) this.#activeResume = undefined;
+    });
+    this.#activeResume = task;
+    return task;
+  }
+
+  async #resumeInner(record: LocalRecord, signal: AbortSignal): Promise<void> {
     this.#cancelBackgroundReconcile();
     let currentRecord = record;
     this.#origin = record.origin;
@@ -4618,12 +4720,17 @@ export class LocalServerModule implements Module {
                   signal,
                   reconcileAbort.signal,
                 ]);
-                void this.#reconcileAfterFastReady(
+                const reconcileTask = this.#reconcileAfterFastReady(
                   currentRecord,
                   reconcileAbort,
                   reconcileSignal,
                   startedAt,
-                );
+                ).finally(() => {
+                  if (this.#activeReconcile === reconcileTask) {
+                    this.#activeReconcile = undefined;
+                  }
+                });
+                this.#activeReconcile = reconcileTask;
                 return;
               }
             }
@@ -4918,6 +5025,7 @@ export class LocalServerModule implements Module {
     };
     onStage?.("installer_resume");
     const resumeStartedAt = Date.now();
+    signal.throwIfAborted();
     const outcome = await new Promise<ResumeOutcome>((resolve, reject) => {
       const child = spawn(
         node,
@@ -4939,26 +5047,81 @@ export class LocalServerModule implements Module {
           // opens a console window for it.
           windowsHide: true,
           env,
-          signal,
         },
       );
       let output = "";
       let settled = false;
       let exited = false;
       let exitedCode: number | null = null;
+      let abortReason: unknown;
+      let spawnError: unknown;
       let drainTimer: NodeJS.Timeout | undefined;
-      const finish = (code: number | null, destroyStdout = false) => {
-        if (settled) return;
-        settled = true;
+      let escalationTimer: NodeJS.Timeout | undefined;
+      const cleanup = () => {
+        signal.removeEventListener("abort", onAbort);
         if (drainTimer) {
           clearTimeout(drainTimer);
           drainTimer = undefined;
         }
+        if (escalationTimer) {
+          clearTimeout(escalationTimer);
+          escalationTimer = undefined;
+        }
+      };
+      const finish = (code: number | null, destroyStdout = false) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
         if (destroyStdout) child.stdout.destroy();
+        if (abortReason !== undefined) {
+          reject(abortReason);
+          return;
+        }
+        if (spawnError !== undefined) {
+          reject(spawnError);
+          return;
+        }
         const parsed = parseResumeOutcome(output);
         if (parsed) resolve(parsed);
         else reject(new Error(`The installer exited with code ${code}`));
       };
+      // Handle abort manually instead of passing a signal option to Node's
+      // child process spawner, which rejects immediately before the child
+      // finishes its SIGTERM cleanup and releases the instance lock.
+      const onAbort = () => {
+        if (settled) return;
+        abortReason ??=
+          signal.reason ?? new DOMException("Aborted", "AbortError");
+        try {
+          if (process.platform === "win32") child.kill();
+          else child.kill("SIGTERM");
+        } catch {
+          // Already exited.
+        }
+        escalationTimer ??= setTimeout(() => {
+          if (settled) return;
+          try {
+            if (process.platform === "win32" && child.pid) {
+              spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+                stdio: "ignore",
+                windowsHide: true,
+              }).once("error", () => {
+                try {
+                  child.kill("SIGKILL");
+                } catch {
+                  // Already exited.
+                }
+              });
+            } else {
+              child.kill("SIGKILL");
+            }
+          } catch {
+            // Already exited.
+          }
+        }, 2_000);
+        escalationTimer.unref?.();
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
       child.stdout.on("data", (chunk: Buffer) => {
         output += chunk.toString("utf8");
         if (exited && !settled && parseResumeOutcome(output, true))
@@ -4966,13 +5129,14 @@ export class LocalServerModule implements Module {
       });
       child.once("error", (error) => {
         if (settled) return;
-        settled = true;
-        if (drainTimer) {
-          clearTimeout(drainTimer);
-          drainTimer = undefined;
+        if (child.pid === undefined) {
+          settled = true;
+          cleanup();
+          child.stdout.destroy();
+          reject(error);
+          return;
         }
-        child.stdout.destroy();
-        reject(error);
+        spawnError ??= error;
       });
       child.once("close", (code) => finish(code));
       // Detached native services spawned during --resume can inherit the
@@ -4984,6 +5148,10 @@ export class LocalServerModule implements Module {
         if (settled) return;
         exited = true;
         exitedCode = code;
+        if (abortReason !== undefined) {
+          finish(code, true);
+          return;
+        }
         if (parseResumeOutcome(output, true)) {
           finish(code, true);
           return;

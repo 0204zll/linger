@@ -8,6 +8,7 @@ import {
   readPrivate,
   withInstanceLock,
   type Instance,
+  type InstanceLockOptions,
 } from "./instance.js";
 import {
   liveKitEnvironment,
@@ -92,6 +93,10 @@ export interface SourceInstallOptions {
         options: BackgroundVoiceToolsLaunchOptions,
       ) => BackgroundVoiceToolsHandle | undefined)
     | false;
+  // Maximum milliseconds to wait for an in-flight operation (such as a detached
+  // quit `--stop`) to release the instance lock before failing with INSTANCE_BUSY.
+  // Defaults to 30 s on resume/update paths and 0 otherwise.
+  lockWaitMs?: number;
 }
 export interface EnvironmentReport {
   platform: string;
@@ -241,6 +246,7 @@ export async function prepareSourceConfiguration(
     // memory only: the caller saves the binding (saveSourceBinding) once
     // the services run from it.
     rebindSource?: boolean;
+    lock?: InstanceLockOptions;
   },
 ): Promise<{
   instance: Instance;
@@ -250,7 +256,9 @@ export async function prepareSourceConfiguration(
 }> {
   const repo = await validateSourceRepository(repository);
   const instance = await initializeInstance({ ...options, releaseDir: repo });
-  return withInstanceLock(instance, async () => {
+  const runLocked = <T>(fn: () => Promise<T>) =>
+    withInstanceLock(instance, fn, options.lock);
+  return runLocked(async () => {
     if (
       options.rebindSource &&
       instance.mode === "source-native" &&

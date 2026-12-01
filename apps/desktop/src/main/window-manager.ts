@@ -350,9 +350,12 @@ export class WindowManagerModule implements Module {
     this.#window = undefined;
   }
 
-  // Lets the next close really close the window.
+  // Lets the next close really close the window and hides it immediately so
+  // explicit quit feels instant while local services finish shutting down.
   prepareQuit(): void {
     this.#quitting = true;
+    this.hide();
+    this.#voiceWindow?.close();
   }
 
   window(): BaseWindow | undefined {
@@ -410,6 +413,7 @@ export class WindowManagerModule implements Module {
   }
 
   show(): void {
+    if (this.#quitting) return;
     if (this.#window) {
       this.#pendingShow = false;
       this.#clearRevealTimer();

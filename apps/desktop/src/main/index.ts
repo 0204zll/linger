@@ -500,23 +500,48 @@ async function main(): Promise<void> {
   ];
   const host = new ModuleHost(modules, { config, log, bus });
 
-  const showApp = (): void => setup.showApp();
   // The uninstaller, or setup replacing this release, asked to quit.
   let replacing = false;
+  let quitting = false;
+  const showApp = (): void => {
+    if (quitting) return;
+    setup.showApp();
+  };
+  // Reopening or activating during explicit Quit's bounded teardown must not
+  // create a broken SetupWindow (after app:// unregistered) or silently drop
+  // the user's launch; schedule a clean relaunch once teardown finishes.
+  const requestReopenDuringQuit = (): void => {
+    if (quitting && !replacing && !updating) {
+      relaunch = true;
+    }
+  };
   app.on("second-instance", (_event, argv) => {
     // Without asking: the uninstaller is removing the app.
     if (quitRequested(argv)) {
       replacing = true;
+      relaunch = false;
       app.quit();
-    } else showApp();
+    } else if (quitting) {
+      requestReopenDuringQuit();
+    } else {
+      showApp();
+    }
   });
-  app.on("activate", showApp);
+  app.on("activate", () => {
+    if (quitting) {
+      requestReopenDuringQuit();
+    } else {
+      showApp();
+    }
+  });
   // Closing the main window hides to the tray when available; quitting is
   // triggered explicitly from Setup/main close handlers or the tray menu.
   app.on("window-all-closed", () => {});
+  const relaunchArgs = (): string[] =>
+    process.argv.slice(1).filter((arg) => arg !== "--background");
   const relaunchApp = async (): Promise<void> => {
     if (!macAppBundle) {
-      app.relaunch();
+      app.relaunch({ args: relaunchArgs() });
       return;
     }
     try {
@@ -533,10 +558,9 @@ async function main(): Promise<void> {
         app_bundle: macAppBundle,
         error: String(error),
       });
-      app.relaunch();
+      app.relaunch({ args: relaunchArgs() });
     }
   };
-  let quitting = false;
   app.on("before-quit", (event) => {
     event.preventDefault();
     if (quitting) return;
@@ -544,8 +568,17 @@ async function main(): Promise<void> {
     windows.prepareQuit();
     // Setup and the uninstaller stop the services and the local models
     // themselves right after --quit; a stop from here would race theirs.
+    const stopReason = relaunch || updating || replacing ? "update" : "quit";
     void host
-      .stop(relaunch || updating || replacing ? "update" : "quit")
+      .stop(stopReason)
+      .then(async () => {
+        // Run the bounded local-service teardown after ModuleHost.stop() so
+        // ComputerDaemon and WindowManager are already stopped and the 20 s
+        // bounded wait is not cut off by ModuleHost's 5 s per-module timeout.
+        if (stopReason === "quit") {
+          await localServer.stopLocalServicesOnQuit();
+        }
+      })
       .finally(async () => {
         if (relaunch) await relaunchApp();
         app.exit(0);

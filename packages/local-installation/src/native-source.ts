@@ -26,6 +26,7 @@ import {
   readLocalIdentityKey,
   withInstanceLock,
   type Instance,
+  type InstanceLockOptions,
 } from "./instance.js";
 import {
   prepareNativeDependencies,
@@ -89,6 +90,7 @@ import {
 import {
   hasPendingLibraryModelsToRestore,
   isLocalRuntimeModel,
+  LOCAL_MODELS_LOCK_WAIT_MS,
   localModelsDegradedFromError,
   localModelsDegradedFromOutcome,
   prepareLocalModels,
@@ -484,6 +486,7 @@ export async function prepareNativeConfiguration(
     computerName?: string;
     externalComputer?: boolean;
     rebindSource?: boolean;
+    lock?: InstanceLockOptions;
   } = {},
 ) {
   const repo = await validateSourceRepository(repository);
@@ -1071,9 +1074,21 @@ async function runNativeSource(
       };
     // The desktop owns its instance and ships a new source package with
     // each update, so its instance follows the bundled checkout.
+    const lockWaitMs =
+      options.lockWaitMs ??
+      (options.resume || options.reuseInstalledIfCompatible ? 30_000 : 0);
+    const lockOptions: InstanceLockOptions | undefined =
+      lockWaitMs > 0
+        ? {
+            deadline: Date.now() + lockWaitMs,
+            retryMs: 200,
+            signal: options.signal,
+          }
+        : undefined;
     const configured = await prepareNativeConfiguration(options.repo, {
       ...options,
       rebindSource: options.externalComputer,
+      ...(lockOptions ? { lock: lockOptions } : {}),
     });
     instance = configured.instance;
     for (const [key, value] of Object.entries(configured.env))
@@ -1089,7 +1104,9 @@ async function runNativeSource(
     for (const message of configured.warnings)
       emit({ kind: "log", stage, message });
     const current = instance;
-    return await withInstanceLock(current, async () => {
+    const runLocked = (fn: () => Promise<InstallOutcome>) =>
+      withInstanceLock(current, fn, lockOptions);
+    return await runLocked(async () => {
       const home = path.resolve(current.root, "../..");
       const explicitLocal =
         options.setupChoice === "local-models" ||
@@ -1383,6 +1400,9 @@ async function runNativeSource(
                     onEvent: emit,
                     ...(options.localModel
                       ? { localModel: options.localModel }
+                      : {}),
+                    ...(resumeLocalModels
+                      ? { lockWaitMs: LOCAL_MODELS_LOCK_WAIT_MS }
                       : {}),
                     localModelsApproval: options.localModelsApproval,
                     localModelsReplan: options.localModelsReplan,
@@ -2729,10 +2749,12 @@ async function reclaimEarlierProcesses(
 export async function stopNativeSource(
   instance: Instance,
   signal?: AbortSignal,
-  options: { log?: (message: string) => void } = {},
+  options: { log?: (message: string) => void; lock?: InstanceLockOptions } = {},
 ) {
   requireNative(instance);
-  await withInstanceLock(instance, async () => {
+  const runLocked = (fn: () => Promise<void>) =>
+    withInstanceLock(instance, fn, options.lock);
+  await runLocked(async () => {
     const timings: [string, string][] = [];
     const seconds = (ms: number) => (ms / 1000).toFixed(1);
     const timedStep = async (

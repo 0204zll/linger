@@ -172,7 +172,7 @@ async function main() {
   const ownerFile = path.join(ownerDir, "owner.json");
   writeFileSync(ownerFile, JSON.stringify(owner), { mode: 0o600 });
   process.on("exit", () => rmSync(ownerDir, { recursive: true, force: true }));
-  const stopLog = path.join(home, "installer", "local-models-stop.log");
+  const stopLog = path.join(home, "installer", "quit-stop.log");
 
   const log = (event, fields = {}) =>
     process.stdout.write(
@@ -642,7 +642,7 @@ foreach ($id in @(${ids.join(",")})) {
         }
       }, 150_000);
       check(
-        "the local model stop finished without failures",
+        "the quit service stop finished without failures",
         outcome?.failed?.length === 0,
         {
           outcome,
@@ -653,23 +653,36 @@ foreach ($id in @(${ids.join(",")})) {
       check("model engines and the model gateway exited", gone === true, {
         left: engines.filter(alive),
       });
+      const services = before.serving.filter((pid) =>
+        pids(before.services).includes(pid),
+      );
+      const servicesGone = await waitFor(() => !services.some(alive), 30_000);
+      check(
+        "the collaboration services exited with explicit quit",
+        servicesGone === true,
+        { left: services.filter(alive) },
+      );
+      const controllers = pids(before.controller);
+      const controllersGone = await waitFor(
+        () => !controllers.some(alive),
+        30_000,
+      );
+      check(
+        "the model controller exited with explicit quit",
+        controllersGone === true,
+        { left: controllers.filter(alive) },
+      );
       const ports = listeningPorts();
       const held = before.ports.localModels.filter((port) =>
         [...ports.values()].some((set) => set.has(port)),
       );
       check("their ports are free", held.length === 0, { held });
-      check(
-        "the collaboration services keep running",
-        before.serving
-          .filter((pid) => pids(before.services).includes(pid))
-          .every(alive),
-      );
       const leftovers = snapshot();
       check("no daemon is left", leftovers.daemon.length === 0, {
         daemon: pids(leftovers.daemon),
       });
       note(
-        `kept: controller ${pids(leftovers.controller).join(",") || "none"}`,
+        `remaining: services ${pids(leftovers.services).join(",") || "none"}, controller ${pids(leftovers.controller).join(",") || "none"}`,
       );
     },
 

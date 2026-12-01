@@ -152,11 +152,26 @@ if (args.includes("--user-keys")) {
   process.stdout.write(JSON.stringify({ saved: names }) + "\n");
   process.exit(0);
 }
-if (args.includes("--stop-local-models")) {
-  // The quit's stop of the local models; its output goes to a log file.
-  fs.writeFileSync(path.join(home, "stop-local-models.json"), JSON.stringify({ args, runAsNode: process.env.ELECTRON_RUN_AS_NODE }));
-  process.stdout.write(JSON.stringify({ failed: [] }) + "\n");
-  process.exit(0);
+if (args.includes("--stop")) {
+  // Explicit quit stops every local background service and local model via
+  // --stop --instance desktop; its output goes to installer/quit-stop.log.
+  if (fs.existsSync(path.join(home, "resume-trap-sigterm"))) {
+    fs.appendFileSync(path.join(home, "quit-order.log"), "stop-started\n");
+  }
+  const slowMs = fs.existsSync(path.join(home, "stop-slow"))
+    ? Number(fs.readFileSync(path.join(home, "stop-slow"), "utf8").trim()) || 500
+    : 0;
+  const finishStop = () => {
+    fs.writeFileSync(
+      path.join(home, "stop-services.json"),
+      JSON.stringify({ args, runAsNode: process.env.ELECTRON_RUN_AS_NODE }),
+    );
+    process.stdout.write(JSON.stringify({ failed: [] }) + "\n");
+    process.exit(0);
+  };
+  if (slowMs > 0) setTimeout(finishStop, slowMs);
+  else finishStop();
+  return;
 }
 if (args.includes("--migrate")) {
   // Converts every legacy instance record, except a "desktop" that
@@ -316,6 +331,20 @@ if (args.includes("--prefetch-bifrost")) {
 fs.mkdirSync(path.join(home, "installer"), { recursive: true });
 fs.writeFileSync(path.join(home, "installer", "args.json"), JSON.stringify(args));
 if (args.includes("--resume")) {
+  if (fs.existsSync(path.join(home, "resume-trap-sigterm"))) {
+    const delayMs =
+      Number(fs.readFileSync(path.join(home, "resume-trap-sigterm"), "utf8").trim()) ||
+      200;
+    process.on("SIGTERM", () => {
+      setTimeout(() => {
+        fs.appendFileSync(path.join(home, "quit-order.log"), "resume-exited\n");
+        process.exit(143);
+      }, delayMs);
+    });
+    fs.writeFileSync(path.join(home, "resume-started"), String(process.pid));
+    setInterval(() => {}, 1000);
+    return;
+  }
   fs.writeFileSync(
     path.join(home, "installer", "resume-env.json"),
     JSON.stringify({
@@ -5056,28 +5085,99 @@ describe("LocalServerModule after a restart", () => {
     await f.host.stop("quit");
   });
 
-  it("stops the local models when the person quits, without waiting for them", async () => {
-    const stopped = (home: string) => path.join(home, "stop-local-models.json");
+  it("stops all local background services when the person explicitly quits and waits for completion", async () => {
+    const stopped = (home: string) => path.join(home, "stop-services.json");
     const f = fixture({}, enrolled, record);
     await f.host.start();
     await waitForInstaller(() => expect(f.module.status().phase).toBe("ready"));
     await f.host.stop("quit");
-    // It runs on after the app is gone; its outcome goes to the log.
-    await waitForInstaller(() =>
-      expect(
-        readFileSync(
-          path.join(f.home, "installer", "local-models-stop.log"),
-          "utf8",
-        ),
-      ).toBe('{"failed":[]}\n'),
-    );
+    // ModuleHost.stop() finishes fast without spawning --stop inside the 5 s module timeout.
+    expect(existsSync(stopped(f.home))).toBe(false);
+    await f.module.stopLocalServicesOnQuit();
+    // Explicit quit waits for the stop helper to exit so services and ports are
+    // already released before app.exit(0).
+    expect(
+      readFileSync(path.join(f.home, "installer", "quit-stop.log"), "utf8"),
+    ).toBe('{"failed":[]}\n');
     expect(JSON.parse(readFileSync(stopped(f.home), "utf8"))).toEqual({
-      args: ["--home", f.home, "--stop-local-models"],
+      args: ["--home", f.home, "--stop", "--instance", LOCAL_INSTANCE],
       runAsNode: "1",
     });
   });
 
-  it("leaves the local models running for an update, and stops none without an installation", async () => {
+  it("allows stopLocalServicesOnQuit waits longer than ModuleHost's 5 s stop timeout", async () => {
+    const restoreClock = fakeClock();
+    try {
+      const f = fixture({ quitStopWaitMs: 12_000 }, enrolled, (home) => {
+        record(home);
+        writeFileSync(path.join(home, "stop-slow"), "120");
+      });
+      await f.host.start();
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
+      await f.host.stop("quit");
+      // Advance virtual time well past ModuleHost's 5 s timeout while the
+      // helper finishes under the real 12 s quitStopWaitMs budget.
+      const stopPromise = f.module.stopLocalServicesOnQuit();
+      await vi.advanceTimersByTimeAsync(7_000);
+      await stopPromise;
+      expect(existsSync(path.join(f.home, "stop-services.json"))).toBe(true);
+      expect(
+        readFileSync(path.join(f.home, "installer", "quit-stop.log"), "utf8"),
+      ).toBe('{"failed":[]}\n');
+    } finally {
+      restoreClock();
+    }
+  });
+
+  it.skipIf(isWindowsHost)(
+    "waits for an aborted --resume child trapping SIGTERM to exit before spawning --stop",
+    async () => {
+      const f = fixture(
+        {
+          fetch: (async () => {
+            throw new Error("cold");
+          }) as typeof fetch,
+        },
+        enrolled,
+        (home) => {
+          record(home);
+          writeFileSync(path.join(home, "resume-trap-sigterm"), "200");
+        },
+      );
+      await f.host.start();
+      await waitForInstaller(() =>
+        expect(existsSync(path.join(f.home, "resume-started"))).toBe(true),
+      );
+      await f.host.stop("quit");
+      await f.module.stopLocalServicesOnQuit();
+      expect(
+        readFileSync(path.join(f.home, "quit-order.log"), "utf8")
+          .trim()
+          .split("\n"),
+      ).toEqual(["resume-exited", "stop-started"]);
+    },
+  );
+
+  it("detaches and resolves quit when stopping local services exceeds quitStopWaitMs", async () => {
+    const f = fixture({ quitStopWaitMs: 80 }, enrolled, (home) => {
+      record(home);
+      writeFileSync(path.join(home, "stop-slow"), "400");
+    });
+    await f.host.start();
+    await waitForInstaller(() => expect(f.module.status().phase).toBe("ready"));
+    const startedAt = Date.now();
+    await f.host.stop("quit");
+    await f.module.stopLocalServicesOnQuit();
+    expect(Date.now() - startedAt).toBeLessThan(350);
+    // The detached stop helper still completes in the background.
+    await waitForInstaller(() =>
+      expect(existsSync(path.join(f.home, "stop-services.json"))).toBe(true),
+    );
+  });
+
+  it("leaves local services running for an update, and stops none without an installation", async () => {
     const update = fixture({}, enrolled, record);
     await update.host.start();
     await waitForInstaller(() =>
@@ -5087,9 +5187,97 @@ describe("LocalServerModule after a restart", () => {
     const none = fixture();
     await none.host.start();
     await none.host.stop("quit");
+    await none.module.stopLocalServicesOnQuit();
     await delay(300);
     for (const home of [update.home, none.home])
-      expect(existsSync(path.join(home, "stop-local-models.json"))).toBe(false);
+      expect(existsSync(path.join(home, "stop-services.json"))).toBe(false);
+  });
+
+  it("passes --extra-home when quitting mid-install into a custom folder before local-server.json exists", async () => {
+    const f = fixture(
+      (home) => ({
+        ...withCheckout(home),
+        fetch: ((_url, init) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener(
+              "abort",
+              () => reject(init.signal?.reason ?? new Error("aborted")),
+              { once: true },
+            );
+          })) as typeof fetch,
+      }),
+      {},
+      checkout,
+    );
+    const otherHome = path.join(f.root, "other-home");
+    await f.host.start();
+    await f.module.chooseLocation(otherHome);
+    const chosenHome = f.module.status().location.path;
+    expect(f.module.status().location.error).toBeUndefined();
+    expect(path.resolve(chosenHome)).not.toBe(path.resolve(f.home));
+    // Simulate an in-flight install before desktop/local-server.json is written.
+    const installPromise = f.module.begin().catch(() => undefined);
+    await waitForInstaller(() =>
+      expect(["preparing", "installing"]).toContain(f.module.status().phase),
+    );
+    await f.host.stop("quit");
+    await f.module.stopLocalServicesOnQuit();
+    await installPromise;
+    expect(
+      JSON.parse(readFileSync(path.join(f.home, "stop-services.json"), "utf8")),
+    ).toEqual({
+      args: [
+        "--home",
+        f.home,
+        "--extra-home",
+        path.resolve(chosenHome),
+        "--stop",
+        "--instance",
+        LOCAL_INSTANCE,
+      ],
+      runAsNode: "1",
+    });
+  });
+
+  it("still runs --stop with --extra-home on quit after a failed first install before local-server.json is written", async () => {
+    const f = fixture(
+      (home) => ({
+        ...withCheckout(home),
+        signIn: async () => {
+          throw new Error("sign-in failed after services started");
+        },
+      }),
+      {},
+      checkout,
+    );
+    const otherHome = path.join(f.root, "failed-install-home");
+    await f.host.start();
+    await f.module.chooseLocation(otherHome);
+    const chosenHome = f.module.status().location.path;
+    await f.module.begin().catch(() => undefined);
+    expect(f.module.status().phase).toBe("failed");
+    expect(existsSync(path.join(f.home, "desktop", "local-server.json"))).toBe(
+      false,
+    );
+
+    // Even after #running has settled and no local-server.json exists, quitting
+    // must still invoke --stop for the home where the installer manager ran.
+    await f.host.stop("quit");
+    await f.module.stopLocalServicesOnQuit();
+    expect(
+      JSON.parse(readFileSync(path.join(f.home, "stop-services.json"), "utf8")),
+    ).toEqual({
+      args: [
+        "--home",
+        f.home,
+        "--extra-home",
+        path.resolve(chosenHome),
+        "--stop",
+        "--instance",
+        LOCAL_INSTANCE,
+      ],
+      runAsNode: "1",
+    });
   });
 
   it("moves the keys of the unpacked source's .env into the instance's user.env once", async () => {

@@ -819,7 +819,7 @@ async function main() {
     }
   }
 
-  const stopLog = path.join(home, "installer", "local-models-stop.log");
+  const stopLog = path.join(home, "installer", "quit-stop.log");
   let baseline = null;
   let durableData = null;
   const phaseSummaries = [];
@@ -924,24 +924,16 @@ async function main() {
       } else if (phase === "quit-reopen") {
         const beforeSnap = processSnapshot(appExe, home);
         const quitAt = await gracefulQuit(beforeSnap);
-        if (baseline?.usesLocalModels) {
-          await waitFor(() => {
-            if (
-              !existsSync(stopLog) ||
-              statSync(stopLog).mtimeMs < quitAt - 1000
-            )
-              return undefined;
-            const line = readFileSync(stopLog, "utf8")
-              .trim()
-              .split("\n")
-              .at(-1);
-            try {
-              return JSON.parse(line ?? "");
-            } catch {
-              return undefined;
-            }
-          }, 150_000);
-        }
+        await waitFor(() => {
+          if (!existsSync(stopLog) || statSync(stopLog).mtimeMs < quitAt - 1000)
+            return undefined;
+          const line = readFileSync(stopLog, "utf8").trim().split("\n").at(-1);
+          try {
+            return JSON.parse(line ?? "");
+          } catch {
+            return undefined;
+          }
+        }, 150_000);
         launchApp();
         await waitAfterLaunch(Boolean(baseline?.usesLocalModels));
         const current = await captureState({

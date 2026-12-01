@@ -2,12 +2,13 @@ import { access, readFile } from "node:fs/promises";
 import path from "node:path";
 
 import {
-  INSTANCE_BUSY,
   loadInstance,
+  type InstanceLockOptions,
 } from "@linger/local-installation/instance";
-import { withLocalModelsLock } from "@linger/local-installation/local-models";
+import { withExistingLocalModelsLock } from "@linger/local-installation/local-models";
 import { stopLocalmodels } from "@linger/local-installation/localmodels-tool";
 import { stopNativeSource } from "@linger/local-installation/native-source";
+import { sleep } from "@linger/service-kit";
 
 import { privateRead } from "./storage.js";
 
@@ -16,6 +17,9 @@ type Instance = NonNullable<Awaited<ReturnType<typeof loadInstance>>>;
 export interface StopOptions {
   // The default home; the desktop records a custom install location in it.
   home: string;
+  // Additional homes to stop (for example a custom install folder chosen in
+  // Setup before desktop/local-server.json has been written).
+  extraHomes?: readonly string[];
   instanceName: string;
   signal: AbortSignal;
   log: (message: string) => void;
@@ -34,25 +38,25 @@ export interface StopDependencies {
   stopInstance?: (
     instance: Instance,
     signal: AbortSignal,
-    options?: { log?: (message: string) => void },
+    options?: { log?: (message: string) => void; lock?: InstanceLockOptions },
   ) => Promise<void>;
   stopModels?: (
     home: string,
     options: {
       signal: AbortSignal;
       log: (message: string) => void;
-      keepController?: boolean;
     },
   ) => Promise<void>;
   fetch?: typeof fetch;
 }
 
 /**
- * Stops what the desktop's installation runs, for its uninstall: the
- * installation manager it owns (a running job is cancelled), the
- * instance's services, and the local models' controller and stack the
- * localmodels tool started. Nothing is deleted, and stopped services are left as
- * they are. Every home is tried even when one fails.
+ * Stops what the desktop's installation runs (for explicit Quit, Windows
+ * replacement setup, and uninstall): the installation manager it owns (a
+ * running job is cancelled), the instance's services, and the local models'
+ * controller and stack the localmodels tool started. Nothing is deleted, and
+ * stopped services are left as they are. Every home is tried even when one
+ * fails.
  */
 export async function stopDesktopInstallation(
   options: StopOptions,
@@ -68,7 +72,10 @@ export async function stopDesktopInstallation(
     "the installation",
     options.onFailure,
   );
-  for (const home of await installationHomes(options.home)) {
+  for (const home of await installationHomes(
+    options.home,
+    options.extraHomes,
+  )) {
     const stageTimings: [string, string][] = [];
     const runStage = async (
       stage: "manager" | "services" | "localmodels",
@@ -103,56 +110,31 @@ export async function stopDesktopInstallation(
       const instance = await load({ name: options.instanceName, home });
       if (!instance) return;
       options.log(`Stopping the services in ${instance.root}.`);
-      await stopInstance(instance, options.signal, { log: options.log });
+      await stopInstance(instance, options.signal, {
+        log: options.log,
+        lock: {
+          waitMs: INSTANCE_BUSY_MAX_WAIT_MS,
+          retryMs: INSTANCE_BUSY_RETRY_MS,
+          signal: options.signal,
+        },
+      });
     });
-    await runStage("localmodels", () =>
-      stopModels(home, { signal: options.signal, log: options.log }),
-    );
+    await runStage("localmodels", async () => {
+      const stop = () =>
+        stopModels(home, { signal: options.signal, log: options.log });
+      // Hold the home's local-models lock (when localmodels or foundation state
+      // exists) so a quick reopen's cold/warm resume, foundations ensure, or
+      // ComputerDaemon's awaitInstallerIdle waits until teardown completes.
+      await withExistingLocalModelsLock(home, stop, {
+        busyWindowMs: LOCAL_MODELS_BUSY_MAX_WAIT_MS,
+        busyRetryMs: INSTANCE_BUSY_RETRY_MS,
+        signal: options.signal,
+      });
+    });
     options.log(
       `Stop timings (s): ${stageTimings.map(([stage, elapsed]) => `${stage} ${elapsed}`).join(", ")}.`,
     );
   }
-  return { failed };
-}
-
-/**
- * Stops the local models a quit leaves nothing to use: the model library's
- * loaded models and the stack with the gateway the localmodels tool started,
- * in every home the desktop installed to. The services and the model
- * controller keep running, as the services do after a quit; the next launch
- * brings the approved stack up again. Each home's stop holds that home's
- * local model lock; a home whose lock another operation holds is skipped.
- */
-export async function stopDesktopLocalModels(
-  options: Pick<StopOptions, "home" | "signal" | "log">,
-  { stopModels = stopLocalmodels }: Pick<StopDependencies, "stopModels"> = {},
-): Promise<StopOutcome> {
-  const { failed, attempt } = attempts(options.log, "the local models");
-  for (const home of await installationHomes(options.home))
-    await attempt(home, async () => {
-      const stop = () =>
-        stopModels(home, {
-          signal: options.signal,
-          log: options.log,
-          keepController: true,
-        });
-      // Nothing ran localmodels in a home without its folder, and the lock
-      // would create one there.
-      if (!(await exists(path.join(home, "runtime", "localmodels"))))
-        return stop();
-      // The next launch's restore waits on this lock, so it never checks a
-      // stack this stop is about to take down.
-      try {
-        await withLocalModelsLock(home, stop);
-      } catch (error) {
-        if ((error as { code?: unknown }).code !== INSTANCE_BUSY) throw error;
-        // A deployment holds the stack; stopping it now would break that
-        // apply, and the next launch restores the stack's approved state.
-        options.log(
-          `Left the local models in ${home} running: another local model operation holds them.`,
-        );
-      }
-    });
   return { failed };
 }
 
@@ -180,23 +162,31 @@ function attempts(
   return { failed, attempt };
 }
 
-// The default home and the install location the desktop chose under
-// Customize (desktop/local-server.json).
-async function installationHomes(home: string): Promise<string[]> {
+// The default home, the install location the desktop chose under Customize
+// (desktop/local-server.json), and any extra homes passed explicitly.
+async function installationHomes(
+  home: string,
+  extraHomes?: readonly string[],
+): Promise<string[]> {
+  const homes: string[] = [home];
+  const seen = new Set<string>([path.resolve(home)]);
+  const addHome = (candidate: unknown) => {
+    if (typeof candidate !== "string" || !path.isAbsolute(candidate)) return;
+    const resolved = path.resolve(candidate);
+    if (seen.has(resolved)) return;
+    seen.add(resolved);
+    homes.push(resolved);
+  };
   try {
     const record = JSON.parse(
       await readFile(path.join(home, "desktop", "local-server.json"), "utf8"),
     ) as { home?: unknown };
-    if (
-      typeof record.home === "string" &&
-      path.isAbsolute(record.home) &&
-      path.resolve(record.home) !== path.resolve(home)
-    )
-      return [home, path.resolve(record.home)];
+    addHome(record.home);
   } catch {
-    // No record: nothing was installed elsewhere.
+    // No record: nothing was installed elsewhere yet.
   }
-  return [home];
+  for (const extra of extraHomes ?? []) addHome(extra);
+  return homes;
 }
 
 // Only a manager the desktop started for this instance; one the person
@@ -242,7 +232,7 @@ async function stopManager(
   // It removes its session once its job is cancelled and its files closed.
   while (await exists(file)) {
     options.signal.throwIfAborted();
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await sleep(200, options.signal);
   }
 }
 
@@ -250,6 +240,10 @@ function connectionRefused(error: unknown): boolean {
   const cause = (error as { cause?: { code?: unknown } } | undefined)?.cause;
   return cause?.code === "ECONNREFUSED";
 }
+
+const INSTANCE_BUSY_RETRY_MS = 200;
+const INSTANCE_BUSY_MAX_WAIT_MS = 3_000;
+const LOCAL_MODELS_BUSY_MAX_WAIT_MS = 15_000;
 
 async function exists(file: string): Promise<boolean> {
   return access(file).then(

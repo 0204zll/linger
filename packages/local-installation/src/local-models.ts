@@ -10,12 +10,24 @@ import { planChosenLibraryModel, splitLibraryModel } from "./setup-models.js";
 import {
   atomicPrivate,
   INSTANCE_BUSY,
-  instanceLockFile,
   privateDirectory,
   readPrivate,
-  withInstanceLock,
   type Instance,
 } from "./instance.js";
+import {
+  hasLocalModelsState,
+  LOCAL_MODELS_LOCK_WAIT_MS,
+  localModelsLockFile,
+  withExistingLocalModelsLock,
+  withLocalModelsLock,
+} from "./local-models-lock.js";
+export {
+  hasLocalModelsState,
+  LOCAL_MODELS_LOCK_WAIT_MS,
+  localModelsLockFile,
+  withExistingLocalModelsLock,
+  withLocalModelsLock,
+};
 import type { InstallOutcome, InstallerEvent } from "./events.js";
 import {
   applyNativeSource,
@@ -120,6 +132,8 @@ interface Options {
   localModel?: string;
   localModelsApproval?: string;
   localModelsReplan?: boolean;
+  /** Maximum milliseconds to wait for the local-models lock before failing busy. */
+  lockWaitMs?: number;
   signal: AbortSignal;
   onEvent: (e: InstallerEvent) => void;
 }
@@ -133,9 +147,6 @@ interface RestoreDependencies extends Dependencies {
   lockRetryMs?: number;
   withLock?: typeof withLocalModelsLock;
 }
-// A little above the quit-time stop's 150 s hard exit, so a reopen during
-// that stop sees where it left the stack.
-const LOCK_WAIT_MS = 180_000;
 // Binding reasons that a stopped stack reports after a quit, reboot, or app
 // update; `stack up` starts the installed deployments and gateway without
 // re-planning against a newer localmodels kit or model catalog.
@@ -143,58 +154,6 @@ const RESTARTABLE_BINDING_REASONS = new Set([
   "deployment-unavailable",
   "gateway-unavailable",
 ]);
-// The Computer Daemon takes and at once releases this lock after it starts,
-// to wait for a quit-time stop; a holder that meets that probe retries for
-// this long instead of failing.
-const LOCK_BUSY_WINDOW_MS = 2_000;
-const LOCK_BUSY_RETRY_MS = 100;
-function localModelsLockRoot(home: string): string {
-  return path.join(path.resolve(home), "runtime/localmodels");
-}
-/**
- * The lock database `withLocalModelsLock` takes. The Computer Daemon derives
- * the same path from the config's `state_directory` (`installerLockPath`),
- * the file beside that directory, to wait for a quit-time stop or a resume
- * restore holding it.
- */
-export function localModelsLockFile(home: string): string {
-  return instanceLockFile(localModelsLockRoot(home));
-}
-/**
- * Runs `callback` holding the lock every deployment, restore check and
- * quit-time stop of a home's local model stack takes, so none of them sees
- * the stack half changed. Throws `INSTANCE_BUSY` when another still holds it
- * after a short retry window; the caller creates `<home>/runtime/localmodels`
- * first.
- */
-export async function withLocalModelsLock<T>(
-  home: string,
-  callback: () => Promise<T>,
-  timing: { busyWindowMs?: number; busyRetryMs?: number } = {},
-): Promise<T> {
-  const deadline = Date.now() + (timing.busyWindowMs ?? LOCK_BUSY_WINDOW_MS);
-  for (;;) {
-    let started = false;
-    try {
-      return await withInstanceLock(
-        { root: localModelsLockRoot(home) } as Instance,
-        () => {
-          started = true;
-          return callback();
-        },
-      );
-    } catch (error) {
-      // A callback that ran is never run again, whatever it threw.
-      if (
-        started ||
-        (error as { code?: unknown }).code !== INSTANCE_BUSY ||
-        Date.now() >= deadline
-      )
-        throw error;
-      await sleep(timing.busyRetryMs ?? LOCK_BUSY_RETRY_MS);
-    }
-  }
-}
 // What each stack component downloads, as the setup page names it.
 const DOWNLOADS: Record<string, string> = {
   llm: "the local model",
@@ -524,7 +483,14 @@ export async function prepareLocalModels(
     inputsFile = path.join(root, "plan-inputs.json");
   await privateDirectory(root);
   await privateDirectory(path.join(root, "models"));
-  return withLocalModelsLock(home, async () => {
+  const runLocked = (fn: () => Promise<InstallOutcome | undefined>) =>
+    withLocalModelsLock(home, fn, {
+      ...(options.lockWaitMs !== undefined
+        ? { busyWindowMs: options.lockWaitMs }
+        : {}),
+      signal: options.signal,
+    });
+  return runLocked(async () => {
     let saved = await readPrivate(planFile);
     if (options.shareGpu === false) {
       try {
@@ -894,7 +860,8 @@ async function waitForLocalModelsLock<T>(
   dependencies: RestoreDependencies,
 ): Promise<{ value: T } | undefined> {
   const lock = dependencies.withLock ?? withLocalModelsLock;
-  const deadline = Date.now() + (dependencies.lockWaitMs ?? LOCK_WAIT_MS);
+  const deadline =
+    Date.now() + (dependencies.lockWaitMs ?? LOCAL_MODELS_LOCK_WAIT_MS);
   for (;;) {
     try {
       // This loop is the wait; the lock's own short retry adds nothing.

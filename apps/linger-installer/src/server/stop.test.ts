@@ -9,11 +9,7 @@ import { withLocalModelsLock } from "@linger/local-installation/local-models";
 import { parseInstallerArguments } from "../main.js";
 import { launchInstaller } from "./launch.js";
 import { privateDirectory, privateWrite } from "./storage.js";
-import {
-  stopDesktopInstallation,
-  stopDesktopLocalModels,
-  type StopDependencies,
-} from "./stop.js";
+import { stopDesktopInstallation, type StopDependencies } from "./stop.js";
 
 const clean: Array<() => Promise<unknown>> = [];
 afterEach(async () => {
@@ -48,10 +44,33 @@ test("the uninstall stop needs only the instance", () => {
   expect(() => parseInstallerArguments(["--stop"])).toThrow(/instance/);
 });
 
-test("the quit's local model stop needs no instance or source", () => {
-  expect(parseInstallerArguments(["--stop-local-models"])).toMatchObject({
-    stopLocalModels: true,
+test("the stop command accepts repeatable --extra-home and rejects it without --stop", () => {
+  expect(
+    parseInstallerArguments([
+      "--instance",
+      "desktop",
+      "--stop",
+      "--extra-home",
+      "/tmp/custom-one",
+      "--extra-home",
+      "/tmp/custom-two",
+    ]),
+  ).toMatchObject({
+    stop: true,
+    instanceName: "desktop",
+    extraHomes: [
+      path.resolve("/tmp/custom-one"),
+      path.resolve("/tmp/custom-two"),
+    ],
   });
+  expect(() =>
+    parseInstallerArguments([
+      "--source-repo",
+      "/tmp/repo",
+      "--extra-home",
+      "/tmp/custom-one",
+    ]),
+  ).toThrow(/--extra-home requires --stop/);
 });
 
 test("stops the desktop's manager while a job runs, then the instance's services", async () => {
@@ -242,72 +261,73 @@ test("stops the local models in every home, even where the services did not stop
   ]);
 });
 
-test("a quit stops only the local models, in every home, and keeps their controller", async () => {
+test("also stops extraHomes passed explicitly before desktop/local-server.json exists", async () => {
   const value = await home();
   const custom = await home();
-  await mkdir(path.join(value, "desktop"), { recursive: true });
-  await writeFile(
-    path.join(value, "desktop/local-server.json"),
-    JSON.stringify({ home: custom }),
-  );
-  const failure =
-    "Cannot stop local models: the installed tool kit could not be verified. Start Linger to repair the kit, then try again.";
-  const models: { home: string; keepController?: boolean }[] = [];
-  const log: string[] = [];
-  const outcome = await stopDesktopLocalModels(
-    { ...options(value), log: (message) => log.push(message) },
+  const stoppedInstances: string[] = [];
+  const stoppedModels: string[] = [];
+  const outcome = await stopDesktopInstallation(
+    { ...options(value), extraHomes: [custom, custom, value] },
     {
-      stopModels: async (at, { keepController }) => {
-        models.push({ home: at, keepController });
-        if (at === value) throw new Error(failure);
+      load: async ({ home: at }) => instance(at!),
+      stopInstance: async (target) => {
+        stoppedInstances.push(target.root);
+      },
+      stopModels: async (at) => {
+        stoppedModels.push(at);
       },
     },
   );
-  expect(models).toEqual([
-    { home: value, keepController: true },
-    { home: custom, keepController: true },
-  ]);
-  expect(outcome.failed).toEqual([
-    {
-      home: value,
-      message: failure,
-    },
-  ]);
-  expect(log).toEqual([
-    `Could not stop the local models in ${value}: ${failure}`,
-  ]);
+  expect(outcome.failed).toEqual([]);
+  expect(stoppedInstances).toEqual([value, custom]);
+  expect(stoppedModels).toEqual([value, custom]);
 });
 
-test("a quit holds each home's local model lock while it stops the models", async () => {
+test("holds each home's local model lock during stopDesktopInstallation localmodels teardown", async () => {
   const value = await home();
   await mkdir(path.join(value, "runtime/localmodels"), { recursive: true });
   let held: unknown;
-  const outcome = await stopDesktopLocalModels(options(value), {
+  const outcome = await stopDesktopInstallation(options(value), {
+    load: async () => undefined,
     stopModels: async (at) => {
-      // A restore checking the stack now finds the lock taken.
-      held = await withLocalModelsLock(at, async () => "free").catch(
-        (error: { code?: unknown }) => error.code,
-      );
+      // A reopen restore or ComputerDaemon awaitInstallerIdle sees the lock held.
+      held = await withLocalModelsLock(at, async () => "free", {
+        busyWindowMs: 0,
+      }).catch((error: { code?: unknown }) => error.code);
     },
   });
   expect(held).toBe(INSTANCE_BUSY);
   expect(outcome.failed).toEqual([]);
 });
 
-test("a quit while a deployment holds the lock leaves that home's models running", async () => {
+test("retries INSTANCE_BUSY on the local model lock until another holder releases it", async () => {
   const value = await home();
   await mkdir(path.join(value, "runtime/localmodels"), { recursive: true });
-  const stopModels = vi.fn(async () => {});
-  const log: string[] = [];
-  const outcome = await withLocalModelsLock(value, () =>
-    stopDesktopLocalModels(
-      { ...options(value), log: (message) => log.push(message) },
-      { stopModels },
-    ),
-  );
-  expect(stopModels).not.toHaveBeenCalled();
+  let releaseHolder!: () => void;
+  const holderReady = new Promise<void>((resolve) => {
+    const wait = new Promise<void>((done) => {
+      releaseHolder = done;
+    });
+    void withLocalModelsLock(value, async () => {
+      resolve();
+      await wait;
+    });
+  });
+  await holderReady;
+
+  const stopped: string[] = [];
+  const stopPromise = stopDesktopInstallation(options(value), {
+    load: async () => undefined,
+    stopModels: async (at) => {
+      stopped.push(at);
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  expect(stopped).toEqual([]);
+  releaseHolder();
+  const outcome = await stopPromise;
   expect(outcome.failed).toEqual([]);
-  expect(log.join("\n")).toContain("another local model operation holds them");
+  expect(stopped).toEqual([value]);
 });
 
 test("passes options.log to stopInstance and logs durations for manager, services, and localmodels stages", async () => {
@@ -345,4 +365,31 @@ test("passes options.log to stopInstance and logs durations for manager, service
   expect(logs.at(-1)).toMatch(
     /^Stop timings \(s\): manager [\d.]+, services [\d.]+, localmodels [\d.]+\.$/,
   );
+});
+
+test("passes bounded lock-wait options to stopInstance and also locks subscription/BYOK homes with runtime/model-services", async () => {
+  const value = await home();
+  await mkdir(path.join(value, "runtime/model-services"), { recursive: true });
+  let receivedLock: unknown;
+  let heldDuringModelsStop: unknown;
+  const outcome = await stopDesktopInstallation(options(value), {
+    load: async ({ home: at }) => instance(path.join(at!, "instances/desktop")),
+    stopInstance: async (_target, _signal, stopOptions) => {
+      receivedLock = stopOptions?.lock;
+    },
+    stopModels: async (at) => {
+      heldDuringModelsStop = await withLocalModelsLock(at, async () => "free", {
+        busyWindowMs: 0,
+      }).catch((error: { code?: unknown }) => error.code);
+    },
+  });
+  expect(receivedLock).toEqual(
+    expect.objectContaining({
+      waitMs: 3_000,
+      retryMs: 200,
+      signal: expect.any(AbortSignal),
+    }),
+  );
+  expect(heldDuringModelsStop).toBe(INSTANCE_BUSY);
+  expect(outcome.failed).toEqual([]);
 });

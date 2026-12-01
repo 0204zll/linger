@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { chmod, lstat, readdir } from "node:fs/promises";
+import { sleep } from "@linger/service-kit";
 import { windowsPrivatePath } from "./windows-private.js";
 import {
   atomicPrivate,
@@ -296,37 +297,69 @@ export const INSTANCE_BUSY = "INSTANCE_BUSY";
 export function instanceLockFile(root: string): string {
   return path.join(root, "operation.sqlite");
 }
+export interface InstanceLockOptions {
+  /** Maximum milliseconds to wait while another process holds the lock. */
+  waitMs?: number;
+  /** Absolute epoch ms deadline; takes precedence over `waitMs` when given. */
+  deadline?: number;
+  /** Delay between lock retries (defaults to 100 ms). */
+  retryMs?: number;
+  /** Aborts waiting when triggered. */
+  signal?: AbortSignal;
+}
+
 export async function withInstanceLock<T>(
   instance: Instance,
   callback: () => Promise<T>,
+  options: InstanceLockOptions = {},
 ): Promise<T> {
   const lockFile = instanceLockFile(instance.root);
-  const info = await lstat(lockFile).catch((error) => {
-    if (missing(error)) return undefined;
-    throw error;
-  });
-  if (
-    info &&
-    (!info.isFile() ||
-      info.isSymbolicLink() ||
-      (process.platform !== "win32" && info.uid !== process.getuid?.()))
-  )
-    throw new Error("Unsafe instance lock file");
-  if (info && process.platform === "win32")
-    await windowsPrivatePath(lockFile, "file");
-  const database = new DatabaseSync(lockFile);
-  try {
-    if (process.platform === "win32")
-      await windowsPrivatePath(lockFile, "file", true);
-    else await chmod(lockFile, 0o600);
-    database.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE");
-  } catch (error) {
-    database.close();
-    if (error instanceof Error && error.message.includes("database is locked"))
-      throw Object.assign(new Error("Instance busy", { cause: error }), {
-        code: INSTANCE_BUSY,
-      });
-    throw error;
+  const deadline =
+    options.deadline ??
+    (options.waitMs && options.waitMs > 0 ? Date.now() + options.waitMs : 0);
+  const retryMs = options.retryMs ?? 100;
+  let database: DatabaseSync;
+  for (;;) {
+    options.signal?.throwIfAborted();
+    const info = await lstat(lockFile).catch((error) => {
+      if (missing(error)) return undefined;
+      throw error;
+    });
+    if (
+      info &&
+      (!info.isFile() ||
+        info.isSymbolicLink() ||
+        (process.platform !== "win32" && info.uid !== process.getuid?.()))
+    )
+      throw new Error("Unsafe instance lock file");
+    if (info && process.platform === "win32")
+      await windowsPrivatePath(lockFile, "file");
+    database = new DatabaseSync(lockFile);
+    try {
+      if (process.platform === "win32")
+        await windowsPrivatePath(lockFile, "file", true);
+      else await chmod(lockFile, 0o600);
+      database.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE");
+      break;
+    } catch (error) {
+      database.close();
+      if (
+        error instanceof Error &&
+        error.message.includes("database is locked")
+      ) {
+        if (deadline > 0 && !options.signal?.aborted && Date.now() < deadline) {
+          await sleep(
+            Math.min(retryMs, Math.max(1, deadline - Date.now())),
+            options.signal,
+          );
+          continue;
+        }
+        throw Object.assign(new Error("Instance busy", { cause: error }), {
+          code: INSTANCE_BUSY,
+        });
+      }
+      throw error;
+    }
   }
   try {
     return await callback();

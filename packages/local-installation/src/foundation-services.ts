@@ -1,6 +1,10 @@
 /** Schedule the owned model controller; its readiness never gates installation. */
 import path from "node:path";
 import { atomicPrivate, readPrivate, type Instance } from "./instance.js";
+import {
+  LOCAL_MODELS_LOCK_WAIT_MS,
+  withExistingLocalModelsLock,
+} from "./local-models-lock.js";
 import { modelServicesRoot, runLocalmodels } from "./localmodels-tool.js";
 import type { InstallerEvent } from "./events.js";
 import type { SetupChoice } from "./setup-plan.js";
@@ -33,6 +37,8 @@ export async function revokeFoundationGpuSharing(
       ...options,
       shareGpu: false,
       requireController: true,
+      // Callers (prepareLocalModels) already hold withLocalModelsLock.
+      lockHeld: true,
     },
     dependencies,
   );
@@ -54,6 +60,8 @@ export async function prepareFoundationServices(
     shareGpu?: boolean;
     mainPlan?: boolean;
     requireController?: boolean;
+    lockHeld?: boolean;
+    lockWaitMs?: number;
     signal: AbortSignal;
     onEvent?: (event: InstallerEvent) => void;
   },
@@ -65,7 +73,7 @@ export async function prepareFoundationServices(
     await writeGpuSharing(instance, options.shareGpu);
   const root = modelServicesRoot(options.home);
   const file = path.join(instance.root, "model-services.json");
-  try {
+  const ensure = async () => {
     const result = await (dependencies.run ?? runLocalmodels)(
       options.home,
       [
@@ -107,6 +115,19 @@ export async function prepareFoundationServices(
     )
       throw new Error("Invalid model controller binding");
     await atomicPrivate(file, JSON.stringify(binding));
+  };
+  try {
+    if (options.lockHeld) {
+      await ensure();
+    } else {
+      // Serialize `foundations ensure` against a detached quit-time `--stop`
+      // running `foundations stop` under the home's local-models lock.
+      await withExistingLocalModelsLock(options.home, ensure, {
+        busyWindowMs: options.lockWaitMs ?? LOCAL_MODELS_LOCK_WAIT_MS,
+        busyRetryMs: 200,
+        signal: options.signal,
+      });
+    }
   } catch {
     options.signal.throwIfAborted();
     if (options.requireController)

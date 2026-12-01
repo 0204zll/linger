@@ -1698,6 +1698,60 @@ describe("WindowManagerModule", () => {
     expect(win.hide).toHaveBeenCalledTimes(1);
     await host.stop("quit");
   });
+
+  it("hides the window, closes floating voice window, and blocks show() on prepareQuit while still hiding to tray on normal close", async () => {
+    const { EventEmitter } = await import("node:events");
+    const { host, manager } = setup({ serverUrl: "http://localhost:3000" });
+    await host.start();
+    const win = state.windows.at(-1)!;
+    const content = state.views.at(-1)!.webContents;
+    const childContents = Object.assign(new EventEmitter(), {
+      opener: content.mainFrame,
+      setWindowOpenHandler: vi.fn(),
+      isDestroyed: vi.fn(() => false),
+      close: vi.fn(),
+    });
+    const voiceChild = Object.assign(new EventEmitter(), {
+      webContents: childContents,
+      setAlwaysOnTop: vi.fn(),
+      setVisibleOnAllWorkspaces: vi.fn(),
+      setMenuBarVisibility: vi.fn(),
+      setTitle: vi.fn(),
+      setPosition: vi.fn(),
+      setBounds: vi.fn(),
+      setMinimumSize: vi.fn(),
+      setResizable: vi.fn(),
+      getBounds: vi.fn(() => ({ x: 100, y: 100, width: 360, height: 96 })),
+      isDestroyed: vi.fn(() => false),
+      destroy: vi.fn(() => {
+        voiceChild.isDestroyed.mockReturnValue(true);
+        voiceChild.emit("closed");
+      }),
+    });
+    content.emit("did-create-window", voiceChild, {
+      frameName: "linger-voice-window-island-quit",
+    });
+
+    const normalClose = { preventDefault: vi.fn() };
+    win.emit("close", normalClose);
+    expect(normalClose.preventDefault).toHaveBeenCalledOnce();
+    expect(win.hide).toHaveBeenCalledTimes(1);
+
+    win.hide.mockClear();
+    win.show.mockClear();
+    manager.prepareQuit();
+    expect(win.hide).toHaveBeenCalledTimes(1);
+    expect(voiceChild.destroy).toHaveBeenCalledOnce();
+
+    // Dock activate / second-instance must not re-open the window mid-quit.
+    manager.show();
+    expect(win.show).not.toHaveBeenCalled();
+
+    const quitClose = { preventDefault: vi.fn() };
+    win.emit("close", quitClose);
+    expect(quitClose.preventDefault).not.toHaveBeenCalled();
+    await host.stop("quit");
+  });
 });
 
 describe("clampWindowBounds", () => {

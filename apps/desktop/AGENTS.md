@@ -973,24 +973,31 @@ Gateway and runs Agents. The daemon exits with the app.
   retry.
   On Windows the tool cannot prove and end a controller from a kit that has
   no stop command.
-  A quit the person chose (the tray, the app menu, the Dock) does the same
-  for the local models, except the controller, which serves the services
-  that keep running: `LocalServer` starts `installer.js --home <default
-home> --stop-local-models` under `ELECTRON_RUN_AS_NODE`, detached, with
-  its output in `<home>/installer/local-models-stop.log`, and does not wait
-  for it. If the installed kit fails verification, the helper exits with a
-  failure and logs the repair guidance; the app still quits, and no unverified
-  tool runs. It runs only when `desktop/local-server.json` names an
-  installation. The Computer exits with the app, so nothing uses the models
-  until the next launch, whose resume applies the approved plan again even
-  though the services still run, unless the person switched the Computer's
-  model source to a subscription; a BYOK source gets its gateway mounted
-  again instead. A
-  quit for an update or a relaunch, and the `--quit` of setup or the
-  uninstaller, leave local models running: manual setup and the uninstaller
-  stop services and local models themselves right after `--quit`, whereas
-  `/update` leaves them warm for in-place resume unless the wait-expiry
-  fallback or Retry forces `--stop`.
+  An explicit Quit (the tray, the app menu, the Dock, or closing without a
+  tray) hides the window and closes any floating voice window right away
+  (`WindowManager.prepareQuit()`, which also blocks `show()` while quitting),
+  stops all modules in `ModuleHost.stop("quit")` (stopping `ComputerDaemon`
+  and `WindowManager` first), and then runs `LocalServer.stopLocalServicesOnQuit()`
+  outside `ModuleHost`'s 5 s module timeout. It waits briefly for any aborted
+  `--resume` / fast-ready reconcile child to exit (`SIGTERM` with `SIGKILL`
+  escalation), then runs `installer.js --home <default home> [--extra-home <custom>] --stop --instance desktop`
+  under `ELECTRON_RUN_AS_NODE` with output in `<home>/installer/quit-stop.log`.
+  That stops every local background service (`teamhub`, `livekit`,
+  `node-services`, `web`, `postgres`), the model controller (`foundations`),
+  and local models/Bifrost. Desktop waits up to `QUIT_STOP_WAIT_MS` (20 s) so
+  processes and ports release cleanly before `app.exit(0)`, detaching only if
+  teardown exceeds that budget. If the installed kit fails verification, the
+  helper exits with a failure and logs the repair guidance; the app still
+  quits, and no unverified tool runs. It runs only when
+  `desktop/local-server.json` names an installation or an install is active.
+  On the next launch, cold `--resume` waits boundedly on `INSTANCE_BUSY` if a
+  detached `--stop` is still finishing and brings services and models back up.
+  Closing the main window still hides to the tray for warm reopen without
+  stopping services. A quit for an update or a relaunch, and the `--quit` of
+  setup or the uninstaller, pass `reason = "update"` and skip this: manual
+  setup and the uninstaller stop services and local models themselves right
+  after `--quit`, whereas `/update` leaves them warm for in-place resume unless
+  the wait-expiry fallback or Retry forces `--stop`.
 - `src/main/legacy-migration.ts`: on start, stops a bridge an older version
   left running and moves its credential and the Desktop 0.16 daemon identity
   into the daemon layout, so the computer keeps its id.

@@ -7248,3 +7248,55 @@ test("cross-version update passes reuseInstalledIfCompatible and lazy resolveEnv
     "reuseInstalled",
   );
 });
+
+test("cold resume waits boundedly on INSTANCE_BUSY until an in-flight stop releases the instance lock", async () => {
+  const f = await fixture();
+  const name = "native-flow-resume-lock-wait";
+  vi.mocked(prepareRuntime).mockResolvedValue({
+    code: 0,
+    state: "ready",
+    message: "ready",
+  });
+  const initial = await installNativeSource({
+    ...f,
+    name,
+    setupChoice: "codex",
+    externalComputer: true,
+    signal: new AbortController().signal,
+    onEvent: () => {},
+  });
+  expect(initial.code).toBe(0);
+
+  const configured = await loadInstance({ name, home: f.home });
+  expect(configured).toBeDefined();
+
+  let lockHeld!: () => void;
+  let releaseLock!: () => void;
+  const held = new Promise<void>((resolve) => {
+    lockHeld = resolve;
+  });
+  const holder = withInstanceLock(configured!, async () => {
+    lockHeld();
+    await new Promise<void>((resolve) => {
+      releaseLock = resolve;
+    });
+  });
+  await held;
+
+  const resumed = installNativeSource({
+    ...f,
+    name,
+    externalComputer: true,
+    resume: true,
+    lockWaitMs: 5_000,
+    signal: new AbortController().signal,
+    onEvent: () => {},
+  });
+
+  // Still waiting cleanly while the lock is held.
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  releaseLock();
+  await holder;
+  const outcome = await resumed;
+  expect(outcome.code).toBe(0);
+});
