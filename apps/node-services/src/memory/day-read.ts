@@ -108,7 +108,7 @@ export async function runDayRead(
       LIMITS.steps * (LIMITS.output + LIMITS.result) >
     loopTokens
   )
-    return separate(options, collection);
+    return separate(options, collection, store);
 
   const staged: {
     memory?: {
@@ -299,6 +299,7 @@ export async function runDayRead(
 async function separate(
   options: DailyOptions,
   collection: DailyCollection,
+  store: UserMemoryStore,
 ): Promise<DayReadResult> {
   const dailyPath = await writeDailyReport(options, collection);
   await syncDailyMemory(
@@ -306,6 +307,7 @@ async function separate(
     options.subject,
     options.date,
     collection.sessionFiles,
+    store,
   );
   return {
     dailyPath,
