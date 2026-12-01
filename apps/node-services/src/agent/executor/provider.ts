@@ -144,7 +144,7 @@ export interface PreviousRuntimeSession {
 export interface ExecutionSpec {
   /** Process-local monotonic acceptance time; never persisted or sent over the wire. */
   acceptedAtMonotonicMs?: number;
-  /** Superseded native session whose local transcript a fresh start may export to ./playground/.previous-context.md. */
+  /** Superseded native session whose local transcript a fresh start may export to ./playground/.previous-context/<idx>.md. */
   previousSession?: PreviousRuntimeSession;
   /** What queued the Run, for model scheduling; never sent over the wire. */
   runKind?: RunKind;

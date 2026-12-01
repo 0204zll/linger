@@ -324,7 +324,7 @@ take precedence.
   `context_too_long`, `RunLoop` requeues the Run once, clears the persisted
   Runtime Session with `recovery_reason`, and reactivates in a fresh native
   session so the Run resumes with inlined recent messages and (on Computer
-  0.63.0+) an exported `./playground/.previous-context.md` transcript.
+  0.63.0+) an exported `./playground/.previous-context/<idx>.md` transcript.
 - Pi idle session compaction (`execute` `session_compact` with
   `runtime_type: "pi"`) goes only to Computer 0.65.0 or later
   (`FIRST_PI_SESSION_COMPACTION_COMPUTER_VERSION`), because older Computers

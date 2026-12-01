@@ -50,10 +50,11 @@ func TestExportPreviousContextCodexWritesRedactedMarkdown(t *testing.T) {
 	}
 
 	relPath, ok := exportPreviousContext(context.Background(), runtimeHomeRoot, spec)
-	if !ok || relPath != previousContextRelPath {
-		t.Fatalf("exportPreviousContext() = (%q, %v), want (%q, true)", relPath, ok, previousContextRelPath)
+	wantRel := "./playground/.previous-context/1.md"
+	if !ok || relPath != wantRel {
+		t.Fatalf("exportPreviousContext() = (%q, %v), want (%q, true)", relPath, ok, wantRel)
 	}
-	raw, err := os.ReadFile(filepath.Join(workspace, "playground", ".previous-context.md"))
+	raw, err := os.ReadFile(filepath.Join(workspace, "playground", ".previous-context", "1.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +69,7 @@ func TestExportPreviousContextCodexWritesRedactedMarkdown(t *testing.T) {
 	}
 }
 
-func TestExportPreviousContextClaudeAndStaleCleanup(t *testing.T) {
+func TestExportPreviousContextClaudePreservesHistoryAcrossExports(t *testing.T) {
 	runtimeHomeRoot := t.TempDir()
 	workspace := t.TempDir()
 	spec := OperationSpec{
@@ -95,52 +96,81 @@ func TestExportPreviousContextClaudeAndStaleCleanup(t *testing.T) {
 	if err := os.MkdirAll(projectDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	transcript := strings.Join([]string{
+	transcript1 := strings.Join([]string{
 		`{"timestamp":"2026-05-01T10:00:01Z","type":"user","sessionId":"claude-sess-1","message":{"role":"user","content":"Summarize the report"}}`,
 		`{"timestamp":"2026-05-01T10:00:02Z","type":"assistant","sessionId":"claude-sess-1","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu1","name":"Read","input":{"file_path":"report.md"}},{"type":"text","text":"Report summarized."}]}}`,
 	}, "\n") + "\n"
-	if err := os.WriteFile(filepath.Join(projectDir, "claude-sess-1.jsonl"), []byte(transcript), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(projectDir, "claude-sess-1.jsonl"), []byte(transcript1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	transcript2 := `{"timestamp":"2026-05-01T10:10:01Z","type":"user","sessionId":"claude-sess-2","message":{"role":"user","content":"Second session follow-up"}}` + "\n"
+	if err := os.WriteFile(filepath.Join(projectDir, "claude-sess-2.jsonl"), []byte(transcript2), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	relPath, ok := exportPreviousContext(context.Background(), runtimeHomeRoot, spec)
-	if !ok || relPath != previousContextRelPath {
-		t.Fatalf("exportPreviousContext() = (%q, %v), want (%q, true)", relPath, ok, previousContextRelPath)
+	wantRel1 := "./playground/.previous-context/1.md"
+	if !ok || relPath != wantRel1 {
+		t.Fatalf("exportPreviousContext() = (%q, %v), want (%q, true)", relPath, ok, wantRel1)
 	}
-	raw, err := os.ReadFile(filepath.Join(workspace, "playground", ".previous-context.md"))
+	firstPath := filepath.Join(workspace, "playground", ".previous-context", "1.md")
+	raw1, err := os.ReadFile(firstPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), "Tool Call: Read") || !strings.Contains(string(raw), "Report summarized.") {
-		t.Fatalf("unexpected Claude markdown:\n%s", string(raw))
+	if !strings.Contains(string(raw1), "Tool Call: Read") || !strings.Contains(string(raw1), "Report summarized.") {
+		t.Fatalf("unexpected Claude markdown:\n%s", string(raw1))
 	}
 
-	// Missing transcript removes any stale previous-context file and returns false.
+	// Missing transcript returns false and preserves existing snapshot files.
 	spec.PreviousSession = &PreviousSession{ProviderType: "claude", SessionID: "missing-sess"}
 	if relPath, ok := exportPreviousContext(context.Background(), runtimeHomeRoot, spec); ok || relPath != "" {
 		t.Fatalf("expected missing transcript to return false, got (%q, %v)", relPath, ok)
 	}
-	if _, err := os.Stat(filepath.Join(workspace, "playground", ".previous-context.md")); !os.IsNotExist(err) {
-		t.Fatalf("expected stale previous-context file to be removed, err=%v", err)
+	raw1AfterMissing, err := os.ReadFile(firstPath)
+	if err != nil {
+		t.Fatalf("expected existing snapshot 1.md to be preserved, err=%v", err)
+	}
+	if string(raw1AfterMissing) != string(raw1) {
+		t.Fatalf("expected 1.md content unchanged after missing transcript")
+	}
+
+	// Next export writes 2.md without disturbing 1.md.
+	spec.PreviousSession = &PreviousSession{ProviderType: "claude", SessionID: "claude-sess-2"}
+	relPath2, ok := exportPreviousContext(context.Background(), runtimeHomeRoot, spec)
+	wantRel2 := "./playground/.previous-context/2.md"
+	if !ok || relPath2 != wantRel2 {
+		t.Fatalf("second exportPreviousContext() = (%q, %v), want (%q, true)", relPath2, ok, wantRel2)
+	}
+	raw2, err := os.ReadFile(filepath.Join(workspace, "playground", ".previous-context", "2.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw2), "Second session follow-up") {
+		t.Fatalf("unexpected second Claude markdown:\n%s", string(raw2))
+	}
+	raw1AfterSecond, err := os.ReadFile(firstPath)
+	if err != nil || string(raw1AfterSecond) != string(raw1) {
+		t.Fatalf("expected 1.md preserved after second export, err=%v", err)
 	}
 }
 
 func TestInjectPreviousContextHint(t *testing.T) {
 	withReminder := "<system-reminder>\nNew native session.\n</system-reminder>\n\nHello"
-	got := injectPreviousContextHint(withReminder, "./playground/.previous-context.md")
-	want := "<system-reminder>\nNew native session.\nPrevious native session transcript (prior tool calls and work, reference data): ./playground/.previous-context.md\n</system-reminder>\n\nHello"
+	got := injectPreviousContextHint(withReminder, "./playground/.previous-context/1.md")
+	want := "<system-reminder>\nNew native session.\nPrevious native session transcript (prior tool calls and work, reference data): ./playground/.previous-context/1.md\n</system-reminder>\n\nHello"
 	if got != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
 	}
 
 	withoutReminder := "Hello"
-	gotNoRem := injectPreviousContextHint(withoutReminder, "./playground/.previous-context.md")
+	gotNoRem := injectPreviousContextHint(withoutReminder, "./playground/.previous-context/1.md")
 	if !strings.HasPrefix(gotNoRem, "<system-reminder>\nPrevious native session transcript") || !strings.HasSuffix(gotNoRem, "\n\nHello") {
 		t.Fatalf("unexpected prompt without reminder:\n%s", gotNoRem)
 	}
 }
 
-func TestExportPreviousContextAntigravityAndStaleCleanup(t *testing.T) {
+func TestExportPreviousContextAntigravityPreservesHistoryOnMissingTranscript(t *testing.T) {
 	home := t.TempDir()
 	workspace := t.TempDir()
 	sessionID := "agy-prev-1"
@@ -170,10 +200,12 @@ func TestExportPreviousContextAntigravityAndStaleCleanup(t *testing.T) {
 
 	// Empty runtimeHomeRoot must still work for Antigravity, which reads from HOME.
 	relPath, ok := exportPreviousContext(context.Background(), "", spec)
-	if !ok || relPath != previousContextRelPath {
-		t.Fatalf("exportPreviousContext() = (%q, %v), want (%q, true)", relPath, ok, previousContextRelPath)
+	wantRel := "./playground/.previous-context/1.md"
+	if !ok || relPath != wantRel {
+		t.Fatalf("exportPreviousContext() = (%q, %v), want (%q, true)", relPath, ok, wantRel)
 	}
-	raw, err := os.ReadFile(filepath.Join(workspace, "playground", ".previous-context.md"))
+	firstPath := filepath.Join(workspace, "playground", ".previous-context", "1.md")
+	raw, err := os.ReadFile(firstPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,13 +226,13 @@ func TestExportPreviousContextAntigravityAndStaleCleanup(t *testing.T) {
 		t.Fatalf("expected thinking and secrets redacted:\n%s", content)
 	}
 
-	// Missing Antigravity transcript cleans up stale .previous-context.md.
+	// Missing Antigravity transcript preserves prior 1.md snapshot.
 	spec.PreviousSession = &PreviousSession{ProviderType: "antigravity", SessionID: "missing-agy"}
 	if relPath, ok := exportPreviousContext(context.Background(), "", spec); ok || relPath != "" {
 		t.Fatalf("expected missing Antigravity transcript to return false, got (%q, %v)", relPath, ok)
 	}
-	if _, err := os.Stat(filepath.Join(workspace, "playground", ".previous-context.md")); !os.IsNotExist(err) {
-		t.Fatalf("expected stale previous-context file removed, err=%v", err)
+	if _, err := os.Stat(firstPath); err != nil {
+		t.Fatalf("expected existing previous-context snapshot preserved, err=%v", err)
 	}
 }
 
@@ -247,34 +279,38 @@ func TestExportPreviousContextAntigravityIsolatedHomeAndLegacyFallback(t *testin
 	spec := baseSpec
 	spec.PreviousSession = &PreviousSession{ProviderType: "antigravity", SessionID: "agy-iso-1"}
 	relPath, ok := exportPreviousContext(context.Background(), runtimeHomeRoot, spec)
-	if !ok || relPath != previousContextRelPath {
-		t.Fatalf("isolated export = (%q, %v), want (%q, true)", relPath, ok, previousContextRelPath)
+	wantRel1 := "./playground/.previous-context/1.md"
+	if !ok || relPath != wantRel1 {
+		t.Fatalf("isolated export = (%q, %v), want (%q, true)", relPath, ok, wantRel1)
 	}
-	raw, err := os.ReadFile(filepath.Join(workspace, "playground", ".previous-context.md"))
+	snapshot1Path := filepath.Join(workspace, "playground", ".previous-context", "1.md")
+	raw1, err := os.ReadFile(snapshot1Path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), "isolated-context-body") || strings.Contains(string(raw), "legacy-shadowed-body") {
-		t.Fatalf("unexpected isolated markdown:\n%s", string(raw))
+	if !strings.Contains(string(raw1), "isolated-context-body") || strings.Contains(string(raw1), "legacy-shadowed-body") {
+		t.Fatalf("unexpected isolated markdown:\n%s", string(raw1))
 	}
 
-	// 2. Session absent from isolated home falls back to legacy ~/.gemini/antigravity-cli.
+	// 2. Session absent from isolated home falls back to legacy ~/.gemini/antigravity-cli and writes 2.md.
 	writeTranscript(legacyAppData, "agy-legacy-1", "pre-upgrade-legacy-body")
 	spec = baseSpec
 	spec.PreviousSession = &PreviousSession{ProviderType: "antigravity", SessionID: "agy-legacy-1"}
 	relPath, ok = exportPreviousContext(context.Background(), runtimeHomeRoot, spec)
-	if !ok || relPath != previousContextRelPath {
-		t.Fatalf("legacy fallback export = (%q, %v), want (%q, true)", relPath, ok, previousContextRelPath)
+	wantRel2 := "./playground/.previous-context/2.md"
+	if !ok || relPath != wantRel2 {
+		t.Fatalf("legacy fallback export = (%q, %v), want (%q, true)", relPath, ok, wantRel2)
 	}
-	raw, err = os.ReadFile(filepath.Join(workspace, "playground", ".previous-context.md"))
+	snapshot2Path := filepath.Join(workspace, "playground", ".previous-context", "2.md")
+	raw2, err := os.ReadFile(snapshot2Path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), "pre-upgrade-legacy-body") {
-		t.Fatalf("unexpected legacy fallback markdown:\n%s", string(raw))
+	if !strings.Contains(string(raw2), "pre-upgrade-legacy-body") {
+		t.Fatalf("unexpected legacy fallback markdown:\n%s", string(raw2))
 	}
 
-	// 3. Symlinked transcript in isolated home does not fall back to legacy store.
+	// 3. Symlinked transcript in isolated home does not fall back to legacy store and keeps 1.md and 2.md intact.
 	writeTranscript(legacyAppData, "agy-sym-1", "should-not-fallback")
 	symLogsDir := filepath.Join(isolatedAppData, "brain", "agy-sym-1", ".system_generated", "logs")
 	if err := os.MkdirAll(symLogsDir, 0o700); err != nil {
@@ -295,4 +331,147 @@ func TestExportPreviousContextAntigravityIsolatedHomeAndLegacyFallback(t *testin
 	if relPath, ok = exportPreviousContext(context.Background(), runtimeHomeRoot, spec); ok || relPath != "" {
 		t.Fatalf("symlink export = (%q, %v), want (\"\", false)", relPath, ok)
 	}
+	if _, err := os.Stat(snapshot1Path); err != nil {
+		t.Fatalf("expected 1.md to remain after symlink rejection, err=%v", err)
+	}
+	if _, err := os.Stat(snapshot2Path); err != nil {
+		t.Fatalf("expected 2.md to remain after symlink rejection, err=%v", err)
+	}
+}
+
+func writeCodexPreviousContextFixture(t *testing.T, runtimeHomeRoot, workspace, sessionID, messageText string) OperationSpec {
+	t.Helper()
+	spec := OperationSpec{
+		OperationKind:    "run.start",
+		Provider:         "codex",
+		WorkingDirectory: workspace,
+		TenantID:         "tenant-1",
+		OwnerActorID:     "owner-1",
+		AgentID:          "agent-1",
+		ScopeID:          "scope-1",
+		PreviousSession: &PreviousSession{
+			ProviderType: "codex",
+			SessionID:    sessionID,
+		},
+	}
+	home, err := localworkspace.RuntimeHomePath(runtimeHomeRoot, localworkspace.RuntimeHomeIdentity{
+		TenantID: spec.TenantID, OwnerActorID: spec.OwnerActorID,
+		AgentID: spec.AgentID, ScopeID: spec.ScopeID, ProviderType: "codex",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionsDir := filepath.Join(home, "sessions", "2026", "05", "01")
+	if err := os.MkdirAll(sessionsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rollout := `{"timestamp":"2026-05-01T10:00:00Z","type":"session_meta","payload":{"id":"` + sessionID + `"}}` + "\n" +
+		`{"timestamp":"2026-05-01T10:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"` + messageText + `"}]}}` + "\n"
+	if err := os.WriteFile(filepath.Join(sessionsDir, "rollout-2026-05-01-"+sessionID+".jsonl"), []byte(rollout), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return spec
+}
+
+func TestExportPreviousContextNumericIndexingAndIgnoresNonNumeric(t *testing.T) {
+	runtimeHomeRoot := t.TempDir()
+	workspace := t.TempDir()
+	spec := writeCodexPreviousContextFixture(t, runtimeHomeRoot, workspace, "thread-num-1", "Numeric index export check")
+
+	contextDir := filepath.Join(workspace, "playground", ".previous-context")
+	if err := os.MkdirAll(contextDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	preExisting := map[string]string{
+		"2.md":     "keep-2",
+		"10.md":    "keep-10",
+		"0.md":     "keep-0",
+		"01.md":    "keep-01",
+		"-1.md":    "keep-neg1",
+		"notes.md": "keep-notes",
+	}
+	for name, body := range preExisting {
+		if err := os.WriteFile(filepath.Join(contextDir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	relPath, ok := exportPreviousContext(context.Background(), runtimeHomeRoot, spec)
+	wantRel := "./playground/.previous-context/11.md"
+	if !ok || relPath != wantRel {
+		t.Fatalf("exportPreviousContext() = (%q, %v), want (%q, true)", relPath, ok, wantRel)
+	}
+	raw11, err := os.ReadFile(filepath.Join(contextDir, "11.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw11), "Numeric index export check") {
+		t.Fatalf("unexpected 11.md content:\n%s", string(raw11))
+	}
+	for name, wantBody := range preExisting {
+		gotBody, readErr := os.ReadFile(filepath.Join(contextDir, name))
+		if readErr != nil || string(gotBody) != wantBody {
+			t.Fatalf("expected pre-existing %s to stay intact (%q), got (%q, err=%v)", name, wantBody, string(gotBody), readErr)
+		}
+	}
+}
+
+func TestExportPreviousContextRejectsSymlinkAndFileTargets(t *testing.T) {
+	runtimeHomeRoot := t.TempDir()
+
+	t.Run("context_dir_is_regular_file", func(t *testing.T) {
+		workspace := t.TempDir()
+		spec := writeCodexPreviousContextFixture(t, runtimeHomeRoot, workspace, "thread-file-target", "Blocked export")
+		playgroundDir := filepath.Join(workspace, "playground")
+		if err := os.MkdirAll(playgroundDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		targetFile := filepath.Join(playgroundDir, ".previous-context")
+		if err := os.WriteFile(targetFile, []byte("not-a-dir"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if relPath, ok := exportPreviousContext(context.Background(), runtimeHomeRoot, spec); ok || relPath != "" {
+			t.Fatalf("expected regular-file .previous-context target to be rejected, got (%q, %v)", relPath, ok)
+		}
+	})
+
+	t.Run("playground_is_symlink", func(t *testing.T) {
+		workspace := t.TempDir()
+		outsideDir := t.TempDir()
+		spec := writeCodexPreviousContextFixture(t, runtimeHomeRoot, workspace, "thread-sym-playground", "Blocked symlink playground")
+		if err := os.Symlink(outsideDir, filepath.Join(workspace, "playground")); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("symlink unavailable on Windows: %v", err)
+			}
+			t.Fatal(err)
+		}
+		if relPath, ok := exportPreviousContext(context.Background(), runtimeHomeRoot, spec); ok || relPath != "" {
+			t.Fatalf("expected symlinked playground to be rejected, got (%q, %v)", relPath, ok)
+		}
+		if entries, err := os.ReadDir(outsideDir); err != nil || len(entries) != 0 {
+			t.Fatalf("expected outside directory untouched, entries=%v err=%v", entries, err)
+		}
+	})
+
+	t.Run("context_dir_is_symlink", func(t *testing.T) {
+		workspace := t.TempDir()
+		outsideDir := t.TempDir()
+		spec := writeCodexPreviousContextFixture(t, runtimeHomeRoot, workspace, "thread-sym-context-dir", "Blocked symlink context dir")
+		playgroundDir := filepath.Join(workspace, "playground")
+		if err := os.MkdirAll(playgroundDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsideDir, filepath.Join(playgroundDir, ".previous-context")); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("symlink unavailable on Windows: %v", err)
+			}
+			t.Fatal(err)
+		}
+		if relPath, ok := exportPreviousContext(context.Background(), runtimeHomeRoot, spec); ok || relPath != "" {
+			t.Fatalf("expected symlinked .previous-context to be rejected, got (%q, %v)", relPath, ok)
+		}
+		if entries, err := os.ReadDir(outsideDir); err != nil || len(entries) != 0 {
+			t.Fatalf("expected outside directory untouched, entries=%v err=%v", entries, err)
+		}
+	})
 }

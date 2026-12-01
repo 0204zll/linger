@@ -788,8 +788,10 @@ for a browser sign-in when signed out.
 - On a fresh `run.start` that names `previous_session` (Computer 0.63.0 or
   later), the provider executor reads the superseded native session through
   `runtimehistory`, writes a bounded, redacted Markdown tail to
-  `./playground/.previous-context.md`, and appends that path to the turn's
-  `<system-reminder>` only when the file was written.
+  `./playground/.previous-context/<idx>.md` (1-based numbered snapshots `1.md`,
+  `2.md`, ... preserving prior snapshots across restarts and when no transcript
+  is available), and appends that path to the turn's `<system-reminder>` only
+  when the file was written.
 - A tool call is named by Antigravity's own tool name, such as
   `run_command`; its title is the whole command line, which the call's
   redacted input already shows.
@@ -832,12 +834,12 @@ for a browser sign-in when signed out.
   `<RuntimeHome>/gemini/antigravity-cli/brain/<sessionID>/.system_generated/logs/`
   first and fall back to `~/.gemini/antigravity-cli` for pre-upgrade sessions
   (never falling back on symlink or invalid-session errors) for both
-  `debug_history` and `.previous-context.md` export, with `thinking` redacted as
+  `debug_history` and `.previous-context/<idx>.md` export, with `thinking` redacted as
   `reasoning_content`, and are served over `debug_history` only when
   `runner.welcome`'s `service_features` names `antigravity_history`.
   Because `agy`'s `transcript.jsonl` currently omits ACP `toolCallId` and
   `turn_id`, Antigravity native history serves Debug History, Agent Memory, and
-  `.previous-context.md` export (TeamHub per-Message/Run activity linking
+  `.previous-context/<idx>.md` export (TeamHub per-Message/Run activity linking
   requires persisted turn or tool call IDs).
 - Background stateless model calls (`execute` `model_invoke`, Computer 0.67.0
   or later) run a single tool-disabled `agy acp` turn

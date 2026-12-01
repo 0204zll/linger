@@ -3,9 +3,12 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -15,8 +18,8 @@ import (
 )
 
 const (
-	previousContextRelPath       = "./playground/.previous-context.md"
-	previousContextFileName      = ".previous-context.md"
+	previousContextDirName       = ".previous-context"
+	previousContextRelDir        = "./playground/.previous-context"
 	previousContextExportTimeout = 2 * time.Second
 	previousContextHistoryLimit  = 500
 	previousContextMaxBytes      = 200 * 1024
@@ -26,7 +29,7 @@ const (
 )
 
 // PreviousSession identifies a superseded native session whose local transcript
-// may be exported into ./playground/.previous-context.md on a fresh run.start.
+// may be exported into ./playground/.previous-context/<idx>.md on a fresh run.start.
 type PreviousSession struct {
 	ProviderType string
 	SessionID    string
@@ -35,8 +38,8 @@ type PreviousSession struct {
 // exportPreviousContext reads the superseded native session's local transcript
 // through runtimehistory (preserving its path, size, and secret redaction
 // boundaries) and writes a bounded Markdown summary into
-// <workspace>/playground/.previous-context.md. When no transcript is available,
-// any stale regular .previous-context.md file is removed and ok is false.
+// <workspace>/playground/.previous-context/<idx>.md (1-based). Existing snapshot
+// files are preserved across exports and when no transcript is available.
 func exportPreviousContext(ctx context.Context, runtimeHomeRoot string, spec OperationSpec) (string, bool) {
 	if spec.OperationKind != "run.start" || spec.ResumeSessionID != "" || spec.PreviousSession == nil {
 		return "", false
@@ -61,7 +64,6 @@ func exportPreviousContext(ctx context.Context, runtimeHomeRoot string, spec Ope
 		case "pi":
 			inspect = runtimehistory.InspectPi
 		default:
-			removeStalePreviousContext(spec.WorkingDirectory)
 			return "", false
 		}
 		home, err := localworkspace.RuntimeHomePath(runtimeHomeRoot, localworkspace.RuntimeHomeIdentity{
@@ -72,7 +74,6 @@ func exportPreviousContext(ctx context.Context, runtimeHomeRoot string, spec Ope
 			ProviderType: prev.ProviderType,
 		})
 		if err != nil {
-			removeStalePreviousContext(spec.WorkingDirectory)
 			return "", false
 		}
 		page = inspect(ctx, runtimehistory.Request{
@@ -82,18 +83,17 @@ func exportPreviousContext(ctx context.Context, runtimeHomeRoot string, spec Ope
 		})
 	}
 	if page.Status != "available" || len(page.Records) == 0 {
-		removeStalePreviousContext(spec.WorkingDirectory)
 		return "", false
 	}
 	markdown, ok := formatPreviousContextMarkdown(prev.ProviderType, prev.SessionID, page.Records)
 	if !ok {
-		removeStalePreviousContext(spec.WorkingDirectory)
 		return "", false
 	}
-	if err := writePreviousContextFile(spec.WorkingDirectory, markdown); err != nil {
+	relPath, err := writePreviousContextFile(spec.WorkingDirectory, markdown)
+	if err != nil {
 		return "", false
 	}
-	return previousContextRelPath, true
+	return relPath, true
 }
 
 func inspectAntigravityPreviousContext(
@@ -152,68 +152,117 @@ func injectPreviousContextHint(prompt, relPath string) string {
 	return block + "\n\n" + prompt
 }
 
-func removeStalePreviousContext(workspace string) {
-	playground := filepath.Join(workspace, "playground")
-	info, err := os.Lstat(playground)
-	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return
-	}
-	target := filepath.Join(playground, previousContextFileName)
-	fileInfo, err := os.Lstat(target)
-	if err != nil || !fileInfo.Mode().IsRegular() || fileInfo.Mode()&os.ModeSymlink != 0 {
-		return
-	}
-	_ = os.Remove(target)
-}
-
-func writePreviousContextFile(workspace, content string) error {
-	playground := filepath.Join(workspace, "playground")
-	if info, err := os.Lstat(playground); err == nil {
+func ensureRealDirectory(path, label string) error {
+	info, err := os.Lstat(path)
+	if err == nil {
 		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("playground is not a real directory")
+			return fmt.Errorf("%s is not a real directory", label)
 		}
-	} else if os.IsNotExist(err) {
-		if mkErr := os.MkdirAll(playground, 0o700); mkErr != nil {
+		return nil
+	}
+	if !os.IsNotExist(err) {
+		return err
+	}
+	if mkErr := os.Mkdir(path, 0o700); mkErr != nil {
+		if !errors.Is(mkErr, os.ErrExist) {
 			return mkErr
 		}
-	} else {
-		return err
-	}
-	target := filepath.Join(playground, previousContextFileName)
-	if info, err := os.Lstat(target); err == nil {
-		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("previous context target is not a regular file")
+		info, lstatErr := os.Lstat(path)
+		if lstatErr != nil {
+			return lstatErr
 		}
-	} else if !os.IsNotExist(err) {
-		return err
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%s is not a real directory", label)
+		}
 	}
-	tmp, err := os.CreateTemp(playground, ".previous-context-*.tmp")
+	return nil
+}
+
+func nextPreviousContextIndex(dir string) (int, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, err
+	}
+	maxIdx := 0
+	for _, entry := range entries {
+		idx, ok := parsePreviousContextIndex(entry.Name())
+		if ok && idx > maxIdx {
+			maxIdx = idx
+		}
+	}
+	if maxIdx == math.MaxInt {
+		return 0, fmt.Errorf("previous context index overflow")
+	}
+	return maxIdx + 1, nil
+}
+
+func parsePreviousContextIndex(name string) (int, bool) {
+	base, ok := strings.CutSuffix(name, ".md")
+	if !ok || base == "" {
+		return 0, false
+	}
+	idx, err := strconv.Atoi(base)
+	if err != nil || idx <= 0 || strconv.Itoa(idx) != base {
+		return 0, false
+	}
+	return idx, true
+}
+
+func writeExclusivePreviousContextFile(target, content string) error {
+	file, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	tmpPath := tmp.Name()
 	cleanup := true
 	defer func() {
 		if cleanup {
-			_ = os.Remove(tmpPath)
+			_ = os.Remove(target)
 		}
 	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
+	if err := file.Chmod(0o600); err != nil {
+		_ = file.Close()
 		return err
 	}
-	if _, err := tmp.WriteString(content); err != nil {
-		_ = tmp.Close()
+	if _, err := file.WriteString(content); err != nil {
+		_ = file.Close()
 		return err
 	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, target); err != nil {
+	if err := file.Close(); err != nil {
 		return err
 	}
 	cleanup = false
 	return nil
+}
+
+func writePreviousContextFile(workspace, content string) (string, error) {
+	playground := filepath.Join(workspace, "playground")
+	if err := ensureRealDirectory(playground, "playground"); err != nil {
+		return "", err
+	}
+	dir := filepath.Join(playground, previousContextDirName)
+	if err := ensureRealDirectory(dir, "previous context directory"); err != nil {
+		return "", err
+	}
+	idx, err := nextPreviousContextIndex(dir)
+	if err != nil {
+		return "", err
+	}
+	for attempt := 0; attempt < 64; attempt++ {
+		fileName := fmt.Sprintf("%d.md", idx)
+		target := filepath.Join(dir, fileName)
+		if err := writeExclusivePreviousContextFile(target, content); err != nil {
+			if errors.Is(err, os.ErrExist) {
+				if idx == math.MaxInt {
+					return "", fmt.Errorf("previous context index overflow")
+				}
+				idx++
+				continue
+			}
+			return "", err
+		}
+		return previousContextRelDir + "/" + fileName, nil
+	}
+	return "", fmt.Errorf("previous context filename conflict")
 }
 
 func formatPreviousContextMarkdown(providerType, sessionID string, records []runtimehistory.Record) (string, bool) {
