@@ -1057,10 +1057,10 @@ building a package.
   the source package; the setup page does not show it. Keys come from the
   instance's `user.env` there too: the checkout's `.env` is not read.
 - `LINGER_DESKTOP_USER_DATA`: separate user data directory.
-- `LINGER_LOCAL_SPEECH`: `on` shows and runs local speech, which release
-  packages keep off; the installer passes it to the services. Set it in the
-  app's environment to try local speech in a release build (for example
-  `LINGER_LOCAL_SPEECH=on /Applications/Linger.app/Contents/MacOS/Linger`).
+- `LINGER_LOCAL_SPEECH`: `on` (default) shows and runs local speech; the
+  installer passes it to the services. Set `LINGER_LOCAL_SPEECH=off` in the
+  app's environment to hide and disable local speech (for example
+  `LINGER_LOCAL_SPEECH=off /Applications/Linger.app/Contents/MacOS/Linger`).
   `pnpm --filter @linger/desktop dev` sets it to `on` unless it is set.
 - `LINGER_COMPUTER_DAEMON`: daemon executable to run instead of the bundled
   one (`resources/computer/` when packaged, `dist/computer/` from source).

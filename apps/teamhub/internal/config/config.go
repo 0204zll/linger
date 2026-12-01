@@ -155,9 +155,9 @@ type VoiceConfig struct {
 	// runs with voice off too.
 	MediaEnabled bool
 	// LocalSpeechEnabled is LINGER_LOCAL_SPEECH: whether transcription may run
-	// on an owner's Computer (or VOICE_LOCAL_ASR_URL). Off, the default for
-	// release builds, transcription is cloud Soniox alone whatever a saved
-	// voice setting asks for, and the local speech routes answer unavailable.
+	// on an owner's Computer (or VOICE_LOCAL_ASR_URL). On by default; when off,
+	// transcription is cloud Soniox alone whatever a saved voice setting asks
+	// for, and the local speech routes answer unavailable.
 	LocalSpeechEnabled bool
 	// MediaToolsBin is TEAMHUB_VOICE_TOOLS_BIN: an optional pre-reserved
 	// absolute directory where ffmpeg and ffprobe appear asynchronously
@@ -327,10 +327,11 @@ func Default() Config {
 			AppImportProviderCallBudget: 100,
 		},
 		Voice: VoiceConfig{
-			MediaEnabled:     true,
-			LiveKitURL:       "ws://127.0.0.1:17880",
-			LiveKitAPIKey:    "devkey",
-			LiveKitAPISecret: "devsecret-livekit-voice-local-only-32-bytes",
+			MediaEnabled:       true,
+			LocalSpeechEnabled: true,
+			LiveKitURL:         "ws://127.0.0.1:17880",
+			LiveKitAPIKey:      "devkey",
+			LiveKitAPISecret:   "devsecret-livekit-voice-local-only-32-bytes",
 		},
 		RoomDocument: defaultRoomDocumentConfig(),
 		Jobs: JobsConfig{
@@ -537,13 +538,14 @@ func applyVoiceMedia(cfg *Config) error {
 	return nil
 }
 
-// applyLocalSpeech reads LINGER_LOCAL_SPEECH; unset keeps local speech off.
+// applyLocalSpeech reads LINGER_LOCAL_SPEECH; unset keeps the default, on.
 func applyLocalSpeech(cfg *Config) error {
 	switch strings.TrimSpace(os.Getenv("LINGER_LOCAL_SPEECH")) {
-	case "", "off":
-		cfg.Voice.LocalSpeechEnabled = false
+	case "":
 	case "on":
 		cfg.Voice.LocalSpeechEnabled = true
+	case "off":
+		cfg.Voice.LocalSpeechEnabled = false
 	default:
 		return errors.New("LINGER_LOCAL_SPEECH must be on or off")
 	}

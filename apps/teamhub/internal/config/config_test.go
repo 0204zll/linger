@@ -201,14 +201,14 @@ func TestLoadVoiceMediaSetting(t *testing.T) {
 	}
 }
 
-// Local speech stays off unless the deployment opts in, so a release build
-// that sets nothing never shows or runs it.
+// Local speech is on by default unless the deployment opts out with
+// LINGER_LOCAL_SPEECH=off.
 func TestLoadLocalSpeechSetting(t *testing.T) {
 	for _, tc := range []struct {
 		value string
 		set   bool
 		want  bool
-	}{{"", false, false}, {"on", true, true}, {"off", true, false}, {" on ", true, true}} {
+	}{{"", false, true}, {"on", true, true}, {"off", true, false}, {" on ", true, true}, {" off ", true, false}} {
 		clearTeamHubEnvironment(t)
 		t.Setenv("TEAMHUB_DATABASE_URL", "postgres://environment.example/teamhub")
 		if tc.set {

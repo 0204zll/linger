@@ -506,8 +506,8 @@ describe("Runner Gateway local models", () => {
     },
   );
 
-  // A release build leaves local speech off, so even a Computer that
-  // understands it never reports speech status or takes a speech command.
+  // When local speech is disabled, even a Computer that understands it never
+  // reports speech status or takes a speech command.
   it("welcomes no Computer with local_voice_asr while local speech is off", async () => {
     const { sent } = await connect(undefined, "dev", false);
     const welcome = sent.find((frame) => frame.type === "runner.welcome");

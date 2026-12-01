@@ -38,10 +38,14 @@ describe("readAgentServiceConfig", () => {
     ).toBe("https://teamhub.example");
   });
 
-  it("keeps local speech off unless LINGER_LOCAL_SPEECH is on", () => {
-    expect(readAgentServiceConfig(seed).localSpeech).toBe(false);
+  it("keeps local speech on by default unless LINGER_LOCAL_SPEECH is off", () => {
+    expect(readAgentServiceConfig(seed).localSpeech).toBe(true);
     expect(
       readAgentServiceConfig({ ...seed, LINGER_LOCAL_SPEECH: "off" })
+        .localSpeech,
+    ).toBe(false);
+    expect(
+      readAgentServiceConfig({ ...seed, LINGER_LOCAL_SPEECH: " off " })
         .localSpeech,
     ).toBe(false);
     expect(
