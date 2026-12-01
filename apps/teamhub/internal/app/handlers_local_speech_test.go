@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/config"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/voicekey"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/voicemedia"
 	"github.com/simplexai-labs/linger/contracts-go/teamhubinternal"
@@ -240,6 +243,48 @@ func TestLocalSpeechOffHidesLocalSpeech(t *testing.T) {
 			gotLocal := keys.LocalAsrEnabled != nil && *keys.LocalAsrEnabled
 			if gotLocal != tc.wantLocal || (keys.LocalAsrUrl != nil) != tc.wantLocal {
 				t.Fatalf("local ASR enabled = %v url = %v, want %v", keys.LocalAsrEnabled, keys.LocalAsrUrl, tc.wantLocal)
+			}
+		})
+	}
+}
+
+// Local speech requires voice media to be active: when TEAMHUB_VOICE_MEDIA is
+// off (or voice media cannot start), registerVoice keeps local speech off even
+// when LINGER_LOCAL_SPEECH is on.
+func TestRegisterVoiceDisablesLocalSpeechWhenMediaOff(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name               string
+		mediaEnabled       bool
+		injectedMedia      voicemedia.Plane
+		localSpeechEnabled bool
+		wantLocalSpeech    bool
+	}{
+		{"media_off_local_on", false, nil, true, false},
+		{"media_on_local_on", true, voicemedia.New(nil, nil, nil), true, true},
+		{"media_on_local_off", true, voicemedia.New(nil, nil, nil), false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.ForTest(func(c *config.Config) {
+				c.Voice.MediaEnabled = tc.mediaEnabled
+				c.Voice.LocalSpeechEnabled = tc.localSpeechEnabled
+			})
+			a := &App{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+			if err := a.registerVoice(cfg, Deps{VoiceMedia: tc.injectedMedia}, nil); err != nil {
+				t.Fatalf("registerVoice error = %v", err)
+			}
+			if a.voiceLocalSpeech != tc.wantLocalSpeech {
+				t.Fatalf("voiceLocalSpeech = %v, want %v", a.voiceLocalSpeech, tc.wantLocalSpeech)
+			}
+			if !tc.wantLocalSpeech {
+				engine := gin.New()
+				engine.Use(func(c *gin.Context) { c.Set("request_id", "request") })
+				engine.GET("/local-speech", a.requireLocalSpeech, func(c *gin.Context) { c.Status(http.StatusNoContent) })
+				response := httptest.NewRecorder()
+				engine.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/local-speech", nil))
+				if response.Code != http.StatusServiceUnavailable {
+					t.Fatalf("local speech route status = %d, want %d: %s", response.Code, http.StatusServiceUnavailable, response.Body)
+				}
 			}
 		})
 	}

@@ -1061,7 +1061,6 @@ building a package.
   installer passes it to the services. Set `LINGER_LOCAL_SPEECH=off` in the
   app's environment to hide and disable local speech (for example
   `LINGER_LOCAL_SPEECH=off /Applications/Linger.app/Contents/MacOS/Linger`).
-  `pnpm --filter @linger/desktop dev` sets it to `on` unless it is set.
 - `LINGER_COMPUTER_DAEMON`: daemon executable to run instead of the bundled
   one (`resources/computer/` when packaged, `dist/computer/` from source).
 - `LINGER_BRIDGE_STATE_DIR`: where an older version's bridge kept its state,

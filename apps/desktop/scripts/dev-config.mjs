@@ -286,8 +286,6 @@ export function resolveDevSession(
     electronEnv.LINGER_LOCALMODELS_DEV_MODULE_DIR = localmodels.moduleDir;
   }
   if (debug) electronEnv.LOCALMODELS_DEBUG = debug;
-  // Local speech is on by default; LINGER_LOCAL_SPEECH=off disables it.
-  electronEnv.LINGER_LOCAL_SPEECH = env.LINGER_LOCAL_SPEECH?.trim() || "on";
 
   return {
     mode,

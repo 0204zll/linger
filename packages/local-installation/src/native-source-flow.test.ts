@@ -3135,6 +3135,8 @@ for (const tools of ["absent", "failed"] as const)
       expect(JSON.parse(options.settings!).voice).toBe("off");
     expect(startNativeLiveKit).not.toHaveBeenCalled();
     expect(env("teamhub").TEAMHUB_VOICE_MEDIA).toBe("off");
+    expect(env("teamhub").LINGER_LOCAL_SPEECH).toBe("off");
+    expect(env("node-services").LINGER_LOCAL_SPEECH).toBe("off");
     expect(env("node-services").SONIOX_API_KEY).toBe("soniox-1");
     expect(events).toContain("Voice stays off");
     if (tools === "failed")
@@ -3153,6 +3155,8 @@ test("voice stays off and the install continues when LiveKit UDP port allocation
     expect(JSON.parse(options.settings!).voice).toBe("off");
   expect(startNativeLiveKit).not.toHaveBeenCalled();
   expect(env("teamhub").TEAMHUB_VOICE_MEDIA).toBe("off");
+  expect(env("teamhub").LINGER_LOCAL_SPEECH).toBe("off");
+  expect(env("node-services").LINGER_LOCAL_SPEECH).toBe("off");
   expect(env("teamhub").LIVEKIT_URL).toBeUndefined();
   expect(events).toContain(
     "Voice stays off: LiveKit could not reserve a local port",
@@ -3199,7 +3203,12 @@ test("voice still stays off on LiveKit port exhaustion even when checkout .env d
     expect(JSON.parse(options.settings!).voice).toBe("off");
   expect(startNativeLiveKit).not.toHaveBeenCalled();
   const teamhub = services.find((options) => options.name === "teamhub")!;
+  const nodeServices = services.find(
+    (options) => options.name === "node-services",
+  )!;
   expect(teamhub.env.TEAMHUB_VOICE_MEDIA).toBe("off");
+  expect(teamhub.env.LINGER_LOCAL_SPEECH).toBe("off");
+  expect(nodeServices.env.LINGER_LOCAL_SPEECH).toBe("off");
   expect(events.join("")).toContain(
     "Voice stays off: LiveKit could not reserve a local port",
   );

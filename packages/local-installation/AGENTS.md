@@ -85,8 +85,8 @@ Linger enables local speech by default unless disabled with `off`. Voice keys ar
 voice tools for this computer, Native prepares them and runs LiveKit with
 the key pair and ports in the instance's `livekit.env`, with or without a
 voice key; without them, or when they fail to prepare or LiveKit cannot
-reserve a local port, TeamHub gets `TEAMHUB_VOICE_MEDIA=off` and the install
-continues. On cold first installs (no provisioned account, no `SONIOX_API_KEY`
+reserve a local port, services get `TEAMHUB_VOICE_MEDIA=off` and
+`LINGER_LOCAL_SPEECH=off` and the install continues. On cold first installs (no provisioned account, no `SONIOX_API_KEY`
 or `XAI_API_KEY`, and an unextracted, undamaged voice-tools archive) when an
 explicit `launchVoiceToolsBackground` callback is supplied (such as
 `createVoiceToolsBackgroundLauncher(installerScript)` from

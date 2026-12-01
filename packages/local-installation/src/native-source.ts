@@ -1631,7 +1631,7 @@ async function runNativeSource(
                   .filter(Boolean)
                   .join(path.delimiter),
               }
-            : { TEAMHUB_VOICE_MEDIA: "off" }),
+            : { TEAMHUB_VOICE_MEDIA: "off", LINGER_LOCAL_SPEECH: "off" }),
         });
         let env = buildEnv();
         await timed("Protecting the instance data directories", () =>

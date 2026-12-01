@@ -65,7 +65,7 @@ func (a *App) registerVoice(cfg config.Config, deps Deps, objects artifactstore.
 	// key service's Enabled drives the policy, saves and the key read.
 	a.voiceMedia = media
 	a.voiceLocalASRURL = cfg.Voice.LocalASRURL
-	a.voiceLocalSpeech = cfg.Voice.LocalSpeechEnabled
+	a.voiceLocalSpeech = media != nil && cfg.Voice.LocalSpeechEnabled
 	a.voiceKeys = voicekey.New(a.queries, checker, voicekey.Config{
 		Enabled: media != nil,
 		Environment: map[voicekey.Provider]string{

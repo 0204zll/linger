@@ -162,19 +162,6 @@ describe("resolveDevSession", () => {
     expect(session.electronEnv.LINGER_SERVER_URL).toBeUndefined();
     expect(session.electronEnv.LINGER_CHECKOUT).toBe(repoRoot);
   });
-
-  it("turns local speech on for development unless the caller sets it", () => {
-    const resolve = (env: NodeJS.ProcessEnv) =>
-      resolveDevSession(parseDevArgs([]), {
-        repoRoot: "/work/linger",
-        env,
-        platform: "linux",
-        arch: "x64",
-        exists: () => true,
-      }).electronEnv.LINGER_LOCAL_SPEECH;
-    expect(resolve({})).toBe("on");
-    expect(resolve({ LINGER_LOCAL_SPEECH: "off" })).toBe("off");
-  });
 });
 
 describe("classifyWatchEvent", () => {
