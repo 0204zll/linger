@@ -269,6 +269,13 @@ func (g *Gateway) untrack(s *session) {
 // LANEndpoints lists the ws:// URLs the LAN listener answers on now.
 func (g *Gateway) LANEndpoints() []string { return g.lanEndpoints() }
 
+// DirectAddresses lists the active private LAN (RFC 1918) and shared overlay
+// (RFC 6598 100.64.0.0/10, such as Tailscale) IPv4 addresses where the direct
+// listener accepts phone connections now.
+func (g *Gateway) DirectAddresses() (lan []string, tailscale []string) {
+	return classifyDirectAddresses(g.lanEndpoints())
+}
+
 func (g *Gateway) lanEndpoints() []string {
 	g.mu.Lock()
 	port, urls := g.lanPort, append([]string{}, g.lanURLs...)

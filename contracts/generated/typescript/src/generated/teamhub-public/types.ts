@@ -4626,8 +4626,12 @@ export interface components {
     };
     MobileRelayNodeList: {
       items: components["schemas"]["MobileRelayNode"][];
-      /** @description TEAMHUB_MOBILE_RELAY_URL is set empty on this computer, or it runs on the public development seed, so it keeps no Relay link whatever the list says. */
+      /** @description TEAMHUB_MOBILE_RELAY_URL is set to off/empty on this computer, or it runs on the public development seed, so it keeps no Relay link whatever the list says. */
       links_off: boolean;
+      /** @description Private LAN IPv4 addresses (RFC 1918) where this computer accepts direct phone connections now. */
+      lan_addresses?: string[];
+      /** @description Shared overlay IPv4 addresses (RFC 6598, 100.64.0.0/10, such as Tailscale) where this computer accepts direct phone connections now. */
+      tailscale_addresses?: string[];
     };
     CreateMobileRelayNodeRequest: {
       /** @description ws or wss origin of a Relay node, such as ws://203.0.113.7:7787. Plain ws is allowed: the session through it is end-to-end encrypted. */

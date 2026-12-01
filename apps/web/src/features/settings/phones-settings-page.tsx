@@ -19,6 +19,7 @@ import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { commonMessages } from "@/i18n/common.messages";
 import { useT, useTranslation } from "@/i18n/use-translation";
 
+import { DirectConnectionSection } from "./direct-connection-section";
 import { PhonePairingDialog } from "./phone-pairing-dialog";
 import { RelayNodesSection } from "./relay-nodes-section";
 import {
@@ -151,7 +152,12 @@ export function PhonesSettingsPage() {
         <p className="text-sm text-muted-foreground">{t(m.keepOpenHint)}</p>
       ) : null}
 
-      {phones.data ? <RelayNodesSection /> : null}
+      {phones.data ? (
+        <>
+          <DirectConnectionSection />
+          <RelayNodesSection />
+        </>
+      ) : null}
 
       {pairing && phones.data ? (
         <PhonePairingDialog

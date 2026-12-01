@@ -72,6 +72,7 @@ const officialNodes: RelayNode[] = [
 function renderPage(
   phones: () => PairedPhone[],
   relays: () => RelayNode[] = () => officialNodes,
+  direct: { lan?: string[]; tailscale?: string[] } = {},
 ) {
   const runtime = createTestTeamHubRuntime();
   runtime.server.on("GET", "/v0/session", () => ({
@@ -86,6 +87,8 @@ function renderPage(
   runtime.server.on("GET", "/v0/mobile/relays", () => ({
     items: relays(),
     links_off: false,
+    ...(direct.lan ? { lan_addresses: direct.lan } : {}),
+    ...(direct.tailscale ? { tailscale_addresses: direct.tailscale } : {}),
   }));
   render(
     <QueryClientProvider
@@ -453,5 +456,44 @@ describe("Settings › Phones", () => {
     expect(await screen.findByText("Mobile app coming soon")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Pair a phone" })).toBeNull();
     expect(listRelays).not.toHaveBeenCalled();
+  });
+
+  it("shows detected LAN and Tailscale direct addresses", async () => {
+    renderPage(
+      () => [iphone],
+      () => officialNodes,
+      { lan: ["192.168.1.20"], tailscale: ["100.88.12.34"] },
+    );
+    const list = await screen.findByRole("list", {
+      name: "Direct connection",
+    });
+    expect(list).toHaveTextContent("Same Wi-Fi");
+    expect(list).toHaveTextContent("Ready");
+    expect(list).toHaveTextContent("192.168.1.20");
+    expect(list).toHaveTextContent("Tailscale");
+    expect(list).toHaveTextContent("Detected");
+    expect(list).toHaveTextContent("100.88.12.34");
+    expect(
+      within(list).queryByRole("button", { name: "Setup guide" }),
+    ).toBeNull();
+  });
+
+  it("offers a collapsible Tailscale setup guide when no 100.x address is detected", async () => {
+    renderPage(
+      () => [iphone],
+      () => officialNodes,
+      { lan: ["192.168.1.20"], tailscale: [] },
+    );
+    const list = await screen.findByRole("list", {
+      name: "Direct connection",
+    });
+    expect(list).toHaveTextContent("Not detected");
+    const button = within(list).getByRole("button", { name: "Setup guide" });
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(button);
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    expect(list).toHaveTextContent("Install Tailscale on this computer");
+    fireEvent.click(within(list).getByRole("button", { name: "Hide guide" }));
+    expect(list).not.toHaveTextContent("Install Tailscale on this computer");
   });
 });

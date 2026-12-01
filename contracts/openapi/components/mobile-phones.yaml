@@ -87,9 +87,24 @@ components:
         links_off:
           type: boolean
           description: >-
-            TEAMHUB_MOBILE_RELAY_URL is set empty on this computer, or it runs
-            on the public development seed, so it keeps no Relay link whatever
-            the list says.
+            TEAMHUB_MOBILE_RELAY_URL is set to off/empty on this computer, or
+            it runs on the public development seed, so it keeps no Relay link
+            whatever the list says.
+        lan_addresses:
+          type: array
+          description: >-
+            Private LAN IPv4 addresses (RFC 1918) where this computer accepts
+            direct phone connections now.
+          items:
+            type: string
+        tailscale_addresses:
+          type: array
+          description: >-
+            Shared overlay IPv4 addresses (RFC 6598, 100.64.0.0/10, such as
+            Tailscale) where this computer accepts direct phone connections
+            now.
+          items:
+            type: string
     CreateMobileRelayNodeRequest:
       type: object
       additionalProperties: false

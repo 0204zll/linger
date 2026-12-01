@@ -9539,8 +9539,14 @@ type MobileRelayNodeKind string
 type MobileRelayNodeList struct {
 	Items []MobileRelayNode `json:"items"`
 
-	// LinksOff TEAMHUB_MOBILE_RELAY_URL is set empty on this computer, or it runs on the public development seed, so it keeps no Relay link whatever the list says.
+	// LanAddresses Private LAN IPv4 addresses (RFC 1918) where this computer accepts direct phone connections now.
+	LanAddresses *[]string `json:"lan_addresses,omitempty"`
+
+	// LinksOff TEAMHUB_MOBILE_RELAY_URL is set to off/empty on this computer, or it runs on the public development seed, so it keeps no Relay link whatever the list says.
 	LinksOff bool `json:"links_off"`
+
+	// TailscaleAddresses Shared overlay IPv4 addresses (RFC 6598, 100.64.0.0/10, such as Tailscale) where this computer accepts direct phone connections now.
+	TailscaleAddresses *[]string `json:"tailscale_addresses,omitempty"`
 }
 
 // ModelSourceError The common error body with error.code narrowed to ModelSourceErrorCode.

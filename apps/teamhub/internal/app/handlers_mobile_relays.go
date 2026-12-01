@@ -43,8 +43,14 @@ func (a *App) listMobileRelayNodes(c *gin.Context) {
 	for _, node := range nodes {
 		items = append(items, a.relayNodeView(node))
 	}
+	lanAddresses, tailscaleAddresses := a.mobileGateway.DirectAddresses()
 	c.Header("Cache-Control", "no-store")
-	c.JSON(http.StatusOK, httpapi.MobileRelayNodeList{Items: items, LinksOff: a.mobileRelayLinksOff})
+	c.JSON(http.StatusOK, httpapi.MobileRelayNodeList{
+		Items:              items,
+		LinksOff:           a.mobileRelayLinksOff,
+		LanAddresses:       &lanAddresses,
+		TailscaleAddresses: &tailscaleAddresses,
+	})
 }
 
 func (a *App) createMobileRelayNode(c *gin.Context) {

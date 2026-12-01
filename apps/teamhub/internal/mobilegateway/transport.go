@@ -205,6 +205,37 @@ func directURLsFromAddrs(addrs []net.Addr, port int) []string {
 	return append(lan, overlay...)
 }
 
+// classifyDirectAddresses splits ws://host:port direct endpoints into private
+// LAN (RFC 1918) and shared overlay (RFC 6598 100.64.0.0/10, such as Tailscale)
+// IPv4 host addresses, preserving order and deduplicating hosts.
+func classifyDirectAddresses(endpoints []string) ([]string, []string) {
+	lan := []string{}
+	tailscale := []string{}
+	seen := map[string]struct{}{}
+	for _, raw := range endpoints {
+		parsed, err := url.Parse(raw)
+		if err != nil {
+			continue
+		}
+		ip := net.ParseIP(parsed.Hostname()).To4()
+		if ip == nil {
+			continue
+		}
+		host := ip.String()
+		if _, dup := seen[host]; dup {
+			continue
+		}
+		seen[host] = struct{}{}
+		switch {
+		case ip.IsPrivate():
+			lan = append(lan, host)
+		case isCGNATIPv4(ip):
+			tailscale = append(tailscale, host)
+		}
+	}
+	return lan, tailscale
+}
+
 type relayMessage struct {
 	Type     string `json:"type"`
 	RelayKey string `json:"relay_key,omitempty"`

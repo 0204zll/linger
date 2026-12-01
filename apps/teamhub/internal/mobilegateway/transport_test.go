@@ -58,6 +58,38 @@ func TestDirectURLsFromAddrs(t *testing.T) {
 	}
 }
 
+func TestClassifyDirectAddresses(t *testing.T) {
+	t.Parallel()
+
+	lan, tailscale := classifyDirectAddresses([]string{
+		"ws://192.168.1.20:39081",
+		"ws://10.0.0.5:39081",
+		"ws://192.168.1.20:39082",
+		"ws://100.88.12.34:39081",
+		"ws://100.64.0.1:39081",
+		"ws://100.127.255.254:39081",
+		"ws://100.63.255.255:39081",
+		"ws://100.128.0.0:39081",
+		"ws://8.8.8.8:39081",
+		"ws://[fd7a:115c:a1e0::1]:39081",
+		"not a url",
+	})
+
+	wantLAN := []string{"192.168.1.20", "10.0.0.5"}
+	wantTailscale := []string{"100.88.12.34", "100.64.0.1", "100.127.255.254"}
+	if !slices.Equal(lan, wantLAN) {
+		t.Fatalf("lan = %v, want %v", lan, wantLAN)
+	}
+	if !slices.Equal(tailscale, wantTailscale) {
+		t.Fatalf("tailscale = %v, want %v", tailscale, wantTailscale)
+	}
+
+	emptyLAN, emptyTailscale := classifyDirectAddresses(nil)
+	if emptyLAN == nil || len(emptyLAN) != 0 || emptyTailscale == nil || len(emptyTailscale) != 0 {
+		t.Fatalf("classifyDirectAddresses(nil) = (%#v, %#v), want non-nil empty slices", emptyLAN, emptyTailscale)
+	}
+}
+
 func TestCheckRelayDialAddressEnforcesPublicOnly(t *testing.T) {
 	t.Parallel()
 
