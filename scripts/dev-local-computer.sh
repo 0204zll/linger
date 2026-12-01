@@ -81,7 +81,7 @@ write_config() {
   fi
   # Pin the Runtimes LINGER_<TYPE>_PATH names; the Daemon discovers the rest.
   local runtime_paths='{}' runtime_type runtime_path
-  for runtime_type in codex claude pi; do
+  for runtime_type in codex claude pi antigravity; do
     runtime_path="$(printenv "LINGER_$(printf '%s' "$runtime_type" | tr '[:lower:]' '[:upper:]')_PATH" || true)"
     [[ -n "$runtime_path" ]] || continue
     runtime_paths="$(jq -c --arg type "$runtime_type" --arg path "$(absolute_path "$runtime_path")" '. + {($type): $path}' <<<"$runtime_paths")"

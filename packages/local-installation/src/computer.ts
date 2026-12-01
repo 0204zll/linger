@@ -91,6 +91,7 @@ async function environment(instance: Instance): Promise<NodeJS.ProcessEnv> {
   // Preserve ordinary discovery while explicit bindings belong only to the selected Harness.
   const inherited = { ...process.env };
   const explicit = new Set([
+    "LINGER_ANTIGRAVITY_PATH",
     "LINGER_CODEX_PATH",
     "LINGER_CLAUDE_PATH",
     "LINGER_PI_PATH",
