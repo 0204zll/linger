@@ -55,4 +55,24 @@ Runtime runs still resolve through the user's environment. Pi starts through
 its `cli.js` instead of its PowerShell launcher, which drops the empty
 `--system-prompt` value the Daemon's probe sends.
 
+### Antigravity
+
+Install the [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli)
+on the Computer that will run the Agent. Linger requires `agy` 1.5.12 or later
+and connects to it over ACP (`agy acp`). Open a terminal on that Computer
+and check the Runtime:
+
+```bash
+linger-computer runtime check antigravity
+```
+
+- `READY` means the Computer can use Antigravity for an Agent.
+- `AUTH_REQUIRED` means you can run `linger-computer runtime login antigravity`,
+  sign in with Google, and exit the CLI to see the updated status.
+- `NOT_INSTALLED` or `INCOMPATIBLE` means you need to install or upgrade `agy`.
+- `ERROR` means the check failed. Follow the detail and next step in its output.
+
+See [Background Memory and Wiki](../../docs/local-inference.md#background-memory-and-wiki)
+for the Daemon version and provider used by background calls.
+
 Conventions and boundaries are in [AGENTS.md](./AGENTS.md).
