@@ -3635,7 +3635,12 @@
             <button class="btn-primary" id="source-continue" type="button">
               <span data-t="continue"></span><kbd aria-hidden="true">↵</kbd>
             </button>
-            <button class="btn-primary" id="local-install" type="button">
+            <button
+              class="btn-primary"
+              id="local-install"
+              type="button"
+              aria-describedby="plan-line"
+            >
               <span id="local-install-label" data-t="install"></span
               ><kbd aria-hidden="true">↵</kbd>
             </button>
@@ -6899,17 +6904,28 @@
           signedIn.includes(runtime),
         );
         // One short line under the button, on step 2 only.
-        $("plan-line").hidden = !available || checkingStage;
-        $("plan-line").textContent =
-          !settings || source !== "subscription"
-            ? ""
-            : working
-              ? t("planWaitRuntime", { runtime: RUNTIMES[working.runtime] })
-              : order.length === 2
-                ? t("planBoth", { first: RUNTIMES[order[0]] })
-                : order.length
-                  ? ""
-                  : t("planSignInFirst");
+        const plan = $("plan-line");
+        plan.hidden = !available || checkingStage;
+        let planText = "";
+        if (settings && source === "local" && ready && option) {
+          const checkedBytes =
+            modelCheck?.state === "checked" &&
+            modelCheck.library === option.library
+              ? modelCheck.downloadBytes
+              : undefined;
+          const downloadBytes = checkedBytes ?? option.downloadBytes;
+          if (downloadBytes > 0)
+            planText = t("planLocalDownload", { size: size(downloadBytes) });
+        } else if (settings && source === "subscription") {
+          planText = working
+            ? t("planWaitRuntime", { runtime: RUNTIMES[working.runtime] })
+            : order.length === 2
+              ? t("planBoth", { first: RUNTIMES[order[0]] })
+              : order.length
+                ? ""
+                : t("planSignInFirst");
+        }
+        setText(plan, planText);
       };
 
       // NVIDIA driver help for a local model held by the driver.

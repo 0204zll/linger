@@ -34,6 +34,7 @@ export const setupMessages = defineMessages("setup", {
   planSignInFirst: "Sign in to one to continue",
   planBoth: "{first} is the default",
   planWaitRuntime: "Waiting for {runtime}…",
+  planLocalDownload: "Local model download · {size}",
   continueSetup: "Continue setup",
   modelBehind: "Local model {percent}%",
   modelBehindResume: "Local model · downloading on",

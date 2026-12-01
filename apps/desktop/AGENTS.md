@@ -300,10 +300,11 @@ Gateway and runs Agents. The daemon exits with the app.
   the kit), publisher,
   why it was picked (the kit's `smartest`/`fastest` role), quality (the
   peer `docs/local-inference.md` names for the three catalog models, else
-  a band of the kit's score), estimated speed, download size and a memory
-  bar of this computer's total. Change opens a sheet that slides up with
-  every model the kit lists here (`localModels.models`, from
-  `listSetupModels` in the local-installation package): name and publisher,
+  a band of the kit's score), estimated speed and a memory bar of this
+  computer's total. The download size appears below Install when known.
+  Change opens a sheet that slides up with every model the kit lists here
+  (`localModels.models`, from `listSetupModels` in the local-installation
+  package): name and publisher,
   a size chip, Best fit on the recommended one and Fastest only
   where the kit says so, and small Quality and Speed bars from the kit's
   numbers; a model that cannot fit is dimmed with what it needs ("Needs

@@ -78,6 +78,7 @@
     "planSignInFirst": "登录任意一个即可继续",
     "planBoth": "默认使用 {first}",
     "planWaitRuntime": "正在等待 {runtime}…",
+    "planLocalDownload": "本地模型下载 · {size}",
     "continueSetup": "继续安装",
     "modelBehind": "本地模型 {percent}%",
     "modelBehindResume": "本地模型 · 继续下载中",

@@ -722,7 +722,7 @@ describe("setup page two-step welcome", () => {
     expect($("subscription-row").hidden).toBe(true);
     expect($("byok-row").hidden).toBe(true);
     expect($("local-model-name").textContent).toBe("qwen3-8b");
-    expect($("plan-line").textContent).toBe("");
+    expect($("plan-line").textContent).toBe("Local model download · 6.0 GB");
     expect(button("local-install").disabled).toBe(false);
     $("local-install").click();
     await vi.waitFor(() => expect(installed(run)).toHaveLength(1));
@@ -2465,7 +2465,9 @@ describe("setup page in Chinese", () => {
     expect($("step-label").textContent).toBe(
       fill(zh.stepOf, { step: "2", total: "2" }),
     );
-    expect($("plan-line").textContent).toBe("");
+    expect($("plan-line").textContent).toBe(
+      fill(zh.planLocalDownload, { size: "6.0 GB" }),
+    );
     expect($("local-install-label").textContent).toBe(zh.install);
   });
 
@@ -2638,6 +2640,11 @@ describe("setup page model picker", () => {
         (cell) => cell.querySelector("span")!.textContent,
       ),
     ).toEqual(["Quality", "Speed · est."]);
+    expect($("plan-line").hidden).toBe(false);
+    expect($("plan-line").textContent).toBe("Local model download · 16.0 GB");
+    expect(button("local-install").getAttribute("aria-describedby")).toBe(
+      "plan-line",
+    );
     expect(document.getElementById("local-model-needs")).toBeNull();
     expect($("local-model-mem").textContent).toBe("18 GB of 36 GB");
     // The bar: what macOS and apps hold now (36 - 27 GB), then the model,
@@ -2795,6 +2802,7 @@ describe("setup page model picker", () => {
       "Checking it fits this computer…",
     );
     expect(button("local-install").disabled).toBe(true);
+    expect($("plan-line").textContent).toBe("");
     priced({
       library: "spark-x2.6-4b-q4km:Q4_K_M",
       state: "checked",
@@ -2811,6 +2819,14 @@ describe("setup page model picker", () => {
       state: "checked",
       fits: true,
     });
+    expect($("plan-line").textContent).toBe("Local model download · 3.0 GB");
+    priced({
+      library: "spark-x2.6-4b-q4km:Q4_K_M",
+      state: "checked",
+      fits: true,
+      downloadBytes: 2 * GB,
+    });
+    expect($("plan-line").textContent).toBe("Local model download · 2.0 GB");
     expect(button("local-install").disabled).toBe(false);
     $("local-install").click();
     await vi.waitFor(() =>
@@ -2891,8 +2907,10 @@ describe("setup page local model plan", () => {
     );
     expect(card("local").getAttribute("aria-checked")).toBe("true");
     expect($("source-local-about").textContent).toBe("On this computer");
+    expect($("plan-line").textContent).toBe("");
     $("source-continue").click();
     expect($("local-model-name").textContent).toBe("inkling-2-mini:Q4_K_M");
+    expect($("plan-line").textContent).toBe("Local model download · 15.0 GB");
     expect(
       document.querySelector(".featured-pill, .spotlight-link"),
     ).toBeNull();
