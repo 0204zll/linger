@@ -25,7 +25,11 @@ import { dreamProactiveForSubject } from "./proactive-dreaming.js";
 import { renderSyncPolicyBoundary, type PromptArtifacts } from "./prompt.js";
 import { memoryOutputPrefixes } from "./sync-policy.js";
 import type { AnotherMeSubject, MemoryUpdateOutput } from "./types.js";
-import { writeMemoryLog } from "./run-telemetry.js";
+import {
+  DailyModelDeadlineError,
+  describeSubjectFailure,
+  writeMemoryLog,
+} from "./run-telemetry.js";
 import { runDayRead } from "./day-read.js";
 import { isSessionTrackingCompleted } from "./tracking-checkpoint.js";
 import { updateDailyTrackingItems } from "./tracking-items.js";
@@ -100,17 +104,18 @@ export async function runDailyCli(argv: string[]): Promise<DailyRunResult> {
       if (await runDailyForSubject(action, subjectOptionsItem))
         processedSubjectCount += 1;
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      failures.push(`${subjectOptionsItem.memorySubjectKey}: ${message}`);
-      if (isComputerOffline(error)) offlineFailures += 1;
-      writeMemoryLog(
-        "memory_daily_subject_failed",
-        {
-          memory_subject_key: subjectOptionsItem.memorySubjectKey,
-          error: message,
-        },
-        "ERROR",
+      const failure = describeSubjectFailure(
+        subjectOptionsItem.memorySubjectKey,
+        error,
       );
+      failures.push(`${failure.memory_subject_key}: ${failure.error}`);
+      if (isComputerOffline(error)) offlineFailures += 1;
+      writeMemoryLog("memory_daily_subject_failed", failure, "ERROR");
+      if (
+        subjectOptions.length === 1 &&
+        error instanceof DailyModelDeadlineError
+      )
+        throw error;
     }
   }
   // Subjects that only wait for their Computer are retried without spending
@@ -160,7 +165,14 @@ async function runDailyForSubject(
   }
 
   // memory.md and the Daily come from one read of the day's conversations.
-  const dayRead = await runDayRead(options, collection);
+  const dayRead = await runDayRead(options, collection).catch(
+    async (error: unknown) => {
+      if (!(error instanceof ModelCallError) || error.kind !== "timed_out")
+        throw error;
+      const stats = await fs.stat(collectionPath).catch(() => undefined);
+      throw new DailyModelDeadlineError(stats?.size ?? null, error);
+    },
+  );
   console.log(`Applied daily output: ${dayRead.dailyPath}`);
   await dreamDailyProactive(options.subject);
   await refreshDailyTracking(options);

@@ -5,7 +5,10 @@ import {
   type MemoryScheduledTask,
 } from "../../src/memory/scheduler.js";
 import { rebuildHoldsOwner } from "../../src/memory/rebuild.js";
-import { recordSubjectFailure } from "../../src/memory/run-telemetry.js";
+import {
+  DailyModelDeadlineError,
+  recordSubjectFailure,
+} from "../../src/memory/run-telemetry.js";
 import type { MemoryScheduleConfig } from "../../src/memory/config.js";
 import { MemoryCalendarFixture } from "./scheduler-state-fixture.js";
 import {
@@ -289,6 +292,46 @@ describe("bounded per-subject calendar recovery", () => {
       terminalReason: "invalid output",
     });
   });
+  it("keeps a scoped Daily deadline and evidence size in health after restart", async () => {
+    const file = await checkpoint();
+    const scheduler = new MemoryScheduler(
+      config,
+      daily(async (task) => {
+        if (task.memorySubjectKey) throw new DailyModelDeadlineError(64_814);
+        // The first attempt discovers which subject needs the scoped retries.
+        recordSubjectFailure({
+          memory_subject_key: "agent_bad",
+          error: "unavailable",
+        });
+      }),
+      undefined,
+      file,
+    );
+    let at = start.getTime();
+    for (const delay of [0, 15_000, 60_000, 180_000, 600_000, 3_600_000]) {
+      at += delay;
+      scheduler.runDueTasks(new Date(at));
+      await scheduler.idle();
+    }
+    const restored = new MemoryScheduler(
+      config,
+      daily(async () => {}),
+      undefined,
+      file,
+    );
+    restored.runDueTasks(new Date(at));
+    await restored.idle();
+    expect(restored.failures().exhausted).toContainEqual({
+      key: "daily:2026-09-29",
+      task: "daily",
+      period: "2026-09-29",
+      subjects: ["agent_bad"],
+      attempts: 6,
+      terminal_reason:
+        "agent_bad: Daily model call exceeded its deadline (64814 bytes of collected evidence)",
+    });
+  });
+
   it("waits five minutes for an offline Computer without spending attempts", async () => {
     const file = await checkpoint();
     let offline = true;
