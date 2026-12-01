@@ -39,6 +39,7 @@ import { ActorAvatar } from "./actor-avatar";
 import { agentInfoMessages } from "./agent-info.messages";
 import { availabilityLabel } from "./agent-availability-text";
 import { AgentStatus, AgentStatusDot } from "./agent-status";
+import { runtimeModelLabel } from "./runtime-model-label";
 import { reasoningEffortLabel } from "./use-agent-model-selection";
 
 type AgentAvailability = TeamHubTenantAgentAvailabilitySnapshot["availability"];
@@ -174,9 +175,10 @@ export function RoomMembersSection({
               ? appNames[runtimeType]
               : runtimeType);
           const effort = runtime?.reasoning_effort;
+          const model = runtime?.model;
           const runtimeSummary = [
             runtimeName,
-            runtime?.model,
+            model && runtimeModelLabel({ id: model, label: model }, t),
             effort && reasoningEffortLabel(effort, t),
           ]
             .filter(Boolean)

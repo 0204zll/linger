@@ -10,6 +10,8 @@ import { Suspense } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createAppQueryClient } from "@/app/query-client";
+import { resetLanguageForTest, setLanguage } from "@/i18n/language";
+import zhCN from "@/i18n/locales/zh-CN.json";
 import {
   acceptRoomMembers,
   createTestTeamHubRuntime,
@@ -26,7 +28,10 @@ import {
 import { RoomMembersSection } from "./room-members-section";
 
 describe("RoomMembersSection", () => {
-  afterEach(() => onlineManager.setOnline(true));
+  afterEach(() => {
+    onlineManager.setOnline(true);
+    resetLanguageForTest();
+  });
 
   it("shows the Agent's configured runtime, model, and reasoning in its member row", async () => {
     const runtime = createTestTeamHubRuntime();
@@ -58,6 +63,21 @@ describe("RoomMembersSection", () => {
     expect(
       screen.getByRole("button", { name: "Open Jenny Bin profile" }),
     ).not.toHaveAccessibleDescription();
+  });
+
+  it("localizes the Agent's host-default model in its member row", async () => {
+    await setLanguage("zh-CN");
+    const runtime = createTestTeamHubRuntime();
+    const agent = runtime.seed.tenantAgents.find(
+      ({ actor }) => actor.id === "actor-codex",
+    )!;
+    agent.runtime = {
+      placement: { ...agent.runtime.placement!, runtime_type: "claude" },
+      model: "claude-default",
+    };
+    await renderPanel(runtime);
+    const label = zhCN.runtimeModel.hostDefault.replace("{app}", "Claude");
+    expect(await screen.findByText(`Claude Code · ${label}`)).toBeVisible();
   });
 
   it("issues Add member when the browser connectivity manager reports offline", async () => {
