@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -610,5 +612,206 @@ func TestDetectMacChromeButtonsRejectsNonChromeIconsAndLabelsCloseMinimize(t *te
 	})
 	if len(twoLights) != 2 || twoLights[1] != "window close button (AXCloseButton)" || twoLights[2] != "window minimize button (AXMinimizeButton)" {
 		t.Fatalf("expected Close+Minimize for 2-button cluster, got %+v", twoLights)
+	}
+}
+
+func TestFilterMacListWindowsDropsTinyHelperBadges(t *testing.T) {
+	payload := map[string]any{
+		"content": []map[string]string{{"type": "text", "text": "Listed 3 windows."}},
+		"structuredContent": map[string]any{
+			"windows": []map[string]any{
+				{"window_id": 6001, "pid": 66890, "app_name": "Bambu Studio", "title": "Window", "layer": 0, "z_index": 388, "is_on_screen": true, "bounds": map[string]any{"x": 0, "y": 0, "width": 66, "height": 20}},
+				{"window_id": 6002, "pid": 70875, "app_name": "Bambu Studio", "title": "BambuStudio", "layer": 0, "z_index": 200, "is_on_screen": true, "bounds": map[string]any{"x": 0, "y": 25, "width": 1440, "height": 900}},
+				{"window_id": 6003, "pid": 70875, "app_name": "Bambu Studio", "title": "NoBounds", "layer": 0, "z_index": 150, "is_on_screen": true},
+			},
+		},
+	}
+	raw, _ := json.Marshal(payload)
+	filtered, _ := filterMacListWindows(raw, map[string]any{"app": "Bambu Studio"})
+	var parsed struct {
+		Structured struct {
+			Windows []listedWindow `json:"windows"`
+		} `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(filtered, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Structured.Windows) != 2 || parsed.Structured.Windows[0].WindowID != 6002 || parsed.Structured.Windows[1].WindowID != 6003 {
+		t.Fatalf("expected tiny 66x20 helper badge dropped and real windows kept, got %+v", parsed.Structured.Windows)
+	}
+}
+
+func TestNormalizeMacWindowScreenshotExact2xFastPathAndSubImage(t *testing.T) {
+	// Exact Retina 2x capture (200x160 for 100x80 logical window) uses the integer
+	// 2x2 box-average path and encodes JPEG directly without a PNG round trip.
+	src := image.NewRGBA(image.Rect(0, 0, 200, 160))
+	for y := range 160 {
+		for x := range 200 {
+			src.SetRGBA(x, y, color.RGBA{R: 40, G: 120, B: 200, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, src); err != nil {
+		t.Fatal(err)
+	}
+	payload := map[string]any{
+		"content": []any{
+			map[string]any{"type": "text", "text": "window_id=77 pid=100 size=200x160 elements=2 snapshot_id=s00000001"},
+			map[string]any{"type": "image", "mimeType": "image/png", "data": base64.StdEncoding.EncodeToString(buf.Bytes())},
+		},
+		"structuredContent": map[string]any{
+			"window_bounds": map[string]any{"x": 0.0, "y": 0.0, "width": 100.0, "height": 80.0},
+		},
+	}
+	raw, _ := json.Marshal(payload)
+	normalized, scale, sawImage := normalizeMacWindowScreenshot(raw)
+	if !sawImage || scale.scaleX != 2 || scale.scaleY != 2 {
+		t.Fatalf("sawImage=%v scale=%+v, want true (2,2)", sawImage, scale)
+	}
+	var out struct {
+		Content []struct {
+			Type     string `json:"type"`
+			MimeType string `json:"mimeType"`
+			Data     string `json:"data"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(normalized, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Content[1].MimeType != "image/jpeg" {
+		t.Fatalf("mimeType = %q, want image/jpeg", out.Content[1].MimeType)
+	}
+	decoded, _, err := image.Decode(base64.NewDecoder(base64.StdEncoding, strings.NewReader(out.Content[1].Data)))
+	if err != nil || decoded.Bounds().Dx() != 100 || decoded.Bounds().Dy() != 80 {
+		t.Fatalf("decoded = %v err=%v, want 100x80", decoded.Bounds(), err)
+	}
+	// Sub-image with non-zero Min must not panic or read out of bounds.
+	sub := src.SubImage(image.Rect(10, 10, 110, 90))
+	down := downscaleImage(sub, 50, 40)
+	if down.Bounds().Dx() != 50 || down.Bounds().Dy() != 40 {
+		t.Fatalf("sub-image downscale = %v, want 50x40", down.Bounds())
+	}
+}
+
+func TestWithWindowStateVisualUsesDeltaSinceLatestAndFallback(t *testing.T) {
+	shortenForTest(t, &windowViewDelay, 0)
+	clientEnd, driverEnd := net.Pipe()
+	client := &mcpClient{stdin: clientEnd, stdout: clientEnd, done: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
+	go client.read()
+	t.Cleanup(func() { _ = driverEnd.Close(); _ = clientEnd.Close(); <-client.done })
+
+	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatal(err)
+	}
+	imgB64 := base64.StdEncoding.EncodeToString(pngBuf.Bytes())
+
+	var readsMu sync.Mutex
+	var seenReads []map[string]any
+	var step int
+	go func() {
+		dec, enc := json.NewDecoder(driverEnd), json.NewEncoder(driverEnd)
+		for {
+			var req struct {
+				ID     uint64
+				Params struct {
+					Name      string
+					Arguments map[string]any
+				}
+			}
+			if dec.Decode(&req) != nil {
+				return
+			}
+			step++
+			readsMu.Lock()
+			seenReads = append(seenReads, req.Params.Arguments)
+			readsMu.Unlock()
+			var reply any
+			switch step {
+			case 1:
+				// Delta read includes both diff tree and screenshot -> accepted in one call.
+				reply = map[string]any{
+					"content": []any{
+						map[string]any{"type": "text", "text": "window_id=7 pid=42 snapshot_id=s02 since_status=diff\n~ [1] AXButton \"OK\""},
+						map[string]any{"type": "image", "mimeType": "image/png", "data": imgB64},
+					},
+					"structuredContent": map[string]any{"snapshot_id": "s02", "pid": 42, "window_id": 7, "since": "s01", "since_status": "diff", "tree_diff": "~ [1] AXButton \"OK\""},
+				}
+			case 2:
+				// Delta read omits screenshot -> on darwin must fall back to full read without since.
+				reply = map[string]any{
+					"content": []any{
+						map[string]any{"type": "text", "text": "window_id=7 pid=42 snapshot_id=s03 since_status=no_change"},
+					},
+					"structuredContent": map[string]any{"snapshot_id": "s03", "pid": 42, "window_id": 7, "since": "s02", "since_status": "no_change"},
+				}
+			default:
+				reply = map[string]any{
+					"content": []any{
+						map[string]any{"type": "text", "text": "window_id=7 pid=42 snapshot_id=s04\n- [1] AXButton \"OK\""},
+						map[string]any{"type": "image", "mimeType": "image/png", "data": imgB64},
+					},
+					"structuredContent": map[string]any{"snapshot_id": "s04", "pid": 42, "window_id": 7},
+				}
+			}
+			if enc.Encode(map[string]any{"id": req.ID, "result": reply}) != nil {
+				return
+			}
+		}
+	}()
+
+	var gen atomic.Uint64
+	snaps := newSnapshotRows(&gen)
+	snaps.record(windowRead{Snapshot: "s01", PID: 42, Window: 7, Tree: "- [1] AXButton \"OK\""})
+	c := &cuaSession{op: &operation{}, client: client, snapshots: snaps}
+
+	out1 := c.withWindowState(t.Context(), "click", map[string]any{"pid": 42.0, "window_id": 7.0, "session": "s"}, json.RawMessage(`{"content":[{"type":"text","text":"clicked"}]}`), "always")
+	readsMu.Lock()
+	reads1 := append([]map[string]any(nil), seenReads...)
+	readsMu.Unlock()
+	if !strings.Contains(string(out1), "since_status=diff") || len(reads1) != 1 || reads1[0]["since"] != "latest" {
+		t.Fatalf("expected visual delta readback in 1 call, out=%s reads=%v", out1, reads1)
+	}
+	if runtime.GOOS == "darwin" {
+		if !strings.Contains(string(out1), `"visual_status":"available"`) {
+			t.Fatalf("expected visual_status=available on darwin, got %s", out1)
+		}
+		out2 := c.withWindowState(t.Context(), "click", map[string]any{"pid": 42.0, "window_id": 7.0, "session": "s"}, json.RawMessage(`{"content":[{"type":"text","text":"clicked"}]}`), "always")
+		readsMu.Lock()
+		reads2 := append([]map[string]any(nil), seenReads...)
+		readsMu.Unlock()
+		if len(reads2) != 3 || reads2[1]["since"] != "latest" || reads2[2]["since"] != nil || !strings.Contains(string(out2), `"visual_status":"available"`) {
+			t.Fatalf("expected fallback full read when visual delta omits screenshot, out=%s reads=%v", out2, reads2)
+		}
+	}
+}
+
+func TestShouldRunExplicitBatchReadHonorsWindowsScreenshot(t *testing.T) {
+	if !shouldRunExplicitBatchRead("darwin", map[string]any{"pid": 1.0}) {
+		t.Fatal("darwin should execute explicit params.Read")
+	}
+	if shouldRunExplicitBatchRead("windows", map[string]any{"pid": 1.0}) {
+		t.Fatal("windows without include_screenshot should use withWindowState")
+	}
+	if !shouldRunExplicitBatchRead("windows", map[string]any{"pid": 1.0, "include_screenshot": true}) {
+		t.Fatal("windows with include_screenshot:true should execute explicit get_window_state")
+	}
+	// Backfill copies pid+window_id only when read omits both; focused-window
+	// sheet reads ({pid, max_depth}) and cross-window reads must stay untouched.
+	sheetRead := map[string]any{"pid": 100.0, "max_depth": 3.0}
+	backfillBatchReadTarget(sheetRead, map[string]any{"pid": 100.0, "window_id": 70.0})
+	if sheetRead["window_id"] != nil {
+		t.Fatalf("focused-window sheet read had window_id injected: %v", sheetRead)
+	}
+	crossWin := map[string]any{"window_id": 201.0}
+	backfillBatchReadTarget(crossWin, map[string]any{"pid": 100.0, "window_id": 70.0})
+	if crossWin["pid"] != nil {
+		t.Fatalf("cross-window read had target pid injected: %v", crossWin)
+	}
+	emptyTarget := map[string]any{"include_screenshot": true}
+	backfillBatchReadTarget(emptyTarget, map[string]any{"pid": 100.0, "window_id": 70.0})
+	if emptyTarget["pid"] != 100.0 || emptyTarget["window_id"] != 70.0 {
+		t.Fatalf("expected pid and window_id backfilled when omitted, got %v", emptyTarget)
 	}
 }

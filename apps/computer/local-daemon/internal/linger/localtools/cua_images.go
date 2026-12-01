@@ -181,14 +181,52 @@ type windowCoordScale struct {
 
 var windowHeaderSizePattern = regexp.MustCompile(`\bsize=\d+x\d+\b`)
 
-// downscaleImage resizes src down to (dstW, dstH) using a clean bilinear filter
-// so downscaled Retina window screenshots stay crisp for UI text legibility.
+// downscaleImage resizes src down to (dstW, dstH) using a fast 2x2 integer box
+// average for exact Retina 2x captures and a clean bilinear filter otherwise so
+// downscaled macOS window screenshots stay crisp without blocking input latency.
 func downscaleImage(src image.Image, dstW, dstH int) *image.RGBA {
 	sb := src.Bounds()
 	srcW, srcH := sb.Dx(), sb.Dy()
-	rgba := image.NewRGBA(image.Rect(0, 0, srcW, srcH))
-	draw.Draw(rgba, rgba.Bounds(), src, sb.Min, draw.Src)
+	var pix []uint8
+	var stride int
+	if sb.Min.X == 0 && sb.Min.Y == 0 {
+		switch typed := src.(type) {
+		case *image.RGBA:
+			pix = typed.Pix
+			stride = typed.Stride
+		case *image.NRGBA:
+			pix = typed.Pix
+			stride = typed.Stride
+		}
+	}
+	if pix == nil {
+		rgba := image.NewRGBA(image.Rect(0, 0, srcW, srcH))
+		draw.Draw(rgba, rgba.Bounds(), src, sb.Min, draw.Src)
+		pix = rgba.Pix
+		stride = rgba.Stride
+	}
 	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	if srcW == dstW*2 && srcH == dstH*2 {
+		for dy := range dstH {
+			sy := dy * 2
+			row0 := sy * stride
+			row1 := (sy + 1) * stride
+			outRow := dy * dst.Stride
+			for dx := range dstW {
+				sx := dx * 8
+				i00 := row0 + sx
+				i10 := i00 + 4
+				i01 := row1 + sx
+				i11 := i01 + 4
+				out := outRow + dx*4
+				dst.Pix[out+0] = uint8((uint32(pix[i00+0]) + uint32(pix[i10+0]) + uint32(pix[i01+0]) + uint32(pix[i11+0]) + 2) >> 2)
+				dst.Pix[out+1] = uint8((uint32(pix[i00+1]) + uint32(pix[i10+1]) + uint32(pix[i01+1]) + uint32(pix[i11+1]) + 2) >> 2)
+				dst.Pix[out+2] = uint8((uint32(pix[i00+2]) + uint32(pix[i10+2]) + uint32(pix[i01+2]) + uint32(pix[i11+2]) + 2) >> 2)
+				dst.Pix[out+3] = uint8((uint32(pix[i00+3]) + uint32(pix[i10+3]) + uint32(pix[i01+3]) + uint32(pix[i11+3]) + 2) >> 2)
+			}
+		}
+		return dst
+	}
 	xRatio := float64(srcW) / float64(dstW)
 	yRatio := float64(srcH) / float64(dstH)
 	for dy := range dstH {
@@ -199,6 +237,10 @@ func downscaleImage(src image.Image, dstW, dstH int) *image.RGBA {
 		if wy < 0 {
 			wy = 0
 		}
+		invWy := 1 - wy
+		row0 := y0 * stride
+		row1 := y1 * stride
+		outRow := dy * dst.Stride
 		for dx := range dstW {
 			sx := (float64(dx)+0.5)*xRatio - 0.5
 			x0 := max(0, int(math.Floor(sx)))
@@ -207,16 +249,23 @@ func downscaleImage(src image.Image, dstW, dstH int) *image.RGBA {
 			if wx < 0 {
 				wx = 0
 			}
-			i00 := y0*rgba.Stride + x0*4
-			i10 := y0*rgba.Stride + x1*4
-			i01 := y1*rgba.Stride + x0*4
-			i11 := y1*rgba.Stride + x1*4
-			out := dy*dst.Stride + dx*4
+			invWx := 1 - wx
+			i00 := row0 + x0*4
+			i10 := row0 + x1*4
+			i01 := row1 + x0*4
+			i11 := row1 + x1*4
+			out := outRow + dx*4
 			for c := range 4 {
-				top := float64(rgba.Pix[i00+c])*(1-wx) + float64(rgba.Pix[i10+c])*wx
-				bot := float64(rgba.Pix[i01+c])*(1-wx) + float64(rgba.Pix[i11+c])*wx
-				val := top*(1-wy) + bot*wy
-				dst.Pix[out+c] = uint8(min(255, max(0, math.Round(val))))
+				top := float64(pix[i00+c])*invWx + float64(pix[i10+c])*wx
+				bot := float64(pix[i01+c])*invWx + float64(pix[i11+c])*wx
+				val := top*invWy + bot*wy + 0.5
+				if val < 0 {
+					dst.Pix[out+c] = 0
+				} else if val > 255 {
+					dst.Pix[out+c] = 255
+				} else {
+					dst.Pix[out+c] = uint8(val)
+				}
 			}
 		}
 	}
@@ -277,15 +326,18 @@ func normalizeMacWindowScreenshot(result json.RawMessage) (json.RawMessage, wind
 			continue
 		}
 		downscaled := downscaleImage(decoded, logicalW, logicalH)
-		var pngBuf bytes.Buffer
-		if err := png.Encode(&pngBuf, downscaled); err != nil {
-			continue
-		}
-		mimeType := "image/png"
-		encoded := base64.StdEncoding.EncodeToString(pngBuf.Bytes())
-		if compact, err := compactDecodedPNG(downscaled, pngBuf.Len()); err == nil {
+		var jpegBuf bytes.Buffer
+		var mimeType, encoded string
+		if err := jpeg.Encode(&jpegBuf, downscaled, &jpeg.Options{Quality: screenshotJPEGQuality}); err == nil {
 			mimeType = "image/jpeg"
-			encoded = compact
+			encoded = base64.StdEncoding.EncodeToString(jpegBuf.Bytes())
+		} else {
+			var pngBuf bytes.Buffer
+			if err := png.Encode(&pngBuf, downscaled); err != nil {
+				continue
+			}
+			mimeType = "image/png"
+			encoded = base64.StdEncoding.EncodeToString(pngBuf.Bytes())
 		}
 		var fields map[string]json.RawMessage
 		if json.Unmarshal(item, &fields) != nil {

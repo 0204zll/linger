@@ -379,8 +379,10 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	if expand(result.Output) && !hasImage {
 		expand(u.returnedImages(result.Value))
 	}
-	// A returned string, usually page text, reads poorly once escaped inside
-	// the summary JSON, so the model gets it verbatim and the summary omits it.
+	// A returned string or observation object reads poorly once escaped inside
+	// the summary JSON (and observation objects duplicate v.text inside content),
+	// so the model gets the text verbatim before the summary and redundant copies
+	// are stripped from the JSON value.
 	shown := summary
 	var value string
 	if bytes.HasPrefix(result.Value, []byte(`"`)) && json.Unmarshal(result.Value, &value) == nil {
@@ -388,6 +390,12 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 		content = append(content, plain)
 		shown = maps.Clone(summary)
 		shown["value"] = "returned text shown above"
+	} else if obsText, dedupVal, shownVal, ok := compactReturnedObservation(result.Value); ok {
+		plain, _ := json.Marshal(map[string]string{"type": "text", "text": obsText})
+		content = append(content, plain)
+		summary["value"] = dedupVal
+		shown = maps.Clone(summary)
+		shown["value"] = shownVal
 	}
 	encoded, _ := json.Marshal(shown)
 	text, _ := json.Marshal(map[string]string{"type": "text", "text": string(encoded)})
@@ -426,6 +434,64 @@ func decodeUI[T any](data []byte, result *T) error {
 		return errors.New("trailing UI protocol data")
 	}
 	return nil
+}
+
+// compactReturnedObservation detects a returned ui.window()/ui.page() view
+// object carrying both a content array and a non-empty text summary, strips
+// duplicate text parts already included in text, and returns the verbatim text
+// alongside deduplicated summary and shown JSON values.
+func compactReturnedObservation(raw json.RawMessage) (obsText string, dedupVal, shownVal json.RawMessage, ok bool) {
+	if !bytes.HasPrefix(raw, []byte("{")) {
+		return "", nil, nil, false
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil {
+		return "", nil, nil, false
+	}
+	rawText, hasText := obj["text"]
+	if !hasText || json.Unmarshal(rawText, &obsText) != nil || obsText == "" {
+		return "", nil, nil, false
+	}
+	rawContent, hasContent := obj["content"]
+	_, hasMeta := obj["_meta"]
+	_, hasWindow := obj["window_id"]
+	if !hasContent && !hasMeta && !hasWindow && len(obj) != 1 {
+		return "", nil, nil, false
+	}
+	dedupObj := maps.Clone(obj)
+	if hasContent {
+		var parts []json.RawMessage
+		if json.Unmarshal(rawContent, &parts) != nil {
+			return "", nil, nil, false
+		}
+		kept := make([]json.RawMessage, 0, len(parts))
+		for _, part := range parts {
+			var textPart struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			}
+			if json.Unmarshal(part, &textPart) == nil && textPart.Type == "text" && textPart.Text != "" && strings.Contains(obsText, textPart.Text) {
+				continue
+			}
+			kept = append(kept, part)
+		}
+		if len(kept) == 0 {
+			delete(dedupObj, "content")
+		} else {
+			dedupObj["content"], _ = json.Marshal(kept)
+		}
+	}
+	dedupEncoded, err := json.Marshal(dedupObj)
+	if err != nil {
+		return "", nil, nil, false
+	}
+	shownObj := maps.Clone(dedupObj)
+	shownObj["text"] = json.RawMessage(`"returned text shown above"`)
+	shownEncoded, err := json.Marshal(shownObj)
+	if err != nil {
+		return "", nil, nil, false
+	}
+	return obsText, json.RawMessage(dedupEncoded), json.RawMessage(shownEncoded), true
 }
 
 func uiTextResult(value any) json.RawMessage {
@@ -677,7 +743,11 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	err = u.set.ReviewTool(wait, endpoint.Name, name, call.Arguments)
 	stop()
 	if err != nil {
-		if ctx.Err() == nil && extractUIErrorCode(err.Error()) == "" {
+		code := extractUIErrorCode(err.Error())
+		if code == "COMPUTER_WINDOW_NOT_FOUND" {
+			return nil, err
+		}
+		if ctx.Err() == nil && code == "" {
 			return nil, classifiedUIError{err: err, sentinels: []error{errUIReviewDenied, uiruntime.ErrNoAutoContext}}
 		}
 		return nil, classifiedUIError{err: err, sentinels: []error{uiruntime.ErrNoAutoContext}}

@@ -159,6 +159,10 @@ var lookupPIDStart = func(ctx context.Context, pid int) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
+// isProcessMissing reports whether the OS confirms pid has exited (ESRCH),
+// distinct from a live process whose app identity could not be resolved.
+var isProcessMissing = processMissing
+
 // lookupPIDAppInfo queries Launch Services for the bundle identifier and
 // display name of a running macOS application by PID.
 var lookupPIDAppInfo = func(ctx context.Context, pid int) (bundleID, appName string, ok bool) {
@@ -480,6 +484,16 @@ func (op *operation) resolveAppTarget(ctx context.Context, tool string, args jso
 			}
 		}
 		return nil
+	case "get_window_state":
+		target := op.resolveStepAppTarget(ctx, payload)
+		if target == nil {
+			if pids := positiveIntFields(payload, "pid"); len(pids) > 0 && isProcessMissing(pids[0]) {
+				return &permission.Desktop{
+					DenyReason: fmt.Sprintf("COMPUTER_WINDOW_NOT_FOUND: pid %d is no longer running; call list_windows to rediscover the app.", pids[0]),
+				}
+			}
+		}
+		return target
 	case "run_actions":
 		return op.resolveRunActionsTarget(ctx, payload)
 	case "run_script":

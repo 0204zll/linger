@@ -1619,7 +1619,10 @@ func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json
 			params.Read["window_id"] = target["window_id"]
 		}
 	}
-	if runtime.GOOS == "darwin" && params.Read != nil {
+	var readMeta json.RawMessage
+	explicitRead := shouldRunExplicitBatchRead(runtime.GOOS, params.Read)
+	if explicitRead {
+		backfillBatchReadTarget(params.Read, target)
 		encoded, _ := json.Marshal(params.Read)
 		read, err := c.call(ctx, "get_window_state", encoded)
 		if err != nil {
@@ -1630,14 +1633,22 @@ func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json
 		}
 		var reply struct {
 			Content []json.RawMessage `json:"content"`
+			Meta    json.RawMessage   `json:"_meta"`
 		}
 		if json.Unmarshal(read, &reply) == nil {
 			reports = append(reports, reply.Content...)
+			if len(reply.Meta) > 0 && string(reply.Meta) != "null" {
+				readMeta = reply.Meta
+			}
 		}
 	}
-	result, _ := json.Marshal(map[string]any{"content": reports})
-	if target == nil || runtime.GOOS == "darwin" {
-		// On macOS the read above already shows the effect.
+	payload := map[string]any{"content": reports}
+	if len(readMeta) > 0 {
+		payload["_meta"] = readMeta
+	}
+	result, _ := json.Marshal(payload)
+	if target == nil || runtime.GOOS == "darwin" || explicitRead {
+		// The explicit read above already captured the final state.
 		return result, nil
 	}
 	if target["window_id"] == nil {
@@ -1648,6 +1659,35 @@ func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json
 		target["window_id"] = top.WindowID
 	}
 	return c.withWindowState(ctx, "run_actions", target, result, ""), nil
+}
+
+// shouldRunExplicitBatchRead reports whether runActions should execute
+// params.Read directly through get_window_state (always on macOS when present,
+// and on Windows when the caller explicitly requested a final screenshot).
+func shouldRunExplicitBatchRead(goos string, read map[string]any) bool {
+	if read == nil {
+		return false
+	}
+	if goos == "darwin" {
+		return true
+	}
+	wantShot, _ := read["include_screenshot"].(bool)
+	return wantShot
+}
+
+// backfillBatchReadTarget copies pid and window_id from the last batch action
+// only when the explicit read omitted both, preserving focused-window reads
+// (such as {pid, max_depth: 3} for macOS sheets) and cross-window reads.
+func backfillBatchReadTarget(read, target map[string]any) {
+	if read == nil || target == nil || read["pid"] != nil || read["window_id"] != nil {
+		return
+	}
+	if target["pid"] != nil {
+		read["pid"] = target["pid"]
+	}
+	if target["window_id"] != nil {
+		read["window_id"] = target["window_id"]
+	}
 }
 
 // inputTools change a window. Their results report delivery, and often an
@@ -1755,7 +1795,30 @@ func (c *cuaSession) withWindowState(ctx context.Context, toolName string, argum
 	if visual != "" {
 		merged["visual_status"] = json.RawMessage(`"unavailable"`)
 		if ctx.Err() == nil {
-			added = c.frame.visualRead(runtime.GOOS, read, merged)
+			visualRead := func(args map[string]any) []json.RawMessage {
+				req := maps.Clone(args)
+				req["max_elements"] = float64(500)
+				req["timeout_ms"] = float64(windowReadTimeoutMs)
+				wantImage, _ := req["include_screenshot"].(bool)
+				if c.snapshots.hasBaseline(pid, window) {
+					req["since"] = "latest"
+					delta := readMeta(req)
+					if delta.content != nil {
+						if delta.reindexed {
+							wasReindexed = true
+						} else if !wantImage || slices.ContainsFunc(delta.content, isImagePart) {
+							wasUnchanged = delta.sinceStatus == "no_change"
+							if delta.sinceStatus == "diff" {
+								return compactDiffContent(delta.content)
+							}
+							return delta.content
+						}
+					}
+					delete(req, "since")
+				}
+				return read(req)
+			}
+			added = c.frame.visualRead(runtime.GOOS, visualRead, merged)
 		}
 	} else {
 		if c.snapshots.hasBaseline(pid, window) {
@@ -3246,9 +3309,6 @@ func includeAppWindow(item listedWindow) bool {
 		return false
 	}
 	if item.Layer == 0 {
-		if (item.Bounds.Width > 0 || item.Bounds.Height > 0) && (item.Bounds.Width <= minVisiblePanelSide || item.Bounds.Height <= minVisiblePanelSide) {
-			return false
-		}
 		return true
 	}
 	return (item.Layer == floatingPanelLayer || item.Layer == modalPanelLayer) && item.IsOnScreen && item.Bounds.Width > minVisiblePanelSide && item.Bounds.Height > minVisiblePanelSide

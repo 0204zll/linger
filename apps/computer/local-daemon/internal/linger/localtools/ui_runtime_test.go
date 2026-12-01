@@ -1297,3 +1297,177 @@ func TestUINoActionErrorAndZeroActionLoopGuard(t *testing.T) {
 		t.Fatalf("no-op after pure ui.help should remain blocked: isErr=%v code=%q esc=%q", isErr, code, esc)
 	}
 }
+
+func TestReturnedObservationEmitsVerbatimTextAheadOfGuideAndDeduplicatesContent(t *testing.T) {
+	pageText := "### Page\n- Page URL: https://example.com/\n- Page Title: Example\n### Snapshot\n```yaml\n- button \"Continue\" [ref=e1]\n```"
+	f := newUIRuntimeFixture(t, false, func(_ context.Context, name string, _ json.RawMessage) (json.RawMessage, error) {
+		switch name {
+		case "browser_snapshot":
+			return json.RawMessage(fmt.Sprintf(`{"content":[{"type":"text","text":%q}]}`, pageText)), nil
+		default:
+			return uiTextResult("ok"), nil
+		}
+	})
+	clear, err := f.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear()
+
+	raw := f.execute(t, `const v = await ui.page(); return v;`)
+	var env struct {
+		IsError bool `json:"isError"`
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+		Structured struct {
+			Guide string `json:"ui_guide"`
+			Value struct {
+				Text    string            `json:"text"`
+				Content []json.RawMessage `json:"content"`
+			} `json:"value"`
+		} `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatalf("unmarshal %s: %v", raw, err)
+	}
+	if env.IsError || len(env.Content) < 2 {
+		t.Fatalf("expected verbatim text + summary content parts, got %s", raw)
+	}
+	// Part 0 must be verbatim observation text BEFORE summary/ui_guide.
+	if env.Content[0].Text != pageText {
+		t.Fatalf("content[0] = %q, want verbatim page text %q", env.Content[0].Text, pageText)
+	}
+	// Summary part must omit duplicate observation text and show placeholder.
+	if strings.Contains(env.Content[1].Text, "button \\\"Continue\\\"") || !strings.Contains(env.Content[1].Text, "returned text shown above") {
+		t.Fatalf("summary part duplicated observation text or lacked placeholder: %s", env.Content[1].Text)
+	}
+	// structuredContent keeps value.text intact while stripping duplicate value.content text copies.
+	if env.Structured.Guide == "" || env.Structured.Value.Text != pageText || len(env.Structured.Value.Content) != 0 {
+		t.Fatalf("structuredContent should keep text once and strip duplicate content: guideLen=%d textMatch=%v contentLen=%d", len(env.Structured.Guide), env.Structured.Value.Text == pageText, len(env.Structured.Value.Content))
+	}
+
+	// Direct unit check on a window observation holding both text and an image handle:
+	// duplicate text parts drop while the image handle survives.
+	winObs := json.RawMessage(`{"pid":901,"window_id":7208,"content":[{"type":"text","text":"window_id=7208 pid=901\n- [1] AXButton \"1\""},{"type":"image","id":"img_1"}],"text":"window_id=7208 pid=901\n- [1] AXButton \"1\""}`)
+	obsText, dedupVal, shownVal, ok := compactReturnedObservation(winObs)
+	if !ok || !strings.Contains(obsText, `AXButton "1"`) {
+		t.Fatalf("compactReturnedObservation failed: ok=%v obsText=%q", ok, obsText)
+	}
+	if !strings.Contains(string(dedupVal), `"id":"img_1"`) || strings.Contains(string(shownVal), `AXButton`) {
+		t.Fatalf("unexpected dedup/shown values: dedup=%s shown=%s", dedupVal, shownVal)
+	}
+}
+
+func TestUIAppStaleCachedPIDRediscoversWithoutPermissionPrompt(t *testing.T) {
+	origStart := lookupPIDStart
+	origApp := lookupPIDAppInfo
+	origWinOwner := lookupWindowOwnerPID
+	origMissing := isProcessMissing
+	t.Cleanup(func() {
+		lookupPIDStart = origStart
+		lookupPIDAppInfo = origApp
+		lookupWindowOwnerPID = origWinOwner
+		isProcessMissing = origMissing
+		pidAppCacheMu.Lock()
+		pidAppCache = map[pidStartKey]cachedAppIdentity{}
+		pidAppCacheMu.Unlock()
+		windowOwnerCacheMu.Lock()
+		windowOwnerCache = map[int]cachedWindowOwner{}
+		windowOwnerCacheMu.Unlock()
+	})
+
+	var restarted atomic.Bool
+	lookupPIDStart = func(_ context.Context, pid int) (string, error) {
+		if pid == 901 && !restarted.Load() {
+			return "t-901", nil
+		}
+		if pid == 902 && restarted.Load() {
+			return "t-902", nil
+		}
+		if pid == 903 {
+			return "t-903", nil
+		}
+		return "", errors.New("ps: no such process")
+	}
+	lookupPIDAppInfo = func(_ context.Context, pid int) (string, string, bool) {
+		if pid == 901 && !restarted.Load() {
+			return "com.apple.calculator", "Calculator", true
+		}
+		if pid == 902 && restarted.Load() {
+			return "com.apple.calculator", "Calculator", true
+		}
+		return "", "", false
+	}
+	lookupWindowOwnerPID = func(_ context.Context, wid int) (int, bool, error) {
+		if wid == 22 && !restarted.Load() {
+			return 901, true, nil
+		}
+		if wid == 55 && restarted.Load() {
+			return 902, true, nil
+		}
+		return 0, false, nil
+	}
+	isProcessMissing = func(pid int) bool {
+		return pid == 901 && restarted.Load()
+	}
+
+	f := newUIRuntimeDriverFixture(t, true, "computer", []string{"list_windows", "get_window_state"}, func(_ context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
+		switch name {
+		case "list_windows":
+			if restarted.Load() {
+				return json.RawMessage(`{"content":[{"type":"text","text":"Listed 1."}],"structuredContent":{"windows":[{"pid":902,"window_id":55,"app_name":"Calculator","title":"Calculator","is_on_screen":true,"z_index":100}]}}`), nil
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"Listed 1."}],"structuredContent":{"windows":[{"pid":901,"window_id":22,"app_name":"Calculator","title":"Calculator","is_on_screen":true,"z_index":100}]}}`), nil
+		case "get_window_state":
+			var req map[string]any
+			_ = json.Unmarshal(args, &req)
+			pid := int(req["pid"].(float64))
+			wid := int(req["window_id"].(float64))
+			return json.RawMessage(fmt.Sprintf(`{"content":[{"type":"text","text":"window_id=%d pid=%d snapshot_id=s01\n- [1] AXButton \"1\""}]}`, wid, pid)), nil
+		default:
+			return nil, errors.New("unexpected tool: " + name)
+		}
+	})
+
+	op := &operation{}
+	requester := &denyUIRequester{}
+	clear, err := f.set.RegisterToolReviewer(&permission.Reviewer{
+		Requester:            requester,
+		LocalAllowed:         f.set.LocalAllowed,
+		LocalEvidence:        f.set.LocalEvidence,
+		ApprovedComputerApps: map[string]bool{"com.apple.calculator": true},
+		ResolveComputerTarget: func(ctx context.Context, tool, input string) *permission.Desktop {
+			return op.resolveAppTarget(ctx, strings.TrimPrefix(tool, "mcp__computer__"), json.RawMessage(input))
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear()
+
+	// Turn 1: approves via com.apple.calculator and caches {pid: 901, windowId: 22}.
+	res1 := f.execute(t, `const app = await ui.app("Calculator"); const v = await app.observe(); return { pid: app.pid, wid: app.windowId, ok: v.text.includes("window_id=22") };`)
+	if strings.Contains(string(res1), `"isError":true`) || !strings.Contains(string(res1), `"pid":901`) || !strings.Contains(string(res1), `"wid":22`) {
+		t.Fatalf("Turn 1 failed: %s", res1)
+	}
+
+	// App exits (pid 901 -> ESRCH) and relaunches as pid 902 / window 55.
+	restarted.Store(true)
+
+	// Turn 2: ReviewTool fails dead PID 901 locally with COMPUTER_WINDOW_NOT_FOUND
+	// (without contacting TeamHub) and ui.app evicts appHandleCache to rediscover pid 902.
+	res2 := f.execute(t, `const app = await ui.app("Calculator"); const v = await app.observe(); return { pid: app.pid, wid: app.windowId, ok: v.text.includes("window_id=55") };`)
+	if strings.Contains(string(res2), `"isError":true`) || !strings.Contains(string(res2), `"pid":902`) || !strings.Contains(string(res2), `"wid":55`) || !strings.Contains(string(res2), `"ok":true`) {
+		t.Fatalf("Turn 2 stale-PID rediscovery failed: %s", res2)
+	}
+	if requester.calls != 0 {
+		t.Fatalf("dead cached PID contacted TeamHub permission review %d time(s), want 0", requester.calls)
+	}
+
+	// A live process (pid 903) whose app identity is unknown must still fail closed (return nil -> TeamHub review).
+	if target := op.resolveAppTarget(t.Context(), "get_window_state", json.RawMessage(`{"pid":903,"window_id":99}`)); target != nil {
+		t.Fatalf("live unidentifiable PID must return nil for TeamHub review, got %+v", target)
+	}
+}

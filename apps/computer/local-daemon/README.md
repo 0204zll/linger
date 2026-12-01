@@ -912,21 +912,29 @@ its image until `ui_reset`, so a completed action never reports an error.
 
 Use `await ui.page(url)` for a managed browser, `await ui.app(nameOrBundle, opts?)`
 for a high-level desktop app handle (reusing a running window matched by
-`app_name`, launching by name or bundle ID when absent, and following open modal
-dialogs via structured `_meta.modal_window_ids` metadata), or
-`ui.window(pid, window_id)` for a specific macOS or Windows window. Use
-`ui.computer.list_windows({app: appName})` to discover a named window and check
-its title. `await ui.page(url)` navigates and returns the observation itself
-(supporting `text`, `observe()`, `click`, `type`, `select`, `fill`, and
-`screenshot()`); `await ui.window(pid, window_id).observe(opts?)` and
-`await view.observe(opts?)` return the visible text and actions (`text`,
-`observe(opts?)`, `click`, `type`, `press`, `hotkey`, and `screenshot()`),
-while `ui.window(pid, window_id).screenshot()` also captures a display-only
-screenshot directly without requiring a prior `observe()`. `observe({screenshot: true})`
-attaches both the accessibility tree and screenshot; after an unfiltered read
-within the same `ui_exec` turn, subsequent unfiltered `observe()` calls
-automatically pass `since: "latest"` (pass `{full: true}` to force a full tree).
-Call `view.click(role, name)` on that observation and use its returned view for
+`app_name`, caching the resolved `{pid, windowId}` across `ui_exec` turns with
+automatic rediscovery on failure, launching by name or bundle ID when absent,
+and following open modal dialogs via structured `_meta.modal_window_ids`
+metadata), or `ui.window(pid, window_id)` for a specific macOS or Windows
+window. Use `ui.computer.list_windows({app: appName})` to discover a named
+window and check its title (on macOS, tiny `<=40px` helper overlays are stripped
+alongside driver/ScreenCaptureKit helpers). `await ui.page(url)` navigates and
+returns the observation itself (supporting `text`, `observe()`, `click`, `type`,
+`select`, `fill`, and `screenshot()`); `await ui.window(pid, window_id).observe(opts?)`
+and `await view.observe(opts?)` return the visible text and actions (`text`,
+`observe(opts?)`, `click`, `clickMany`, `type`, `setValue`, `paste`, `press`,
+`hotkey`, and `screenshot()`), while `ui.window(pid, window_id).screenshot()`
+also captures a display-only screenshot directly without requiring a prior
+`observe()`. `view.click(...)` accepts `(role, name)`, numeric index `n`, or
+logical window coordinates `{x, y}` / `[x, y]`; `view.clickMany(targets, opts?)`
+batches up to 20 clicks per `run_actions` call with one final readback (pass
+`{screenshot: true}` for a final image). `observe({screenshot: true})` attaches
+both the accessibility tree and screenshot; after an unfiltered read within the
+same `ui_exec` turn, subsequent unfiltered `observe()` calls automatically pass
+`since: "latest"` (pass `{full: true}` to force a full tree). Returning an
+observation object (`return v;`) emits `v.text` verbatim ahead of the summary
+JSON and strips duplicate text copies from `value.content`. Call
+`view.click(role, name)` on that observation and use its returned view for
 the next step. A newer driver call in the same namespace expires the previous
 observation. In a browser, `view.fill(fields)` resolves
 all named fields against one observation before sending the driver call. If an

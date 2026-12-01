@@ -319,9 +319,9 @@ var activateAppPID = func(ctx context.Context, pid int) {
 	_ = exec.CommandContext(lookupCtx, "/usr/bin/osascript", "-l", "JavaScript", "-e", activatePIDScript, strconv.Itoa(pid)).Run()
 }
 
-// isHelperMacWindow identifies internal driver, window-share, and macOS
-// ScreenCaptureKit/WindowServer helper windows that should never be exposed to
-// the model as controllable app windows.
+// isHelperMacWindow identifies internal driver, window-share, tiny helper
+// badge, and macOS ScreenCaptureKit/WindowServer helper windows that should
+// never be exposed to the model as controllable app windows.
 func isHelperMacWindow(item listedWindow) bool {
 	app := strings.ToLower(strings.TrimSpace(item.AppName))
 	switch app {
@@ -329,6 +329,9 @@ func isHelperMacWindow(item listedWindow) bool {
 		return true
 	}
 	if strings.TrimSpace(item.Title) == "Window" && (item.Layer != 0 || app == "" || app == "control center" || app == "systemuiserver") {
+		return true
+	}
+	if (item.Bounds.Width > 0 || item.Bounds.Height > 0) && (item.Bounds.Width <= minVisiblePanelSide || item.Bounds.Height <= minVisiblePanelSide) {
 		return true
 	}
 	return false

@@ -1664,3 +1664,290 @@ return { gotShot, emptyErr };
 		t.Fatalf("expected baselineMismatch fallback to preserve include_screenshot:true, calls=%v", calls)
 	}
 }
+
+func TestWindowCoordinateClicksClickManyAndAppHandleCache(t *testing.T) {
+	var calls []string
+	staleCacheOnce := false
+	r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		calls = append(calls, c.Method+":"+string(c.Arguments))
+		switch c.Method {
+		case "list_windows":
+			var args map[string]any
+			_ = json.Unmarshal(c.Arguments, &args)
+			if staleCacheOnce {
+				return json.RawMessage(`{"content":[{"type":"text","text":"Listed 1 visible window(s)."}],"structuredContent":{"windows":[{"pid":902,"window_id":55,"app_name":"Calculator","title":"Calculator","is_on_screen":true,"z_index":90,"bounds":{"width":320,"height":480}}]}}`), nil
+			}
+			// Return a tiny 66x20 helper badge with higher z_index alongside the real window.
+			return json.RawMessage(`{"content":[{"type":"text","text":"Listed 2 visible window(s)."}],"structuredContent":{"windows":[{"pid":901,"window_id":11,"app_name":"Calculator","title":"Window","is_on_screen":true,"z_index":300,"bounds":{"width":66,"height":20}},{"pid":901,"window_id":22,"app_name":"Calculator","title":"Calculator","is_on_screen":true,"z_index":100,"bounds":{"width":320,"height":480}}]}}`), nil
+		case "get_window_state":
+			var args map[string]any
+			_ = json.Unmarshal(c.Arguments, &args)
+			pid := int(args["pid"].(float64))
+			wid := int(args["window_id"].(float64))
+			if staleCacheOnce && wid == 22 {
+				return nil, errors.New("window 22 not found")
+			}
+			return json.RawMessage(fmt.Sprintf(`{"content":[{"type":"text","text":"window_id=%d pid=%d snapshot_id=s01\n- [1] AXButton \"1\"\n- [2] AXButton \"2\"\n- [3] AXButton \"Equals\""}]}`, wid, pid)), nil
+		case "click":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=22 pid=901 snapshot_id=s02\n- [1] AXButton \"1\"\n- [2] AXButton \"2\"\n- [3] AXButton \"Equals\""}]}`), nil
+		case "run_actions":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=22 pid=901 snapshot_id=s03\n- [1] AXButton \"1\"\n- [2] AXButton \"2\"\n- [3] AXButton \"Equals\""}]}`), nil
+		default:
+			return nil, errors.New("unexpected call: " + c.Method)
+		}
+	}, Limits{})
+
+	// Turn 1: ui.app picks real 320x480 window over tiny 66x20 badge, skips redundant
+	// list_windows({pid}) on first observe(), supports {x,y}/[x,y] clicks, and batches
+	// clickMany (including >20 chunking and upfront invalid-target validation).
+	res1 := execute(t, r, `
+const app = await ui.app("Calculator");
+let v = await app.observe();
+let badCoordErr = "";
+try { await v.click({x: -1, y: 10}); } catch (e) { badCoordErr = e.message; }
+let badManyErr = "";
+try { await v.clickMany([1, {bad: true}]); } catch (e) { badManyErr = e.message; }
+v = await v.click({x: 100, y: 50});
+v = await v.click([200, 75], {visual: "always"});
+v = await v.clickMany([["AXButton", "1"], {role: "AXButton", name: "2"}, 3, {x: 10, y: 20}, [30, 40]], {screenshot: true});
+const twentyTwo = Array.from({length: 22}, (_, i) => (i % 2 === 0 ? 1 : 2));
+v = await v.clickMany(twentyTwo);
+return { wid: app.windowId, badCoordErr, badManyErr };
+`)
+	if !strings.Contains(string(res1.Value), `"wid":22`) ||
+		!strings.Contains(string(res1.Value), `finite non-negative`) ||
+		!strings.Contains(string(res1.Value), `clickMany target must be`) {
+		t.Fatalf("unexpected Turn 1 result: %s (calls=%v)", res1.Value, calls)
+	}
+	listCount := 0
+	runActionsCount := 0
+	sawCoordObj := false
+	sawCoordArrVisual := false
+	sawBatchScreenshot := false
+	for _, call := range calls {
+		if strings.HasPrefix(call, "list_windows:") {
+			listCount++
+		}
+		if strings.HasPrefix(call, "click:") && strings.Contains(call, `"x":100,"y":50`) {
+			sawCoordObj = true
+		}
+		if strings.HasPrefix(call, "click:") && strings.Contains(call, `"x":200,"y":75`) && strings.Contains(call, `"visual":"always"`) {
+			sawCoordArrVisual = true
+		}
+		if strings.HasPrefix(call, "run_actions:") {
+			runActionsCount++
+			if strings.Contains(call, `"include_screenshot":true`) && strings.Contains(call, `"element_token":"s02:1"`) && strings.Contains(call, `"x":30,"y":40`) {
+				sawBatchScreenshot = true
+			}
+		}
+	}
+	if listCount != 1 {
+		t.Fatalf("expected exactly 1 list_windows call on Turn 1, got %d (calls=%v)", listCount, calls)
+	}
+	if !sawCoordObj || !sawCoordArrVisual || !sawBatchScreenshot || runActionsCount != 3 {
+		t.Fatalf("missing expected coord/batch calls: obj=%v arrVisual=%v batchShot=%v runActions=%d calls=%v", sawCoordObj, sawCoordArrVisual, sawBatchScreenshot, runActionsCount, calls)
+	}
+
+	// Turn 2: ui.app("Calculator") hits cross-turn appHandleCache with ZERO list_windows calls.
+	calls = nil
+	res2 := execute(t, r, `
+const app = await ui.app("Calculator");
+const v = await app.observe();
+return { pid: app.pid, wid: app.windowId, ok: v.text.includes("Equals") };
+`)
+	if !strings.Contains(string(res2.Value), `"pid":901`) || !strings.Contains(string(res2.Value), `"wid":22`) || !strings.Contains(string(res2.Value), `"ok":true`) {
+		t.Fatalf("unexpected Turn 2 cache hit result: %s (calls=%v)", res2.Value, calls)
+	}
+	if len(calls) != 1 || !strings.HasPrefix(calls[0], "get_window_state:") {
+		t.Fatalf("Turn 2 cached ui.app should call only get_window_state (0 list_windows), got %v", calls)
+	}
+
+	// Turn 3: stale cached window 22 fails -> auto-rediscovers new pid 902 / window 55.
+	calls = nil
+	staleCacheOnce = true
+	res3 := execute(t, r, `
+const app = await ui.app("Calculator");
+const v = await app.observe();
+return { pid: app.pid, wid: app.windowId, ok: v.text.includes("window_id=55") };
+`)
+	if !strings.Contains(string(res3.Value), `"pid":902`) || !strings.Contains(string(res3.Value), `"wid":55`) || !strings.Contains(string(res3.Value), `"ok":true`) {
+		t.Fatalf("unexpected Turn 3 rediscovery result: %s (calls=%v)", res3.Value, calls)
+	}
+
+	// Turn 4: permission/policy/lock denials (including unwrapped driver errors without
+	// ErrNoAutoContext) must NOT trigger cache rediscovery or launch_app.
+	var deniedCalls []string
+	r2 := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		deniedCalls = append(deniedCalls, c.Method)
+		switch c.Method {
+		case "launch_app":
+			return json.RawMessage(`{"content":[{"type":"text","text":"Launched."}],"structuredContent":{"pid":910,"windows":[{"pid":910,"window_id":25,"app_name":"TextEdit","title":"Untitled","is_on_screen":true}]}}`), nil
+		case "get_window_state":
+			if len(deniedCalls) == 2 {
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=25 pid=910 snapshot_id=s01\n- [1] AXButton \"Save\""}]}`), nil
+			}
+			return nil, errors.New("COMPUTER_DESKTOP_LOCKED: desktop is locked")
+		default:
+			return nil, errors.New("unexpected fallback call: " + c.Method)
+		}
+	}, Limits{})
+	_ = execute(t, r2, `const app = await ui.app("com.apple.TextEdit"); await app.observe();`)
+	deniedCalls = nil
+	res4 := execute(t, r2, `const app = await ui.app("com.apple.TextEdit"); try { await app.observe(); return "ok"; } catch (e) { return e.message; }`)
+	if !strings.Contains(string(res4.Value), "COMPUTER_DESKTOP_LOCKED") || len(deniedCalls) != 1 || deniedCalls[0] != "get_window_state" {
+		t.Fatalf("unwrapped driver lock denial triggered unwanted cache rediscovery/launch_app: val=%s calls=%v", res4.Value, deniedCalls)
+	}
+
+	// Turn 5: strict coord type checks (reject null/"", booleans), fast-path immediate
+	// modal switch, baselineMismatch visual preservation, closed-modal cache eviction,
+	// and app.screenshot() stale-cache rediscovery.
+	var r3Calls []string
+	modalActive := true
+	staleShotOnce := false
+	r3 := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		r3Calls = append(r3Calls, c.Method+":"+string(c.Arguments))
+		switch c.Method {
+		case "list_windows":
+			if staleShotOnce {
+				return json.RawMessage(`{"content":[{"type":"text","text":"Listed 1."}],"structuredContent":{"windows":[{"pid":951,"window_id":80,"app_name":"Preview","title":"Doc2","is_on_screen":true,"z_index":90}]}}`), nil
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"Listed 1."}],"structuredContent":{"windows":[{"pid":950,"window_id":70,"app_name":"Preview","title":"Doc","is_on_screen":true,"z_index":90}]}}`), nil
+		case "get_window_state":
+			var args map[string]any
+			_ = json.Unmarshal(c.Arguments, &args)
+			wid := int(args["window_id"].(float64))
+			if args["include_accessibility_tree"] == false {
+				if staleShotOnce && wid == 70 {
+					return nil, errors.New("window 70 closed")
+				}
+				return json.RawMessage(fmt.Sprintf(`{"content":[{"type":"image","image_id":"shot-%d"}]}`, wid)), nil
+			}
+			if wid == 70 {
+				if modalActive {
+					return json.RawMessage(`{"_meta":{"modal_window_ids":[71]},"content":[{"type":"text","text":"window_id=70 pid=950 snapshot_id=s10\n- [1] AXButton \"Main\""}]}`), nil
+				}
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=70 pid=950 snapshot_id=s11\n- [1] AXButton \"Main\""}]}`), nil
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=71 pid=950 snapshot_id=s20\n- [1] AXButton \"CloseModal\""}]}`), nil
+		case "click":
+			var args map[string]any
+			_ = json.Unmarshal(c.Arguments, &args)
+			if int(args["window_id"].(float64)) == 71 {
+				modalActive = false
+				return json.RawMessage(`{"content":[{"type":"text","text":"clicked"}]}`), nil
+			}
+			// Return a visual delta whose baseline does not match the cleared filtered cache.
+			return json.RawMessage(`{"visual_status":"available","_meta":{"preserved":true},"content":[{"type":"text","text":"window_id=70 pid=950 snapshot_id=s12 since=s09 since_status=diff"},{"type":"image","image_id":"visual-img"}]}`), nil
+		default:
+			return nil, errors.New("unexpected call: " + c.Method)
+		}
+	}, Limits{})
+
+	// Fast-path observe on Turn 1 must immediately switch to modal 71 when main 70 reports _meta.modal_window_ids:[71].
+	res5 := execute(t, r3, `
+const app = await ui.app("Preview");
+const modalV = await app.observe();
+const bad = [];
+for (const invalid of [{x: null, y: 10}, {x: "", y: 10}, {x: false, y: 0}]) {
+  try { await modalV.click(invalid); bad.push("accepted"); } catch (e) { bad.push(e.message); }
+}
+// Closing modal 71 must evict dead modal ID from appHandleCache.
+await app.click("AXButton", "CloseModal");
+return { wid: app.windowId, hasCloseModal: modalV.text.includes("CloseModal"), badCount: bad.filter(m => m.includes("finite non-negative")).length };
+`)
+	if !strings.Contains(string(res5.Value), `"wid":0`) || !strings.Contains(string(res5.Value), `"hasCloseModal":true`) || !strings.Contains(string(res5.Value), `"badCount":3`) {
+		t.Fatalf("unexpected Turn 5 modal/coord result: %s (calls=%v)", res5.Value, r3Calls)
+	}
+
+	// Next turn re-discovers main window 70 (did not cache closed modal 71), runs filtered
+	// observe + visual click -> baselineMismatch recovery must preserve visual image & visual_status.
+	res6 := execute(t, r3, `
+const app = await ui.app("Preview");
+const filtered = await app.observe({query: "Main"});
+const clicked = await filtered.click("AXButton", "Main", {visual: "always"});
+return {
+  wid: app.windowId,
+  visualStatus: clicked.visual_status,
+  hasImg: clicked.content.some(p => p.type === "image" && p.image_id === "visual-img"),
+  metaPreserved: clicked._meta?.preserved === true,
+};
+`)
+	if !strings.Contains(string(res6.Value), `"wid":70`) || !strings.Contains(string(res6.Value), `"visualStatus":"available"`) || !strings.Contains(string(res6.Value), `"hasImg":true`) || !strings.Contains(string(res6.Value), `"metaPreserved":true`) {
+		t.Fatalf("baselineMismatch visual preservation failed: %s (calls=%v)", res6.Value, r3Calls)
+	}
+
+	// Cached app.screenshot() must rediscover new pid/window when cached window 70 fails.
+	staleShotOnce = true
+	res7 := execute(t, r3, `
+const app = await ui.app("Preview");
+const shot = await app.screenshot();
+return { pid: app.pid, wid: app.windowId, img: shot.content[0].image_id };
+`)
+	if !strings.Contains(string(res7.Value), `"pid":951`) || !strings.Contains(string(res7.Value), `"wid":80`) || !strings.Contains(string(res7.Value), `"img":"shot-80"`) {
+		t.Fatalf("cached app.screenshot() rediscovery failed: %s", res7.Value)
+	}
+
+	// Turn 8: transient modal-switch failure re-observes main window so v.click() keeps a
+	// live revision, app.screenshot() follows fast-path modals, and ui.app(..., {urls})
+	// evicts stale appHandleCache entries.
+	modalFailOnce := true
+	finderWindow := 10
+	r4 := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Method {
+		case "list_windows":
+			return json.RawMessage(fmt.Sprintf(`{"content":[{"type":"text","text":"Listed 1."}],"structuredContent":{"windows":[{"pid":960,"window_id":%d,"app_name":"Finder","title":"Dir","is_on_screen":true,"z_index":90}]}}`, finderWindow)), nil
+		case "launch_app":
+			finderWindow = 20
+			return json.RawMessage(`{"content":[{"type":"text","text":"Launched."}],"structuredContent":{"pid":960,"windows":[{"pid":960,"window_id":20,"app_name":"Finder","title":"NewDir","is_on_screen":true}]}}`), nil
+		case "get_window_state":
+			var args map[string]any
+			_ = json.Unmarshal(c.Arguments, &args)
+			wid := int(args["window_id"].(float64))
+			if args["include_accessibility_tree"] == false {
+				if wid == 10 {
+					return json.RawMessage(`{"_meta":{"modal_window_ids":[11]},"content":[{"type":"image","image_id":"shot-main"}]}`), nil
+				}
+				return json.RawMessage(`{"content":[{"type":"image","image_id":"shot-modal-11"}]}`), nil
+			}
+			if wid == 11 {
+				modalFailOnce = false
+				return nil, errors.New("modal closed")
+			}
+			if modalFailOnce {
+				return json.RawMessage(`{"_meta":{"modal_window_ids":[11]},"content":[{"type":"text","text":"window_id=10 pid=960 snapshot_id=s01\n- [1] AXButton \"OK\""}]}`), nil
+			}
+			return json.RawMessage(fmt.Sprintf(`{"content":[{"type":"text","text":"window_id=%d pid=960 snapshot_id=s02\n- [1] AXButton \"OK\""}]}`, wid)), nil
+		case "click":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=960 snapshot_id=s03\n- [1] AXButton \"OK\""}]}`), nil
+		default:
+			return nil, errors.New("unexpected call: " + c.Method)
+		}
+	}, Limits{})
+
+	// Transient modal 11 fails -> re-observes 10 so both v.click and app.click succeed.
+	res8 := execute(t, r4, `
+const app = await ui.app("Finder");
+let v = await app.observe();
+v = await v.click("AXButton", "OK");
+await app.click("AXButton", "OK");
+return { wid: app.windowId, ok: v.text.includes("s03") };
+`)
+	if !strings.Contains(string(res8.Value), `"wid":10`) || !strings.Contains(string(res8.Value), `"ok":true`) {
+		t.Fatalf("modal-switch fallback returned expired view: %s", res8.Value)
+	}
+	// Fast-path app.screenshot() switches to modal 11 when _meta.modal_window_ids:[11] is reported.
+	res9 := execute(t, r4, `
+const app = await ui.app("Finder");
+const shot = await app.screenshot();
+return { wid: app.windowId, img: shot.content[0].image_id };
+`)
+	if !strings.Contains(string(res9.Value), `"wid":11`) || !strings.Contains(string(res9.Value), `"img":"shot-modal-11"`) {
+		t.Fatalf("fast-path app.screenshot() did not switch to modal 11: %s", res9.Value)
+	}
+	// ui.app("Finder", {urls}) must evict old cached window 11 so next ui.app("Finder") discovers window 20.
+	_ = execute(t, r4, `await ui.app("Finder", {urls: ["/tmp/dir"]});`)
+	res10 := execute(t, r4, `const app = await ui.app("Finder"); const v = await app.observe(); return { wid: app.windowId, ok: v.text.includes("window_id=20") };`)
+	if !strings.Contains(string(res10.Value), `"wid":20`) || !strings.Contains(string(res10.Value), `"ok":true`) {
+		t.Fatalf("ui.app({urls}) left stale window cached: %s", res10.Value)
+	}
+}

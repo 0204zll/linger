@@ -82,6 +82,7 @@ const bridgeBytecode = compiler.compile(`(() => {
   const maxCalls = ${limits.maxCalls}, maxOutput = ${limits.maxOutputBytes}, maxFrame = ${limits.maxProtocolBytes};
   const pasteModifier = ${JSON.stringify(limits.platform === "darwin" ? "cmd" : "ctrl")};
   const windowRowCaches = new Map();
+  const appHandleCache = new Map();
   const clone = value => {
     const text = stringify(value);
     if (text === undefined) return null;
@@ -589,12 +590,27 @@ const bridgeBytecode = compiler.compile(`(() => {
         }
         const parsed = parseWindowView(cacheKey, result, state.text, isFullTreeRead, owner);
         if (parsed.baselineMismatch) {
+          const priorImages = Array.isArray(result.content) ? result.content.filter(part => part && part.type === 'image') : [];
           const fullPending = c.get_window_state({...(fallbackOpts || {}), pid, window_id});
           const fullRevision = revisions.computer;
           const fullResult = await fullPending;
-          const fullState = fullResult.content?.find(part => part.type === 'text' && part.text.startsWith(prefix));
-          const fullParsed = fullState ? parseWindowView(cacheKey, fullResult, fullState.text, true, owner) : { snapshotId: '', rows: new Map(), baselineMismatch: false };
-          return view(fullResult, fullRevision, fullParsed);
+          const fullContent = Array.isArray(fullResult.content) ? [...fullResult.content] : [];
+          if (priorImages.length > 0 && !fullContent.some(part => part && part.type === 'image')) {
+            fullContent.push(...priorImages);
+          }
+          const mergedResult = {...fullResult, content: fullContent};
+          if (result.visual_status !== undefined && mergedResult.visual_status === undefined) {
+            mergedResult.visual_status = result.visual_status;
+          }
+          if (result._window_frame !== undefined && mergedResult._window_frame === undefined) {
+            mergedResult._window_frame = result._window_frame;
+          }
+          if (result._meta && typeof result._meta === 'object') {
+            mergedResult._meta = {...result._meta, ...(mergedResult._meta && typeof mergedResult._meta === 'object' ? mergedResult._meta : {})};
+          }
+          const fullState = mergedResult.content.find(part => part.type === 'text' && part.text.startsWith(prefix));
+          const fullParsed = fullState ? parseWindowView(cacheKey, mergedResult, fullState.text, true, owner) : { snapshotId: '', rows: new Map(), baselineMismatch: false };
+          return view(mergedResult, fullRevision, fullParsed);
         }
         return view(result, revision, parsed);
       };
@@ -653,6 +669,67 @@ const bridgeBytecode = compiler.compile(`(() => {
           }
           return hydrateView(res, nextRevision);
         };
+        const parseCoordTarget = target => {
+          if (Array.isArray(target) && target.length === 2 && typeof target[0] === 'number' && typeof target[1] === 'number') {
+            if (!Number.isFinite(target[0]) || !Number.isFinite(target[1]) || target[0] < 0 || target[1] < 0)
+              throw new Error('Window click coordinates [x, y] must be finite non-negative numbers');
+            return {x: target[0], y: target[1]};
+          }
+          if (target && typeof target === 'object' && !Array.isArray(target) && ('x' in target || 'y' in target)) {
+            if (typeof target.x !== 'number' || typeof target.y !== 'number' || !Number.isFinite(target.x) || !Number.isFinite(target.y) || target.x < 0 || target.y < 0)
+              throw new Error('Window click coordinates {x, y} must be finite non-negative numbers');
+            return {x: target.x, y: target.y};
+          }
+          return null;
+        };
+        const validateClickManyTargetShape = item => {
+          if (parseCoordTarget(item)) return;
+          if (isNumericIndex(item)) return;
+          if (Array.isArray(item) && item.length === 2 && typeof item[0] === 'string') return;
+          if (item && typeof item === 'object' && !Array.isArray(item) && typeof item.role === 'string') return;
+          throw new Error('clickMany target must be a numeric index, [role, name], {role, name}, {x, y}, or [x, y]');
+        };
+        const buildClickManyAction = item => {
+          const coords = parseCoordTarget(item);
+          if (coords) return {tool: 'click', pid, window_id, x: coords.x, y: coords.y};
+          if (isNumericIndex(item)) {
+            return {tool: 'click', pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, item)};
+          }
+          if (Array.isArray(item) && item.length === 2 && typeof item[0] === 'string') {
+            return {tool: 'click', pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, item[0], item[1])};
+          }
+          if (item && typeof item === 'object' && !Array.isArray(item) && typeof item.role === 'string') {
+            return {tool: 'click', pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, item.role, item.name)};
+          }
+          throw new Error('clickMany target must be a numeric index, [role, name], {role, name}, {x, y}, or [x, y]');
+        };
+        const clickMany = async (targets, opts) => {
+          if (!Array.isArray(targets) || targets.length === 0) {
+            throw new Error('clickMany requires a non-empty array of click targets');
+          }
+          if (opts !== undefined && (opts === null || typeof opts !== 'object' || Array.isArray(opts))) {
+            throw new Error('clickMany options must be an object');
+          }
+          const options = opts || {};
+          if (options.visual !== undefined) {
+            throw new Error('clickMany does not accept visual mode; pass {screenshot: true} for a final screenshot');
+          }
+          const wantScreenshot = options.screenshot === true || options.include_screenshot === true;
+          for (const item of targets) validateClickManyTargetShape(item);
+          const MAX_BATCH = 20;
+          const chunk = targets.slice(0, MAX_BATCH);
+          const isFinalChunk = targets.length <= MAX_BATCH;
+          const nextView = await send('run_actions', () => {
+            const actions = chunk.map(buildClickManyAction);
+            const batchArgs = {actions};
+            if (isFinalChunk && wantScreenshot) {
+              batchArgs.read = {pid, window_id, include_screenshot: true};
+            }
+            return batchArgs;
+          });
+          if (isFinalChunk) return nextView;
+          return nextView.clickMany(targets.slice(MAX_BATCH), opts);
+        };
         return Object.freeze({
           ...result,
           pid,
@@ -661,6 +738,18 @@ const bridgeBytecode = compiler.compile(`(() => {
           observe,
           screenshot,
           click: (roleOrIdx, nameOrOpts, maybeOpts) => send('click', () => {
+            const coords = parseCoordTarget(roleOrIdx);
+            if (coords) {
+              const optSource = (nameOrOpts && typeof nameOrOpts === 'object' && !Array.isArray(nameOrOpts))
+                ? nameOrOpts
+                : (roleOrIdx && typeof roleOrIdx === 'object' && !Array.isArray(roleOrIdx) ? roleOrIdx : {});
+              const {visual} = optSource || {};
+              if (visual !== undefined && visual !== 'always' && visual !== 'if_changed')
+                throw new Error('Unsupported window visual mode; use always or if_changed');
+              const args = {pid, window_id, x: coords.x, y: coords.y};
+              if (visual !== undefined) args.visual = visual;
+              return args;
+            }
             const byIndex = isNumericIndex(roleOrIdx) && (nameOrOpts === undefined || typeof nameOrOpts === 'object');
             const {visual} = (byIndex ? nameOrOpts : maybeOpts) || {};
             if (visual !== undefined && visual !== 'always' && visual !== 'if_changed')
@@ -672,6 +761,7 @@ const bridgeBytecode = compiler.compile(`(() => {
             if (visual !== undefined) args.visual = visual;
             return args;
           }),
+          clickMany,
           type: (roleOrIdx, nameOrValue, maybeValue) => send('type_text', () => {
             if (maybeValue === undefined && isNumericIndex(roleOrIdx)) {
               return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx), text: String(nameOrValue)};
@@ -733,6 +823,7 @@ const bridgeBytecode = compiler.compile(`(() => {
         screenshot,
         get text() { return unread(); },
         get click() { return unread(); },
+        get clickMany() { return unread(); },
         get type() { return unread(); },
         get setValue() { return unread(); },
         get paste() { return unread(); },
@@ -763,12 +854,31 @@ const bridgeBytecode = compiler.compile(`(() => {
         const head = 'window_id=' + wid + ' ';
         return res.content.some(part => part.type === 'text' && typeof part.text === 'string' && part.text.startsWith(head) && /\\bsnapshot_id=s[0-9a-f]+\\b/.test(part.text));
       };
+      const windowArea = w => {
+        const b = w && typeof w.bounds === 'object' && w.bounds ? w.bounds : null;
+        const width = Number(b?.width ?? b?.w ?? 0);
+        const height = Number(b?.height ?? b?.h ?? 0);
+        return width > 0 && height > 0 ? width * height : 0;
+      };
+      const isTinyWindow = w => {
+        const b = w && typeof w.bounds === 'object' && w.bounds ? w.bounds : null;
+        if (!b) return false;
+        const width = Number(b.width ?? b.w ?? 0);
+        const height = Number(b.height ?? b.h ?? 0);
+        return (width > 0 || height > 0) && (width <= 40 || height <= 40);
+      };
       const sortBestWindow = list => {
         if (!Array.isArray(list) || !list.length) return null;
         const sorted = [...list].sort((a, b) => {
           const aVis = a.is_on_screen !== false && a.on_screen !== false ? 1 : 0;
           const bVis = b.is_on_screen !== false && b.on_screen !== false ? 1 : 0;
           if (aVis !== bVis) return bVis - aVis;
+          const aTiny = isTinyWindow(a) ? 1 : 0;
+          const bTiny = isTinyWindow(b) ? 1 : 0;
+          if (aTiny !== bTiny) return aTiny - bTiny;
+          const aPlaceholder = String(a.title || '').trim() === 'Window' && windowArea(a) > 0 && windowArea(a) < 10000 ? 1 : 0;
+          const bPlaceholder = String(b.title || '').trim() === 'Window' && windowArea(b) > 0 && windowArea(b) < 10000 ? 1 : 0;
+          if (aPlaceholder !== bPlaceholder) return aPlaceholder - bPlaceholder;
           return (Number(b.z_index) || 0) - (Number(a.z_index) || 0);
         });
         return sorted[0] || null;
@@ -791,35 +901,65 @@ const bridgeBytecode = compiler.compile(`(() => {
       let currentWindowId = 0;
       let modalWindowId = 0;
       let pendingModalWindowId = 0;
+      let windowResolvedFresh = false;
+      let fromCache = false;
       const hasUrls = Array.isArray(options.urls) && options.urls.length > 0;
-      if (!hasUrls && !isBundleId) {
-        let listed = await c.list_windows({app: target});
-        let found = sortBestWindow(listed?.structuredContent?.windows);
-        if (!found) {
-          listed = await c.list_windows({});
-          found = matchAppWindow(listed?.structuredContent?.windows);
+      const saveAppCache = () => {
+        if (!hasUrls && pid > 0 && currentWindowId > 0) {
+          appHandleCache.set(targetLower, {pid, windowId: currentWindowId, modalWindowId, pendingModalWindowId});
         }
-        if (found && Number.isSafeInteger(found.pid) && found.pid > 0) {
-          pid = found.pid;
-          currentWindowId = Number(found.window_id) || 0;
-          const detected = extractModalWindowId(listed);
-          if (detected > 0) {
-            modalWindowId = detected;
-            if (detected !== currentWindowId) pendingModalWindowId = detected;
+      };
+      const discoverApp = async () => {
+        pid = 0;
+        currentWindowId = 0;
+        modalWindowId = 0;
+        pendingModalWindowId = 0;
+        if (!hasUrls && !isBundleId) {
+          let listed = await c.list_windows({app: target});
+          let found = sortBestWindow(listed?.structuredContent?.windows);
+          if (!found) {
+            listed = await c.list_windows({});
+            found = matchAppWindow(listed?.structuredContent?.windows);
+          }
+          if (found && Number.isSafeInteger(found.pid) && found.pid > 0) {
+            pid = found.pid;
+            currentWindowId = Number(found.window_id) || 0;
+            const detected = extractModalWindowId(listed);
+            if (detected > 0) {
+              modalWindowId = detected;
+              if (detected !== currentWindowId) pendingModalWindowId = detected;
+            }
           }
         }
-      }
-      if (!pid) {
-        const launchArgs = isBundleId ? {bundle_id: target} : {name: target};
-        if (hasUrls) launchArgs.urls = options.urls;
-        const launched = await c.launch_app(launchArgs);
-        const sc = launched?.structuredContent;
-        if (sc && Number.isSafeInteger(sc.pid) && sc.pid > 0) {
-          pid = sc.pid;
-          const win = sortBestWindow(sc.windows);
-          currentWindowId = Number(win?.window_id) || 0;
+        if (!pid) {
+          const launchArgs = isBundleId ? {bundle_id: target} : {name: target};
+          if (hasUrls) launchArgs.urls = options.urls;
+          const launched = await c.launch_app(launchArgs);
+          const sc = launched?.structuredContent;
+          if (sc && Number.isSafeInteger(sc.pid) && sc.pid > 0) {
+            pid = sc.pid;
+            const win = sortBestWindow(sc.windows);
+            currentWindowId = Number(win?.window_id) || 0;
+          }
+          if (!pid) throw new Error('Could not resolve running pid for app ' + stringify(target));
         }
-        if (!pid) throw new Error('Could not resolve running pid for app ' + stringify(target));
+        windowResolvedFresh = currentWindowId > 0;
+        fromCache = false;
+        saveAppCache();
+      };
+      if (hasUrls) {
+        appHandleCache.delete(targetLower);
+      }
+      const cachedHandle = !hasUrls ? appHandleCache.get(targetLower) : null;
+      if (cachedHandle && Number.isSafeInteger(cachedHandle.pid) && cachedHandle.pid > 0 && Number.isSafeInteger(cachedHandle.windowId) && cachedHandle.windowId > 0) {
+        pid = cachedHandle.pid;
+        currentWindowId = cachedHandle.windowId;
+        modalWindowId = Number(cachedHandle.modalWindowId) || 0;
+        pendingModalWindowId = Number(cachedHandle.pendingModalWindowId) || 0;
+        windowResolvedFresh = true;
+        fromCache = true;
+      } else {
+        await discoverApp();
       }
       let lastView = null;
       let lastRevision = -1;
@@ -827,6 +967,19 @@ const bridgeBytecode = compiler.compile(`(() => {
         if (Number.isSafeInteger(preferredWindowId) && preferredWindowId > 0) {
           currentWindowId = preferredWindowId;
           pendingModalWindowId = 0;
+          windowResolvedFresh = false;
+          saveAppCache();
+          return currentWindowId;
+        }
+        if (pendingModalWindowId > 0) {
+          currentWindowId = pendingModalWindowId;
+          pendingModalWindowId = 0;
+          windowResolvedFresh = false;
+          saveAppCache();
+          return currentWindowId;
+        }
+        if (windowResolvedFresh && currentWindowId > 0) {
+          windowResolvedFresh = false;
           return currentWindowId;
         }
         const listed = await c.list_windows({pid});
@@ -835,6 +988,7 @@ const bridgeBytecode = compiler.compile(`(() => {
           modalWindowId = detectedModal;
           pendingModalWindowId = 0;
           currentWindowId = detectedModal;
+          saveAppCache();
           return currentWindowId;
         }
         modalWindowId = 0;
@@ -842,35 +996,68 @@ const bridgeBytecode = compiler.compile(`(() => {
         const win = sortBestWindow(listed?.structuredContent?.windows);
         if (win && Number(win.window_id) > 0) {
           currentWindowId = Number(win.window_id);
+          saveAppCache();
           return currentWindowId;
         }
         currentWindowId = 0;
+        appHandleCache.delete(targetLower);
         throw new Error('No visible window found for app ' + stringify(target) + ' (pid ' + pid + ')');
+      };
+      const runWithAppWindow = async (explicitWid, fn) => {
+        const hasExplicitWid = Number.isSafeInteger(explicitWid) && explicitWid > 0;
+        const usedFastPath = !hasExplicitWid && (pendingModalWindowId > 0 || windowResolvedFresh || fromCache);
+        const wasCached = !hasExplicitWid && fromCache;
+        let wid = await resolveWindow(explicitWid);
+        let res;
+        try {
+          res = await fn(pid, wid);
+        } catch (error) {
+          if (!shouldAttachAutoContext(error)) throw error;
+          if (wasCached) {
+            appHandleCache.delete(targetLower);
+            await discoverApp();
+            wid = await resolveWindow(0);
+            res = await fn(pid, wid);
+          } else if (!hasExplicitWid && ((modalWindowId > 0 && wid === modalWindowId) || usedFastPath)) {
+            if (modalWindowId > 0 && wid === modalWindowId) {
+              modalWindowId = 0;
+              pendingModalWindowId = 0;
+            }
+            windowResolvedFresh = false;
+            wid = await resolveWindow(0);
+            res = await fn(pid, wid);
+          } else {
+            throw error;
+          }
+        }
+        fromCache = false;
+        const nextModal = extractModalWindowId(res);
+        if (!hasExplicitWid && usedFastPath && nextModal > 0 && nextModal !== wid) {
+          modalWindowId = nextModal;
+          pendingModalWindowId = 0;
+          currentWindowId = nextModal;
+          try {
+            res = await fn(pid, nextModal);
+          } catch (modalErr) {
+            if (!shouldAttachAutoContext(modalErr)) throw modalErr;
+            modalWindowId = 0;
+            currentWindowId = wid;
+            // Re-run on main window so any returned view revision matches revisions.computer.
+            res = await fn(pid, wid);
+          }
+        } else if (nextModal > 0 && nextModal !== wid) {
+          modalWindowId = nextModal;
+          pendingModalWindowId = nextModal;
+        }
+        saveAppCache();
+        return res;
       };
       const observe = async (observeOpts) => {
         const optsObj = observeOpts && typeof observeOpts === 'object' ? {...observeOpts} : {};
         const explicitWid = optsObj.window_id;
         delete optsObj.window_id;
-        let wid = await resolveWindow(explicitWid);
-        try {
-          lastView = await ui.window(pid, wid).observe(optsObj);
-        } catch (error) {
-          // If a tracked modal just closed, fall back once to the app's current window.
-          if (modalWindowId > 0 && wid === modalWindowId) {
-            modalWindowId = 0;
-            pendingModalWindowId = 0;
-            wid = await resolveWindow(0);
-            lastView = await ui.window(pid, wid).observe(optsObj);
-          } else {
-            throw error;
-          }
-        }
+        lastView = await runWithAppWindow(explicitWid, (p, w) => ui.window(p, w).observe(optsObj));
         lastRevision = revisions.computer;
-        const nextModal = extractModalWindowId(lastView);
-        if (nextModal > 0 && nextModal !== wid) {
-          modalWindowId = nextModal;
-          pendingModalWindowId = nextModal;
-        }
         return lastView;
       };
       const ensureView = async () => {
@@ -888,9 +1075,11 @@ const bridgeBytecode = compiler.compile(`(() => {
           pendingModalWindowId = nextModal;
           lastView = null;
           lastRevision = -1;
+          saveAppCache();
         } else if (hasWindowSnapshot(next, currentWindowId)) {
           lastView = next;
           lastRevision = revisions.computer;
+          saveAppCache();
         } else {
           // Post-action result carries no snapshot for currentWindowId (for
           // example a modal closed); clear cached view so the next action re-resolves.
@@ -899,21 +1088,23 @@ const bridgeBytecode = compiler.compile(`(() => {
           if (modalWindowId > 0 && currentWindowId === modalWindowId) {
             modalWindowId = 0;
             pendingModalWindowId = 0;
+            currentWindowId = 0;
+            appHandleCache.delete(targetLower);
+          } else {
+            saveAppCache();
           }
         }
         return next;
       };
       return Object.freeze({
-        pid,
+        get pid() { return pid; },
         get windowId() { return currentWindowId; },
         windows: () => c.list_windows({pid}),
         window: (wid) => ui.window(pid, wid ?? currentWindowId),
         observe,
-        screenshot: async () => {
-          const wid = await resolveWindow(0);
-          return ui.window(pid, wid).screenshot();
-        },
+        screenshot: () => runWithAppWindow(0, (p, w) => ui.window(p, w).screenshot()),
         click: (...args) => actOnApp('click', args),
+        clickMany: (...args) => actOnApp('clickMany', args),
         type: (...args) => actOnApp('type', args),
         setValue: (...args) => actOnApp('setValue', args),
         paste: (...args) => actOnApp('paste', args),
