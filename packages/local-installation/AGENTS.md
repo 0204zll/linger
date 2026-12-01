@@ -314,141 +314,121 @@ library (`localmodels-computer.ts`). A fresh login passes it as
 `--localmodels-*` options; it is part of the managed-runtime fingerprint, so an
 existing Computer is rebound once on its next connect. A distribution without
 the tool writes none. External Computers (the Desktop's) get the same paths as
-the `LINGER_LOCALMODELS_*` keys of the installer's instance runtime. Every
-`localmodels` invocation in both the installer and the Daemon also isolates
-`LOCALMODELS_TOOLS_DIR` (`<home>/runtime/localmodels/tools`),
-`LOCALMODELS_BIFROST_DIR` (`<home>/runtime/localmodels/bifrost`), and
-`LOCALMODELS_BIFROST_ADDR` per installation home, stripping inherited values.
-The Bifrost address comes from `<tools>/owned.json` (`gateway.bifrost.addr`)
-when present, else `<home>/runtime/localmodels/bifrost-addr`, and on commands
-that may plan or start Bifrost defaults to `127.0.0.1:18480` when free across
-loopback and local interfaces or allocates and persists an ephemeral port free
-across local interfaces when `18480` is held by another process; stop and
-read-only calls never probe or allocate a port.
+the `LINGER_LOCALMODELS_*` keys of the installer's instance runtime. Every `localmodels` invocation in both the installer and the Daemon isolates
+`LOCALMODELS_STATE` (`<home>/runtime/localmodels/state`) and
+`LOCALMODELS_TOOLS_DIR` (`<home>/runtime/localmodels/tools`), and strips
+inherited `LOCALMODELS_STATE` / `LOCALMODELS_TOOLS_DIR` values.
 A home whose Quick Install ran before per-home isolation (0.1.6 and earlier)
-keeps its plan's deployments, Pi profile and Bifrost in localmodels' default
+keeps its deployments in localmodels' default
 `~/.local/share/localmodels/tools`, so it stays there: when the home has no
-per-home `owned.json`, its `runtime/localmodels/plan.json` names a deployment
-that the shared `owned.json` owns, every call gets that directory as
-`LOCALMODELS_TOOLS_DIR` plus only the Bifrost directory and address its
-`owned.json` records, and the choice is recorded once in
+per-home `owned.json` and its `runtime/localmodels/plan.json` names a
+deployment that the shared `owned.json` owns, every call gets that directory as
+`LOCALMODELS_TOOLS_DIR`, and the choice is recorded once in
 `<home>/runtime/localmodels/tools-dir` for the installer and the Daemon to
-follow. Isolating such a home would read its deployments as removed and its
-plan as changed, and the upgraded app could not start.
+follow.
 
-Setup sets the Computer's model source through `localmodels source apply`
-(`byok-source.ts`): BYOK after the Runtime is ready, a local model after the
-stack is, and a subscription after its Runtime installs, signed in or not.
+Setup sets the Computer's model source exclusively through
+`linger-computer-daemon model-source apply` (`daemon-model-source.ts`,
+`byok-source.ts`): BYOK directly on bundled Pi with zero Python and zero
+Bifrost, a local model after `localmodels library` has downloaded/loaded it,
+and a subscription after its Runtime installs, signed in or not.
+`prepareFoundationServices` persists GPU sharing consent and clears stale
+`model-services.json`, and `prepareModelGateway` / `stopModelGateway` retire
+any legacy pre-direct-Pi `model-gateway/gateway.json` and `model-gateway.json`
+in pure Node without spawning Python.
 The model source is applied only on an explicit setup choice (`setupChoice`,
 `byok`, or a plan approval), which also clears any stale post-stop resume list
 (`<home>/runtime/localmodels/resume-models.json`); a restart or version upgrade
 from the saved choice keeps the saved source (`local`, `subscription`, or
-`byok`) without re-running `source apply --mode subscription` (which would
-unload active local library models during updates) and leaves the Quick Install
-local model stack stopped while `model-source.json` names `byok` or
-`subscription` (omitting `--main-plan` from `prepareFoundationServices`, and
-keeping the active BYOK or subscription runtime for `prepareModelGateway`).
-The installer reads `model-source.json` (`readByokEnvironment`) but never
-writes it. When a deployed local-model stack's binding reports a stopped
-service or gateway (`deployment-unavailable` or `gateway-unavailable`) and its
-saved plan inputs still match, `prepareLocalModels` starts the installed stack
-in place with `localmodels stack up` first (no re-plan against a newer
-`localmodels` kit path, live free memory, or retired catalog models; previous
-kits under `<home>/tools/localmodels/<sha256>` stay on disk so existing
-deployments' launchers remain runnable) and falls back to `stack apply` only
-when `stack up` fails or the binding still needs repair (such as
-`pi-extensions-unavailable`). Structured `localmodels.stack-error/v1`,
-`localmodels.stack-plan-error/v1`, `stack apply` result, and
-`localmodels.stack-up/v1` failures are translated to
-redacted human-readable messages with their `causeCode` in `details.causeCode`
-(a `stack-error/v1` without one gives its `code`, and its own `message`
-follows the known explanation of its cause instead of being replaced by it),
-and an unreviewable saved plan returns `LOCAL_MODELS_RECOVERY_REQUIRED` with
-`STACK_PLAN_INVALID`. Quit-time and upgrade `stopLocalmodels`
+`byok`) without re-running subscription apply or switching away from `byok` /
+`subscription`. The installer reads `model-source.json` (`readByokEnvironment`)
+and delegates writes to the Daemon CLI. `prepareLocalModels` (`local-models.ts`)
+plans directly from `localmodels library status` (honoring an explicit setup
+`localModel` selection when given, saving `linger.local-model-plan/v1` in
+`<home>/runtime/localmodels/plan.json`, and requiring approval via
+`LOCAL_MODELS_APPROVAL_REQUIRED`), then downloads (`library download --jsonl`) or
+loads (`library load --jsonl`) the approved model directly without `stack` or
+`setup binding`; structured failures carry their `causeCode` in
+`details.causeCode` (a `stack-error/v1` without one gives its `code`, and its
+own `message` follows the known explanation of its cause instead of being
+replaced by it), and an unreadable saved plan returns
+`LOCAL_MODELS_RECOVERY_REQUIRED` with `STACK_PLAN_INVALID`.
+`localModelsEnvironment` derives `PI_CODING_AGENT_DIR`, bundled `LINGER_PI_PATH`,
+and `LINGER_LOCAL_MODELS_REVISION` directly from `model-source.json` whenever
+its mode is `local`. Quit-time and upgrade `stopLocalmodels`
 (`localmodels-tool.ts`) records all active library models (`loaded`, `loading`,
-and non-stopped-download `failed`) into private `<home>/runtime/localmodels/resume-models.json`
-(`linger.localmodels-resume/v1`) before cancelling loads and unloading models
-into `idle`, merging with any remaining pending list from an interrupted
-restore, preserving a pending non-empty list across chained stops (such as
-Windows setup `--stop` after quit), and recording an empty list when downloaded
-models are all intentionally idle. `restoreLocalModels` (`local-models.ts`)
-brings back previously loaded library models on warm resume, cold resume, and
-app updates across every model source mode (`local`, `subscription`, `byok`, or
-unset) from `resume-models.json` and any on-disk `state: "loaded"` library
-records under `<state>/library/models/*.json` (for crash/reboot recovery),
-without switching a `subscription` or `byok` `model-source.json` back to
-`local`, while respecting an explicit empty `resume-models.json` and falling
-back to a saved local `runtime_model` (`localmodels/` or `localmodels-library/`)
-only when no post-stop record exists (such as upgrading from an earlier release)
-without guessing an arbitrary idle model. Each model settles independently
-under the per-home lock (preserving remaining pending models on abort and
-continuing past partial failures), resets non-stopped-download `failed` records
-via `library unload` before loading, reports restored models through
-`onRestored` (surfaced as `details.localModelsRestored` and
+and non-stopped-download `failed`) into private
+`<home>/runtime/localmodels/resume-models.json` (`linger.localmodels-resume/v1`)
+before cancelling loads and unloading models into `idle`, merging with any
+remaining pending list from an interrupted restore, preserving a pending
+non-empty list across chained stops (such as Windows setup `--stop` after
+quit), and recording an empty list when downloaded models are all intentionally
+idle. `restoreLocalModels` (`local-models.ts`) brings back previously loaded
+library models on warm resume, cold resume, and app updates across every model
+source mode (`local`, `subscription`, `byok`, or unset) from `resume-models.json`
+and any on-disk `state: "loaded"` library records under
+`<state>/library/models/*.json` (for crash/reboot recovery), without switching
+a `subscription` or `byok` `model-source.json` back to `local`, while
+respecting an explicit empty `resume-models.json` and falling back to a saved
+local `runtime_model` (`localmodels-lib-*`, or legacy `localmodels/` and
+`localmodels-library/`) or saved `plan.json` model ID only when no post-stop
+record exists without guessing an arbitrary idle model. Each model settles
+independently under the per-home lock (preserving remaining pending models on
+abort and continuing past partial failures), resets non-stopped-download
+`failed` records via `library unload` before loading, reports restored models
+through `onRestored` (surfaced as `details.localModelsRestored` and
 `details.restoredLocalModels`), and returns any failure outcome for resume
 callers to surface in `details.localModelsDegraded` so startup stays usable and
-the person can still reach the Models page. The first start after an app
-update onto a new checkout passes `degradeLocalModels` without `resume` (it
-installs newer runtimes in full) and degrades the same way, so a stack an
-earlier release left stopped, which the new kit cannot bring back as saved,
-never locks the person out. On cold resume, a saved `local`
-source preserves local mode and prepares its runtime instead of letting an older
-`setup-choice.json` overwrite `model-source.json` back to `subscription`.
-`linked-runtimes.json` (`setup-selection.ts`) lists the subscription
-runtimes (`codex`, `claude`) a setup signed in beside its `codex` or `claude`
-choice; a job that names a choice rewrites it (none leaves only the choice),
-and `inspectRuntimeDescriptors` reports those that are installed after the
-chosen one, so the Computer runs either while the choice stays the default.
-A new instance's owner is `DEFAULT_OWNER_EMAIL` (`admin@gmail.com`,
-`account.ts`) with a generated password unless the caller names others;
-`ensureLocalAccount` leaves an existing `local-account.json` as it is, so an
-upgrade keeps its sign-in. `writeLocalLoginPassword` replaces only the
-password there after TeamHub accepted a change (same checks as a read,
-written beside the file and renamed over it, owner-only). A plan whose model
-names a quantization carries `libraryModel` (`<id>:<quant>`,
-`LIBRARY_MODEL_ID`), which setup downloads on in the background when the
-person leaves the local model's installation for another source.
-`inspectSetup` also lists every model the kit's catalog offers there
-(`listSetupModels`, `setup-models.ts`) as `models` with `totalMemoryBytes`,
-for the setup page's model picker: `library status --json` gives each model,
-its download, memory and whether it fits (or needs more memory, or can never
-fit), and `stack hardware --json` (which takes no GPU-sharing flag; its
-estimates are for the model alone) gives the kit's quality score, the
-estimated decode speed and its `smartest`/`fastest` picks. A score of 0 means
-unscored and is left out. A failing library report leaves the list empty
-(the page keeps the planned model alone) and a failing hardware report
-leaves it without estimates; neither fails the inspection. `checkSetupModel`
-prices one picked model for this computer with `stack plan --llm <id>
---decision none --defer-services --offline` (omitting `--quant` first so
-Strata/PolyStrata recipes and single-variant llama.cpp entries succeed without
-hitting the llama.cpp-only `--quant` guard, retrying with `--quant <q>` only
-when a multi-variant entry defaults to another quant or refuses with
-`MEMORY_INSUFFICIENT` / `DISK_INSUFFICIENT`, and keeping the first refusal if
-that retry returns `STACK_PLAN_FAILED` or no structured code), into a
-temporary file: whether it fits, else the kit's refusal code
-(such as `MEMORY_INSUFFICIENT` or `DISK_INSUFFICIENT`), `PLAN_FAILED` when it
-names none, or `MODEL_SUBSTITUTED` when the plan picked another model; and
-its memory, download and disk needs.
-Deployments, that check and the quit-time stop share one lock per home
-(`withLocalModelsLock`); the check waits up to 180 s for it, past the stop's
-150 s hard exit, then reports `LOCAL_MODELS_RECOVERY_REQUIRED` (or
-`LOCAL_MODELS_BUSY` when restoring a library model without a stack plan).
-`restoreByokSource` (`local-models.ts`) brings back a saved BYOK source's
-Bifrost gateway on every resume (warm, or a restart from the saved choice,
-which then prepares the saved runtime and no other source) BEFORE restoring
-local library models, because `source apply --mode byok` unloads local models
-before mounting BYOK on Bifrost. Under the same
-lock, waiting as the restore check does, it first snapshots any on-disk
-`state: "loaded"` library records into `resume-models.json` (so crash/reboot
-recovery survives BYOK unloading them to `idle`), then skips a loopback gateway
-whose `/health` answers, otherwise runs `source apply` from the kit's saved
-configuration, so the key never passes through Node. Each re-mount sends
-the kit's one small probe request to the person's endpoint and adds a few
-seconds to a launch after a quit. A failure (`LOCAL_MODELS_BUSY` when the
-lock never frees) is logged and returned as `details.byokGateway`
+the person can still reach the Models page. The first start after an app update
+onto a new checkout passes `degradeLocalModels` without `resume` (it installs
+newer runtimes in full) and degrades the same way, so a stopped model never
+locks the person out. On cold resume, a saved `local` source preserves local
+mode and prepares its runtime instead of letting an older `setup-choice.json`
+overwrite `model-source.json` back to `subscription`.
+`linked-runtimes.json` (`setup-selection.ts`) lists the subscription runtimes
+(`codex`, `claude`) a setup signed in beside its `codex` or `claude` choice; a
+job that names a choice rewrites it (none leaves only the choice), and
+`inspectRuntimeDescriptors` reports those that are installed after the chosen
+one, so the Computer runs either while the choice stays the default. A new
+instance's owner is `DEFAULT_OWNER_EMAIL` (`admin@gmail.com`, `account.ts`) with
+a generated password unless the caller names others; `ensureLocalAccount` leaves
+an existing `local-account.json` as it is, so an upgrade keeps its sign-in.
+`writeLocalLoginPassword` replaces only the password there after TeamHub
+accepted a change (same checks as a read, written beside the file and renamed
+over it, owner-only). A plan whose model names a quantization carries
+`libraryModel` (`<id>:<quant>`, `LIBRARY_MODEL_ID`), which setup downloads on in
+the background when the person leaves the local model's installation for another
+source. `inspectSetup` also lists every model the kit's catalog offers there
+(`listSetupModels`, `setup-models.ts`) as `models` with `totalMemoryBytes`, for
+the setup page's model picker: `library status --json` gives each model, its
+download, memory and whether it fits (or needs more memory, or can never fit),
+and `stack hardware --json` (which takes no GPU-sharing flag; its estimates are
+for the model alone) gives the kit's quality score, the estimated decode speed
+and its `smartest`/`fastest` picks. A score of 0 means unscored and is left out.
+A failing library report leaves the list empty (the page keeps the planned model
+alone) and a failing hardware report leaves it without estimates; neither fails
+the inspection. `checkSetupModel` prices one picked model for this computer with
+`stack plan --llm <id> --decision none --defer-services --offline` (omitting
+`--quant` first so Strata/PolyStrata recipes and single-variant llama.cpp
+entries succeed without hitting the llama.cpp-only `--quant` guard, retrying
+with `--quant <q>` only when a multi-variant entry defaults to another quant or
+refuses with `MEMORY_INSUFFICIENT` / `DISK_INSUFFICIENT`, and keeping the first
+refusal if that retry returns `STACK_PLAN_FAILED` or no structured code), into a
+temporary file: whether it fits, else the kit's refusal code (such as
+`MEMORY_INSUFFICIENT` or `DISK_INSUFFICIENT`), `PLAN_FAILED` when it names none,
+or `MODEL_SUBSTITUTED` when the plan picked another model; and its memory,
+download and disk needs. Downloads, restores, and the quit-time stop share one
+lock per home (`withLocalModelsLock`); restore waits up to 180 s for it, past
+the stop's 150 s hard exit, then reports `LOCAL_MODELS_RECOVERY_REQUIRED` (or
+`LOCAL_MODELS_BUSY`). `restoreByokSource` (`local-models.ts`) returns
+immediately with zero subprocesses for direct-Pi BYOK state (`gateway_url: null,
+runtime: "pi"`). Only legacy Bifrost or non-Pi BYOK state acquires the lock for
+a one-time migration to direct Pi via the Daemon; any failure
+(`LOCAL_MODELS_BUSY` when the lock never frees) is logged and returned as
+`details.byokGateway`
 (`{ code, message }`) of a successful resume, so Linger still opens; the
-Computer mounts the gateway again before the next Run on it
-(`EnsureGateway` in the Daemon's `internal/localmodels`).
+Computer reconciles the profile before the next Run (`EnsureGateway` in the
+Daemon's `internal/localmodels`).
 
 `runProcess` decodes stdout and stderr as separate UTF-8 streams before
 capture and output callbacks, preserving characters split across pipe reads.
@@ -686,14 +666,11 @@ byte progress (`total: null` without a total) and the download
 `connecting`, `switching` and `retrying` stages of every command, labeled per
 command; a host is shown only when it is a plain hostname, and unknown states
 are ignored. `harness apply` also forwards its extract, verify and install
-stages. Setup's `source apply` (`prepareByokRuntime`, `applyNativeSource`) may
-download Bifrost first, so it forwards these events and has no wall-clock
-limit: `idleTimeoutMs` (240 s, above the kit's longest silent span, the BYOK
-endpoint probe of up to about 35 s followed by Bifrost's health wait of up to
-180 s) stops it only after that long with no output. The resume mount
-keeps its 90 s wall clock. `prepareByokRuntime` logs elapsed time every 10 s while mounting
-the BYOK gateway (a log line, since the job appends and persists every stage
-event) and logs separate `runtime` and `gateway` elapsed seconds when done.
+stages. Setup's `applySource` (`prepareByokRuntime`, `applyNativeSource`) uses
+`idleTimeoutMs` (240 s) so streaming progress is never cut off by a fixed wall
+clock, while legacy BYOK migration keeps its 90 s wall clock.
+`prepareByokRuntime` logs elapsed time every 10 s while configuring the BYOK
+profile and logs separate `runtime` and `profile` elapsed seconds when done.
 `prepareLocalmodelsTool` checks for an optional sibling
 `bundled-localmodels-kit.tgz` beside `distribution.json` (via
 `bundledToolArchivePath` / `LINGER_LOCALMODELS_TOOL_ARCHIVE`) before

@@ -854,29 +854,26 @@ it("provides private Node to every Computer child without relying on the host PA
   }
 });
 
-it("binds approved Pi and follows upstream revisions while preserving Codex credentials", async () => {
+it("binds local-model Pi from model-source.json and follows revisions while preserving Codex credentials", async () => {
   const f = await fixture();
   const { writeSetupChoice } = await import("./setup-selection.js");
   await writeSetupChoice(f.instance, "local-models");
   const { atomicPrivate, privateDirectory } = await import("./instance.js");
   const home = path.resolve(f.instance.root, "../..");
-  const modelRoot = path.join(home, "runtime", "localmodels");
-  const piDir = path.join(home, "pi-profile");
-  const piExecutable = path.join(home, "approved-pi");
-  await privateDirectory(modelRoot);
+  const stateDir = path.join(home, "runtime", "localmodels", "state");
+  const piDir = path.join(stateDir, "pi-home", ".pi", "agent");
+  await privateDirectory(stateDir);
   await privateDirectory(piDir);
-  await writeFile(piExecutable, "#!/bin/sh\n", { mode: 0o755 });
   await atomicPrivate(
-    path.join(modelRoot, "binding.json"),
+    path.join(stateDir, "model-source.json"),
     JSON.stringify({
-      schema: "localmodels.stack-binding/v1",
-      ready: true,
-      planId: "a".repeat(64),
-      pi: {
-        executable: piExecutable,
-        environment: { PI_CODING_AGENT_DIR: piDir },
-        configFingerprint: "b".repeat(64),
-      },
+      schema: "localmodels.model-source/v1",
+      mode: "local",
+      runtime: "pi",
+      runtime_model: "localmodels-lib-qwen3/qwen3-8b",
+      model_label: null,
+      gateway_url: null,
+      environment: { PI_CODING_AGENT_DIR: piDir },
     }),
   );
   await atomicPrivate(
@@ -890,7 +887,6 @@ it("binds approved Pi and follows upstream revisions while preserving Codex cred
   const run = vi
     .spyOn(processes, "runProcess")
     .mockImplementation(async (_exe, args, options) => {
-      expect(options?.env?.LINGER_PI_PATH).toBe(piExecutable);
       expect(options?.env?.PI_CODING_AGENT_DIR).toBe(piDir);
       return {
         code: 0,
@@ -915,7 +911,6 @@ it("binds approved Pi and follows upstream revisions while preserving Codex cred
   ).toMatchObject({
     runner_id: "same",
     codex: { auth_file: "/personal/codex" },
-    runtime_paths: { pi: piExecutable },
   });
   await connectComputer(f.instance, { interactive: false });
   expect(
@@ -924,16 +919,15 @@ it("binds approved Pi and follows upstream revisions while preserving Codex cred
     ),
   ).toHaveLength(1);
   await atomicPrivate(
-    path.join(modelRoot, "binding.json"),
+    path.join(stateDir, "model-source.json"),
     JSON.stringify({
-      schema: "localmodels.stack-binding/v1",
-      ready: true,
-      planId: "a".repeat(64),
-      pi: {
-        executable: piExecutable,
-        environment: { PI_CODING_AGENT_DIR: piDir },
-        configFingerprint: "c".repeat(64),
-      },
+      schema: "localmodels.model-source/v1",
+      mode: "local",
+      runtime: "pi",
+      runtime_model: "localmodels-lib-gemma4/gemma4-4b",
+      model_label: null,
+      gateway_url: null,
+      environment: { PI_CODING_AGENT_DIR: piDir },
     }),
   );
   await connectComputer(f.instance, { interactive: false });
@@ -949,28 +943,28 @@ it("binds approved Pi and follows upstream revisions while preserving Codex cred
   ).toBe(true);
 });
 
-it("uses the selected instance Pi profile instead of a previous home-wide model suite binding", async () => {
+it("uses the selected instance Pi profile when model-source is subscription", async () => {
   const f = await fixture();
   const { atomicPrivate, privateDirectory } = await import("./instance.js");
   const { writeSetupChoice } = await import("./setup-selection.js");
   await writeSetupChoice(f.instance, "pi");
-  const suite = path.join(
+  const stateDir = path.join(
     path.resolve(f.instance.root, "../.."),
     "runtime",
     "localmodels",
+    "state",
   );
-  await privateDirectory(suite);
+  await privateDirectory(stateDir);
   await atomicPrivate(
-    path.join(suite, "binding.json"),
+    path.join(stateDir, "model-source.json"),
     JSON.stringify({
-      schema: "localmodels.stack-binding/v1",
-      ready: true,
-      planId: "a".repeat(64),
-      pi: {
-        executable: "/previous/pi",
-        environment: { PI_CODING_AGENT_DIR: "/previous/profile" },
-        configFingerprint: "b".repeat(64),
-      },
+      schema: "localmodels.model-source/v1",
+      mode: "subscription",
+      runtime: "pi",
+      runtime_model: "",
+      model_label: null,
+      gateway_url: null,
+      environment: {},
     }),
   );
   await privateDirectory(

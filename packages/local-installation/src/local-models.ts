@@ -1,12 +1,10 @@
 import { revokeFoundationGpuSharing } from "./foundation-services.js";
-import { randomUUID } from "node:crypto";
-import { constants as fsConstants } from "node:fs";
-import { access, rm, stat } from "node:fs/promises";
-import os from "node:os";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { sleep } from "@linger/service-kit";
+import { normalizeLocalPiModel } from "@linger/service-kit/local-pi-model";
 import { resolveBundledPi } from "./bundled-pi.js";
-import { planChosenLibraryModel, splitLibraryModel } from "./setup-models.js";
+import { isLibraryModel } from "./setup-models.js";
 import {
   atomicPrivate,
   INSTANCE_BUSY,
@@ -18,6 +16,7 @@ import {
   hasLocalModelsState,
   LOCAL_MODELS_LOCK_WAIT_MS,
   localModelsLockFile,
+  localModelsLockRoot,
   withExistingLocalModelsLock,
   withLocalModelsLock,
 } from "./local-models-lock.js";
@@ -31,11 +30,13 @@ export {
 import type { InstallOutcome, InstallerEvent } from "./events.js";
 import {
   applyNativeSource,
+  isDirectPiByokSource,
   lastJsonObject,
   mountSavedByokSource,
   readByokEnvironment,
   type ByokGatewayFailure,
 } from "./byok-source.js";
+import type { runDaemonModelSource } from "./daemon-model-source.js";
 import {
   formatLocalmodelsFailureMessage,
   localmodelsFailure,
@@ -46,6 +47,7 @@ import {
   isLibraryModelId,
   isStoppedDownloadErrorCode,
   localmodelsBaseDirectory,
+  localmodelsPlanFile,
   readOnDiskLoadedLibraryModels,
   readResumeLocalModels,
   runLocalmodels,
@@ -58,6 +60,7 @@ import {
   readGpuSharing,
   writeGpuSharing,
 } from "./setup-selection.js";
+
 export interface LocalModelsPlanSummary {
   planId: string;
   gpuIndex: number;
@@ -70,59 +73,31 @@ export interface LocalModelsPlanSummary {
   components: string[];
   warnings: string[];
 }
+
 export interface LocalModelsDegraded {
   code: string;
   message: string;
   reasons?: string[];
 }
+
+const PLAN_SCHEMA = "linger.local-model-plan/v1";
+const LEGACY_STACK_PLAN_SCHEMA = "localmodels.stack-plan/v1";
 const REASON_CODE = /^[a-z][a-z0-9-]{0,63}$/;
-export function reasonCodeList(value: unknown): string[] {
-  return Array.isArray(value)
-    ? value.filter(
-        (item): item is string =>
-          typeof item === "string" && REASON_CODE.test(item),
-      )
-    : [];
+const LIBRARY_MODEL_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+$/;
+const ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/;
+const LIBRARY_LOAD_IDLE_TIMEOUT_MS = 240_000;
+const LOCK_WAIT_MS = LOCAL_MODELS_LOCK_WAIT_MS;
+
+interface SavedLocalModelPlan {
+  schema: typeof PLAN_SCHEMA;
+  plan_id: string;
+  model_id: string;
+  pi_model: string;
+  share_gpu: boolean;
+  approved: boolean;
+  summary: LocalModelsPlanSummary;
 }
-export function localModelsDegradedFromOutcome(
-  outcome: InstallOutcome,
-): LocalModelsDegraded {
-  const details =
-    outcome.details && typeof outcome.details === "object"
-      ? (outcome.details as { code?: unknown; reasons?: unknown })
-      : undefined;
-  const code =
-    typeof details?.code === "string" && details.code.trim()
-      ? details.code.trim()
-      : "LOCAL_MODELS_RECOVERY_REQUIRED";
-  const reasons = reasonCodeList(details?.reasons);
-  return {
-    code,
-    message: outcome.message || "The local model stack is not ready.",
-    ...(reasons.length ? { reasons } : {}),
-  };
-}
-export function localModelsDegradedFromError(
-  error: unknown,
-): LocalModelsDegraded {
-  const message =
-    error instanceof Error && error.message.trim()
-      ? error.message.trim()
-      : "The local model stack is not ready.";
-  return { code: "LOCAL_MODELS_RECOVERY_REQUIRED", message };
-}
-interface Binding {
-  schema: "localmodels.stack-binding/v1";
-  ready: boolean;
-  planId: string;
-  pi: {
-    executable: string;
-    environment: Record<string, string>;
-    configFingerprint: string;
-  } | null;
-  // Why the stack is not ready, such as pi-extensions-unavailable.
-  reasons?: { code?: unknown; message?: unknown }[];
-}
+
 interface Options {
   shareGpu?: boolean;
   /**
@@ -137,796 +112,39 @@ interface Options {
   signal: AbortSignal;
   onEvent: (e: InstallerEvent) => void;
 }
+
 interface Dependencies {
   localmodels?: typeof runLocalmodels;
+  runDaemon?: typeof runDaemonModelSource;
+  daemonExecutable?: string;
+  platform?: NodeJS.Platform;
 }
+
 interface RestoreDependencies extends Dependencies {
-  // How long a restore waits for another holder of the stack's lock, and
-  // how often it tries again.
+  // How long a restore waits for another holder of the lock, and how often it
+  // tries again.
   lockWaitMs?: number;
   lockRetryMs?: number;
   withLock?: typeof withLocalModelsLock;
 }
-// Binding reasons that a stopped stack reports after a quit, reboot, or app
-// update; `stack up` starts the installed deployments and gateway without
-// re-planning against a newer localmodels kit or model catalog.
-const RESTARTABLE_BINDING_REASONS = new Set([
-  "deployment-unavailable",
-  "gateway-unavailable",
-]);
-// What each stack component downloads, as the setup page names it.
-const DOWNLOADS: Record<string, string> = {
-  llm: "the local model",
-  decision: "the decision model",
-  embedding: "the embedding model",
-  rerank: "the reranking model",
-  stt: "the speech recognition model",
-  tts: "the speech model",
-  search: "the search service",
-};
-// A localmodels.stack-progress/v1 event from `stack apply --jsonl`, as the
-// runtime stage's byte counter. The tool counts the file downloading now
-// (done/total); component_done/component_total, when it sends them, count
-// the whole component, so the page can show what remains.
-export function stackProgress(value: unknown): InstallerEvent | undefined {
-  const event = value as Record<string, unknown> | null;
-  const count = (key: string) => {
-    const n = event?.[key];
-    return typeof n === "number" && Number.isSafeInteger(n) && n >= 0
-      ? n
-      : undefined;
-  };
-  const done = count("done"),
-    total = count("total");
-  if (
-    event?.event !== "progress" ||
-    typeof event.component !== "string" ||
-    !/^[a-z][a-z0-9_-]{0,40}$/.test(event.component) ||
-    !(event.phase === "download" || event.phase === "verify") ||
-    done === undefined ||
-    total === undefined ||
-    done > total
-  )
-    return;
-  const wholeDone = count("component_done"),
-    wholeTotal = count("component_total");
-  const whole =
-    wholeDone !== undefined &&
-    wholeTotal !== undefined &&
-    wholeTotal > 0 &&
-    wholeDone <= wholeTotal;
-  // A rate is bytes over elapsed time, so it may be fractional.
-  const rawRate = event.bytes_per_second;
-  const rate =
-    typeof rawRate === "number" && Number.isFinite(rawRate) && rawRate >= 0
-      ? Math.round(rawRate)
-      : undefined;
-  const what =
-    event.step === "engine"
-      ? "the inference engine"
-      : (DOWNLOADS[event.component] ?? "the local model files");
-  return {
-    kind: "stage",
-    stage: "runtime",
-    state: "running",
-    message: `${event.phase === "download" ? "Downloading" : "Checking"} ${what}…`,
-    progress: {
-      completed: whole ? wholeDone : done,
-      total: whole ? wholeTotal : total,
-      unit: "bytes",
-      subject: event.step === "engine" ? "engine" : "model",
-      ...(rate !== undefined && event.phase === "download"
-        ? { bytesPerSecond: rate }
-        : {}),
-      ...(whole ? {} : { partial: true }),
-    },
-  };
-}
-function review(value: unknown): LocalModelsPlanSummary {
-  const v = value as LocalModelsPlanSummary & { schema?: string };
-  if (
-    v?.schema !== "localmodels.stack-review/v1" ||
-    !/^[a-f0-9]{64}$/.test(v.planId) ||
-    !Number.isSafeInteger(v.gpuIndex) ||
-    v.gpuIndex < 0 ||
-    ![v.gpuName, v.llm].every(
-      (x) => typeof x === "string" && x.length > 0 && x.length < 1024,
-    ) ||
-    ![v.contextWindow, v.downloadBytes, v.diskBytes, v.memoryBytes].every(
-      (n) => Number.isSafeInteger(n) && n >= 0,
-    ) ||
-    ![v.components, v.warnings].every(
-      (a) =>
-        Array.isArray(a) &&
-        a.every(
-          (x) =>
-            typeof x === "string" &&
-            x.length < 4000 &&
-            ![...x].some(
-              (c) => c.charCodeAt(0) < 32 && c !== "\t" && c !== "\n",
-            ),
-        ),
-    )
-  )
-    throw new Error("Invalid upstream local model review.");
-  return {
-    planId: v.planId,
-    gpuIndex: v.gpuIndex,
-    gpuName: v.gpuName,
-    llm: v.llm,
-    contextWindow: v.contextWindow,
-    downloadBytes: v.downloadBytes,
-    diskBytes: v.diskBytes,
-    memoryBytes: v.memoryBytes,
-    components: v.components,
-    warnings: v.warnings,
-  };
-}
-function binding(value: unknown, id?: string): Binding {
-  const b = value as Binding;
-  if (
-    b?.schema !== "localmodels.stack-binding/v1" ||
-    typeof b.ready !== "boolean" ||
-    !/^[a-f0-9]{64}$/.test(b.planId) ||
-    (id !== undefined && b.planId !== id)
-  )
-    throw new Error("Invalid upstream local model binding.");
-  if (
-    b.ready &&
-    (!b.pi ||
-      !path.isAbsolute(b.pi.executable) ||
-      !/^[a-f0-9]{64}$/.test(b.pi.configFingerprint) ||
-      !b.pi.environment ||
-      Object.entries(b.pi.environment).some(
-        ([key, v]) =>
-          key !== "PI_CODING_AGENT_DIR" ||
-          typeof v !== "string" ||
-          !path.isAbsolute(v),
-      ))
-  )
-    throw new Error("Invalid upstream Pi binding.");
-  return b;
-}
-// The binding's reason codes, such as pi-extensions-unavailable.
-function reasonCodes(observed: Binding | null): string[] {
-  return reasonCodeList(
-    (observed?.reasons ?? []).map((reason) => reason?.code),
-  );
-}
-// The first reason's upstream message, for display only.
-function reasonMessage(observed: Binding | null): string | undefined {
-  const message = observed?.reasons?.[0]?.message;
-  return typeof message === "string" && message.trim()
-    ? message.trim()
-    : undefined;
-}
+
 export interface LocalModelsEnvironmentOptions {
   readonly resolveBundledPi?: typeof resolveBundledPi;
   readonly platform?: NodeJS.Platform;
-}
-async function isExecutableFile(
-  file: string,
-  platform: NodeJS.Platform = process.platform,
-): Promise<boolean> {
-  try {
-    const info = await stat(file);
-    if (!info.isFile()) return false;
-    if (platform !== "win32") await access(file, fsConstants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-function expandHomePath(rawPath: string): string {
-  if (rawPath === "~") return os.homedir();
-  if (rawPath.startsWith("~/") || rawPath.startsWith("~\\"))
-    return path.join(os.homedir(), rawPath.slice(2));
-  return rawPath;
-}
-async function hasMissingReusedPiPath(planJson: string): Promise<boolean> {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(planJson);
-  } catch {
-    return false;
-  }
-  const tools = (parsed as { harness?: { tools?: unknown } } | null)?.harness
-    ?.tools;
-  if (!Array.isArray(tools)) return false;
-  for (const entry of tools) {
-    if (!entry || typeof entry !== "object") continue;
-    const tool = entry as {
-      tool?: unknown;
-      action?: unknown;
-      path?: unknown;
-    };
-    if (
-      tool.tool !== "pi" ||
-      tool.action !== "reuse" ||
-      typeof tool.path !== "string"
-    )
-      continue;
-    const trimmed = tool.path.trim();
-    if (!trimmed) continue;
-    const expanded = expandHomePath(trimmed);
-    if (!path.isAbsolute(expanded)) continue;
-    try {
-      const info = await stat(expanded);
-      if (!info.isFile()) return true;
-    } catch {
-      return true;
-    }
-  }
-  return false;
-}
-export async function localModelsEnvironment(
-  instance: Instance,
-  options: LocalModelsEnvironmentOptions = {},
-): Promise<NodeJS.ProcessEnv> {
-  if ((await readSetupChoice(instance)) !== "local-models") return {};
-  const raw = await readPrivate(
-    path.join(
-      path.resolve(instance.root, "../.."),
-      "runtime/localmodels/binding.json",
-    ),
-  );
-  if (!raw) return {};
-  const b = binding(JSON.parse(raw));
-  if (!b.ready || !b.pi) return {};
-  const platform = options.platform ?? process.platform;
-  const piExecutable = (await isExecutableFile(b.pi.executable, platform))
-    ? b.pi.executable
-    : (await (options.resolveBundledPi ?? resolveBundledPi)())?.executable;
-  return {
-    ...b.pi.environment,
-    ...(piExecutable ? { LINGER_PI_PATH: piExecutable } : {}),
-    LINGER_LOCAL_MODELS_REVISION: b.pi.configFingerprint,
-  };
-}
-// The saved plan's ID, or undefined when no plan was saved.
-async function savedPlanID(home: string): Promise<string | undefined> {
-  const raw = await readPrivate(
-    path.join(home, "runtime/localmodels/plan.json"),
-  );
-  if (!raw) return undefined;
-  const saved = JSON.parse(raw) as { schema?: string; plan_id?: string };
-  if (
-    saved.schema !== "localmodels.stack-plan/v1" ||
-    !/^[a-f0-9]{64}$/.test(saved.plan_id ?? "")
-  )
-    throw new Error("Invalid saved upstream plan.");
-  return saved.plan_id;
-}
-export async function hasSavedLocalModelsPlan(home: string): Promise<boolean> {
-  return (await savedPlanID(home)) !== undefined;
-}
-// What localmodels reports about the plan's deployed stack and its Pi, or
-// null when it could not tell.
-async function observeBinding(
-  planFile: string,
-  planID: string,
-  command: (
-    args: string[],
-  ) => Promise<{ code: number; stdout: string; stderr: string }>,
-): Promise<Binding | null> {
-  const result = await command([
-    "setup",
-    "binding",
-    "--plan",
-    planFile,
-    "--lang",
-    "en",
-    "--json",
-  ]);
-  if (result.code !== 0) return null;
-  return binding(JSON.parse(result.stdout), planID);
-}
-class ReviewPlanExitError extends Error {
-  readonly result: { code: number; stdout: string; stderr: string };
-  constructor(result: { code: number; stdout: string; stderr: string }) {
-    super("The upstream model plan could not be reviewed.");
-    this.result = result;
-  }
-}
-export async function reviewSavedModelPlan(
-  home: string,
-  file: string,
-  options: { signal?: AbortSignal } = {},
-  dependencies: Dependencies = {},
-): Promise<LocalModelsPlanSummary> {
-  const result = await (dependencies.localmodels ?? runLocalmodels)(
-    home,
-    ["setup", "review", "--plan", path.resolve(file), "--lang", "en", "--json"],
-    { signal: options.signal, timeoutMs: 120000 },
-  );
-  if (result.code !== 0) throw new ReviewPlanExitError(result);
-  return review(JSON.parse(result.stdout));
-}
-export async function prepareLocalModels(
-  instance: Instance,
-  options: Options,
-  dependencies: Dependencies = {},
-): Promise<InstallOutcome | undefined> {
-  options.signal.throwIfAborted();
-  // Why the binding was not ready, for the client to word; set once observed.
-  let reasons: string[] = [];
-  const action = (
-    code: string,
-    message: string,
-    extra: {
-      summary?: LocalModelsPlanSummary;
-      causeCode?: string;
-      bindingReasons?: string[];
-    } = {},
-  ): InstallOutcome => {
-    const bindingReasons = extra.bindingReasons ?? reasons;
-    return {
-      code: 4,
-      state: "action_required",
-      message,
-      details: {
-        code,
-        ...(extra.causeCode ? { causeCode: extra.causeCode } : {}),
-        ...(extra.summary ? { localModelsPlan: extra.summary } : {}),
-        ...(bindingReasons.length ? { reasons: bindingReasons } : {}),
-      },
-    };
-  };
-  if (options.localModelsReplan && options.localModelsApproval)
-    return action(
-      "LOCAL_MODELS_RECOVERY_REQUIRED",
-      "Reviewing a new plan and approving it must be separate requests.",
-    );
-  const home = path.resolve(instance.root, "../.."),
-    root = path.join(home, "runtime/localmodels"),
-    planFile = path.join(root, "plan.json"),
-    inputsFile = path.join(root, "plan-inputs.json");
-  await privateDirectory(root);
-  await privateDirectory(path.join(root, "models"));
-  const runLocked = (fn: () => Promise<InstallOutcome | undefined>) =>
-    withLocalModelsLock(home, fn, {
-      ...(options.lockWaitMs !== undefined
-        ? { busyWindowMs: options.lockWaitMs }
-        : {}),
-      signal: options.signal,
-    });
-  return runLocked(async () => {
-    let saved = await readPrivate(planFile);
-    if (options.shareGpu === false) {
-      try {
-        await revokeFoundationGpuSharing(
-          instance,
-          { home, mainPlan: saved !== undefined, signal: options.signal },
-          { run: dependencies.localmodels },
-        );
-      } catch {
-        options.signal.throwIfAborted();
-        return action(
-          "GPU_SHARING_REVOCATION_FAILED",
-          "GPU sharing revocation could not be confirmed. Existing models were not stopped; retry before approving a plan.",
-        );
-      }
-    }
-    if (options.shareGpu !== undefined)
-      await writeGpuSharing(instance, options.shareGpu);
-    const shareGpu =
-      options.shareGpu ??
-      (await readGpuSharing(instance)) ??
-      DEFAULT_GPU_SHARING;
-    const invoke = dependencies.localmodels ?? runLocalmodels;
-    // Says why localmodels refused: its cause in the outcome, its redacted
-    // output in the installer log.
-    const refused = (
-      code: string,
-      text: string,
-      args: string[],
-      result: { code: number; stdout: string; stderr: string },
-    ) => {
-      const { cause, causeCode, log } = localmodelsFailure(args, result);
-      for (const message of log)
-        options.onEvent({ kind: "log", stage: "runtime", message });
-      return action(
-        code,
-        formatLocalmodelsFailureMessage(
-          text,
-          cause,
-          "Existing resources were preserved.",
-        ),
-        { causeCode },
-      );
-    };
-    const command = async (args: string[]) => {
-      let buffer = "";
-      // The end of an uncaptured run's output, without its byte counters.
-      let tail = "";
-      const captured = !(args[0] === "stack" && args[1] === "apply");
-      const handleLine = (rawLine: string, emitProgress: boolean) => {
-        let event: unknown;
-        try {
-          event = JSON.parse(rawLine);
-        } catch {
-          if (!captured) tail = `${tail}${rawLine}\n`.slice(-8000);
-          return;
-        }
-        if (
-          !captured &&
-          (event as { event?: unknown } | null)?.event !== "progress"
-        )
-          tail = `${tail}${rawLine}\n`.slice(-8000);
-        if (emitProgress) {
-          const progress = stackProgress(event);
-          if (progress) options.onEvent(progress);
-        }
-      };
-      const result = await invoke(home, args, {
-        signal: options.signal,
-        timeoutMs:
-          args[0] === "stack" && (args[1] === "apply" || args[1] === "up")
-            ? undefined
-            : 120000,
-        capture: captured,
-        onEvent: options.onEvent,
-        onOutput: (chunk) => {
-          buffer += chunk;
-          if (buffer.length > 128000) buffer = buffer.slice(-64000);
-          for (;;) {
-            const newline = buffer.indexOf("\n");
-            if (newline < 0) break;
-            const line = buffer.slice(0, newline);
-            buffer = buffer.slice(newline + 1);
-            handleLine(line, true);
-          }
-        },
-      });
-      if (!captured && buffer.trim()) handleLine(buffer, false);
-      return captured ? result : { ...result, stderr: tail };
-    };
-    if (!saved && options.localModelsApproval)
-      return action(
-        "LOCAL_MODELS_APPROVAL_REQUIRED",
-        "The approved upstream plan does not exist. Generate and review a plan first.",
-      );
-    const chosen = options.localModel
-      ? splitLibraryModel(options.localModel)
-      : undefined;
-    // A saved plan for another model than the one picked now plans again;
-    // an approval always refers to the saved plan as it is.
-    const savedModel = (() => {
-      try {
-        const model = saved ? JSON.parse(saved)?.llm?.model : undefined;
-        return model ? `${model.id}:${model.quant}` : undefined;
-      } catch {
-        return undefined;
-      }
-    })();
-    const otherModel =
-      !!options.localModel &&
-      !options.localModelsApproval &&
-      savedModel !== options.localModel;
-    if (!saved || options.localModelsReplan || otherModel) {
-      const temporary = path.join(root, `plan-${randomUUID()}.json`);
-      try {
-        const runPlan = (modelArgs: string[]) =>
-          command([
-            "stack",
-            "plan",
-            ...modelArgs,
-            "--defer-services",
-            ...(shareGpu ? ["--share-gpu"] : []),
-            "--decision",
-            "none",
-            "--base-dir",
-            path.join(root, "models"),
-            "--out",
-            temporary,
-            "--json",
-          ]);
-        let generated: string;
-        if (chosen) {
-          const outcome = await planChosenLibraryModel(
-            chosen,
-            runPlan,
-            () => readPrivate(temporary),
-            () => rm(temporary, { force: true }),
-          );
-          if (!outcome.ok) {
-            if (outcome.substituted)
-              return action(
-                "LOCAL_MODELS_UNAVAILABLE",
-                "The upstream planner did not plan the chosen local model.",
-              );
-            return refused(
-              "LOCAL_MODELS_UNAVAILABLE",
-              "The upstream planner could not create a local model plan",
-              ["stack", "plan"],
-              outcome.result,
-            );
-          }
-          generated = outcome.raw;
-        } else {
-          const result = await runPlan([]);
-          if (result.code !== 0)
-            return refused(
-              "LOCAL_MODELS_UNAVAILABLE",
-              "The upstream planner could not create a local model plan",
-              ["stack", "plan"],
-              result,
-            );
-          const read = await readPrivate(temporary);
-          if (!read)
-            throw new Error("The upstream planner did not save a plan.");
-          generated = read;
-        }
-        const planned = await reviewSavedModelPlan(
-          home,
-          temporary,
-          { signal: options.signal },
-          { localmodels: invoke },
-        );
-        await atomicPrivate(planFile, generated);
-        await atomicPrivate(
-          inputsFile,
-          JSON.stringify({
-            planId: planned.planId,
-            shareGpu,
-            decision: false,
-            ...(options.localModel ? { llm: options.localModel } : {}),
-          }),
-        );
-        saved = generated;
-      } finally {
-        await rm(temporary, { force: true });
-      }
-    }
-    let summary: LocalModelsPlanSummary;
-    try {
-      summary = await reviewSavedModelPlan(
-        home,
-        planFile,
-        { signal: options.signal },
-        { localmodels: invoke },
-      );
-    } catch (error) {
-      if (
-        options.signal.aborted ||
-        options.localModelsReplan ||
-        !(error instanceof ReviewPlanExitError)
-      )
-        throw error;
-      const { log } = localmodelsFailure(["setup", "review"], error.result);
-      for (const message of log)
-        options.onEvent({ kind: "log", stage: "runtime", message });
-      return action(
-        "LOCAL_MODELS_RECOVERY_REQUIRED",
-        "The saved local model plan could not be reviewed with the current local model tool. Review a new plan; existing resources were preserved.",
-        { causeCode: "STACK_PLAN_INVALID" },
-      );
-    }
-    const bindFile = path.join(root, "binding.json");
-    const previous = await readPrivate(bindFile);
-    const observe = async () => {
-      const observed = await observeBinding(planFile, summary.planId, command);
-      if (observed) reasons = observed.ready ? [] : reasonCodes(observed);
-      return observed;
-    };
-    let inputs:
-      | { planId?: unknown; shareGpu?: unknown; decision?: unknown }
-      | undefined;
-    try {
-      const raw = await readPrivate(inputsFile);
-      inputs = raw ? JSON.parse(raw) : undefined;
-    } catch {
-      // A damaged or incomplete approval binding cannot authorize deployment.
-    }
-    const approvedInputs =
-      inputs?.planId === summary.planId &&
-      inputs?.shareGpu === shareGpu &&
-      inputs?.decision === false;
-    // A binding saved for this plan means it was approved and deployed once.
-    const deployed =
-      !!previous &&
-      !options.localModelsReplan &&
-      binding(JSON.parse(previous)).planId === summary.planId;
-    if (deployed) {
-      const observed = await observe();
-      if (observed?.ready) {
-        await atomicPrivate(bindFile, JSON.stringify(observed));
-        return;
-      }
-      if (!approvedInputs)
-        return action(
-          "LOCAL_MODELS_RECOVERY_REQUIRED",
-          "The local model stack is not ready, and its resource choices changed since its plan was approved. Review a new plan; existing resources were preserved.",
-          { bindingReasons: [] },
-        );
-      // When the installed stack is simply stopped (quit, reboot, or an app
-      // upgrade to a newer localmodels kit or catalog), start it in place with
-      // `stack up` first. Unlike `stack apply`, `stack up` does not re-plan
-      // against the current kit's Python path, live free memory, or retired
-      // catalog entries.
-      if (
-        reasons.length > 0 &&
-        reasons.every((code) => RESTARTABLE_BINDING_REASONS.has(code))
-      ) {
-        options.onEvent({
-          kind: "log",
-          stage: "runtime",
-          message: `The local model stack is not ready (${reasons.join(", ")}); starting the installed stack again.\n`,
-        });
-        const started = await command([
-          "stack",
-          "up",
-          planFile,
-          ...(shareGpu ? ["--share-gpu"] : []),
-          "--json",
-        ]);
-        if (started.code === 0) {
-          const revived = await observe();
-          if (revived?.ready) {
-            await atomicPrivate(bindFile, JSON.stringify(revived));
-            options.onEvent({
-              kind: "stage",
-              stage: "runtime",
-              state: "succeeded",
-              message:
-                "The upstream local model stack and Pi connection are ready.",
-            });
-            return;
-          }
-        } else {
-          const upFailure = localmodelsFailure(["stack", "up"], started);
-          for (const message of upFailure.log)
-            options.onEvent({ kind: "log", stage: "runtime", message });
-        }
-      }
-      // If `stack up` did not restore the binding (for example drift, missing
-      // files, or a Pi without extension support from an earlier localmodels),
-      // applying the approved plan again can still repair it while the
-      // approval it was deployed under holds, unless the saved plan pins a
-      // reused Pi executable that no longer exists on disk.
-      if (saved && (await hasMissingReusedPiPath(saved))) {
-        options.onEvent({
-          kind: "log",
-          stage: "runtime",
-          message:
-            "The saved local model plan's reused Pi executable no longer exists; skipping stack apply.\n",
-        });
-        return action(
-          "LOCAL_MODELS_RECOVERY_REQUIRED",
-          "The saved local model plan references a Pi executable that no longer exists (for example after moving the Linger app). Review a new plan; existing resources were preserved.",
-        );
-      }
-      options.onEvent({
-        kind: "log",
-        stage: "runtime",
-        message: `The local model stack is not ready (${reasons.join(", ") || "unknown"}); applying its approved plan again.\n`,
-      });
-    } else {
-      if (!approvedInputs)
-        return action(
-          "LOCAL_MODELS_RECOVERY_REQUIRED",
-          "Local model resource choices changed or their approval binding is unavailable. Review a new plan; existing resources were preserved.",
-        );
-      if (
-        options.localModelsApproval !== summary.planId ||
-        options.localModelsReplan
-      )
-        return action(
-          "LOCAL_MODELS_APPROVAL_REQUIRED",
-          "Review the upstream local model plan before installing.",
-          { summary },
-        );
-    }
-    const applied = await command([
-      "stack",
-      "apply",
-      planFile,
-      "--approve",
-      summary.planId,
-      "--jsonl",
-    ]);
-    if (applied.code !== 0)
-      return refused(
-        "LOCAL_MODELS_RECOVERY_REQUIRED",
-        "Local model installation or verification did not finish",
-        ["stack", "apply"],
-        applied,
-      );
-    const observed = await observe();
-    if (!observed?.ready)
-      return action(
-        "LOCAL_MODELS_RECOVERY_REQUIRED",
-        formatLocalmodelsFailureMessage(
-          "The upstream tool could not verify the local stack binding",
-          reasonMessage(observed),
-          "Existing resources were preserved.",
-        ),
-      );
-    await atomicPrivate(bindFile, JSON.stringify(observed));
-    options.onEvent({
-      kind: "stage",
-      stage: "runtime",
-      state: "succeeded",
-      message: "The upstream local model stack and Pi connection are ready.",
-    });
-  });
-}
-// Runs `callback` under the local model lock, waiting for another holder.
-// Returns undefined when the wait runs out.
-async function waitForLocalModelsLock<T>(
-  home: string,
-  callback: () => Promise<T>,
-  signal: AbortSignal,
-  dependencies: RestoreDependencies,
-): Promise<{ value: T } | undefined> {
-  const lock = dependencies.withLock ?? withLocalModelsLock;
-  const deadline =
-    Date.now() + (dependencies.lockWaitMs ?? LOCAL_MODELS_LOCK_WAIT_MS);
-  for (;;) {
-    try {
-      // This loop is the wait; the lock's own short retry adds nothing.
-      return { value: await lock(home, callback, { busyWindowMs: 0 }) };
-    } catch (error) {
-      if ((error as { code?: unknown }).code !== INSTANCE_BUSY) throw error;
-      if (Date.now() >= deadline) return undefined;
-      await sleep(dependencies.lockRetryMs ?? 1000, signal);
-    }
-  }
-}
-
-/**
- * Brings back the Bifrost gateway of a saved BYOK source, which the
- * desktop's quit stops with the stack. A failure is logged and returned,
- * never thrown: failing the resume would block the whole local workspace,
- * including the Models page that switches the source. Returns undefined
- * when there was nothing to do or the gateway is up.
- */
-export async function restoreByokSource(
-  home: string,
-  options: { signal: AbortSignal; onEvent: (e: InstallerEvent) => void },
-  dependencies: RestoreDependencies & { fetch?: typeof fetch } = {},
-): Promise<ByokGatewayFailure | undefined> {
-  const source = await readByokEnvironment(home);
-  if (source?.mode !== "byok") return undefined;
-  // The quit-time stop holds the lock while it takes the gateway down, so a
-  // gateway that answers before it ends is not proof that it stays up.
-  const held = await waitForLocalModelsLock(
-    home,
-    async () => {
-      // `source apply --mode byok` unloads any library models marked `loaded`
-      // on disk (e.g. after a crash or reboot when no `resume-models.json`
-      // exists). Snapshot them into `resume-models.json` first so the
-      // following `restoreLocalModels` still brings them back.
-      const onDiskLoaded = await readOnDiskLoadedLibraryModels(home);
-      if (onDiskLoaded.length > 0) {
-        const existing = await readResumeLocalModels(home);
-        await writeResumeLocalModels(home, [
-          ...(existing ?? []),
-          ...onDiskLoaded,
-        ]).catch(() => undefined);
-      }
-      return mountSavedByokSource(home, source, options, dependencies);
-    },
-    options.signal,
-    dependencies,
-  );
-  const failure: ByokGatewayFailure | undefined = held
-    ? held.value
-    : {
-        code: "LOCAL_MODELS_BUSY",
-        message: "Another local model operation is still running.",
-      };
-  if (failure)
-    options.onEvent({
-      kind: "log",
-      message: `${failure.message} (${failure.code}) The Computer mounts the gateway again before the next Run once the endpoint is reachable.`,
-    });
-  return failure;
 }
 
 interface ObservedLibraryModel {
   id: string;
   piModel: string;
+  name: string;
+  contextTokens: number;
+  downloadBytes: number;
+  memoryBytes: number;
+  pool: string;
+  recommended: boolean;
+  downloadable: boolean;
+  fitsNow: boolean;
+  license?: string;
 }
 
 interface ObservedFailedLibraryModel extends ObservedLibraryModel {
@@ -934,21 +152,305 @@ interface ObservedFailedLibraryModel extends ObservedLibraryModel {
   errorDetail?: string;
 }
 
+interface ObservedLibraryHost {
+  gpus: { index: number; name: string }[];
+}
+
 interface ObservedLibraryState {
+  host: ObservedLibraryHost;
   loadedModels: ObservedLibraryModel[];
   loadingIds: string[];
   idleModels: ObservedLibraryModel[];
+  absentModels: ObservedLibraryModel[];
   failedModels: ObservedFailedLibraryModel[];
+  allModels: ObservedLibraryModel[];
 }
 
-interface LibraryLoadErrorEvent {
+interface LibraryEventError {
   code?: string;
   detail?: string;
   message?: string;
 }
 
-const ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/;
-const LIBRARY_LOAD_IDLE_TIMEOUT_MS = 240_000;
+export function reasonCodeList(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter(
+        (item): item is string =>
+          typeof item === "string" && REASON_CODE.test(item),
+      )
+    : [];
+}
+
+export function localModelsDegradedFromOutcome(
+  outcome: InstallOutcome,
+): LocalModelsDegraded {
+  const details =
+    outcome.details && typeof outcome.details === "object"
+      ? (outcome.details as { code?: unknown; reasons?: unknown })
+      : undefined;
+  const code =
+    typeof details?.code === "string" && details.code.trim()
+      ? details.code.trim()
+      : "LOCAL_MODELS_RECOVERY_REQUIRED";
+  const reasons = reasonCodeList(details?.reasons);
+  return {
+    code,
+    message: outcome.message || "The local model is not ready.",
+    ...(reasons.length ? { reasons } : {}),
+  };
+}
+
+export function localModelsDegradedFromError(
+  error: unknown,
+): LocalModelsDegraded {
+  const message =
+    error instanceof Error && error.message.trim()
+      ? error.message.trim()
+      : "The local model is not ready.";
+  return { code: "LOCAL_MODELS_RECOVERY_REQUIRED", message };
+}
+
+/**
+ * Maps a `localmodels.library-event/v1` progress event from `library download`
+ * or `library load` into an installer runtime stage event.
+ */
+export function stackProgress(value: unknown): InstallerEvent | undefined {
+  const event = value as Record<string, unknown> | null;
+  if (event?.event !== "progress") return undefined;
+  const count = (key: string) => {
+    const n = event?.[key];
+    return typeof n === "number" && Number.isSafeInteger(n) && n >= 0
+      ? n
+      : undefined;
+  };
+  const done = count("done");
+  const total = count("total");
+  if (done === undefined || total === undefined || done > total)
+    return undefined;
+  const rawRate = event.bytes_per_second;
+  const rate =
+    typeof rawRate === "number" && Number.isFinite(rawRate) && rawRate >= 0
+      ? Math.round(rawRate)
+      : undefined;
+  if (event.phase === "download" || event.phase === "verify") {
+    const engine = event.step === "engine";
+    return {
+      kind: "stage",
+      stage: "runtime",
+      state: "running",
+      message: `${event.phase === "download" ? "Downloading" : "Checking"} ${engine ? "the inference engine" : "the local model"}…`,
+      progress: {
+        completed: done,
+        total,
+        unit: "bytes",
+        subject: engine ? "engine" : "model",
+        ...(rate !== undefined && event.phase === "download"
+          ? { bytesPerSecond: rate }
+          : {}),
+      },
+    };
+  }
+  if (event.phase === "load" || event.phase === "warm") {
+    return {
+      kind: "stage",
+      stage: "runtime",
+      state: "running",
+      message:
+        event.phase === "warm"
+          ? "Warming up the local model…"
+          : "Loading the local model…",
+    };
+  }
+  return undefined;
+}
+
+/**
+ * Returns the isolated Pi environment for an active local model source,
+ * derived from Go Daemon's authoritative `model-source.json` and Linger's
+ * bundled Pi executable.
+ */
+export async function localModelsEnvironment(
+  instance: Instance,
+  options: LocalModelsEnvironmentOptions = {},
+): Promise<NodeJS.ProcessEnv> {
+  const home = path.resolve(instance.root, "../..");
+  const source = await readByokEnvironment(home);
+  if (source?.mode !== "local") return {};
+  const piExecutable = (await (options.resolveBundledPi ?? resolveBundledPi)())
+    ?.executable;
+  const revision = createHash("sha256")
+    .update(
+      JSON.stringify({
+        runtimeModel: source.runtimeModel,
+        environment: source.environment,
+        ...(piExecutable ? { piExecutable } : {}),
+      }),
+    )
+    .digest("hex");
+  return {
+    ...source.environment,
+    ...(piExecutable ? { LINGER_PI_PATH: piExecutable } : {}),
+    LINGER_LOCAL_MODELS_REVISION: revision,
+  };
+}
+
+function isSafeString(value: unknown, maxLen: number): value is string {
+  return (
+    typeof value === "string" &&
+    value.length < maxLen &&
+    ![...value].some((c) => c.charCodeAt(0) < 32 && c !== "\t" && c !== "\n")
+  );
+}
+
+function parseSavedPlan(raw: string): SavedLocalModelPlan {
+  const parsed = JSON.parse(raw) as Partial<SavedLocalModelPlan>;
+  const summary = parsed?.summary;
+  if (
+    parsed?.schema !== PLAN_SCHEMA ||
+    typeof parsed.plan_id !== "string" ||
+    !/^[a-f0-9]{64}$/.test(parsed.plan_id) ||
+    typeof parsed.model_id !== "string" ||
+    !LIBRARY_MODEL_ID_PATTERN.test(parsed.model_id) ||
+    typeof parsed.share_gpu !== "boolean" ||
+    typeof parsed.approved !== "boolean" ||
+    !summary ||
+    typeof summary !== "object" ||
+    summary.planId !== parsed.plan_id ||
+    !Number.isSafeInteger(summary.gpuIndex) ||
+    summary.gpuIndex < 0 ||
+    !isSafeString(summary.gpuName, 1024) ||
+    !summary.gpuName ||
+    !isSafeString(summary.llm, 1024) ||
+    !summary.llm ||
+    ![
+      summary.contextWindow,
+      summary.downloadBytes,
+      summary.diskBytes,
+      summary.memoryBytes,
+    ].every((n) => Number.isSafeInteger(n) && n >= 0) ||
+    !Array.isArray(summary.components) ||
+    !summary.components.every((x) => isSafeString(x, 4000)) ||
+    !Array.isArray(summary.warnings) ||
+    !summary.warnings.every((x) => isSafeString(x, 4000))
+  )
+    throw new Error("Invalid saved local model plan.");
+  return {
+    schema: PLAN_SCHEMA,
+    plan_id: parsed.plan_id,
+    model_id: parsed.model_id,
+    pi_model: typeof parsed.pi_model === "string" ? parsed.pi_model : "",
+    share_gpu: parsed.share_gpu,
+    approved: parsed.approved,
+    summary,
+  };
+}
+
+interface LegacyStackPlan {
+  readonly modelId?: string;
+}
+
+function parseLegacyStackPlan(raw: string): LegacyStackPlan | undefined {
+  try {
+    const parsed = JSON.parse(raw) as {
+      schema?: unknown;
+      llm?: { model?: { id?: unknown; quant?: unknown } };
+    };
+    if (parsed?.schema !== LEGACY_STACK_PLAN_SCHEMA) return undefined;
+    const id = parsed.llm?.model?.id;
+    const quant = parsed.llm?.model?.quant;
+    const candidate =
+      typeof id === "string" && typeof quant === "string"
+        ? `${id}:${quant}`
+        : undefined;
+    return {
+      ...(candidate && LIBRARY_MODEL_ID_PATTERN.test(candidate)
+        ? { modelId: candidate }
+        : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function sameLocalPiModel(a: string, b: string): boolean {
+  const na = normalizeLocalPiModel(a);
+  const nb = normalizeLocalPiModel(b);
+  return na !== "" && na === nb;
+}
+
+async function adoptLegacyStackPlan(
+  home: string,
+  legacyPlan: LegacyStackPlan,
+  library: ObservedLibraryState,
+  shareGpu: boolean,
+): Promise<SavedLocalModelPlan | undefined> {
+  const installed = new Map<string, ObservedLibraryModel>();
+  for (const model of [
+    ...library.loadedModels,
+    ...library.allModels.filter((m) => library.loadingIds.includes(m.id)),
+    ...library.idleModels,
+    ...library.failedModels.filter(
+      (m) => !isStoppedDownloadErrorCode(m.errorCode),
+    ),
+  ]) {
+    if (!installed.has(model.id)) installed.set(model.id, model);
+  }
+  if (installed.size === 0) return undefined;
+
+  let adoptedId: string | undefined;
+  if (legacyPlan.modelId && installed.has(legacyPlan.modelId)) {
+    adoptedId = legacyPlan.modelId;
+  }
+  if (!adoptedId) {
+    const resumeIds = uniqueLibraryModelIds([
+      ...((await readResumeLocalModels(home)) ?? []),
+      ...(await readOnDiskLoadedLibraryModels(home)),
+    ]);
+    adoptedId = resumeIds.find((id) => installed.has(id));
+  }
+  if (!adoptedId) {
+    const source = await readByokEnvironment(home);
+    if (source?.mode === "local" && source.runtimeModel) {
+      adoptedId = [...installed.values()].find((m) =>
+        sameLocalPiModel(m.piModel, source.runtimeModel),
+      )?.id;
+    }
+  }
+  adoptedId ??=
+    library.loadedModels[0]?.id ??
+    library.loadingIds.find((id) => installed.has(id)) ??
+    library.idleModels[0]?.id;
+  if (!adoptedId) return undefined;
+
+  const migrated = buildPlanFromLibrary(library, shareGpu, true, adoptedId);
+  return migrated ? { ...migrated, approved: true } : undefined;
+}
+
+async function readSavedPlan(
+  home: string,
+): Promise<SavedLocalModelPlan | undefined> {
+  const raw = await readPrivate(localmodelsPlanFile(home));
+  if (!raw) return undefined;
+  return parseSavedPlan(raw);
+}
+
+export async function hasSavedLocalModelsPlan(home: string): Promise<boolean> {
+  try {
+    return (await readSavedPlan(home)) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+export async function readSavedLocalModelId(
+  home: string,
+): Promise<string | undefined> {
+  try {
+    return (await readSavedPlan(home))?.model_id;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Reports whether this home has local library models recorded for restoration
@@ -962,7 +464,6 @@ export async function hasPendingLibraryModelsToRestore(
   if (resumeModels && resumeModels.length > 0) return true;
   return (await readOnDiskLoadedLibraryModels(home)).length > 0;
 }
-
 function validErrorCode(value: unknown, fallback: string): string {
   return typeof value === "string" && ERROR_CODE_PATTERN.test(value)
     ? value
@@ -976,9 +477,7 @@ function cleanUserCause(raw: string | undefined): string | undefined {
   return cleaned.length > 300 ? `${cleaned.slice(0, 299)}…` : cleaned;
 }
 
-function parseLibraryLoadError(
-  value: unknown,
-): LibraryLoadErrorEvent | undefined {
+function parseLibraryError(value: unknown): LibraryEventError | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value))
     return undefined;
   const record = value as Record<string, unknown>;
@@ -1001,9 +500,14 @@ function parseLibraryLoadError(
   return { code, message, detail };
 }
 
-// Inspects the model library to see which local models are loaded, currently
-// loading, idle, or failed. Returns undefined when the kit does not return a
-// library status report so older kits keep relying on setup binding.
+function nonNegativeInt(value: unknown): number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : 0;
+}
+
+// Inspects the model library to see host GPUs and every model's fit,
+// recommendation, and runtime state.
 async function observeLibraryModels(
   home: string,
   invoke: typeof runLocalmodels,
@@ -1023,22 +527,64 @@ async function observeLibraryModels(
   if (result.code !== 0) return undefined;
   const parsed = lastJsonObject(result.stdout);
   if (!Array.isArray(parsed?.models)) return undefined;
+  const rawHost =
+    parsed?.host && typeof parsed.host === "object"
+      ? (parsed.host as { gpus?: unknown })
+      : undefined;
+  const gpus: { index: number; name: string }[] = Array.isArray(rawHost?.gpus)
+    ? rawHost.gpus.flatMap((entry) => {
+        if (!entry || typeof entry !== "object") return [];
+        const gpu = entry as { index?: unknown; name?: unknown };
+        if (
+          typeof gpu.index === "number" &&
+          Number.isSafeInteger(gpu.index) &&
+          gpu.index >= 0 &&
+          typeof gpu.name === "string" &&
+          gpu.name.trim()
+        )
+          return [{ index: gpu.index, name: gpu.name.trim() }];
+        return [];
+      })
+    : [];
   const loadedModels: ObservedLibraryModel[] = [];
   const loadingIds: string[] = [];
   const idleModels: ObservedLibraryModel[] = [];
+  const absentModels: ObservedLibraryModel[] = [];
   const failedModels: ObservedFailedLibraryModel[] = [];
+  const allModels: ObservedLibraryModel[] = [];
   for (const entry of parsed.models as Record<string, unknown>[]) {
     if (!isLibraryModelId(entry?.id)) continue;
+    const availability =
+      entry.availability && typeof entry.availability === "object"
+        ? (entry.availability as { downloadable?: unknown })
+        : undefined;
     const model: ObservedLibraryModel = {
       id: entry.id,
       piModel: typeof entry.pi_model === "string" ? entry.pi_model : "",
+      name:
+        typeof entry.name === "string" && entry.name.trim()
+          ? entry.name.trim()
+          : entry.id,
+      contextTokens: nonNegativeInt(entry.context_tokens),
+      downloadBytes: nonNegativeInt(entry.download_bytes),
+      memoryBytes: nonNegativeInt(entry.memory_bytes),
+      pool: typeof entry.pool === "string" ? entry.pool : "",
+      recommended: entry.recommended === true,
+      downloadable: availability?.downloadable === true,
+      fitsNow: entry.fits_now === true,
+      ...(typeof entry.license === "string" && entry.license.trim()
+        ? { license: entry.license.trim() }
+        : {}),
     };
+    allModels.push(model);
     if (entry.state === "loaded") {
       loadedModels.push(model);
     } else if (entry.state === "loading") {
       loadingIds.push(entry.id);
     } else if (entry.state === "idle") {
       idleModels.push(model);
+    } else if (entry.state === "absent") {
+      absentModels.push(model);
     } else if (entry.state === "failed") {
       const err =
         entry.error &&
@@ -1057,25 +603,110 @@ async function observeLibraryModels(
       });
     }
   }
-  return { loadedModels, loadingIds, idleModels, failedModels };
+  return {
+    host: { gpus },
+    loadedModels,
+    loadingIds,
+    idleModels,
+    absentModels,
+    failedModels,
+    allModels,
+  };
+}
+
+function buildPlanFromLibrary(
+  library: ObservedLibraryState,
+  shareGpu: boolean,
+  preferExisting: boolean,
+  localModel?: string,
+): SavedLocalModelPlan | undefined {
+  const picked = localModel
+    ? isLibraryModel(localModel)
+      ? library.allModels.find((m) => m.id === localModel)
+      : undefined
+    : ((preferExisting ? library.loadedModels[0] : undefined) ??
+      library.allModels.find((m) => m.recommended) ??
+      library.idleModels.find((m) => m.fitsNow) ??
+      library.absentModels.find((m) => m.downloadable && m.fitsNow) ??
+      library.loadedModels[0]);
+  if (!picked) return undefined;
+
+  let gpuIndex = 0;
+  let gpuName = "Unified Memory";
+  const gpuMatch = /^gpu:(\d+)$/.exec(picked.pool);
+  if (gpuMatch) {
+    gpuIndex = Number(gpuMatch[1]);
+    gpuName =
+      library.host.gpus.find((g) => g.index === gpuIndex)?.name ??
+      `GPU ${gpuIndex}`;
+  } else if (picked.pool === "system") {
+    gpuName = "CPU";
+  } else if (library.host.gpus.length > 0 && picked.pool !== "unified") {
+    gpuIndex = library.host.gpus[0]!.index;
+    gpuName = library.host.gpus[0]!.name;
+  }
+
+  const warnings = picked.license ? [`${picked.id}: ${picked.license}`] : [];
+  const digestPayload = {
+    modelId: picked.id,
+    gpuIndex,
+    gpuName,
+    contextWindow: picked.contextTokens,
+    downloadBytes: picked.downloadBytes,
+    diskBytes: picked.downloadBytes,
+    memoryBytes: picked.memoryBytes,
+    shareGpu,
+  };
+  const planId = createHash("sha256")
+    .update(JSON.stringify(digestPayload))
+    .digest("hex");
+  const summary: LocalModelsPlanSummary = {
+    planId,
+    gpuIndex,
+    gpuName,
+    llm: picked.id,
+    contextWindow: picked.contextTokens,
+    downloadBytes: picked.downloadBytes,
+    diskBytes: picked.downloadBytes,
+    memoryBytes: picked.memoryBytes,
+    components: [picked.id, "Pi"],
+    warnings,
+  };
+  return {
+    schema: PLAN_SCHEMA,
+    plan_id: planId,
+    model_id: picked.id,
+    pi_model: picked.piModel,
+    share_gpu: shareGpu,
+    approved: false,
+    summary,
+  };
 }
 
 function selectLibraryModel<T extends ObservedLibraryModel>(
   models: readonly T[],
   runtimeModel: string,
+  modelId?: string,
 ): T | undefined {
-  if (!runtimeModel) return undefined;
-  return models.find((model) => model.piModel === runtimeModel);
+  if (runtimeModel) {
+    const byPi = models.find((model) =>
+      sameLocalPiModel(model.piModel, runtimeModel),
+    );
+    if (byPi) return byPi;
+  }
+  if (modelId) {
+    return models.find((model) => model.id === modelId);
+  }
+  return undefined;
 }
 
-// Formats a failed `library load` or `library unload` invocation into a
-// structured InstallOutcome and logs the redacted cause.
 function libraryFailureOutcome(
-  verb: "load" | "unload",
+  verb: "download" | "load" | "unload",
   modelId: string,
   result: { code: number; stdout: string; stderr: string },
-  errEvent: LibraryLoadErrorEvent | undefined,
+  errEvent: LibraryEventError | undefined,
   onEvent: (e: InstallerEvent) => void,
+  actionPrefix = `Could not ${verb} local model ${modelId}`,
 ): InstallOutcome {
   if (errEvent) {
     const code = validErrorCode(errEvent.code, "LOCAL_MODEL_LOAD_FAILED");
@@ -1088,10 +719,7 @@ function libraryFailureOutcome(
     return {
       code: 1,
       state: "failed",
-      message: formatLocalmodelsFailureMessage(
-        `Could not reload local model ${modelId}`,
-        cause,
-      ),
+      message: formatLocalmodelsFailureMessage(actionPrefix, cause),
       details: { code },
     };
   }
@@ -1101,16 +729,11 @@ function libraryFailureOutcome(
   return {
     code: 1,
     state: "failed",
-    message: formatLocalmodelsFailureMessage(
-      `Could not reload local model ${modelId}`,
-      cause,
-    ),
+    message: formatLocalmodelsFailureMessage(actionPrefix, cause),
     details: { code: validErrorCode(code, "LOCAL_MODEL_LOAD_FAILED") },
   };
 }
 
-// Runs `library unload` while the caller holds the local models lock to reset a
-// failed model record before reloading it.
 async function runUnloadLibraryModel(
   home: string,
   modelId: string,
@@ -1134,28 +757,35 @@ async function runUnloadLibraryModel(
     "unload",
     modelId,
     result,
-    parseLibraryLoadError(lastJsonObject(result.stdout)),
+    parseLibraryError(lastJsonObject(result.stdout)),
     options.onEvent,
+    `Could not reload local model ${modelId}`,
   );
 }
 
-// Runs `library load` while the caller holds the local models lock.
-async function runLoadLibraryModel(
+async function runStreamingLibraryAction(
+  verb: "download" | "load",
   home: string,
   modelId: string,
+  stageMessage: string,
+  failurePrefix: string,
   options: { signal: AbortSignal; onEvent: (e: InstallerEvent) => void },
   invoke: typeof runLocalmodels,
-): Promise<InstallOutcome | undefined> {
+): Promise<{
+  outcome?: InstallOutcome;
+  resultRow?: Record<string, unknown>;
+}> {
   options.onEvent({
     kind: "stage",
     stage: "runtime",
     state: "running",
-    message: `Restoring local model ${modelId}…`,
+    message: stageMessage,
   });
   let buffer = "";
   let tail = "";
-  let lastErrorEvent: LibraryLoadErrorEvent | undefined;
-  const handleLine = (rawLine: string) => {
+  let lastErrorEvent: LibraryEventError | undefined;
+  let resultRow: Record<string, unknown> | undefined;
+  const handleLine = (rawLine: string, emitProgress: boolean) => {
     const trimmed = rawLine.trim();
     if (!trimmed) return;
     let parsed: unknown;
@@ -1165,14 +795,31 @@ async function runLoadLibraryModel(
       tail = `${tail}${rawLine}\n`.slice(-8000);
       return;
     }
-    const errEvent = parseLibraryLoadError(parsed);
-    if (errEvent) lastErrorEvent = errEvent;
+    const errEvent = parseLibraryError(parsed);
+    if (errEvent) {
+      lastErrorEvent = errEvent;
+      return;
+    }
+    const doc = parsed as Record<string, unknown>;
+    if (
+      doc?.event === "result" &&
+      doc.model &&
+      typeof doc.model === "object" &&
+      !Array.isArray(doc.model)
+    ) {
+      resultRow = doc.model as Record<string, unknown>;
+      return;
+    }
+    if (emitProgress) {
+      const progress = stackProgress(parsed);
+      if (progress) options.onEvent(progress);
+    }
   };
   const result = await invoke(
     home,
     [
       "library",
-      "load",
+      verb,
       modelId,
       "--base-dir",
       localmodelsBaseDirectory(home),
@@ -1191,37 +838,434 @@ async function runLoadLibraryModel(
           if (newline < 0) break;
           const line = buffer.slice(0, newline);
           buffer = buffer.slice(newline + 1);
-          handleLine(line);
+          handleLine(line, true);
         }
       },
     },
   );
-  if (buffer.trim()) handleLine(buffer);
-  if (result.code === 0) return undefined;
+  if (buffer.trim()) handleLine(buffer, false);
+  if (result.code === 0) return { resultRow };
   if (!lastErrorEvent && result.stdout.trim()) {
-    lastErrorEvent = parseLibraryLoadError(lastJsonObject(result.stdout));
+    lastErrorEvent = parseLibraryError(lastJsonObject(result.stdout));
   }
-  return libraryFailureOutcome(
+  return {
+    outcome: libraryFailureOutcome(
+      verb,
+      modelId,
+      { ...result, stderr: tail || result.stderr },
+      lastErrorEvent,
+      options.onEvent,
+      failurePrefix,
+    ),
+  };
+}
+
+async function runLoadLibraryModel(
+  home: string,
+  modelId: string,
+  options: { signal: AbortSignal; onEvent: (e: InstallerEvent) => void },
+  invoke: typeof runLocalmodels,
+): Promise<InstallOutcome | undefined> {
+  const { outcome } = await runStreamingLibraryAction(
     "load",
+    home,
     modelId,
-    { ...result, stderr: tail || result.stderr },
-    lastErrorEvent,
-    options.onEvent,
+    `Restoring local model ${modelId}…`,
+    `Could not reload local model ${modelId}`,
+    options,
+    invoke,
+  );
+  return outcome;
+}
+
+async function runDownloadLibraryModel(
+  home: string,
+  modelId: string,
+  options: { signal: AbortSignal; onEvent: (e: InstallerEvent) => void },
+  invoke: typeof runLocalmodels,
+): Promise<{
+  outcome?: InstallOutcome;
+  resultRow?: Record<string, unknown>;
+}> {
+  return runStreamingLibraryAction(
+    "download",
+    home,
+    modelId,
+    `Downloading local model ${modelId}…`,
+    `Could not download local model ${modelId}`,
+    options,
+    invoke,
   );
 }
 
 /**
+ * Plans and installs the recommended local model directly through
+ * `localmodels library` without a Bifrost gateway or stack binding.
+ * Unapproved plans return `LOCAL_MODELS_APPROVAL_REQUIRED` with the review
+ * summary; approved plans download/load the model so the Computer Daemon can
+ * expose it directly to Pi.
+ */
+export async function prepareLocalModels(
+  instance: Instance,
+  options: Options,
+  dependencies: Dependencies = {},
+): Promise<InstallOutcome | undefined> {
+  options.signal.throwIfAborted();
+  const action = (
+    code: string,
+    message: string,
+    extra: {
+      summary?: LocalModelsPlanSummary;
+      causeCode?: string;
+      reasons?: string[];
+    } = {},
+  ): InstallOutcome => ({
+    code: 4,
+    state: "action_required",
+    message,
+    details: {
+      code,
+      ...(extra.causeCode ? { causeCode: extra.causeCode } : {}),
+      ...(extra.summary ? { localModelsPlan: extra.summary } : {}),
+      ...(extra.reasons?.length ? { reasons: extra.reasons } : {}),
+    },
+  });
+  if (options.localModelsReplan && options.localModelsApproval)
+    return action(
+      "LOCAL_MODELS_RECOVERY_REQUIRED",
+      "Reviewing a new plan and approving it must be separate requests.",
+    );
+
+  const home = path.resolve(instance.root, "../..");
+  const root = localModelsLockRoot(home);
+  const planFile = localmodelsPlanFile(home);
+  await privateDirectory(root);
+  await privateDirectory(localmodelsBaseDirectory(home));
+
+  return withLocalModelsLock(
+    home,
+    async () => {
+    let saved: SavedLocalModelPlan | undefined;
+    let legacyPlan: LegacyStackPlan | undefined;
+    let corruptSavedPlan = false;
+    const rawSaved = await readPrivate(planFile);
+    if (rawSaved !== undefined) {
+      try {
+        saved = parseSavedPlan(rawSaved);
+      } catch {
+        legacyPlan = parseLegacyStackPlan(rawSaved);
+        if (!legacyPlan) corruptSavedPlan = true;
+      }
+    }
+
+    if (options.shareGpu === false) {
+      try {
+        await revokeFoundationGpuSharing(
+          instance,
+          { home, mainPlan: saved !== undefined, signal: options.signal },
+          { run: dependencies.localmodels },
+        );
+      } catch {
+        options.signal.throwIfAborted();
+        return action(
+          "GPU_SHARING_REVOCATION_FAILED",
+          "GPU sharing revocation could not be confirmed. Existing models were not stopped; retry before approving a plan.",
+        );
+      }
+    }
+    if (options.shareGpu !== undefined)
+      await writeGpuSharing(instance, options.shareGpu);
+    const shareGpu =
+      options.shareGpu ??
+      (await readGpuSharing(instance)) ??
+      DEFAULT_GPU_SHARING;
+    const invoke = dependencies.localmodels ?? runLocalmodels;
+
+    if (corruptSavedPlan && !options.localModelsReplan) {
+      return action(
+        "LOCAL_MODELS_RECOVERY_REQUIRED",
+        "The saved local model plan could not be read with the current release. Review a new plan; existing resources were preserved.",
+        { causeCode: "STACK_PLAN_INVALID" },
+      );
+    }
+    if (!saved && options.localModelsApproval) {
+      return action(
+        "LOCAL_MODELS_APPROVAL_REQUIRED",
+        "The approved local model plan does not exist. Generate and review a plan first.",
+      );
+    }
+
+    const library = await observeLibraryModels(home, invoke, options.signal);
+    if (!library) {
+      return action(
+        "LOCAL_MODELS_UNAVAILABLE",
+        "Could not inspect the local model library. Existing resources were preserved.",
+      );
+    }
+
+    if (
+      !saved &&
+      legacyPlan &&
+      !options.localModelsReplan &&
+      !options.localModel &&
+      !options.localModelsApproval
+    ) {
+      const migrated = await adoptLegacyStackPlan(
+        home,
+        legacyPlan,
+        library,
+        shareGpu,
+      );
+      if (migrated) {
+        await atomicPrivate(planFile, JSON.stringify(migrated, null, 2));
+        saved = migrated;
+      }
+    }
+
+    const otherModel =
+      !!options.localModel &&
+      !options.localModelsApproval &&
+      saved?.model_id !== options.localModel;
+    if (!saved || options.localModelsReplan || otherModel) {
+      const nextPlan = buildPlanFromLibrary(
+        library,
+        shareGpu,
+        !options.localModelsReplan && !options.localModel,
+        options.localModel,
+      );
+      if (!nextPlan) {
+        return action(
+          "LOCAL_MODELS_UNAVAILABLE",
+          options.localModel
+            ? "The chosen local model is not available in the local model library. Existing resources were preserved."
+            : "No verified local model fits this computer right now. Existing resources were preserved.",
+        );
+      }
+      await atomicPrivate(planFile, JSON.stringify(nextPlan, null, 2));
+      return action(
+        "LOCAL_MODELS_APPROVAL_REQUIRED",
+        "Review the local model plan before installing.",
+        { summary: nextPlan.summary },
+      );
+    }
+
+    if (saved.share_gpu !== shareGpu) {
+      return action(
+        "LOCAL_MODELS_RECOVERY_REQUIRED",
+        "Local model resource choices changed since the plan was approved. Review a new plan; existing resources were preserved.",
+      );
+    }
+
+    if (!saved.approved && options.localModelsApproval !== saved.plan_id) {
+      return action(
+        "LOCAL_MODELS_APPROVAL_REQUIRED",
+        "Review the local model plan before installing.",
+        { summary: saved.summary },
+      );
+    }
+
+    const modelId = saved.model_id;
+    const alreadyLoaded = library.loadedModels.find((m) => m.id === modelId);
+    if (alreadyLoaded) {
+      if (!saved.approved || saved.pi_model !== alreadyLoaded.piModel) {
+        await atomicPrivate(
+          planFile,
+          JSON.stringify(
+            { ...saved, approved: true, pi_model: alreadyLoaded.piModel },
+            null,
+            2,
+          ),
+        );
+      }
+      return undefined;
+    }
+
+    if (library.loadingIds.includes(modelId)) {
+      if (!saved.approved) {
+        await atomicPrivate(
+          planFile,
+          JSON.stringify({ ...saved, approved: true }, null, 2),
+        );
+      }
+      return undefined;
+    }
+
+    const idleModel = library.idleModels.find((m) => m.id === modelId);
+    const failedModel = library.failedModels.find((m) => m.id === modelId);
+
+    if (idleModel) {
+      const loadFailure = await runLoadLibraryModel(
+        home,
+        modelId,
+        options,
+        invoke,
+      );
+      if (loadFailure) {
+        return action("LOCAL_MODELS_RECOVERY_REQUIRED", loadFailure.message, {
+          causeCode: (loadFailure.details as { code?: string } | undefined)
+            ?.code,
+        });
+      }
+    } else if (
+      failedModel &&
+      !isStoppedDownloadErrorCode(failedModel.errorCode)
+    ) {
+      const unloadFailure = await runUnloadLibraryModel(
+        home,
+        modelId,
+        options,
+        invoke,
+      );
+      if (unloadFailure) {
+        return action("LOCAL_MODELS_RECOVERY_REQUIRED", unloadFailure.message, {
+          causeCode: (unloadFailure.details as { code?: string } | undefined)
+            ?.code,
+        });
+      }
+      const loadFailure = await runLoadLibraryModel(
+        home,
+        modelId,
+        options,
+        invoke,
+      );
+      if (loadFailure) {
+        return action("LOCAL_MODELS_RECOVERY_REQUIRED", loadFailure.message, {
+          causeCode: (loadFailure.details as { code?: string } | undefined)
+            ?.code,
+        });
+      }
+    } else {
+      const { outcome: downloadFailure, resultRow } =
+        await runDownloadLibraryModel(home, modelId, options, invoke);
+      if (downloadFailure) {
+        return action(
+          "LOCAL_MODELS_RECOVERY_REQUIRED",
+          downloadFailure.message,
+          {
+            causeCode: (
+              downloadFailure.details as { code?: string } | undefined
+            )?.code,
+          },
+        );
+      }
+      if (resultRow?.state === "idle") {
+        const rawNote = resultRow.note;
+        const note =
+          typeof rawNote === "string"
+            ? rawNote
+            : rawNote &&
+                typeof rawNote === "object" &&
+                typeof (rawNote as { code?: unknown }).code === "string"
+              ? (rawNote as { code: string }).code
+              : undefined;
+        return action(
+          "LOCAL_MODELS_RECOVERY_REQUIRED",
+          "The local model finished downloading, but there was not enough free memory to load it right now. Free memory and retry.",
+          { ...(note ? { causeCode: note } : {}) },
+        );
+      }
+    }
+
+    await atomicPrivate(
+      planFile,
+      JSON.stringify({ ...saved, approved: true }, null, 2),
+    );
+    options.onEvent({
+      kind: "stage",
+      stage: "runtime",
+      state: "succeeded",
+      message: "The local model and Pi connection are ready.",
+    });
+    return undefined;
+  }, {
+    ...(options.lockWaitMs !== undefined
+      ? { busyWindowMs: options.lockWaitMs }
+      : {}),
+    signal: options.signal,
+  });
+}
+
+// Runs `callback` under the local model lock, waiting for another holder.
+// Returns undefined when the wait runs out.
+async function waitForLocalModelsLock<T>(
+  home: string,
+  callback: () => Promise<T>,
+  signal: AbortSignal,
+  dependencies: RestoreDependencies,
+): Promise<{ value: T } | undefined> {
+  const lock = dependencies.withLock ?? withLocalModelsLock;
+  const deadline = Date.now() + (dependencies.lockWaitMs ?? LOCK_WAIT_MS);
+  for (;;) {
+    try {
+      // This loop is the wait; the lock's own short retry adds nothing.
+      return { value: await lock(home, callback, { busyWindowMs: 0 }) };
+    } catch (error) {
+      if ((error as { code?: unknown }).code !== INSTANCE_BUSY) throw error;
+      if (Date.now() >= deadline) return undefined;
+      await sleep(dependencies.lockRetryMs ?? 1000, signal);
+    }
+  }
+}
+
+/**
+ * Reconciles a saved BYOK source on resume. Direct-Pi BYOK needs no separate
+ * gateway process, so a state already targeting direct Pi returns immediately
+ * without acquiring the local models lock. Legacy Bifrost or non-Pi BYOK state
+ * is migrated once under the lock.
+ */
+export async function restoreByokSource(
+  home: string,
+  options: { signal: AbortSignal; onEvent: (e: InstallerEvent) => void },
+  dependencies: RestoreDependencies = {},
+): Promise<ByokGatewayFailure | undefined> {
+  const source = await readByokEnvironment(home);
+  if (source?.mode !== "byok") return undefined;
+  if (isDirectPiByokSource(home, source, dependencies.platform))
+    return undefined;
+  const held = await waitForLocalModelsLock(
+    home,
+    async () => {
+      const onDiskLoaded = await readOnDiskLoadedLibraryModels(home);
+      if (onDiskLoaded.length > 0) {
+        const existing = await readResumeLocalModels(home);
+        await writeResumeLocalModels(home, [
+          ...(existing ?? []),
+          ...onDiskLoaded,
+        ]).catch(() => undefined);
+      }
+      return mountSavedByokSource(home, source, options, dependencies);
+    },
+    options.signal,
+    dependencies,
+  );
+  const failure: ByokGatewayFailure | undefined = held
+    ? held.value
+    : {
+        code: "LOCAL_MODELS_BUSY",
+        message: "Another local model operation is still running.",
+      };
+  if (failure)
+    options.onEvent({
+      kind: "log",
+      message: `${failure.message} (${failure.code}) The Computer reconciles the BYOK profile before the next Run once the endpoint is reachable.`,
+    });
+  return failure;
+}
+
+/**
  * Reports whether a saved `runtime_model` names a local model managed by the
- * localmodels library or adopted from a local stack (`localmodels/...` or
+ * localmodels library (`localmodels-lib-...`, or legacy `localmodels/...` and
  * `localmodels-library/...`, excluding BYOK sentinel IDs).
  */
 export function isLocalRuntimeModel(runtimeModel: string): boolean {
   if (
     runtimeModel === "localmodels-byok" ||
+    runtimeModel.startsWith("localmodels-byok/") ||
     runtimeModel.endsWith("/localmodels-byok")
   )
     return false;
   return (
+    runtimeModel.startsWith("localmodels-lib-") ||
     runtimeModel.startsWith("localmodels/") ||
     runtimeModel.startsWith("localmodels-library/")
   );
@@ -1249,6 +1293,7 @@ function stoppedDownloadOutcome(
 interface LibraryRestorePlan {
   isLocalSource: boolean;
   savedRuntimeModel: string;
+  savedPlanModelId?: string;
   wantedModelIds: string[];
   wantsFallbackSavedRuntimeModel: boolean;
   resumeFileModels: string[] | undefined;
@@ -1257,8 +1302,7 @@ interface LibraryRestorePlan {
 
 // Checks whether target local models are loaded, loading, idle, or failed
 // while the caller holds the local models lock, reloading any idle or crashed
-// targets and (only in local mode) re-applying the local source. Returns
-// `handled: true` when no generic no-model `source apply` fallback is needed.
+// targets and (only in local mode) re-applying the local source.
 async function restoreLibraryModelsUnderLock(
   home: string,
   plan: LibraryRestorePlan,
@@ -1277,7 +1321,19 @@ async function restoreLibraryModelsUnderLock(
   }
   const invoke = dependencies.localmodels ?? runLocalmodels;
   const library = await observeLibraryModels(home, invoke, options.signal);
-  if (!library) return { handled: false, restoredIds: [] };
+  if (!library) {
+    return {
+      handled: true,
+      outcome: {
+        code: 4,
+        state: "action_required",
+        message:
+          "Could not inspect the local model library while resuming. Open the Models page to manage local models.",
+        details: { code: "LOCAL_MODELS_RECOVERY_REQUIRED" },
+      },
+      restoredIds: [],
+    };
+  }
 
   const loadedById = new Map(library.loadedModels.map((m) => [m.id, m]));
   const loadingSet = new Set(library.loadingIds);
@@ -1289,12 +1345,19 @@ async function restoreLibraryModelsUnderLock(
     targetIds = plan.wantedModelIds;
   } else {
     // Legacy fallback (no resume-models.json and no on-disk loaded records):
-    // match the single saved runtime_model in local mode.
-    const loaded = library.loadedModels.find(
-      (model) => model.piModel === plan.savedRuntimeModel,
+    // match the single saved runtime_model or saved plan model in local mode.
+    const loaded = selectLibraryModel(
+      library.loadedModels,
+      plan.savedRuntimeModel,
+      plan.savedPlanModelId,
     );
     if (loaded) {
-      if (!plan.applyIfAlreadyLoaded) return { handled: true, restoredIds: [] };
+      if (
+        !plan.applyIfAlreadyLoaded &&
+        plan.savedRuntimeModel !== "" &&
+        loaded.piModel === plan.savedRuntimeModel
+      )
+        return { handled: true, restoredIds: [] };
       const applied = await applyNativeSource(
         home,
         "local",
@@ -1311,12 +1374,31 @@ async function restoreLibraryModelsUnderLock(
     const idleTarget = selectLibraryModel(
       library.idleModels,
       plan.savedRuntimeModel,
+      plan.savedPlanModelId,
     );
     const failedTarget = idleTarget
       ? undefined
-      : selectLibraryModel(library.failedModels, plan.savedRuntimeModel);
+      : selectLibraryModel(
+          library.failedModels,
+          plan.savedRuntimeModel,
+          plan.savedPlanModelId,
+        );
     const target = idleTarget ?? failedTarget;
-    if (!target) return { handled: false, restoredIds: [] };
+    if (!target) {
+      if (plan.savedPlanModelId) {
+        return {
+          handled: true,
+          outcome: {
+            code: 4,
+            state: "action_required",
+            message: `The saved local model ${plan.savedPlanModelId} is not downloaded on this computer. Open the Models page to download or select a model.`,
+            details: { code: "LOCAL_MODELS_RECOVERY_REQUIRED" },
+          },
+          restoredIds: [],
+        };
+      }
+      return { handled: false, restoredIds: [] };
+    }
     targetIds = [target.id];
   }
 
@@ -1410,17 +1492,15 @@ async function restoreLibraryModelsUnderLock(
 
   // Only local mode binds `model-source.json` to a loaded local model. When
   // the user's active source is `subscription` or `byok`, `library load` has
-  // already registered the models on Bifrost and Pi without switching sources.
+  // already started the model server without switching sources.
   if (
     plan.isLocalSource &&
     activeLoaded.length > 0 &&
     (restoredIds.length > 0 || plan.applyIfAlreadyLoaded)
   ) {
     const primary =
-      activeLoaded.find(
-        (model) =>
-          plan.savedRuntimeModel !== "" &&
-          model.piModel === plan.savedRuntimeModel,
+      activeLoaded.find((model) =>
+        sameLocalPiModel(model.piModel, plan.savedRuntimeModel),
       ) ?? activeLoaded[0]!;
     const applied = await applyNativeSource(
       home,
@@ -1440,15 +1520,15 @@ async function restoreLibraryModelsUnderLock(
 }
 
 /**
- * Brings back the local model stack and previously loaded library models after
- * a quit, crash, reboot, or app update. Restores any models recorded in
- * `resume-models.json` or left `loaded` on disk regardless of active model
- * source mode (`local`, `subscription`, or `byok`) without switching away from
- * a `subscription` or `byok` source. When no post-stop record exists and the
- * active source is `local` (or unset on a `local-models` setup), falls back to
- * the saved `runtime_model` and approved stack plan without ever guessing an
- * arbitrary idle model. Returns an outcome when stack recovery or library
- * restoration fails, which resume callers surface via `details.localModelsDegraded`.
+ * Brings back previously loaded local library models after a quit, crash,
+ * reboot, or app update. Restores any models recorded in `resume-models.json`
+ * or left `loaded` on disk regardless of active model source mode (`local`,
+ * `subscription`, or `byok`) without switching away from a `subscription` or
+ * `byok` source. When no post-stop record exists and the active source is
+ * `local` (or unset on a `local-models` setup), falls back to the saved
+ * `runtime_model` or saved plan model ID without ever guessing an arbitrary
+ * idle model. Returns an outcome when library restoration fails, which resume
+ * callers surface via `details.localModelsDegraded`.
  */
 export async function restoreLocalModels(
   instance: Instance,
@@ -1464,10 +1544,20 @@ export async function restoreLocalModels(
   const source = await readByokEnvironment(home);
   const resumeFileModels = await readResumeLocalModels(home);
   const onDiskLoaded = await readOnDiskLoadedLibraryModels(home);
-  const planID = await savedPlanID(home);
+  let savedPlanModelIdFromFile: string | undefined;
+  const rawPlan = await readPrivate(localmodelsPlanFile(home)).catch(
+    () => undefined,
+  );
+  if (rawPlan) {
+    try {
+      savedPlanModelIdFromFile = parseSavedPlan(rawPlan).model_id;
+    } catch {
+      savedPlanModelIdFromFile = parseLegacyStackPlan(rawPlan)?.modelId;
+    }
+  }
 
   // Installs from earlier releases may have no model source saved yet; their
-  // source is the local stack they set up. Conversely, a non-local setup that
+  // source is the local model they set up. Conversely, a non-local setup that
   // later switched to local mode on the Models page still counts as local.
   const isLocalSource =
     source?.mode === "local" || (!source && setupChoice === "local-models");
@@ -1478,49 +1568,41 @@ export async function restoreLocalModels(
     ...onDiskLoaded,
   ]);
 
-  // Respect an explicit empty stop record when deciding whether to fall back
-  // to `savedRuntimeModel`, while still letting `needsStack` bring a stopped
-  // Quick Install stack and gateway back up on warm resume.
   const savedRuntimeModel = source?.mode === "local" ? source.runtimeModel : "";
+  const savedPlanModelId =
+    isLocalSource && !explicitlyEmptyResume
+      ? savedPlanModelIdFromFile
+      : undefined;
   const wantsFallbackSavedRuntimeModel =
     isLocalSource &&
-    isLocalRuntimeModel(savedRuntimeModel) &&
     !explicitlyEmptyResume &&
-    wantedModelIds.length === 0;
-  const needsStack = isLocalSource && Boolean(planID);
-  const needsLibrary =
-    wantedModelIds.length > 0 || wantsFallbackSavedRuntimeModel;
-  if (!needsStack && !needsLibrary) return;
-
-  const invoke = dependencies.localmodels ?? runLocalmodels;
+    wantedModelIds.length === 0 &&
+    (isLocalRuntimeModel(savedRuntimeModel) || Boolean(savedPlanModelId));
   const wantsLocalModel =
     wantedModelIds.length > 0 || wantsFallbackSavedRuntimeModel;
+  if (!wantsLocalModel) return undefined;
 
-  // A quit-time stop may still hold the lock; checking, loading, and applying
-  // under the same lock prevents racing with a quit-time unload.
+  const needsLegacySourceMigration =
+    isLocalSource &&
+    (!source ||
+      source.runtime !== "pi" ||
+      Boolean(source.gatewayUrl) ||
+      source.runtimeModel.startsWith("localmodels-library/") ||
+      source.runtimeModel.startsWith("localmodels/"));
+
   const held = await waitForLocalModelsLock(
     home,
-    async () => {
-      const observed = needsStack
-        ? await observeBinding(
-            path.join(home, "runtime/localmodels/plan.json"),
-            planID!,
-            (args) =>
-              invoke(home, args, { signal: options.signal, timeoutMs: 120000 }),
-          )
-        : null;
-      if (needsStack && !observed?.ready) {
-        return { needsPrepare: true as const };
-      }
+    async (): Promise<InstallOutcome | undefined> => {
       const restored = await restoreLibraryModelsUnderLock(
         home,
         {
           isLocalSource,
           savedRuntimeModel,
+          ...(savedPlanModelId ? { savedPlanModelId } : {}),
           wantedModelIds,
           wantsFallbackSavedRuntimeModel,
           resumeFileModels,
-          applyIfAlreadyLoaded: false,
+          applyIfAlreadyLoaded: needsLegacySourceMigration,
         },
         options,
         dependencies,
@@ -1528,10 +1610,7 @@ export async function restoreLocalModels(
       if (restored.restoredIds.length > 0) {
         options.onRestored?.(restored.restoredIds);
       }
-      return {
-        needsPrepare: false as const,
-        ...(restored.outcome ? { outcome: restored.outcome } : {}),
-      };
+      return restored.outcome;
     },
     options.signal,
     dependencies,
@@ -1543,65 +1622,11 @@ export async function restoreLocalModels(
       message:
         "Another local model operation is still running. Try again once it ends.",
       details: {
-        code: needsStack
-          ? "LOCAL_MODELS_RECOVERY_REQUIRED"
-          : "LOCAL_MODELS_BUSY",
+        code:
+          wantedModelIds.length > 0 || isLocalRuntimeModel(savedRuntimeModel)
+            ? "LOCAL_MODELS_BUSY"
+            : "LOCAL_MODELS_RECOVERY_REQUIRED",
       },
     };
-  if (!held.value.needsPrepare) {
-    return held.value.outcome;
-  }
-
-  // prepareLocalModels takes the lock itself, and the lock is not reentrant.
-  const prepared = await prepareLocalModels(instance, options, dependencies);
-  if (prepared) return prepared;
-
-  const postHeld = await waitForLocalModelsLock(
-    home,
-    async (): Promise<{ outcome?: InstallOutcome }> => {
-      if (wantsLocalModel) {
-        const restored = await restoreLibraryModelsUnderLock(
-          home,
-          {
-            isLocalSource,
-            savedRuntimeModel,
-            wantedModelIds,
-            wantsFallbackSavedRuntimeModel,
-            resumeFileModels,
-            applyIfAlreadyLoaded: true,
-          },
-          options,
-          dependencies,
-        );
-        if (restored.handled) {
-          options.onRestored?.(restored.restoredIds);
-          return restored.outcome ? { outcome: restored.outcome } : {};
-        }
-      }
-      const applied = await applyNativeSource(
-        home,
-        "local",
-        "pi",
-        { signal: options.signal, onEvent: options.onEvent },
-        dependencies,
-      );
-      if (!applied) options.onRestored?.([]);
-      return applied ? { outcome: applied } : {};
-    },
-    options.signal,
-    dependencies,
-  );
-  if (!postHeld)
-    return {
-      code: 4,
-      state: "action_required",
-      message:
-        "Another local model operation is still running. Try again once it ends.",
-      details: {
-        code: wantsLocalModel
-          ? "LOCAL_MODELS_BUSY"
-          : "LOCAL_MODELS_RECOVERY_REQUIRED",
-      },
-    };
-  return postHeld.value.outcome;
+  return held.value;
 }

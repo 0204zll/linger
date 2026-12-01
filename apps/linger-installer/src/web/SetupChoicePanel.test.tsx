@@ -78,12 +78,12 @@ it("derives the wire format from the address ending, else the runtime", () => {
     baseUrl: "https://ark.example.com",
     path: "/v4",
     endpoint: "/generate",
-    protocol: "anthropic",
+    protocol: "openai-chat",
     apiKey: "k",
   });
 });
 
-it("shows grey defaults that follow the runtime and says where requests go", () => {
+it("shows grey defaults for Pi and says where requests go", () => {
   renderByok();
   expect(status().textContent).toBe(
     "Grey values are defaults. Path and endpoint are optional.",
@@ -92,17 +92,15 @@ it("shows grey defaults that follow the runtime and says where requests go", () 
     target: { value: "http://192.168.1.20:8080" },
   });
   expect(combobox("Path").value).toBe("/v1");
-  expect(combobox("Endpoint").value).toBe("/messages");
+  expect(combobox("Endpoint").value).toBe("/chat/completions");
   expect(
     combobox("Endpoint")
       .closest("[data-default]")
       ?.getAttribute("data-default"),
   ).toBe("true");
   expect(status().textContent).toBe(
-    "Sends Anthropic Messages requests to http://192.168.1.20:8080/v1/messages",
+    "Sends OpenAI Chat Completions requests to http://192.168.1.20:8080/v1/chat/completions",
   );
-  fireEvent.click(screen.getByRole("radio", { name: "Pi" }));
-  expect(combobox("Endpoint").value).toBe("/chat/completions");
   pick("Endpoint", /^-No endpoint/);
   expect(combobox("Endpoint").value).toBe("");
   expect(status().textContent).toBe(
@@ -130,7 +128,6 @@ it("lists models, tests the one request address, and installs its parts", async 
           contextWindow: 131072,
         },
   );
-  fireEvent.click(screen.getByRole("radio", { name: "Pi" }));
   fireEvent.change(screen.getByRole("textbox", { name: "Base URL" }), {
     target: { value: "https://open.example.com/" },
   });

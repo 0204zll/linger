@@ -1,3 +1,7 @@
+import {
+  findRuntimeModelMatch,
+  managedPiModelSource,
+} from "@linger/service-kit/local-pi-model";
 import type {
   TeamHubAgentReasoningEffort,
   TeamHubLocalComputerPage,
@@ -96,10 +100,26 @@ export function resolveModelOnRuntime(
   agent: TeamHubTenantAgent,
   runtime: LocalComputerRuntime,
 ) {
-  const model =
-    runtime.models.find((item) => item.id === agent.runtime.model) ??
-    runtime.models[0];
+  const matched = findRuntimeModelMatch(
+    runtime.models,
+    runtime.type,
+    agent.runtime.model,
+  );
   const sameRuntime = runtime.type === agent.runtime.placement?.runtime_type;
+  const requestedSource =
+    sameRuntime && runtime.type === "pi"
+      ? managedPiModelSource(agent.runtime.model)
+      : undefined;
+  // Keep explicit managed local/BYOK Pi Agents within their source category on
+  // move; if the target Computer lacks that source category, leave the model
+  // empty so the owner selects explicitly instead of crossing local <-> BYOK.
+  const model =
+    matched ??
+    (requestedSource
+      ? runtime.models.find(
+          (item) => managedPiModelSource(item.id) === requestedSource,
+        )
+      : runtime.models[0]);
   return {
     model: model?.id ?? "",
     reasoningEffort: resolveReasoningEffort(
@@ -213,7 +233,12 @@ export function describeMoveTarget(
     .join(" · ");
   const sameRuntime =
     target.runtimeType === agent.runtime.placement?.runtime_type;
-  const sameModel = target.model === agent.runtime.model;
+  const sameModel =
+    target.model === agent.runtime.model ||
+    (target.runtimeType === "pi" &&
+      runtime !== undefined &&
+      findRuntimeModelMatch(runtime.models, "pi", agent.runtime.model)?.id ===
+        target.model);
   const kept =
     sameRuntime &&
     sameModel &&

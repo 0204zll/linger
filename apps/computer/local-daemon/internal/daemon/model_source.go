@@ -105,15 +105,19 @@ func (d *Daemon) handleModelSourceCommand(ctx context.Context, stream transport.
 		})
 	}
 
+	effectiveRuntime := request.Runtime
+	if request.Action == "apply" && (request.Mode == "byok" || request.Mode == "local") {
+		effectiveRuntime = "pi"
+	}
 	switch {
 	case request.RunnerID != d.computerID || !d.ownedBy(request.TenantID, request.OwnerActorID):
 		return sendFailed("MODEL_SOURCE_FORBIDDEN", "This Computer does not belong to the owner.", false)
 	case !expiresAt.After(time.Now()):
 		return sendFailed("MODEL_SOURCE_EXPIRED", "The model source request expired; try again.", true)
-	case request.Runtime != "" && !d.runtimeEnabled(request.Runtime):
+	case effectiveRuntime != "" && !d.runtimeEnabled(effectiveRuntime):
 		return sendFailed("RUNTIME_NOT_ENABLED", "The selected AI runtime is not enabled on this Computer.", false)
 	case d.modelSource == nil:
-		return sendFailed(localmodels.CodeToolNotInstalled, "The localmodels tool is not installed on this Computer.", false)
+		return sendFailed(localmodels.CodeToolNotInstalled, "Model source management is unavailable on this Computer.", false)
 	}
 
 	commandCtx, cancel := context.WithDeadline(ctx, expiresAt)
@@ -188,6 +192,12 @@ func (d *Daemon) handleModelSourceCommand(ctx context.Context, stream transport.
 		if !d.byokEndpoint.Load() {
 			// An Agent Service that predates BYOK paths rejects the unknown keys.
 			status.Byok.Path, status.Byok.Endpoint = "", ""
+		}
+		if d.directPiModelSource.Load() {
+			directPi := true
+			status.DirectPi = &directPi
+		} else {
+			status.DirectPi = nil
 		}
 		if !d.dynamicReasoningEfforts.Load() && status.ReasoningEffort != "" && !provider.LegacyRuntimeReasoningEffort(status.ReasoningEffort) {
 			status.ReasoningEffort = ""

@@ -1,0 +1,728 @@
+package localmodels
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
+)
+
+const (
+	byokPiProviderID       = "localmodels-byok"
+	localPiProviderPrefix  = "localmodels-lib-"
+	legacyLocalPiPrefix    = "localmodels-library/"
+	defaultDirectAPIKey    = "localmodels-direct"
+	defaultLocalContext    = uint64(65536)
+	maxLocalAPIKeyBytes    = 64 << 10
+	piFileLockRetries      = 40
+	piFileLockRetryGap     = 25 * time.Millisecond
+	piFileLockStaleAge     = 30 * time.Second
+	windowsRenameRetryWait = 25 * time.Millisecond
+)
+
+// NormalizeLocalPiModel strips the legacy Bifrost "localmodels-library/" prefix
+// so Agents created before direct-Pi routing match localmodels-lib-<slug>/<served>.
+func NormalizeLocalPiModel(piModel string) string {
+	trimmed := strings.TrimSpace(piModel)
+	if rest, ok := strings.CutPrefix(trimmed, legacyLocalPiPrefix); ok && strings.HasPrefix(rest, localPiProviderPrefix) {
+		return rest
+	}
+	return trimmed
+}
+
+func sameLocalPiModel(a, b string) bool {
+	na := NormalizeLocalPiModel(a)
+	nb := NormalizeLocalPiModel(b)
+	return na != "" && na == nb
+}
+
+var (
+	piThinkingLevels = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
+	// piProfileMu serializes read-modify-write updates to the unified managed
+	// Pi models.json and settings.json shared by local models and BYOK.
+	piProfileMu sync.Mutex
+)
+
+// DirectPiModelSpec carries the local inference server metadata localmodels
+// emits so the Daemon can maintain pi-home/.pi/agent/models.json without
+// Bifrost or localmodels mutating Pi profiles.
+type DirectPiModelSpec struct {
+	Provider      string   `json:"provider"`
+	Model         string   `json:"model"`
+	PiModel       string   `json:"pi_model"`
+	Name          string   `json:"name"`
+	API           string   `json:"api"`
+	BaseURL       string   `json:"base_url"`
+	ContextTokens uint64   `json:"context_tokens"`
+	Vision        bool     `json:"vision"`
+	Efforts       []string `json:"efforts"`
+	DefaultEffort string   `json:"default_effort"`
+	APIKeyFile    string   `json:"api_key_file"`
+}
+
+// ManagedPiDir returns the unified isolated Pi agent configuration directory
+// that holds both loaded local model providers and the saved BYOK provider.
+func ManagedPiDir(stateDir string) string {
+	if stateDir == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Clean(stateDir), "pi-home", ".pi", "agent")
+}
+
+// escapePiConfigLiteral prevents Pi's config-value resolver from executing a
+// leading "!" as a shell command or interpolating "$VAR" environment references.
+func escapePiConfigLiteral(raw string) string {
+	escaped := strings.ReplaceAll(raw, "$", "$$")
+	if strings.HasPrefix(escaped, "!") {
+		escaped = "$" + escaped
+	}
+	return escaped
+}
+
+type piModelsFile struct {
+	Providers map[string]piProviderEntry `json:"providers"`
+}
+
+type piProviderEntry struct {
+	BaseURL string            `json:"baseUrl"`
+	API     string            `json:"api"`
+	APIKey  string            `json:"apiKey"`
+	Headers map[string]string `json:"headers,omitempty"`
+	Models  []piModelEntry    `json:"models"`
+}
+
+type piModelEntry struct {
+	ID               string             `json:"id"`
+	Name             string             `json:"name"`
+	Reasoning        bool               `json:"reasoning"`
+	ThinkingLevelMap map[string]*string `json:"thinkingLevelMap,omitempty"`
+	Input            []string           `json:"input"`
+	ContextWindow    uint64             `json:"contextWindow"`
+	MaxTokens        uint64             `json:"maxTokens"`
+	Cost             piModelCost        `json:"cost"`
+}
+
+type piModelCost struct {
+	Input      float64 `json:"input"`
+	Output     float64 `json:"output"`
+	CacheRead  float64 `json:"cacheRead"`
+	CacheWrite float64 `json:"cacheWrite"`
+}
+
+type piSettingsFile struct {
+	DefaultProvider      string `json:"defaultProvider,omitempty"`
+	DefaultModel         string `json:"defaultModel,omitempty"`
+	DefaultThinkingLevel string `json:"defaultThinkingLevel,omitempty"`
+}
+
+func piMaxTokens(contextWindow uint64) uint64 {
+	if contextWindow == 0 {
+		return 16384
+	}
+	quarter := contextWindow / 4
+	if quarter < 4096 {
+		return 4096
+	}
+	if quarter > 32768 {
+		return 32768
+	}
+	return quarter
+}
+
+func piThinkingLevelMap(efforts []string) map[string]*string {
+	result := make(map[string]*string, len(piThinkingLevels))
+	for _, level := range piThinkingLevels {
+		if slices.Contains(efforts, level) {
+			value := level
+			result[level] = &value
+		} else {
+			result[level] = nil
+		}
+	}
+	return result
+}
+
+// acquirePiFileLock coordinates cross-process writes to models.json and
+// settings.json using the same directory lock convention (<path>.lock) used by
+// Pi's SettingsManager (proper-lockfile) and pi_compaction_settings.go.
+func acquirePiFileLock(targetPath string) (func(), error) {
+	lockPath := targetPath + ".lock"
+	staleCleanups := 0
+	for attempt := 0; ; {
+		err := os.Mkdir(lockPath, 0o700)
+		if err == nil {
+			return func() {
+				_ = os.Remove(lockPath)
+			}, nil
+		}
+		if !errors.Is(err, fs.ErrExist) && !os.IsExist(err) {
+			return nil, err
+		}
+		if info, statErr := os.Lstat(lockPath); statErr == nil && info.IsDir() && time.Since(info.ModTime()) > piFileLockStaleAge {
+			if removeErr := os.Remove(lockPath); (removeErr == nil || errors.Is(removeErr, fs.ErrNotExist)) && staleCleanups < piFileLockRetries {
+				staleCleanups++
+				continue
+			}
+		}
+		if attempt >= piFileLockRetries {
+			return nil, fmt.Errorf("acquire Pi file lock %s: %w", lockPath, err)
+		}
+		attempt++
+		time.Sleep(piFileLockRetryGap)
+	}
+}
+
+// writePrivateJSON atomically publishes owner-only JSON via privatefs (0600 on
+// POSIX, protected owner-only DACL on Windows, with fsync). Existing files
+// owned by the current user with looser permissions (such as settings.json
+// written by Pi with 0644 or inherited Windows ACLs) are tightened before
+// replacement, and transient Windows rename sharing violations are retried.
+func writePrivateJSON(path string, value any) error {
+	encoded, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	encoded = append(encoded, '\n')
+	if err := privatefs.EnsureDir(filepath.Dir(path)); err != nil {
+		return err
+	}
+	if err := privatefs.ProtectFile(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	var writeErr error
+	attempts := 1
+	if runtime.GOOS == "windows" {
+		attempts = 8
+	}
+	for i := 0; i < attempts; i++ {
+		writeErr = privatefs.WriteFile(path, encoded, false)
+		if writeErr == nil {
+			return nil
+		}
+		if i+1 < attempts {
+			time.Sleep(windowsRenameRetryWait * time.Duration(i+1))
+		}
+	}
+	return writeErr
+}
+
+func readManagedPiModels(piDir string) map[string]piProviderEntry {
+	if piDir == "" {
+		return nil
+	}
+	raw, err := readBounded(filepath.Join(piDir, "models.json"), 512*1024)
+	if err != nil {
+		return nil
+	}
+	var doc piModelsFile
+	if json.Unmarshal(raw, &doc) != nil {
+		return nil
+	}
+	return doc.Providers
+}
+
+func readManagedPiSettings(piDir string) piSettingsFile {
+	if piDir == "" {
+		return piSettingsFile{}
+	}
+	raw, err := readBounded(filepath.Join(piDir, "settings.json"), 256*1024)
+	if err != nil {
+		return piSettingsFile{}
+	}
+	var doc piSettingsFile
+	if json.Unmarshal(raw, &doc) != nil {
+		return piSettingsFile{}
+	}
+	return doc
+}
+
+// writeManagedPiSettings updates only default model selection fields in
+// settings.json so unrelated settings (such as dynamic compaction
+// modelOverrides) are preserved across profile syncs.
+func writeManagedPiSettings(piDir string, next piSettingsFile) error {
+	settingsPath := filepath.Join(piDir, "settings.json")
+	unlock, err := acquirePiFileLock(settingsPath)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	doc := make(map[string]any)
+	if raw, err := readBounded(settingsPath, 256*1024); err == nil {
+		var existing map[string]any
+		if json.Unmarshal(raw, &existing) == nil && existing != nil {
+			doc = existing
+		}
+	}
+	if next.DefaultProvider != "" {
+		doc["defaultProvider"] = next.DefaultProvider
+	} else {
+		delete(doc, "defaultProvider")
+	}
+	if next.DefaultModel != "" {
+		doc["defaultModel"] = next.DefaultModel
+	} else {
+		delete(doc, "defaultModel")
+	}
+	if next.DefaultThinkingLevel != "" {
+		doc["defaultThinkingLevel"] = next.DefaultThinkingLevel
+	} else {
+		delete(doc, "defaultThinkingLevel")
+	}
+	return writePrivateJSON(settingsPath, doc)
+}
+
+func providerHasModel(providers map[string]piProviderEntry, providerID, modelID string) bool {
+	if providerID == "" || modelID == "" {
+		return false
+	}
+	entry, ok := providers[providerID]
+	if !ok {
+		return false
+	}
+	return slices.ContainsFunc(entry.Models, func(model piModelEntry) bool { return model.ID == modelID })
+}
+
+func buildByokProviderEntry(creds ByokCredentials, piBaseURL, piAPI string) piProviderEntry {
+	key := creds.APIKey
+	if key == "" {
+		key = defaultDirectAPIKey
+	}
+	contextWindow := creds.ContextWindow
+	if contextWindow == 0 {
+		contextWindow = defaultByokContextWindow
+	}
+	efforts := []string{"low", "medium", "high"}
+	return piProviderEntry{
+		BaseURL: piBaseURL,
+		API:     piAPI,
+		APIKey:  escapePiConfigLiteral(key),
+		Models: []piModelEntry{
+			{
+				ID:               creds.ModelID,
+				Name:             creds.ModelID,
+				Reasoning:        true,
+				ThinkingLevelMap: piThinkingLevelMap(efforts),
+				Input:            []string{"text", "image"},
+				ContextWindow:    contextWindow,
+				MaxTokens:        piMaxTokens(contextWindow),
+			},
+		},
+	}
+}
+
+// WriteByokPiProfile updates the BYOK provider inside the unified managed Pi
+// profile (<stateDir>/pi-home/.pi/agent/models.json) while preserving all
+// currently loaded local model providers, and sets the BYOK model as Pi's
+// default in settings.json.
+func WriteByokPiProfile(stateDir string, creds ByokCredentials, piBaseURL, piAPI string) (piDir, runtimeModel string, err error) {
+	return writeByokPiProfile(stateDir, creds, piBaseURL, piAPI, true)
+}
+
+// SyncByokProviderOnly updates the BYOK provider inside the unified managed Pi
+// profile while preserving loaded local model providers and any valid existing
+// default in settings.json.
+func SyncByokProviderOnly(stateDir string, creds ByokCredentials, piBaseURL, piAPI string) (piDir, runtimeModel string, err error) {
+	return writeByokPiProfile(stateDir, creds, piBaseURL, piAPI, false)
+}
+
+func writeByokPiProfile(stateDir string, creds ByokCredentials, piBaseURL, piAPI string, setDefault bool) (piDir, runtimeModel string, err error) {
+	piDir = ManagedPiDir(stateDir)
+	if piDir == "" {
+		return "", "", &ModelSourceError{Code: CodeToolFailed, Message: "Model source state directory is not configured."}
+	}
+	piProfileMu.Lock()
+	defer piProfileMu.Unlock()
+
+	if err := privatefs.EnsureDir(piDir); err != nil {
+		return "", "", &ModelSourceError{Code: CodeToolFailed, Message: "Could not prepare the managed Pi profile directory."}
+	}
+	modelsPath := filepath.Join(piDir, "models.json")
+	unlockModels, err := acquirePiFileLock(modelsPath)
+	if err != nil {
+		return "", "", &ModelSourceError{Code: CodeToolFailed, Message: "Could not lock the managed Pi models configuration."}
+	}
+	defer unlockModels()
+	providers := make(map[string]piProviderEntry)
+	for id, entry := range readManagedPiModels(piDir) {
+		if strings.HasPrefix(id, localPiProviderPrefix) {
+			providers[id] = entry
+		}
+	}
+	providers[byokPiProviderID] = buildByokProviderEntry(creds, piBaseURL, piAPI)
+
+	if err := writePrivateJSON(modelsPath, piModelsFile{Providers: providers}); err != nil {
+		return "", "", &ModelSourceError{Code: CodeToolFailed, Message: "Could not write the managed Pi models configuration."}
+	}
+	existing := readManagedPiSettings(piDir)
+	if setDefault || !providerHasModel(providers, existing.DefaultProvider, existing.DefaultModel) {
+		settingsDoc := piSettingsFile{
+			DefaultProvider:      byokPiProviderID,
+			DefaultModel:         creds.ModelID,
+			DefaultThinkingLevel: "off",
+		}
+		if err := writeManagedPiSettings(piDir, settingsDoc); err != nil {
+			return "", "", &ModelSourceError{Code: CodeToolFailed, Message: "Could not write the managed Pi settings."}
+		}
+	}
+	return piDir, byokPiProviderID + "/" + creds.ModelID, nil
+}
+
+func readLocalAPIKey(path string) string {
+	trimmedPath := strings.TrimSpace(path)
+	if trimmedPath == "" || !filepath.IsAbs(trimmedPath) {
+		return defaultDirectAPIKey
+	}
+	info, err := os.Lstat(trimmedPath)
+	if err != nil || !info.Mode().IsRegular() {
+		return defaultDirectAPIKey
+	}
+	raw, err := readBounded(trimmedPath, maxLocalAPIKeyBytes)
+	if err != nil {
+		return defaultDirectAPIKey
+	}
+	if key := strings.TrimSpace(string(raw)); key != "" {
+		return key
+	}
+	return defaultDirectAPIKey
+}
+
+// SyncLocalPiProfile atomically synchronizes the local model providers inside
+// <stateDir>/pi-home/.pi/agent/models.json while preserving any configured BYOK
+// provider so local models and BYOK coexist inside Pi. Each local model gets
+// its own provider entry so variants sharing a served model name never collide
+// and can use independent loopback ports, keys, and protocols.
+func SyncLocalPiProfile(stateDir string, specs []DirectPiModelSpec, preferredPiModel string) (piDir, defaultPiModel string, err error) {
+	overlay := ReadOverlay(stateDir)
+	allowByokDefault := overlay != nil && overlay.Mode == "byok"
+	return syncLocalPiProfileWithMode(stateDir, specs, preferredPiModel, allowByokDefault)
+}
+
+func syncLocalPiProfileWithMode(stateDir string, specs []DirectPiModelSpec, preferredPiModel string, allowByokDefault bool) (piDir, defaultPiModel string, err error) {
+	piDir = ManagedPiDir(stateDir)
+	if piDir == "" {
+		return "", "", nil
+	}
+	piProfileMu.Lock()
+	defer piProfileMu.Unlock()
+
+	if err := privatefs.EnsureDir(piDir); err != nil {
+		return "", "", err
+	}
+	modelsPath := filepath.Join(piDir, "models.json")
+	unlockModels, err := acquirePiFileLock(modelsPath)
+	if err != nil {
+		return "", "", err
+	}
+	defer unlockModels()
+
+	sortedSpecs := make([]DirectPiModelSpec, 0, len(specs))
+	for _, spec := range specs {
+		if spec.Provider == "" || spec.Model == "" {
+			continue
+		}
+		if _, ok := parseLoopbackHTTPURL(spec.BaseURL, true); !ok {
+			continue
+		}
+		if spec.PiModel == "" {
+			spec.PiModel = spec.Provider + "/" + spec.Model
+		}
+		sortedSpecs = append(sortedSpecs, spec)
+	}
+	sort.Slice(sortedSpecs, func(i, j int) bool { return sortedSpecs[i].PiModel < sortedSpecs[j].PiModel })
+
+	existingProviders := readManagedPiModels(piDir)
+	providers := make(map[string]piProviderEntry, len(sortedSpecs)+1)
+	if existingByok, ok := existingProviders[byokPiProviderID]; ok && len(existingByok.Models) > 0 {
+		providers[byokPiProviderID] = existingByok
+	} else if creds, credErr := LoadByokCredentials(stateDir); credErr == nil && creds != nil {
+		if directBase, directAPI, direct := DirectPiByokTarget(*creds); direct {
+			providers[byokPiProviderID] = buildByokProviderEntry(*creds, directBase, directAPI)
+		}
+	}
+
+	var selected *DirectPiModelSpec
+	for i := range sortedSpecs {
+		spec := sortedSpecs[i]
+		api := strings.TrimSpace(spec.API)
+		if api == "" {
+			api = "openai-completions"
+		}
+		contextWindow := spec.ContextTokens
+		if contextWindow == 0 {
+			contextWindow = defaultLocalContext
+		}
+		input := []string{"text"}
+		if spec.Vision {
+			input = []string{"text", "image"}
+		}
+		displayName := strings.TrimSpace(spec.Name)
+		if displayName == "" {
+			displayName = spec.Model
+		}
+		providers[spec.Provider] = piProviderEntry{
+			BaseURL: strings.TrimRight(strings.TrimSpace(spec.BaseURL), "/"),
+			API:     api,
+			APIKey:  escapePiConfigLiteral(readLocalAPIKey(spec.APIKeyFile)),
+			// Local llama-server closes idle keep-alive sockets after ~5s;
+			// Connection: close prevents stale-socket resets on Windows.
+			Headers: map[string]string{"Connection": "close"},
+			Models: []piModelEntry{
+				{
+					ID:               spec.Model,
+					Name:             displayName,
+					Reasoning:        len(spec.Efforts) > 0,
+					ThinkingLevelMap: piThinkingLevelMap(spec.Efforts),
+					Input:            input,
+					ContextWindow:    contextWindow,
+					MaxTokens:        piMaxTokens(contextWindow),
+				},
+			},
+		}
+		if selected == nil || (preferredPiModel != "" && spec.PiModel == preferredPiModel) {
+			copied := spec
+			selected = &copied
+		}
+	}
+
+	if err := writePrivateJSON(filepath.Join(piDir, "models.json"), piModelsFile{Providers: providers}); err != nil {
+		return "", "", err
+	}
+
+	existingSettings := readManagedPiSettings(piDir)
+	keepExistingDefault := preferredPiModel == "" &&
+		providerHasModel(providers, existingSettings.DefaultProvider, existingSettings.DefaultModel) &&
+		(allowByokDefault || existingSettings.DefaultProvider != byokPiProviderID)
+	var settingsDoc piSettingsFile
+	switch {
+	case preferredPiModel != "" && selected != nil && selected.PiModel == preferredPiModel:
+		defaultPiModel = selected.PiModel
+		settingsDoc = piSettingsFile{
+			DefaultProvider: selected.Provider,
+			DefaultModel:    selected.Model,
+		}
+		if selected.DefaultEffort != "" && selected.DefaultEffort != "off" {
+			settingsDoc.DefaultThinkingLevel = selected.DefaultEffort
+		}
+	case keepExistingDefault:
+		settingsDoc = existingSettings
+		defaultPiModel = existingSettings.DefaultProvider + "/" + existingSettings.DefaultModel
+	case selected != nil:
+		defaultPiModel = selected.PiModel
+		settingsDoc = piSettingsFile{
+			DefaultProvider: selected.Provider,
+			DefaultModel:    selected.Model,
+		}
+		if selected.DefaultEffort != "" && selected.DefaultEffort != "off" {
+			settingsDoc.DefaultThinkingLevel = selected.DefaultEffort
+		}
+	case allowByokDefault && len(providers[byokPiProviderID].Models) > 0:
+		byokModel := providers[byokPiProviderID].Models[0].ID
+		settingsDoc = piSettingsFile{
+			DefaultProvider:      byokPiProviderID,
+			DefaultModel:         byokModel,
+			DefaultThinkingLevel: "off",
+		}
+	default:
+		if existingSettings.DefaultProvider != "" &&
+			!strings.HasPrefix(existingSettings.DefaultProvider, localPiProviderPrefix) &&
+			existingSettings.DefaultProvider != byokPiProviderID {
+			return piDir, defaultPiModel, nil
+		}
+	}
+	if err := writeManagedPiSettings(piDir, settingsDoc); err != nil {
+		return "", "", err
+	}
+	return piDir, defaultPiModel, nil
+}
+
+// RemoveProxyByokPiProvider removes a loopback-proxy-backed localmodels-byok
+// entry from pi-home/.pi/agent/models.json once the in-process BYOK proxy has
+// stopped so Pi is never directed at a closed loopback port. Direct upstream
+// BYOK entries are left intact.
+func RemoveProxyByokPiProvider(stateDir string) error {
+	piDir := ManagedPiDir(stateDir)
+	if piDir == "" {
+		return nil
+	}
+	piProfileMu.Lock()
+	defer piProfileMu.Unlock()
+	modelsPath := filepath.Join(piDir, "models.json")
+	if _, err := os.Stat(modelsPath); err != nil {
+		return nil
+	}
+	unlockModels, err := acquirePiFileLock(modelsPath)
+	if err != nil {
+		return err
+	}
+	defer unlockModels()
+	providers := readManagedPiModels(piDir)
+	entry, ok := providers[byokPiProviderID]
+	if !ok {
+		return nil
+	}
+	creds, credErr := LoadByokCredentials(stateDir)
+	if credErr == nil && creds != nil {
+		if _, _, direct := DirectPiByokTarget(*creds); direct {
+			return nil
+		}
+	}
+	if _, loopback := parseLoopbackHTTPURL(entry.BaseURL, true); !loopback {
+		return nil
+	}
+	delete(providers, byokPiProviderID)
+	if err := writePrivateJSON(modelsPath, piModelsFile{Providers: providers}); err != nil {
+		return err
+	}
+	existingSettings := readManagedPiSettings(piDir)
+	if existingSettings.DefaultProvider == byokPiProviderID {
+		if err := writeManagedPiSettings(piDir, piSettingsFile{}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// managedPiProfileHasActiveProviders reports whether pi-home/.pi/agent/models.json
+// currently holds at least one usable provider (loaded local model or active BYOK).
+// A stopped loopback-proxy BYOK entry is not counted so Pi is never hijacked to
+// a closed loopback port.
+func managedPiProfileHasActiveProviders(stateDir string, overlay *OverlayState) bool {
+	piDir := ManagedPiDir(stateDir)
+	providers := readManagedPiModels(piDir)
+	for id, entry := range providers {
+		if len(entry.Models) == 0 {
+			continue
+		}
+		if strings.HasPrefix(id, localPiProviderPrefix) {
+			return true
+		}
+		if id == byokPiProviderID {
+			if creds, err := LoadByokCredentials(stateDir); err == nil && creds != nil {
+				if _, _, direct := DirectPiByokTarget(*creds); !direct {
+					if overlay == nil || overlay.GatewayURL == "" {
+						continue
+					}
+				}
+			} else if _, loopback := parseLoopbackHTTPURL(entry.BaseURL, true); loopback && (overlay == nil || overlay.GatewayURL == "") {
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}
+
+func managedPiMatchesByok(stateDir string, creds ByokCredentials, piBaseURL, piAPI string) bool {
+	piDir := ManagedPiDir(stateDir)
+	providers := readManagedPiModels(piDir)
+	entry, ok := providers[byokPiProviderID]
+	if !ok {
+		return false
+	}
+	expected := buildByokProviderEntry(creds, piBaseURL, piAPI)
+	if entry.BaseURL != expected.BaseURL || entry.API != expected.API || entry.APIKey != expected.APIKey {
+		return false
+	}
+	if len(entry.Models) != 1 || len(expected.Models) != 1 {
+		return false
+	}
+	return entry.Models[0].ID == expected.Models[0].ID &&
+		entry.Models[0].ContextWindow == expected.Models[0].ContextWindow &&
+		entry.Models[0].MaxTokens == expected.Models[0].MaxTokens
+}
+
+// specsFromSnapshot extracts DirectPiModelSpecs from parsed status specs or
+// falls back to synthesizing specs from loaded snapshot rows when a fixture or
+// older tool omitted pi_spec.
+func specsFromSnapshot(stateDir string, snapshot wire.LocalModelsSnapshot, parsed []DirectPiModelSpec) []DirectPiModelSpec {
+	if len(parsed) > 0 {
+		return parsed
+	}
+	var specs []DirectPiModelSpec
+	for _, row := range snapshot.Models {
+		if row.State != "loaded" || row.Endpoint == nil || row.Endpoint.BaseURL == "" {
+			continue
+		}
+		normalizedPiModel := NormalizeLocalPiModel(row.PiModel)
+		providerID, servedModel, ok := strings.Cut(normalizedPiModel, "/")
+		if !ok || providerID == "" || servedModel == "" {
+			continue
+		}
+		var keyFile string
+		if stateDir != "" {
+			keyFile = lookupDeployAPIKeyFile(stateDir, row.ID, row.Endpoint.BaseURL)
+		}
+		specs = append(specs, DirectPiModelSpec{
+			Provider:      providerID,
+			Model:         servedModel,
+			PiModel:       normalizedPiModel,
+			Name:          row.Name,
+			API:           "openai-completions",
+			BaseURL:       row.Endpoint.BaseURL,
+			ContextTokens: row.ContextTokens,
+			Vision:        slices.Contains(row.Capabilities, "vision"),
+			Efforts:       []string{"low", "medium", "high"},
+			DefaultEffort: "medium",
+			APIKeyFile:    keyFile,
+		})
+	}
+	return specs
+}
+
+func lookupDeployAPIKeyFile(toolStateDir, modelID, baseURL string) string {
+	modelsDir := filepath.Join(toolStateDir, "library", "models")
+	entries, err := os.ReadDir(modelsDir)
+	if err != nil {
+		return ""
+	}
+	sanitizedTarget := sanitizeModelFilename(modelID)
+	normalizedTargetURL := normalizeEndpointURL(baseURL)
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		raw, err := readBounded(filepath.Join(modelsDir, entry.Name()), maxDeployRecordBytes)
+		if err != nil {
+			continue
+		}
+		var rec deployRecord
+		if json.Unmarshal(raw, &rec) != nil || rec.Plan == nil || rec.Plan.Service == nil {
+			continue
+		}
+		fileBase := strings.TrimSuffix(entry.Name(), ".json")
+		matches := rec.ID == modelID ||
+			fileBase == sanitizedTarget ||
+			(normalizedTargetURL != "" && rec.Plan.Endpoint != nil && normalizeEndpointURL(rec.Plan.Endpoint.BaseURL) == normalizedTargetURL)
+		if matches && strings.TrimSpace(rec.Plan.Service.DeployDir) != "" {
+			return filepath.Join(strings.TrimSpace(rec.Plan.Service.DeployDir), "api-key")
+		}
+	}
+	return ""
+}
+
+// WriteModelSourceState atomically writes <stateDir>/model-source.json with
+// owner-only permissions.
+func WriteModelSourceState(stateDir string, doc storedModelSourceFile) error {
+	if stateDir == "" {
+		return &ModelSourceError{Code: CodeToolFailed, Message: "Model source state directory is not configured."}
+	}
+	doc.Schema = modelSourceSchema
+	if doc.Environment == nil {
+		doc.Environment = map[string]string{}
+	}
+	if err := writePrivateJSON(filepath.Join(stateDir, "model-source.json"), doc); err != nil {
+		return &ModelSourceError{Code: CodeToolFailed, Message: "Could not persist model-source state on this Computer."}
+	}
+	return nil
+}

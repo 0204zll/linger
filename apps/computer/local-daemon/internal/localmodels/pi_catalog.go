@@ -96,17 +96,17 @@ func (c *PiCatalog) LibraryOnly() bool {
 // Merge returns diagnostics with the library models added to Pi's.
 // diagnostics must hold Pi's own catalog, not an earlier merge. snapshot is
 // the Library's last read; until one succeeds, the remembered entries stand
-// in for it, since each was a library model. Nothing is added unless Pi
-// runs on the managed local models source (none saved, or local), or when
-// Pi is neither ready nor only waiting for a sign-in. A Pi that reports
-// authentication_required only because its own catalog was empty is ready
-// once library models fill it.
-func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, source *OverlayState, snapshot *wire.LocalModelsSnapshot) []provider.RuntimeDiagnostic {
+// in for it, since each was a library model. Library models are always merged
+// into Pi regardless of active model source mode so downloaded local models
+// coexist alongside any saved BYOK or subscription runtime. A Pi that reports
+// authentication_required only because its own catalog was empty is ready once
+// library models fill it.
+func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, _ *OverlayState, snapshot *wire.LocalModelsSnapshot) []provider.RuntimeDiagnostic {
 	if c == nil {
 		return diagnostics
 	}
 	index := slices.IndexFunc(diagnostics, func(diagnostic provider.RuntimeDiagnostic) bool { return diagnostic.Type == "pi" })
-	if index < 0 || (source != nil && source.Mode != "local") {
+	if index < 0 {
 		c.libraryOnly.Store(false)
 		return diagnostics
 	}
@@ -160,6 +160,9 @@ func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, source *Over
 			}
 			if cw := effectiveContextWindow(row); cw > 0 {
 				effectiveByID[row.PiModel] = cw
+				if norm := NormalizeLocalPiModel(row.PiModel); norm != row.PiModel {
+					effectiveByID[norm] = cw
+				}
 			}
 		}
 		for i, model := range models {
@@ -172,7 +175,7 @@ func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, source *Over
 	dropped := 0
 	for _, entry := range library {
 		if entry.ID == "" || len([]rune(entry.ID)) > provider.MaxRuntimeModelTextRunes ||
-			slices.ContainsFunc(models, func(model provider.RuntimeModel) bool { return model.ID == entry.ID }) {
+			slices.ContainsFunc(models, func(model provider.RuntimeModel) bool { return sameLocalPiModel(model.ID, entry.ID) }) {
 			continue
 		}
 		if len(models) >= provider.MaxRuntimeModels {

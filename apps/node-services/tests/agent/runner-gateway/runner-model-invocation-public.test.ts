@@ -1197,7 +1197,8 @@ describe("RunnerGateway model invocation", () => {
   });
 
   it("grants extra cold-load wait grace to interactive Pi calls targeting a standby local model", async () => {
-    const standbyPiModel = "localmodels-library/qwen3-4b/Qwen3-4B-Q4_K_M";
+    const standbyPiModel = "localmodels-lib-qwen3-4b/Qwen3-4B-Q4_K_M";
+    const legacyStandbyPiModel = `localmodels-library/${standbyPiModel}`;
     const { gateway, peer, connection } = await connect(
       {
         ...invokingHello(),
@@ -1248,7 +1249,7 @@ describe("RunnerGateway model invocation", () => {
           "runner-local",
           request({
             runtimeType: "pi",
-            model: standbyPiModel,
+            model: legacyStandbyPiModel,
             timeoutMs: 15_000,
             queue: queued("approval"),
           }),

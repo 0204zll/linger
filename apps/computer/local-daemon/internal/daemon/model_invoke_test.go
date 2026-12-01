@@ -770,6 +770,28 @@ func TestModelInvokeLoadsNamedPiLocalModelOnDemand(t *testing.T) {
 	if invoker.calls() != 1 {
 		t.Fatalf("invoker calls = %d, want 1", invoker.calls())
 	}
+
+	// When the library manages a direct-Pi profile directory, model_invoke injects
+	// PI_CODING_AGENT_DIR and normalizes legacy localmodels-library/ selectors.
+	managedPiDir := t.TempDir()
+	library.ensureErr = nil
+	library.managedPiDir = managedPiDir
+	managedCmd := modelInvokeCommand("invoke-pi-managed-dir", map[string]any{"model": localRunModel})
+	managedCmd.RuntimeType = "pi"
+	if err := d.handleModelInvoke(context.Background(), stream, managedCmd); err != nil {
+		t.Fatal(err)
+	}
+	<-invoker.started
+	if payload := waitForModelInvoked(t, stream, "invoke-pi-managed-dir"); payload["outcome"] != "completed" {
+		t.Fatalf("managed invoke payload = %v", payload)
+	}
+	req := invoker.lastRequest()
+	if got := req.Environment["PI_CODING_AGENT_DIR"]; got != managedPiDir {
+		t.Fatalf("model_invoke PI_CODING_AGENT_DIR = %q, want %q", got, managedPiDir)
+	}
+	if want := "localmodels-lib-qwen3-4b-q4-k-m/Qwen3-4B-Q4_K_M"; req.Model != want {
+		t.Fatalf("model_invoke normalized model = %q, want %q", req.Model, want)
+	}
 }
 
 // Effort normalization clamps against the requested model's advertised levels

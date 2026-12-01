@@ -542,6 +542,7 @@ export class RunnerConnections {
               "local_models_admission_v2",
               "local_model_loading_status",
               "browser_pairing",
+              "direct_pi_model_source",
             ],
           }
         : {}),

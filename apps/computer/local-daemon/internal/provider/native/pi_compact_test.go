@@ -447,6 +447,34 @@ func TestPiCompactionSnapshotsSettingsAtLaunch(t *testing.T) {
 			t.Fatal("process was not parked back after unrelated model override changed")
 		}
 	})
+
+	t.Run("models.json edit retires parked process before compacting", func(t *testing.T) {
+		const modelID = "localmodels-lib-qwen-4b/Qwen-4B"
+		agentDir := t.TempDir()
+		piWriteAgentSettings(t, agentDir, `{"compaction":{"keepRecentTokens":0}}`)
+		modelsPath := filepath.Join(agentDir, "models.json")
+		if err := os.WriteFile(modelsPath, []byte(`{"providers":{"localmodels-lib-qwen-4b":{"baseUrl":"http://127.0.0.1:18100/v1"}}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		h := piNewResidentHome(t, map[string]string{"PI_CODING_AGENT_DIR": agentDir})
+		const sessionID = "pi-compact-models-changed"
+		h.createParked(sessionID, RunSpec{Model: modelID})
+
+		// Simulate local model reload moving to a new loopback port.
+		if err := os.WriteFile(modelsPath, []byte(`{"providers":{"localmodels-lib-qwen-4b":{"baseUrl":"http://127.0.0.1:18999/v1"}}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		result := piTakeParkedForTest(t, h.profile.ContextKey).CompactWithPrepare(ctx, "", nil)
+		if result.Outcome != "no_process" || h.lines("compact") != 0 {
+			t.Fatalf("compaction = %+v compacts=%d, want no_process/0", result, h.lines("compact"))
+		}
+		if h.parked(sessionID) != nil {
+			t.Fatal("stale parked process was not retired after models.json changed")
+		}
+	})
 }
 
 func TestPiCompactionPostCompactionMetadataReturnsNothingToCompact(t *testing.T) {

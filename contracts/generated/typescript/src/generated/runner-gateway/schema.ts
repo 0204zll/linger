@@ -245,6 +245,7 @@ export const runnerGatewayEnvelopeSchema = {
         "local_models_admission_v2",
         "local_model_loading_status",
         "browser_pairing",
+        "direct_pi_model_source",
       ],
     },
     ReasoningEffort: {
@@ -1939,6 +1940,11 @@ export const runnerGatewayEnvelopeSchema = {
         gateway_url: {
           type: "string",
           maxLength: 2048,
+        },
+        direct_pi: {
+          description:
+            "True when the Computer connects BYOK and local models directly to built-in Pi without a separate gateway, keeping external subscription Runtimes isolated.",
+          type: "boolean",
         },
         byok: {
           $ref: "#/$defs/ByokSummary",

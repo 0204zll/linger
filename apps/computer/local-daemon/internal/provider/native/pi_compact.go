@@ -60,9 +60,9 @@ func (s *ParkedSession) compactPi(ctx context.Context, instructions string, prep
 		s.retirePi()
 		return CompactResult{Outcome: "failed", Reason: err.Error()}
 	}
-	if p.compactionSettingsStale(p.modelID()) {
+	if p.compactionSettingsStale(p.modelID()) || p.modelsConfigStale() {
 		s.retirePi()
-		return CompactResult{Outcome: "no_process", Reason: "Pi compaction settings changed after process launch"}
+		return CompactResult{Outcome: "no_process", Reason: "Pi settings or models changed after process launch"}
 	}
 	if state.MessageCount != nil && *state.MessageCount == 0 {
 		s.parkPiOrRetire()
@@ -163,6 +163,17 @@ func (p *piProcess) compactionSettingsStale(modelID string) bool {
 		return false
 	}
 	return piResolveCompactionThresholds(p.compactionSettings, modelID) != piResolveCompactionThresholds(piLoadCompactionSettings(p.agentDir), modelID)
+}
+
+func (p *piProcess) modelsConfigStale() bool {
+	if p.agentDir == "" {
+		return false
+	}
+	current, err := piFileFingerprint(filepath.Join(p.agentDir, "models.json"))
+	if err != nil {
+		return true
+	}
+	return current != p.modelsDigest
 }
 
 // piCompactSessionFile validates the session transcript directory and prefers

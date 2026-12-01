@@ -138,6 +138,9 @@ type ModelInvokeRequest struct {
 	SessionKey string
 	// MaxOutputChars caps the reply a session call may stream; zero is no cap.
 	MaxOutputChars int
+	// Environment carries per-call overrides (for example PI_CODING_AGENT_DIR
+	// injected after waking a standby local model).
+	Environment map[string]string
 }
 
 // ModelInvokeUsage is the token usage the CLI reported.

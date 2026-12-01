@@ -149,14 +149,17 @@ func TestLibraryModelsMakeAnEmptyPiCatalogReady(t *testing.T) {
 	}
 }
 
-func TestABYOKPiSourceGetsNoLibraryModels(t *testing.T) {
+func TestABYOKPiSourceKeepsLibraryModelsAlongsideBYOK(t *testing.T) {
 	fake := newFakeTool(t)
 	fake.write("status.json", status(model(testModel, "idle")))
 	library := catalogLibrary(t, fake)
-	byok := []provider.RuntimeModel{{ID: "localmodels-byok", Label: "My model", AllowedReasoningEffort: []string{}, IsDefault: true}}
+	byok := []provider.RuntimeModel{{ID: "localmodels-byok/deepseek", Label: "My model", AllowedReasoningEffort: []string{}, IsDefault: true}}
 	merged := library.MergePiCatalog(piDiagnostic("ready", byok...), &OverlayState{Mode: "byok", Runtime: "pi"})
-	if !slices.Equal(modelIDs(merged[1]), []string{"localmodels-byok"}) {
+	if !slices.Equal(modelIDs(merged[1]), []string{"localmodels-byok/deepseek", testPiModel}) {
 		t.Fatalf("models = %v", modelIDs(merged[1]))
+	}
+	if !merged[1].Models[0].IsDefault || merged[1].Models[1].IsDefault {
+		t.Fatalf("expected BYOK default preserved and local model non-default: %+v", merged[1].Models)
 	}
 }
 
@@ -251,7 +254,7 @@ func TestRememberedEntriesStandInBeforeTheFirstRead(t *testing.T) {
 	}
 }
 
-func TestOnlyTheManagedLocalSourceGetsLibraryModels(t *testing.T) {
+func TestManagedPiSourcesGetLibraryModels(t *testing.T) {
 	entry := provider.RuntimeModel{ID: testPiModel, Label: "Qwen3 4B", AllowedReasoningEffort: []string{}}
 	for _, tc := range []struct {
 		source *OverlayState
@@ -259,9 +262,9 @@ func TestOnlyTheManagedLocalSourceGetsLibraryModels(t *testing.T) {
 	}{
 		{nil, true},
 		{&OverlayState{Mode: "local"}, true},
-		{&OverlayState{Mode: "subscription"}, false},
-		{&OverlayState{Mode: "byok", Runtime: "pi"}, false},
-		{&OverlayState{Mode: "byok", Runtime: "claude"}, false},
+		{&OverlayState{Mode: "byok", Runtime: "pi"}, true},
+		{&OverlayState{Mode: "subscription"}, true},
+		{&OverlayState{Mode: "subscription", Runtime: "pi"}, true},
 	} {
 		catalog := rememberedCatalog(t, entry)
 		got := catalog.Merge(piDiagnostic("authentication_required"), tc.source, nil)[1]
@@ -364,11 +367,11 @@ func TestARowDerivedEntryStaysWithinTheBounds(t *testing.T) {
 
 func TestLibrarySyncsManagedPiSettingsWithEffectivePosture(t *testing.T) {
 	fake := newFakeTool(t)
-	gatewayAgentDir := filepath.Join(ToolsDirectory(fake.tool.StateDirectory), "gateway-home", ".pi", "agent")
-	if err := os.MkdirAll(gatewayAgentDir, 0o700); err != nil {
+	managedAgentDir := ManagedPiDir(fake.tool.StateDirectory)
+	if err := os.MkdirAll(managedAgentDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(gatewayAgentDir, "settings.json"), []byte(`{"defaultProvider":"localmodels-library"}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(managedAgentDir, "settings.json"), []byte(`{"theme":"dark","defaultProvider":"localmodels-library"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -393,7 +396,7 @@ func TestLibrarySyncsManagedPiSettingsWithEffectivePosture(t *testing.T) {
 		t.Fatalf("merged loaded context window = %d, want 16384", merged[1].Models[0].ContextWindow)
 	}
 
-	raw, err := os.ReadFile(filepath.Join(gatewayAgentDir, "settings.json"))
+	raw, err := os.ReadFile(filepath.Join(managedAgentDir, "settings.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,32 +404,37 @@ func TestLibrarySyncsManagedPiSettingsWithEffectivePosture(t *testing.T) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatal(err)
 	}
-	if doc["defaultProvider"] != "localmodels-library" {
-		t.Fatalf("defaultProvider lost: %+v", doc)
+	if doc["theme"] != "dark" || doc["defaultProvider"] != "localmodels-lib-qwen3-4b-q4-k-m" {
+		t.Fatalf("settings.json lost theme or normalized defaultProvider: %+v", doc)
 	}
-	override := doc["compaction"].(map[string]any)["modelOverrides"].(map[string]any)[testPiModel].(map[string]any)
+	overrides := doc["compaction"].(map[string]any)["modelOverrides"].(map[string]any)
+	override := overrides[testPiModel].(map[string]any)
 	if override["reserveTokens"] != float64(6144) || override["keepRecentTokens"] != float64(2048) {
 		t.Fatalf("synced override = %+v, want reserve=6144 keep=2048", override)
+	}
+	normalizedOverride := overrides[NormalizeLocalPiModel(testPiModel)].(map[string]any)
+	if normalizedOverride["reserveTokens"] != float64(6144) || normalizedOverride["keepRecentTokens"] != float64(2048) {
+		t.Fatalf("normalized synced override = %+v, want reserve=6144 keep=2048", normalizedOverride)
 	}
 }
 
 func TestLibraryPreservesDiscoveredWindowWhenLoadedPostureIsMissing(t *testing.T) {
 	fake := newFakeTool(t)
-	gatewayAgentDir := filepath.Join(ToolsDirectory(fake.tool.StateDirectory), "gateway-home", ".pi", "agent")
-	if err := os.MkdirAll(gatewayAgentDir, 0o700); err != nil {
+	managedAgentDir := ManagedPiDir(fake.tool.StateDirectory)
+	if err := os.MkdirAll(managedAgentDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	// Pi already discovered and synced a 16K window for the loaded model.
-	if err := os.WriteFile(filepath.Join(gatewayAgentDir, "settings.json"), []byte(`{
+	if err := os.WriteFile(filepath.Join(managedAgentDir, "settings.json"), []byte(fmt.Sprintf(`{
   "compaction": {
     "modelOverrides": {
-      "localmodels-library/localmodels-lib-qwen3-4b-q4-k-m/Qwen3-4B-Q4_K_M": {
+      %q: {
         "reserveTokens": 6144,
         "keepRecentTokens": 2048
       }
     }
   }
-}`), 0o600); err != nil {
+}`, testPiModel)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -444,7 +452,7 @@ func TestLibraryPreservesDiscoveredWindowWhenLoadedPostureIsMissing(t *testing.T
 		t.Fatalf("PiModelContextWindow = %d, want 131072", got)
 	}
 
-	raw, err := os.ReadFile(filepath.Join(gatewayAgentDir, "settings.json"))
+	raw, err := os.ReadFile(filepath.Join(managedAgentDir, "settings.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -463,141 +471,25 @@ func TestLibraryPreservesDiscoveredWindowWhenLoadedPostureIsMissing(t *testing.T
 	}
 }
 
-func TestLibrarySyncsLocalModeLegacyGatewayPiProfileAndManagedPiRoots(t *testing.T) {
-	fake := newFakeTool(t)
-	stateDir := fake.tool.StateDirectory
-	root := filepath.Dir(filepath.Dir(stateDir))
-	modelsDir := filepath.Join(stateDir, "library", "models")
-	legacyTools := filepath.Join(root, "legacy-instance", "tools")
-	legacyBifrost := filepath.Join(root, "legacy-instance", "bifrost")
-	legacyPi := filepath.Join(legacyTools, "gateway-home", ".pi", "agent")
-	isolatedPi := filepath.Join(ToolsDirectory(stateDir), "gateway-home", ".pi", "agent")
-	for _, dir := range []string{modelsDir, legacyBifrost, legacyPi, isolatedPi} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	ownedJSON := fmt.Sprintf(
-		`{"schema":"localmodels.owned/v1","gateway":{"bifrost":{"addr":"127.0.0.1:18581","app_dir":%q}}}`,
-		legacyBifrost,
-	)
-	if err := os.WriteFile(filepath.Join(legacyTools, "owned.json"), []byte(ownedJSON), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	bifrostCfg := `{"providers":{"localmodels-lib-qwen3-4b-q4-k-m":{"keys":[]}}}`
-	if err := os.WriteFile(filepath.Join(legacyBifrost, "config.json"), []byte(bifrostCfg), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(modelsDir, "qwen3-4b.json"), []byte(`{"state":"loaded","registration":{"provider":"localmodels-lib-qwen3-4b-q4-k-m"}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	writeModelSourceJSON(t, stateDir, map[string]any{
-		"schema":      modelSourceSchema,
-		"mode":        "local",
-		"runtime":     "pi",
-		"gateway_url": "http://127.0.0.1:18581",
-		"environment": map[string]string{"PI_CODING_AGENT_DIR": legacyPi},
-	})
-
-	gotRoots := ManagedPiRoots(nil, stateDir)
-	wantRoots := []string{stateDir, ToolsDirectory(stateDir), legacyTools}
-	if !slices.Equal(gotRoots, wantRoots) {
-		t.Fatalf("ManagedPiRoots = %v, want %v", gotRoots, wantRoots)
-	}
-
-	row := model(testModel, "loaded")
-	row["effective_posture"] = map[string]any{"context_tokens": 16384, "slots": 1}
-	fake.write("status.json", status(row))
-	catalogLibrary(t, fake)
-
-	raw, err := os.ReadFile(filepath.Join(legacyPi, "settings.json"))
-	if err != nil {
-		t.Fatalf("expected legacy Pi settings.json to be synced: %v", err)
-	}
-	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatal(err)
-	}
-	override := doc["compaction"].(map[string]any)["modelOverrides"].(map[string]any)[testPiModel].(map[string]any)
-	if override["reserveTokens"] != float64(6144) || override["keepRecentTokens"] != float64(2048) {
-		t.Fatalf("legacy override = %+v, want reserve=6144 keep=2048", override)
-	}
-	if _, err := os.Stat(filepath.Join(isolatedPi, "settings.json")); !os.IsNotExist(err) {
-		t.Fatalf("isolated Pi settings.json should not be modified while legacy gateway is active (err=%v)", err)
-	}
-}
-
 func TestManagedPiRootCacheCachesRootsWithoutDiskScan(t *testing.T) {
 	base := t.TempDir()
 	stateDir := filepath.Join(base, "state")
-	legacyTools := filepath.Join(base, "legacy-tools")
-	legacyBifrost := filepath.Join(base, "legacy-bifrost")
-	legacyPi := filepath.Join(legacyTools, "gateway-home", ".pi", "agent")
-	modelsDir := filepath.Join(stateDir, "library", "models")
-	for _, dir := range []string{stateDir, legacyTools, legacyBifrost, legacyPi, modelsDir} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	ownedPath := filepath.Join(legacyTools, "owned.json")
-	ownedJSON := fmt.Sprintf(
-		`{"schema":"localmodels.owned/v1","gateway":{"bifrost":{"addr":"127.0.0.1:18581","app_dir":%q}}}`,
-		legacyBifrost,
-	)
-	if err := os.WriteFile(ownedPath, []byte(ownedJSON), 0o600); err != nil {
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(legacyBifrost, "config.json"), []byte(`{"providers":{"localmodels-lib-qwen3-4b-q4-k-m":{"keys":[]}}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(modelsDir, "qwen3-4b.json"), []byte(`{"state":"loaded","registration":{"provider":"localmodels-lib-qwen3-4b-q4-k-m"}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	writeModelSourceJSON(t, stateDir, map[string]any{
-		"schema":      modelSourceSchema,
-		"mode":        "local",
-		"runtime":     "pi",
-		"gateway_url": "http://127.0.0.1:18581",
-		"environment": map[string]string{"PI_CODING_AGENT_DIR": legacyPi},
-	})
 
 	cache := NewManagedPiRootCache(stateDir)
 	staticWant := []string{stateDir, ToolsDirectory(stateDir)}
 	if got := cache.Roots(); !slices.Equal(got, staticWant) {
 		t.Fatalf("initial cache.Roots() = %v, want %v", got, staticWant)
 	}
-
-	legacyWant := []string{stateDir, ToolsDirectory(stateDir), legacyTools}
-	if got := cache.Refresh(nil); !slices.Equal(got, legacyWant) {
-		t.Fatalf("cache.Refresh() = %v, want %v", got, legacyWant)
-	}
-
-	// Remove the underlying discovery inputs so a live ManagedPiRoots scan no
-	// longer sees legacyTools; cache.Roots() must keep the cached snapshot without
-	// scanning disk, and callers mutating the returned slice must not mutate it.
-	if err := os.RemoveAll(ownedPath); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.RemoveAll(modelsDir); err != nil {
-		t.Fatal(err)
-	}
-	if gotLive := ManagedPiRoots(nil, stateDir); !slices.Equal(gotLive, staticWant) {
-		t.Fatalf("live ManagedPiRoots after cleanup = %v, want %v", gotLive, staticWant)
-	}
-
-	gotCached := cache.Roots()
-	if !slices.Equal(gotCached, legacyWant) {
-		t.Fatalf("cache.Roots() after cleanup = %v, want %v", gotCached, legacyWant)
-	}
-	gotCached[0] = "/mutated"
-	if gotAgain := cache.Roots(); !slices.Equal(gotAgain, legacyWant) {
-		t.Fatalf("cache.Roots() after caller slice mutation = %v, want %v", gotAgain, legacyWant)
-	}
-
-	// Explicit Refresh observes the removed discovery inputs.
 	if got := cache.Refresh(nil); !slices.Equal(got, staticWant) {
-		t.Fatalf("cache.Refresh() after cleanup = %v, want %v", got, staticWant)
+		t.Fatalf("cache.Refresh() = %v, want %v", got, staticWant)
+	}
+	gotCached := cache.Roots()
+	gotCached[0] = "/mutated"
+	if gotAgain := cache.Roots(); !slices.Equal(gotAgain, staticWant) {
+		t.Fatalf("cache.Roots() after caller slice mutation = %v, want %v", gotAgain, staticWant)
 	}
 
 	customRoot := filepath.Join(base, "custom-root")
@@ -620,11 +512,11 @@ func TestLibrarySkipsPiSettingsSyncWhileSourceApplying(t *testing.T) {
 	}
 
 	fake := newFakeTool(t)
-	gatewayAgentDir := filepath.Join(ToolsDirectory(fake.tool.StateDirectory), "gateway-home", ".pi", "agent")
-	if err := os.MkdirAll(gatewayAgentDir, 0o700); err != nil {
+	managedAgentDir := ManagedPiDir(fake.tool.StateDirectory)
+	if err := os.MkdirAll(managedAgentDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	settingsPath := filepath.Join(gatewayAgentDir, "settings.json")
+	settingsPath := filepath.Join(managedAgentDir, "settings.json")
 	const initialSettings = `{"defaultProvider":"localmodels-library"}`
 	if err := os.WriteFile(settingsPath, []byte(initialSettings), 0o600); err != nil {
 		t.Fatal(err)
@@ -633,21 +525,6 @@ func TestLibrarySkipsPiSettingsSyncWhileSourceApplying(t *testing.T) {
 	row := model(testModel, "loaded")
 	row["effective_posture"] = map[string]any{"context_tokens": 16384, "slots": 1}
 	fake.write("status.json", status(row))
-	if err := os.WriteFile(filepath.Join(fake.state, "source-apply.json"), []byte(`{
-		"schema": "localmodels.model-source-status/v1",
-		"mode": "local",
-		"runtime": "pi",
-		"runtime_model": "localmodels-library/localmodels-lib-qwen3-4b-q4-k-m/Qwen3-4B-Q4_K_M",
-		"gateway_url": "http://127.0.0.1:18480",
-		"environment": {},
-		"byok": {"configured": false, "key_saved": false}
-	}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	sleepPath := filepath.Join(fake.state, "source-apply-sleep")
-	if err := os.WriteFile(sleepPath, []byte("300ms"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 
 	var active atomic.Pointer[ModelSource]
 	library := New(Options{
@@ -665,9 +542,11 @@ func TestLibrarySkipsPiSettingsSyncWhileSourceApplying(t *testing.T) {
 	var refreshedInOnApplied bool
 	var syncedInOnApplied bool
 	ms := NewModelSource(ModelSourceOptions{
-		Tool:         &fake.tool,
-		Environment:  map[string]string{"LOCALMODELS_FAKE_TOOL": "1"},
-		JobDirectory: t.TempDir(),
+		StateDirectory: fake.tool.StateDirectory,
+		Tool:           &fake.tool,
+		Library:        library,
+		Environment:    map[string]string{"LOCALMODELS_FAKE_TOOL": "1"},
+		JobDirectory:   t.TempDir(),
 		OnApplied: func(ctx context.Context) map[string][]RuntimeModelOption {
 			active.Load().WithPiSettingsSync(func() { syncedInOnApplied = true })
 			library.Refresh(ctx)
@@ -677,36 +556,22 @@ func TestLibrarySkipsPiSettingsSyncWhileSourceApplying(t *testing.T) {
 	})
 	active.Store(ms)
 
-	applyCalls := func() int {
-		calls, err := os.ReadFile(filepath.Join(fake.state, "source-calls.log"))
-		if err != nil {
-			return 0
-		}
-		return strings.Count(string(calls), "apply ")
-	}
-
-	applyDone := make(chan error, 1)
-	go func() {
-		_, err := ms.Apply(t.Context(), ModelSourceApply{Mode: "local", Runtime: "pi"})
-		applyDone <- err
-	}()
-
-	waitFor(t, "source apply child process start", func() bool {
-		return applyCalls() == 1
-	})
-
-	// Background Refresh while source_apply holds the write lock skips without
-	// blocking and leaves settings.json untouched.
+	// While source apply holds the exclusive write lock, Refresh skips
+	// settings.json sync without blocking and leaves settings.json untouched.
+	ms.settingsSyncMu.Lock()
 	library.Refresh(t.Context())
 	rawDuringApply, err := os.ReadFile(settingsPath)
 	if err != nil {
+		ms.settingsSyncMu.Unlock()
 		t.Fatal(err)
 	}
 	if string(rawDuringApply) != initialSettings {
-		t.Fatalf("settings.json modified while source_apply held write lock: %q", rawDuringApply)
+		ms.settingsSyncMu.Unlock()
+		t.Fatalf("settings.json modified while write lock held: %q", rawDuringApply)
 	}
+	ms.settingsSyncMu.Unlock()
 
-	if err := <-applyDone; err != nil {
+	if _, err := ms.Apply(t.Context(), ModelSourceApply{Mode: "local", Runtime: "pi"}); err != nil {
 		t.Fatalf("ModelSource.Apply = %v", err)
 	}
 	if !refreshedInOnApplied || !syncedInOnApplied {
@@ -731,8 +596,7 @@ func TestLibrarySkipsPiSettingsSyncWhileSourceApplying(t *testing.T) {
 	}
 
 	// Reverse direction: while an in-flight WithPiSettingsSync holds the shared
-	// read lock, ModelSource.Apply must wait before launching source_apply.
-	_ = os.Remove(sleepPath)
+	// read lock, ModelSource.Apply waits until it finishes before applying.
 	syncStarted := make(chan struct{})
 	releaseSync := make(chan struct{})
 	syncDone := make(chan struct{})
@@ -751,16 +615,11 @@ func TestLibrarySkipsPiSettingsSyncWhileSourceApplying(t *testing.T) {
 		secondApplyDone <- err
 	}()
 
-	// Wait until Apply has queued on settingsSyncMu.Lock(), which prevents new
-	// TryRLock readers from entering.
 	waitFor(t, "Apply queued on settingsSyncMu write lock", func() bool {
 		entered := false
 		ms.WithPiSettingsSync(func() { entered = true })
 		return !entered
 	})
-	if got := applyCalls(); got != 1 {
-		t.Fatalf("source_apply started while WithPiSettingsSync held read lock (calls=%d, want 1)", got)
-	}
 	select {
 	case err := <-secondApplyDone:
 		t.Fatalf("ModelSource.Apply returned early while read lock held: %v", err)
@@ -771,9 +630,6 @@ func TestLibrarySkipsPiSettingsSyncWhileSourceApplying(t *testing.T) {
 	<-syncDone
 	if err := <-secondApplyDone; err != nil {
 		t.Fatalf("second ModelSource.Apply = %v", err)
-	}
-	if got := applyCalls(); got != 2 {
-		t.Fatalf("source_apply calls after read lock released = %d, want 2", got)
 	}
 }
 

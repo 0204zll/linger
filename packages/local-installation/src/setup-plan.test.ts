@@ -35,19 +35,16 @@ const upstream = (available = true) => ({
         }
       : null,
   },
-  harness: {
-    schema: "localmodels.harness-status/v1",
-    runtimes: ["codex", "claude", "pi"].map((runtime) => ({
-      runtime,
-      installed: runtime === "pi",
-      authenticated: runtime === "pi",
-    })),
-  },
-  recommendation: available ? "local-models" : "pi",
 });
 const runner = (value: object = upstream()) =>
-  vi.fn(async () => ({ code: 0, stdout: JSON.stringify(value), stderr: "" }));
-it("delegates all hardware policy, runtime detection, estimates and recommendation upstream", async () => {
+  vi.fn<
+    (
+      home: string,
+      args: string[],
+      options?: unknown,
+    ) => Promise<{ code: number; stdout: string; stderr: string }>
+  >(async () => ({ code: 0, stdout: JSON.stringify(value), stderr: "" }));
+it("delegates hardware evaluation to localmodels without --root or --no-harness", async () => {
   const localmodels = runner();
   const home = path.resolve("/owned");
   const report = await inspectWithoutDaemon({
@@ -59,8 +56,6 @@ it("delegates all hardware policy, runtime detection, estimates and recommendati
     [
       "setup",
       "inspect",
-      "--root",
-      path.join(home, "runtime", "harness"),
       "--model-base-dir",
       path.join(home, "runtime", "localmodels", "models"),
       "--decision",
@@ -89,8 +84,10 @@ it("delegates all hardware policy, runtime detection, estimates and recommendati
   });
   expect(report.localModels).not.toHaveProperty("minimum");
   expect(report.runtimes[2]).toMatchObject({
-    installed: true,
-    auth: "authenticated",
+    choice: "pi",
+    installed: false,
+    auth: "unauthenticated",
+    status: "not_installed",
     estimate: {
       downloadBytes: null,
       diskBytes: null,
@@ -100,18 +97,18 @@ it("delegates all hardware policy, runtime detection, estimates and recommendati
   });
   expect(report.recommendation).toBe("local-models");
 });
-it("preserves upstream rejection and never substitutes downstream eligibility", async () => {
+it("preserves upstream rejection and defaults recommendation to claude without daemon observations", async () => {
   const localmodels = runner(upstream(false));
   const report = await inspectWithoutDaemon({ localmodels });
   expect(report.localModels.state).toBe("unavailable");
   expect(report.localModels.reasons).toEqual([
     { code: "upstream_policy", message: "Upstream rejected this host" },
   ]);
-  expect(report.recommendation).toBe("pi");
+  expect(report.recommendation).toBe("claude");
   expect(report.localModels.estimate.downloadBytes).toBeNull();
 });
-it("recommends the next runtime while the local plan waits for free memory (tool without stack.state)", async () => {
-  const freeMemory = (installed: boolean) => {
+it("recommends the next daemon runtime while the local plan waits for free memory (tool without stack.state)", async () => {
+  const freeMemory = () => {
     const value = upstream();
     return {
       ...value,
@@ -125,17 +122,31 @@ it("recommends the next runtime while the local plan waits for free memory (tool
           },
         ],
       },
-      harness: {
-        ...value.harness,
-        runtimes: value.harness.runtimes.map((row) => ({
-          ...row,
-          installed: installed && row.installed,
-        })),
-      },
     };
   };
-  const report = await inspectWithoutDaemon({
-    localmodels: runner(freeMemory(true)),
+  const piReady = vi.fn(async () => [
+    {
+      type: "codex" as const,
+      status: "not_installed" as const,
+      installed: false,
+      authenticated: false,
+    },
+    {
+      type: "claude" as const,
+      status: "not_installed" as const,
+      installed: false,
+      authenticated: false,
+    },
+    {
+      type: "pi" as const,
+      status: "ready" as const,
+      installed: true,
+      authenticated: true,
+    },
+  ]);
+  const report = await inspectSetup({
+    localmodels: runner(freeMemory()),
+    probeRuntimes: piReady,
   });
   expect(report.localModels).toMatchObject({
     eligible: false,
@@ -152,13 +163,14 @@ it("recommends the next runtime while the local plan waits for free memory (tool
   expect(report.localModels).not.toHaveProperty("memory");
   expect(report.recommendation).toBe("pi");
   const bare = await inspectWithoutDaemon({
-    localmodels: runner(freeMemory(false)),
+    localmodels: runner(freeMemory()),
   });
-  expect(bare.recommendation).toBe("codex");
+  expect(bare.recommendation).toBe("claude");
   // The reason code alone holds the plan too.
-  const { basis: _, ...stack } = freeMemory(true).stack;
-  const coded = await inspectWithoutDaemon({
-    localmodels: runner({ ...freeMemory(true), stack }),
+  const { basis: _, ...stack } = freeMemory().stack;
+  const coded = await inspectSetup({
+    localmodels: runner({ ...freeMemory(), stack }),
+    probeRuntimes: piReady,
   });
   expect(coded.localModels).toMatchObject({
     state: "blocked-now",
@@ -168,7 +180,7 @@ it("recommends the next runtime while the local plan waits for free memory (tool
   const ready = await inspectWithoutDaemon({ localmodels: runner() });
   expect(ready.localModels).not.toHaveProperty("basis");
 });
-it("reads the tool's blocked-now state, memory and recommendation", async () => {
+it("reads the tool's blocked-now state and memory counts", async () => {
   const value = upstream();
   const blocked = {
     ...value,
@@ -191,7 +203,6 @@ it("reads the tool's blocked-now state, memory and recommendation", async () => 
         vramRequiredBytes: 8,
       },
     },
-    recommendation: "codex",
   };
   const report = await inspectWithoutDaemon({ localmodels: runner(blocked) });
   expect(report.localModels).toMatchObject({
@@ -207,8 +218,7 @@ it("reads the tool's blocked-now state, memory and recommendation", async () => 
     },
     estimate: { model: "upstream-model" },
   });
-  // The tool's non-local pick stands, even with Pi installed.
-  expect(report.recommendation).toBe("codex");
+  expect(report.recommendation).toBe("claude");
   // The tool's state wins over the older marks; null fields stay out.
   const ready = await inspectWithoutDaemon({
     localmodels: runner({
@@ -426,13 +436,13 @@ it("checks the installation target while keeping tool state in the existing home
   expect(localmodels).toHaveBeenCalledWith(
     home,
     expect.arrayContaining([
-      "--root",
-      path.join(targetHome, "runtime", "harness"),
       "--model-base-dir",
       path.join(targetHome, "runtime", "localmodels", "models"),
     ]),
     expect.anything(),
   );
+  expect(localmodels.mock.calls[0]?.[1]).not.toContain("--root");
+  expect(localmodels.mock.calls[0]?.[1]).not.toContain("--no-harness");
 });
 
 it("preserves WINDOWS_PRIVATE_PATH_UNSAFE refusals instead of wrapping them as LOCALMODELS_SETUP_UNAVAILABLE", async () => {
@@ -775,26 +785,4 @@ it("keeps bundled Pi excluded from both localmodels and daemon setup inspection"
   expect(probeRuntimes.mock.calls[0]?.[0]?.includeBundled).not.toBe(true);
   expect(daemonBacked.recommendation).not.toBe("pi");
   expect(daemonBacked.recommendation).toBe("claude");
-
-  const fallbackLocalmodels = runner({
-    ...base,
-    harness: {
-      schema: "localmodels.harness-status/v1",
-      runtimes: ["codex", "claude", "pi"].map((runtime) => ({
-        runtime,
-        installed: false,
-        authenticated: false,
-      })),
-    },
-    recommendation: "codex",
-  });
-  const legacyFallback = await inspectWithoutDaemon({
-    localmodels: fallbackLocalmodels,
-  });
-  expect(fallbackLocalmodels).toHaveBeenCalledWith(
-    expect.any(String),
-    expect.any(Array),
-    expect.objectContaining({ bundledPi: null }),
-  );
-  expect(legacyFallback.recommendation).toBe("codex");
 });

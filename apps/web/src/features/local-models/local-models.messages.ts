@@ -165,11 +165,12 @@ export const localModelsMessages = defineMessages("localModels", {
   copyEndpointOf: "Copy {name} endpoint",
   copiedEndpointOf: "Copied {name} endpoint",
   copyEndpoint: "Copy endpoint",
-  gatewayPiNotInstalled: "Bifrost · Pi not installed",
-  gatewayReady: "Ready · Bifrost (Pi)",
-  gatewayRegistering: "Bifrost · Registering with Pi…",
-  gatewaySettingUp: "Bifrost · Setting up Pi…",
-  gatewayPiUnavailable: "Bifrost · Pi unavailable",
+  gatewayDirect: "Direct (Pi)",
+  gatewayPiNotInstalled: "Direct · Pi not installed",
+  gatewayReady: "Ready · Direct (Pi)",
+  gatewayRegistering: "Direct · Registering with Pi…",
+  gatewaySettingUp: "Direct · Setting up Pi…",
+  gatewayPiUnavailable: "Direct · Pi unavailable",
   factLastDownload: "Last download",
   factLastLoad: "Last load",
   factCapabilities: "Capabilities",
@@ -185,7 +186,7 @@ export const localModelsMessages = defineMessages("localModels", {
   factContext: "Context",
   factLicense: "License",
   factUsedBy: "Used by",
-  factGateway: "Gateway",
+  factGateway: "Connection",
   factEndpoint: "Endpoint",
   factFreeDisk: "Free disk",
   factModelStorage: "Model storage",
@@ -289,9 +290,10 @@ export const localModelsMessages = defineMessages("localModels", {
   modeSubscription: "Subscription",
   sourceByok: "BYOK · {model}",
   sourceSubscription: "Subscription · {runtime}",
-  byokExplanation: "Use your own OpenAI- or Anthropic-compatible endpoint.",
+  byokExplanation:
+    "Use your own OpenAI- or Anthropic-compatible endpoint with Pi.",
   switched: "Switched.",
-  agentsNowUse: "Agents now use {source}.",
+  agentsNowUse: "Pi Agents now use {source}.",
   agentsMoved: {
     one: "{count} Agent was moved.",
     other: "{count} Agents were moved.",
@@ -302,12 +304,12 @@ export const localModelsMessages = defineMessages("localModels", {
   },
   terminateTitle: "End running tasks?",
   terminateDescription: {
-    one: "{names} is working on tasks on {computer}. Switching now ends them for good; to keep them, switch later.",
+    one: "{names} is working on tasks on {computer}. Switching Pi's model source ends them for good; to keep them, switch later.",
     other:
-      "{names} are working on tasks on {computer}. Switching now ends them for good; to keep them, switch later.",
+      "{names} are working on tasks on {computer}. Switching Pi's model source ends them for good; to keep them, switch later.",
   },
   terminateDescriptionSome:
-    "Some Agents are working on tasks on {computer}. Switching now ends them for good; to keep them, switch later.",
+    "Some Pi Agents are working on tasks on {computer}. Switching now ends them for good; to keep them, switch later.",
   terminateConfirm: "Terminate tasks & Switch",
   modelSource: "Model source",
   inUse: "In use",
@@ -625,10 +627,9 @@ export const localModelsMessages = defineMessages("localModels", {
   // Why a model-source switch, endpoint test or read failed.
   sourceAgentsWorking: "Agents on this computer are working on tasks.",
   sourceByokAuthFailed: "The endpoint rejected the API key.",
-  sourceByokGatewayFailed:
-    "The computer couldn't configure its local BYOK gateway.",
+  sourceByokGatewayFailed: "The computer couldn't configure its BYOK profile.",
   sourceByokGatewayFailedDetail:
-    "The computer couldn't configure its local BYOK gateway: {detail}",
+    "The computer couldn't configure its BYOK profile: {detail}",
   sourceByokInvalidConfig:
     "The computer can't use this endpoint. An HTTPS endpoint needs an API key; plain HTTP works only on this computer or your local network.",
   sourceByokNotFound:

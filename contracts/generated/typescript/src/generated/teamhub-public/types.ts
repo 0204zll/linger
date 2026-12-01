@@ -5649,6 +5649,8 @@ export interface components {
       runtime_model: string;
       reasoning_effort?: components["schemas"]["AgentReasoningEffort"];
       gateway_url?: string;
+      /** @description True when the Computer connects BYOK and local models directly to built-in Pi without a separate gateway, keeping external subscription Runtimes isolated. */
+      direct_pi?: boolean;
       byok: components["schemas"]["ByokSummary"];
     };
     /** @description Current model source state of one Local Computer as viewed from Settings. */
@@ -5703,7 +5705,7 @@ export interface components {
       context_window?: number;
       reuse_saved_key?: boolean;
     };
-    /** @description Owner request to switch a Computer between local models, native subscriptions, and BYOK on Bifrost. When active Runs exist on the Computer's affected Agents and force_terminate is false, TeamHub refuses with 409 AGENT_HAS_ACTIVE_RUNS; retrying with force_terminate true terminates those Runs and applies the switch. */
+    /** @description Owner request to switch a Computer between local models, native subscriptions, and BYOK. When active Runs exist on the Computer's affected Agents and force_terminate is false, TeamHub refuses with 409 AGENT_HAS_ACTIVE_RUNS; retrying with force_terminate true terminates those Runs and applies the switch. */
     ModelSourceSwitchRequest: {
       mode: components["schemas"]["ModelSourceMode"];
       runtime?: components["schemas"]["ModelSourceRuntime"];

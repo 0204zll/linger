@@ -4852,8 +4852,8 @@
               : "";
       // BYOK. Requests go to the base URL + path + endpoint, used verbatim;
       // path and endpoint are optional, and a grey value is the default that
-      // is sent. The wire format follows the end of that address, else the
-      // runtime's own, so Bifrost passes the runtime's requests through.
+      // is sent. The wire format follows the end of that address, else Pi's
+      // default format, so Pi talks directly to the endpoint.
       // Nothing probes: Test sends one request to that one address.
       // Keep these format endings, runtime defaults and path validation in
       // sync with packages/service-kit/src/byok-endpoint.ts (source of truth).
@@ -5803,7 +5803,7 @@
       const signInByok = byokFields(
         $("signin-byok-fields"),
         "signin-byok",
-        () => state.localServer.signIn?.runtime ?? "claude",
+        () => "pi",
         () => {},
         {
           allowRuntime: false,

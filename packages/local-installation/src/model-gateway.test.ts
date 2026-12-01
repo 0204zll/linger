@@ -1,18 +1,24 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import {
   initializeInstance,
   privateDirectory,
   atomicPrivate,
 } from "./instance.js";
-import { prepareModelGateway, stopModelGateway } from "./model-gateway.js";
+import {
+  prepareModelGateway,
+  retireLegacyFoundationsController,
+  stopModelGateway,
+} from "./model-gateway.js";
+
 const roots: string[] = [];
 afterEach(async () => {
   for (const root of roots.splice(0))
     await rm(root, { recursive: true, force: true });
 });
+
 async function fixture() {
   const home = await mkdtemp(path.join(os.tmpdir(), "linger-gateway-"));
   roots.push(home);
@@ -27,52 +33,15 @@ async function fixture() {
     path.join(root, "caller.key"),
     "private-gateway-key-0123456789",
   );
-  const binding = {
-    schema: "localmodels.gateway/v1",
-    baseUrl: "http://127.0.0.1:43210/v1",
-    containerBaseUrl: "http://host.docker.internal:43210/v1",
-    apiKeyFile: path.join(root, "caller.key"),
-    runtime: "codex",
-    ready: true,
-    authenticated: false,
-    models: [],
-  };
-  const run = vi.fn<typeof import("./localmodels-tool.js").runLocalmodels>(
-    async () => ({
-      code: 0,
-      stdout: JSON.stringify(binding),
-      stderr: "",
-    }),
-  );
   return {
     home,
     instance,
     root,
-    binding,
-    run,
     signal: new AbortController().signal,
   };
 }
-async function localController(f: Awaited<ReturnType<typeof fixture>>) {
-  const root = path.join(f.home, "runtime/model-services");
-  await privateDirectory(root);
-  const binding = {
-    schema: "localmodels.service-controller-binding/v1",
-    baseUrl: "http://127.0.0.1:43211",
-    keyFile: path.join(root, "control.key"),
-    bridgeRoot: path.join(root, "bridge"),
-  };
-  await atomicPrivate(
-    binding.keyFile,
-    JSON.stringify("private-control-key-0123456789"),
-  );
-  await atomicPrivate(
-    path.join(f.instance.root, "model-services.json"),
-    JSON.stringify(binding),
-  );
-  return binding;
-}
-/** What an earlier release left: an owned gateway and its descriptor. */
+
+/** What an earlier release left: an owned gateway state and its descriptor. */
 async function earlierGateway(f: Awaited<ReturnType<typeof fixture>>) {
   await atomicPrivate(
     path.join(f.root, "gateway.json"),
@@ -80,60 +49,33 @@ async function earlierGateway(f: Awaited<ReturnType<typeof fixture>>) {
   );
   await atomicPrivate(
     path.join(f.instance.root, "model-gateway.json"),
-    JSON.stringify(f.binding),
+    JSON.stringify({ schema: "localmodels.gateway/v1", ready: true }),
   );
 }
+
 const exists = (file: string) =>
   readFile(file).then(
     () => true,
     () => false,
   );
 
-it.each(["codex", "claude", "pi"] as const)(
-  "prepares no gateway for %s on its own sign-in",
-  async (runtime) => {
-    const f = await fixture();
-    await prepareModelGateway(
-      f.instance,
-      runtime,
-      { home: f.home, signal: f.signal },
-      { run: f.run },
-    );
-    await prepareModelGateway(
-      f.instance,
-      { runtime, modelSource: "runtime" },
-      { home: f.home, signal: f.signal },
-      { run: f.run },
-    );
-    expect(f.run).not.toHaveBeenCalled();
-    expect(await exists(path.join(f.instance.root, "model-gateway.json"))).toBe(
-      false,
-    );
-  },
-);
-
-it.each(["pi", "codex", "claude"] as const)(
-  "binds the local stack gateway for local models served by %s",
-  async (runtime) => {
-    const f = await fixture();
-    const controller = await localController(f);
-    await prepareModelGateway(
-      f.instance,
-      { runtime, modelSource: "local" },
-      { home: f.home, signal: f.signal },
-      { run: f.run },
-    );
-    expect(f.run).not.toHaveBeenCalled();
-    expect(
-      JSON.parse(
-        await readFile(
-          path.join(f.instance.root, "model-gateway.json"),
-          "utf8",
-        ),
-      ),
-    ).toEqual(controller);
-  },
-);
+it.each([
+  "codex",
+  "claude",
+  "pi",
+  "local-models",
+  { runtime: "pi", modelSource: "local" },
+  { runtime: "pi", modelSource: "byok" },
+] as const)("prepares no gateway descriptor for %o", async (choice) => {
+  const f = await fixture();
+  await prepareModelGateway(f.instance, choice, {
+    home: f.home,
+    signal: f.signal,
+  });
+  expect(await exists(path.join(f.instance.root, "model-gateway.json"))).toBe(
+    false,
+  );
+});
 
 it("reads the stored local-models choice as the local source served by Pi", async () => {
   const { setupSelection } = await import("./setup-plan.js");
@@ -147,160 +89,105 @@ it("reads the stored local-models choice as the local source served by Pi", asyn
   });
 });
 
-it.each(["codex", "claude", "pi"] as const)(
-  "stops the gateway an earlier release started for %s and keeps its data",
-  async (runtime) => {
+it.each(["codex", "claude", "pi", "local-models"] as const)(
+  "removes legacy gateway state and model-gateway.json for %s without spawning Python",
+  async (choice) => {
     const f = await fixture();
     await earlierGateway(f);
     const events: string[] = [];
-    await prepareModelGateway(
-      f.instance,
-      runtime,
-      {
-        home: f.home,
-        signal: f.signal,
-        onEvent: (event) => events.push(event.message),
-      },
-      { run: f.run },
-    );
-    expect(f.run).toHaveBeenCalledOnce();
-    expect(f.run).toHaveBeenCalledWith(
-      f.home,
-      ["gateway", "stop", "--root", f.root, "--json"],
-      expect.objectContaining({ signal: f.signal }),
-    );
-    expect(f.run.mock.calls[0]![1]).not.toContain("ensure");
+    await prepareModelGateway(f.instance, choice, {
+      home: f.home,
+      signal: f.signal,
+      onEvent: (event) => events.push(event.message),
+    });
     expect(events.join("\n")).toContain("earlier installation");
     expect(await exists(path.join(f.instance.root, "model-gateway.json"))).toBe(
       false,
     );
+    expect(await exists(path.join(f.root, "gateway.json"))).toBe(false);
     expect(await exists(path.join(f.root, "caller.key"))).toBe(true);
-    expect(await exists(path.join(f.root, "gateway.json"))).toBe(true);
   },
 );
 
-it("continues setup when the earlier gateway cannot be stopped and logs why", async () => {
+it("is a clean no-op when no legacy gateway files exist", async () => {
   const f = await fixture();
-  await earlierGateway(f);
-  f.run.mockResolvedValueOnce({
-    code: 1,
-    stdout: JSON.stringify({
-      schema: "localmodels.gateway-error/v1",
-      code: "GATEWAY_ACTION_FAILED",
-      message: "Gateway process is owned by another user.",
-    }),
-    stderr: "Authorization: Bearer private-header-value",
-  });
-  const events: string[] = [];
-  await prepareModelGateway(
-    f.instance,
-    "claude",
-    {
-      home: f.home,
-      signal: f.signal,
-      onEvent: (event) => events.push(event.message),
-    },
-    { run: f.run },
-  );
-  const log = events.join("\n");
-  expect(log).toContain(
-    "could not be stopped: The owned model gateway could not be stopped: Gateway process is owned by another user.",
-  );
-  expect(log).not.toContain("private-header-value");
+  await stopModelGateway(f.instance, f.signal);
   expect(await exists(path.join(f.instance.root, "model-gateway.json"))).toBe(
     false,
   );
 });
 
-it("moves an upgraded instance from an earlier gateway to local models", async () => {
+it("retires legacy foundations controller over loopback", async () => {
   const f = await fixture();
-  await earlierGateway(f);
-  const controller = await localController(f);
-  await prepareModelGateway(
-    f.instance,
-    "local-models",
-    { home: f.home, signal: f.signal },
-    { run: f.run },
+  const msDir = path.join(f.home, "runtime", "model-services");
+  await privateDirectory(msDir);
+  await atomicPrivate(
+    path.join(msDir, "control.json"),
+    JSON.stringify({
+      schema: "localmodels.service-controller/v1",
+      port: 19442,
+    }),
   );
-  expect(f.run).not.toHaveBeenCalled();
-  expect(
-    JSON.parse(
-      await readFile(path.join(f.instance.root, "model-gateway.json"), "utf8"),
-    ),
-  ).toEqual(controller);
-  // The local stack owns its controller; stop only touches the old gateway.
-  await stopModelGateway(f.instance, f.signal, { run: f.run });
-  expect(f.run.mock.calls.at(-1)?.[1]).toEqual([
-    "gateway",
-    "stop",
-    "--root",
-    f.root,
-    "--json",
+  await atomicPrivate(
+    path.join(msDir, "control.key"),
+    JSON.stringify("secret-k"),
+  );
+  const requests: { url: string; auth: string | null; method?: string }[] = [];
+  const fakeFetch: typeof fetch = async (input, init) => {
+    const headers = new Headers(init?.headers);
+    const url =
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url;
+    requests.push({
+      url,
+      auth: headers.get("Authorization"),
+      method: init?.method,
+    });
+    return new Response("{}", { status: 202 });
+  };
+  await retireLegacyFoundationsController(f.home, f.signal, fakeFetch);
+  expect(requests).toEqual([
+    {
+      url: "http://127.0.0.1:19442/v1/controller/stop",
+      auth: "Bearer secret-k",
+      method: "POST",
+    },
   ]);
 });
 
-it("stops nothing when no owned gateway was recorded", async () => {
+it("retires legacy foundations controller when control.json is owner-readable 0644", async () => {
   const f = await fixture();
-  await localController(f);
-  await prepareModelGateway(
-    f.instance,
-    "local-models",
-    { home: f.home, signal: f.signal },
-    { run: f.run },
+  const msDir = path.join(f.home, "runtime", "model-services");
+  await privateDirectory(msDir);
+  const controlJson = path.join(msDir, "control.json");
+  await writeFile(
+    controlJson,
+    JSON.stringify({
+      schema: "localmodels.service-controller/v1",
+      port: 19443,
+    }),
   );
-  await stopModelGateway(f.instance, f.signal, { run: f.run });
-  expect(f.run).not.toHaveBeenCalled();
-});
-
-it("refuses local application binding without a verified controller descriptor", async () => {
-  const f = await fixture();
-  await expect(
-    prepareModelGateway(
-      f.instance,
-      "local-models",
-      { home: f.home, signal: f.signal },
-      { run: f.run },
-    ),
-  ).rejects.toThrow();
-  expect(f.run).not.toHaveBeenCalled();
-});
-
-it("rejects changed local bridge endpoints and control credentials before application startup", async () => {
-  const f = await fixture();
-  const original = await localController(f);
-  for (const value of [
-    { ...original, keyFile: "/outside/control.key" },
-    { ...original, bridgeRoot: "/outside/bridge" },
-    { ...original, baseUrl: "http://foreign.example:43211" },
-  ]) {
-    await atomicPrivate(
-      path.join(f.instance.root, "model-services.json"),
-      JSON.stringify(value),
-    );
-    await expect(
-      prepareModelGateway(
-        f.instance,
-        "local-models",
-        { home: f.home, signal: f.signal },
-        { run: f.run },
-      ),
-    ).rejects.toThrow();
+  if (process.platform !== "win32") {
+    await chmod(controlJson, 0o644);
   }
   await atomicPrivate(
-    path.join(f.instance.root, "model-services.json"),
-    JSON.stringify(original),
+    path.join(msDir, "control.key"),
+    JSON.stringify("secret-k-2"),
   );
-  await atomicPrivate(
-    original.keyFile,
-    JSON.stringify("invalid secret with spaces"),
-  );
-  await expect(
-    prepareModelGateway(
-      f.instance,
-      "local-models",
-      { home: f.home, signal: f.signal },
-      { run: f.run },
-    ),
-  ).rejects.toThrow();
-  expect(f.run).not.toHaveBeenCalled();
+  const requests: string[] = [];
+  const fakeFetch: typeof fetch = async (input) => {
+    requests.push(
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url,
+    );
+    return new Response("{}", { status: 202 });
+  };
+  await retireLegacyFoundationsController(f.home, f.signal, fakeFetch);
+  expect(requests).toEqual(["http://127.0.0.1:19443/v1/controller/stop"]);
 });

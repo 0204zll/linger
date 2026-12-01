@@ -23,6 +23,7 @@ import {
   type LocalRuntimeType,
   type LocalSkillScanCommand,
   type LocalSkillScanResult,
+  normalizeLocalPiModel,
 } from "./local-computer-management.js";
 import { RunnerCliCredentials } from "./runner-cli-credentials.js";
 import {
@@ -460,12 +461,17 @@ export class RunnerGateway
         Number.isSafeInteger(row.concurrency) &&
         row.concurrency >= 1
       ) {
-        loadedConcurrency.set(row.pi_model, row.concurrency);
+        loadedConcurrency.set(
+          normalizeLocalPiModel(row.pi_model),
+          row.concurrency,
+        );
       }
     }
     if (loadedConcurrency.size === 0) return models;
     return models.map((model) => {
-      const concurrency = loadedConcurrency.get(model.id);
+      const concurrency = loadedConcurrency.get(
+        normalizeLocalPiModel(model.id),
+      );
       return concurrency === undefined ? model : { ...model, concurrency };
     });
   }

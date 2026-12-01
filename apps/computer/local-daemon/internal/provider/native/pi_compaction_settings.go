@@ -39,7 +39,7 @@ const (
 )
 
 // ErrUnmanagedPiAgentDir reports a refusal to write outside Linger-managed Pi
-// agent directories (gateway-home/.pi/agent and byok-home/.pi/agent).
+// agent directories (pi-home/.pi/agent and legacy gateway-home/byok-home).
 var ErrUnmanagedPiAgentDir = errors.New("Pi agent directory is not Linger-managed")
 
 var piSettingsSyncMu sync.Mutex
@@ -122,7 +122,7 @@ func piAgentDirFromEnv(env []string) string {
 }
 
 // IsManagedPiAgentDir reports whether agentDir points strictly to a
-// Linger-managed Pi agent directory (<managed-root>/(gateway-home|byok-home)/.pi/agent)
+// Linger-managed Pi agent directory (<managed-root>/(pi-home|gateway-home|byok-home)/.pi/agent)
 // rather than a user's personal ~/.pi/agent directory.
 func IsManagedPiAgentDir(agentDir string, stateDirs ...string) bool {
 	trimmed := strings.TrimSpace(agentDir)
@@ -183,7 +183,7 @@ func piHasManagedAgentLayout(dir string, allowedRoots map[string]struct{}) bool 
 	}
 	profileDir := filepath.Dir(piDir)
 	profileBase := filepath.Base(profileDir)
-	if profileBase != "gateway-home" && profileBase != "byok-home" {
+	if profileBase != "pi-home" && profileBase != "gateway-home" && profileBase != "byok-home" {
 		return false
 	}
 	parentDir := filepath.Dir(profileDir)

@@ -229,7 +229,7 @@ export interface Transfer {
 export interface LocalServerPlan {
   // "local" runs tasks on an inference model deployed on this computer.
   readonly runtime: "recommended" | "codex" | "claude" | "pi" | "local";
-  // Optional BYOK configuration mounted onto local Bifrost.
+  // Optional BYOK configuration connected directly to Linger's bundled Pi.
   readonly byok?: SetupByokConfig;
   // Provider keys edited on the page, saved before the installer runs.
   readonly keys?: ProviderKeyChanges;

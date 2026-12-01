@@ -6,18 +6,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"maps"
+	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
@@ -26,10 +26,7 @@ import (
 )
 
 const (
-	modelSourceSchema       = "localmodels.model-source/v1"
-	modelSourceStatusSchema = "localmodels.model-source-status/v1"
-	modelSourceCheckSchema  = "localmodels.byok-check/v1"
-	modelSourceModelsSchema = "localmodels.byok-models/v1"
+	modelSourceSchema = "localmodels.model-source/v1"
 
 	// Leave headroom inside the Runner Gateway's 180s apply budget so the
 	// Computer returns a structured MODEL_SOURCE_TIMEOUT before the gateway aborts.
@@ -39,13 +36,12 @@ const (
 	defaultModelSourceStatusTimeout = 40 * time.Second
 	defaultByokTestTimeout          = 40 * time.Second
 	// Reserve 15s inside Apply's 165s budget for synchronous post-apply Runtime
-	// discovery (giving `source apply` 150s) while capping discovery at 30s when
-	// `source apply` finishes earlier.
+	// discovery while capping discovery at 30s when apply finishes earlier.
 	defaultOnAppliedReserve = 15 * time.Second
 	defaultOnAppliedMax     = 30 * time.Second
 )
 
-// ModelSourceError carries a structured error code and message from localmodels
+// ModelSourceError carries a structured error code and message from model
 // source operations without exposing local file paths or credentials.
 type ModelSourceError struct {
 	Code      string
@@ -63,7 +59,7 @@ type ModelSourceApply struct {
 	Byok         *wire.ByokConfigInput
 }
 
-// OverlayState is the active model-source profile persisted by localmodels in
+// OverlayState is the active model-source profile persisted in
 // <state_dir>/model-source.json.
 type OverlayState struct {
 	Mode         string
@@ -74,6 +70,10 @@ type OverlayState struct {
 	GatewayURL   string
 	Environment  map[string]string
 	RuntimePaths map[string]string
+	// NeedsCleanup is true when the persisted file still carries legacy
+	// CODEX_HOME/CLAUDE_CONFIG_DIR overrides, a stale non-pi runtime, a stale
+	// local gateway_url, or an older profile directory path.
+	NeedsCleanup bool
 }
 
 type storedModelSourceFile struct {
@@ -81,16 +81,24 @@ type storedModelSourceFile struct {
 	Mode         string            `json:"mode"`
 	Runtime      string            `json:"runtime"`
 	RuntimeModel string            `json:"runtime_model"`
-	ModelLabel   string            `json:"model_label"`
+	ModelLabel   string            `json:"model_label,omitempty"`
 	GatewayURL   *string           `json:"gateway_url"`
 	Environment  map[string]string `json:"environment"`
-	RuntimePaths map[string]string `json:"runtime_paths"`
+	RuntimePaths map[string]string `json:"runtime_paths,omitempty"`
 }
 
-var allowedOverlayEnvKeys = []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR"}
+// stripManagedOverlayEnvKeys lists profile environment variables that older
+// Bifrost/localmodels releases wrote; OverlayEnvironment always strips stale
+// managed paths for all three from base while only ever setting
+// PI_CODING_AGENT_DIR.
+var stripManagedOverlayEnvKeys = []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR"}
+
+var managedProfileHomes = []string{"pi-home", "byok-home", "gateway-home"}
 
 // ReadOverlay reads the persisted model-source.json from stateDir, returning
-// nil when absent or invalid so callers preserve existing behavior.
+// nil when absent or invalid so callers preserve existing behavior. Only
+// PI_CODING_AGENT_DIR is loaded into Environment; legacy CODEX_HOME and
+// CLAUDE_CONFIG_DIR entries are ignored and flagged via NeedsCleanup.
 func ReadOverlay(stateDir string) *OverlayState {
 	if stateDir == "" {
 		return nil
@@ -109,10 +117,8 @@ func ReadOverlay(stateDir string) *OverlayState {
 		return nil
 	}
 	env := make(map[string]string)
-	for _, key := range allowedOverlayEnvKeys {
-		if value := strings.TrimSpace(doc.Environment[key]); value != "" && filepath.IsAbs(value) {
-			env[key] = filepath.Clean(value)
-		}
+	if value := strings.TrimSpace(doc.Environment["PI_CODING_AGENT_DIR"]); value != "" && filepath.IsAbs(value) {
+		env["PI_CODING_AGENT_DIR"] = filepath.Clean(value)
 	}
 	paths := make(map[string]string)
 	for _, rt := range []string{"claude", "codex", "pi"} {
@@ -124,6 +130,16 @@ func ReadOverlay(stateDir string) *OverlayState {
 	if doc.GatewayURL != nil {
 		gatewayURL = strings.TrimSpace(*doc.GatewayURL)
 	}
+	needsCleanup := strings.TrimSpace(doc.Environment["CODEX_HOME"]) != "" ||
+		strings.TrimSpace(doc.Environment["CLAUDE_CONFIG_DIR"]) != ""
+	if doc.Mode == "local" || doc.Mode == "byok" {
+		if doc.Runtime != "pi" || env["PI_CODING_AGENT_DIR"] != ManagedPiDir(stateDir) {
+			needsCleanup = true
+		}
+		if doc.Mode == "local" && gatewayURL != "" {
+			needsCleanup = true
+		}
+	}
 	return &OverlayState{
 		Mode:         doc.Mode,
 		Runtime:      doc.Runtime,
@@ -132,6 +148,7 @@ func ReadOverlay(stateDir string) *OverlayState {
 		GatewayURL:   gatewayURL,
 		Environment:  env,
 		RuntimePaths: paths,
+		NeedsCleanup: needsCleanup,
 	}
 }
 
@@ -160,13 +177,13 @@ func hasManagedProfileSuffix(cleaned string, homes ...string) bool {
 	}
 	parts := strings.Split(filepath.ToSlash(cleaned), "/")
 	for i := range parts {
-		if !matchSegment(parts[i], "localmodels") {
+		if !matchSegment(parts[i], "localmodels") && !matchSegment(parts[i], "model-source") {
 			continue
 		}
 		if i+1 < len(parts) && matchHome(parts[i+1]) {
 			return true
 		}
-		if i+2 < len(parts) && matchSegment(parts[i+1], "tools") && matchHome(parts[i+2]) {
+		if i+2 < len(parts) && (matchSegment(parts[i+1], "tools") || matchSegment(parts[i+1], "state")) && matchHome(parts[i+2]) {
 			return true
 		}
 	}
@@ -179,7 +196,7 @@ func isManagedProfilePath(stateDir, candidate string, homes ...string) bool {
 	}
 	cleaned := filepath.Clean(candidate)
 	if stateDir != "" {
-		for _, root := range []string{ToolsDirectory(stateDir), stateDir} {
+		for _, root := range []string{stateDir, ToolsDirectory(stateDir)} {
 			if root == "" {
 				continue
 			}
@@ -192,45 +209,6 @@ func isManagedProfilePath(stateDir, candidate string, homes ...string) bool {
 	}
 	return hasManagedProfileSuffix(cleaned, homes...)
 }
-
-// localGatewayPiProfile resolves the existing managed gateway-home Pi profile
-// shared by both localmodels tool invocations (when model-source.json exists)
-// and local-mode Runtime discovery. It keeps the verified legacy profile
-// while library models are loaded on that gateway. Otherwise it prefers
-// tools/gateway-home, then state/gateway-home, then a managed gateway-home
-// named in model-source.json (local mode) or the Daemon's base environment.
-func localGatewayPiProfile(base map[string]string, stateDir string, overlay *OverlayState, legacy *legacyGateway) string {
-	if legacy != nil {
-		return legacy.piProfile
-	}
-	candidates := make([]string, 0, 4)
-	if stateDir != "" {
-		if toolsDir := ToolsDirectory(stateDir); toolsDir != "" {
-			candidates = append(candidates, filepath.Join(toolsDir, "gateway-home", ".pi", "agent"))
-		}
-		candidates = append(candidates, filepath.Join(stateDir, "gateway-home", ".pi", "agent"))
-	}
-	if overlay != nil && overlay.Mode == "local" {
-		if configured := strings.TrimSpace(overlay.Environment["PI_CODING_AGENT_DIR"]); configured != "" && filepath.IsAbs(configured) &&
-			isManagedProfilePath(stateDir, configured, "gateway-home") {
-			candidates = append(candidates, filepath.Clean(configured))
-		}
-	}
-	if existing := localworkspace.EnvLookup(base, "PI_CODING_AGENT_DIR"); existing != "" && filepath.IsAbs(existing) &&
-		isManagedProfilePath(stateDir, existing, "gateway-home") {
-		candidates = append(candidates, filepath.Clean(existing))
-	}
-	for _, candidate := range candidates {
-		if dirExists(candidate) {
-			return candidate
-		}
-	}
-	return ""
-}
-
-// runtimeProfileKeys names the environment variable that selects each
-// Runtime's profile directory.
-var runtimeProfileKeys = map[string]string{"codex": "CODEX_HOME", "claude": "CLAUDE_CONFIG_DIR", "pi": "PI_CODING_AGENT_DIR"}
 
 func staticManagedPiRoots(stateDir string) []string {
 	trimmedState := strings.TrimSpace(stateDir)
@@ -255,20 +233,10 @@ func normalizeManagedPiRoots(dirs ...string) []string {
 	return roots
 }
 
-// ManagedPiRoots returns the verified managed root directories whose
-// gateway-home or byok-home Pi agent profiles belong to stateDir, including
-// any verified legacy tools directory for an active legacy gateway.
-func ManagedPiRoots(baseEnv map[string]string, stateDir string) []string {
-	roots := staticManagedPiRoots(stateDir)
-	if len(roots) == 0 {
-		return roots
-	}
-	trimmedState := roots[0]
-	overlay := ReadOverlay(trimmedState)
-	if legacy := legacyLoadedGateway(trimmedState, baseEnv, overlay); legacy != nil {
-		return normalizeManagedPiRoots(append(roots, legacy.toolsDir)...)
-	}
-	return roots
+// ManagedPiRoots returns the verified managed root directories whose Pi agent
+// profiles belong to stateDir.
+func ManagedPiRoots(_ map[string]string, stateDir string) []string {
+	return staticManagedPiRoots(stateDir)
 }
 
 // ManagedPiRootCache caches verified Linger-managed Pi profile roots so Run
@@ -328,64 +296,64 @@ func (c *ManagedPiRootCache) Roots() []string {
 }
 
 // GatewayRuntime reports whether a Runtime with this effective environment
-// reaches its model through the localmodels gateway, serving local models or a
-// BYOK endpoint, rather than its own provider: its profile is one localmodels
-// manages. Such models have no provider-hosted web search.
+// runs on a Daemon-managed local-model or BYOK profile rather than its vendor
+// subscription. Only Pi uses a Daemon-managed profile; external subscription
+// Runtimes (Codex, Claude, Antigravity) always use their native home directories.
 func GatewayRuntime(environment map[string]string, stateDir, runtimeType string) bool {
-	if stateDir == "" {
+	if stateDir == "" || runtimeType != "pi" {
 		return false
 	}
-	key, ok := runtimeProfileKeys[runtimeType]
-	return ok && isManagedProfilePath(stateDir, localworkspace.EnvLookup(environment, key), "gateway-home", "byok-home")
+	return isManagedProfilePath(stateDir, localworkspace.EnvLookup(environment, "PI_CODING_AGENT_DIR"), managedProfileHomes...)
 }
 
 // OverlayEnvironment computes the effective Runtime discovery/execution
 // environment by applying stateDir/model-source.json over base without
-// restarting the Daemon.
+// restarting the Daemon. It only ever manages PI_CODING_AGENT_DIR and always
+// strips legacy managed CODEX_HOME/CLAUDE_CONFIG_DIR paths inherited from base
+// so subscription Runtimes stay completely unaffected.
 func OverlayEnvironment(base map[string]string, stateDir string) map[string]string {
 	result := maps.Clone(base)
 	if result == nil {
 		result = make(map[string]string)
 	}
+	for key, value := range result {
+		if !slices.ContainsFunc(stripManagedOverlayEnvKeys, func(allowed string) bool { return strings.EqualFold(key, allowed) }) {
+			continue
+		}
+		if strings.EqualFold(key, "CODEX_HOME") || strings.EqualFold(key, "CLAUDE_CONFIG_DIR") {
+			if isManagedProfilePath(stateDir, value, managedProfileHomes...) {
+				delete(result, key)
+			}
+		}
+	}
 	overlay := ReadOverlay(stateDir)
 	if overlay == nil {
 		for key, value := range result {
-			if slices.ContainsFunc(allowedOverlayEnvKeys, func(allowed string) bool { return strings.EqualFold(key, allowed) }) &&
-				isManagedProfilePath(stateDir, value, "byok-home") {
+			if strings.EqualFold(key, "PI_CODING_AGENT_DIR") && isManagedProfilePath(stateDir, value, "byok-home") {
 				delete(result, key)
 			}
+		}
+		if managedPiProfileHasActiveProviders(stateDir, nil) {
+			result["PI_CODING_AGENT_DIR"] = ManagedPiDir(stateDir)
 		}
 		return result
 	}
 	for key, value := range result {
-		if slices.ContainsFunc(allowedOverlayEnvKeys, func(allowed string) bool { return strings.EqualFold(key, allowed) }) &&
-			isManagedProfilePath(stateDir, value, "gateway-home", "byok-home") {
+		if strings.EqualFold(key, "PI_CODING_AGENT_DIR") && isManagedProfilePath(stateDir, value, managedProfileHomes...) {
 			delete(result, key)
 		}
 	}
 	if overlay.Mode == "subscription" {
+		// In subscription + pi mode, leave the user's personal ~/.pi/agent
+		// visible so their Pi subscription auth works; explicit local or BYOK
+		// Operations inject managed pi-home per Operation instead.
+		if overlay.Runtime != "pi" && managedPiProfileHasActiveProviders(stateDir, overlay) {
+			result["PI_CODING_AGENT_DIR"] = ManagedPiDir(stateDir)
+		}
 		return result
 	}
-	if len(overlay.Environment) > 0 {
-		if _, managedClaude := overlay.Environment["CLAUDE_CONFIG_DIR"]; managedClaude {
-			// Claude prefers its process environment to its settings, so an endpoint
-			// or key inherited from the Daemon's shell would bypass the source's profile.
-			for _, name := range localworkspace.ClaudeAuthEnvironmentNames {
-				delete(result, name)
-			}
-		}
-		for key, value := range overlay.Environment {
-			if overlay.Mode == "local" && key == "PI_CODING_AGENT_DIR" && isManagedProfilePath(stateDir, value, "byok-home") {
-				continue
-			}
-			result[key] = value
-		}
-	}
-	if overlay.Mode == "local" {
-		legacy := legacyLoadedGateway(stateDir, base, overlay)
-		if piProfile := localGatewayPiProfile(base, stateDir, overlay, legacy); piProfile != "" {
-			result["PI_CODING_AGENT_DIR"] = piProfile
-		}
+	if piDir := ManagedPiDir(stateDir); piDir != "" {
+		result["PI_CODING_AGENT_DIR"] = piDir
 	}
 	return result
 }
@@ -758,11 +726,17 @@ func compareVersionNames(a, b string) int {
 
 // ModelSourceOptions configures a ModelSource controller.
 type ModelSourceOptions struct {
-	Tool          *Tool
-	Environment   map[string]string
-	JobDirectory  string
-	HarnessRoot   string
-	NodePath      string
+	// StateDirectory holds model-source.json, byok.json, and pi-home.
+	// When empty, falls back to Tool.StateDirectory.
+	StateDirectory string
+	Tool           *Tool
+	Library        *Library
+	Environment    map[string]string
+	JobDirectory   string
+	HTTPClient     *http.Client
+	// OneShot disables long-lived in-process path proxy servers for CLI runs
+	// that exit right after updating state files on disk.
+	OneShot       bool
 	StatusTimeout time.Duration
 	TestTimeout   time.Duration
 	ApplyTimeout  time.Duration
@@ -786,35 +760,36 @@ type RuntimeModelOption struct {
 	IsDefault              bool
 }
 
-// ModelSource inspects, tests and switches the Computer's active model source
-// (local models, native subscriptions, or BYOK mounted on Bifrost).
+// ModelSource inspects, probes, and switches the Computer's active model source
+// (subscription runtimes, direct-Pi BYOK, or direct-Pi local models) without
+// Bifrost or Python for subscription and BYOK flows.
 type ModelSource struct {
-	tool            *Tool
-	environment     map[string]string
-	jobDirectory    string
-	harnessRoot     string
-	nodePath        string
-	statusTimeout   time.Duration
-	testTimeout     time.Duration
-	applyTimeout    time.Duration
-	onApplied       func(context.Context) map[string][]RuntimeModelOption
-	librarySnapshot func() *wire.LocalModelsSnapshot
-	mu              sync.Mutex
-	settingsSyncMu  sync.RWMutex
-	// remountedAt and remountErr are the last gateway remount's finish time
-	// and outcome, under mu, so Runs that waited for it share its outcome.
-	remountedAt time.Time
-	remountErr  error
+	stateDir           string
+	tool               *Tool
+	library            *Library
+	librarySnapshot    func() *wire.LocalModelsSnapshot
+	environment        map[string]string
+	jobDirectory       string
+	httpClient         *http.Client
+	oneShot            bool
+	statusTimeout      time.Duration
+	testTimeout        time.Duration
+	applyTimeout       time.Duration
+	onApplied          func(context.Context) map[string][]RuntimeModelOption
+	mu                 sync.Mutex
+	settingsSyncMu     sync.RWMutex
+	settingsSyncMissed atomic.Bool
+	byokProxy          *byokPathProxy
 	// waiting, when set, runs once a Run has noted when it started waiting
 	// for mu, so a test can release the lock after every Run waits on it.
 	waiting func()
 }
 
-// NewModelSource constructs a ModelSource controller for the given localmodels Tool.
+// NewModelSource constructs a ModelSource controller.
 func NewModelSource(options ModelSourceOptions) *ModelSource {
-	harnessRoot := options.HarnessRoot
-	if harnessRoot == "" && options.Tool != nil {
-		harnessRoot = HarnessRoot(options.Tool.StateDirectory)
+	stateDir := strings.TrimSpace(options.StateDirectory)
+	if stateDir == "" && options.Tool != nil {
+		stateDir = strings.TrimSpace(options.Tool.StateDirectory)
 	}
 	statusTimeout := options.StatusTimeout
 	if statusTimeout <= 0 {
@@ -828,195 +803,112 @@ func NewModelSource(options ModelSourceOptions) *ModelSource {
 	if applyTimeout <= 0 {
 		applyTimeout = defaultModelSourceTimeout
 	}
+	librarySnapshot := options.LibrarySnapshot
+	if librarySnapshot == nil && options.Library != nil {
+		librarySnapshot = options.Library.Snapshot
+	}
 	return &ModelSource{
+		stateDir:        stateDir,
 		tool:            options.Tool,
+		library:         options.Library,
+		librarySnapshot: librarySnapshot,
 		environment:     maps.Clone(options.Environment),
 		jobDirectory:    options.JobDirectory,
-		harnessRoot:     harnessRoot,
-		nodePath:        options.NodePath,
+		httpClient:      options.HTTPClient,
+		oneShot:         options.OneShot,
 		statusTimeout:   statusTimeout,
 		testTimeout:     testTimeout,
 		applyTimeout:    applyTimeout,
 		onApplied:       options.OnApplied,
-		librarySnapshot: options.LibrarySnapshot,
 	}
 }
 
-// byokStdinPayload sends path and endpoint even when empty: an empty one
-// appends nothing, which localmodels tells apart from a missing field.
-type byokStdinPayload struct {
-	BaseURL       string  `json:"baseUrl"`
-	Path          string  `json:"path"`
-	Endpoint      string  `json:"endpoint"`
-	Protocol      string  `json:"protocol"`
-	APIKey        string  `json:"apiKey,omitempty"`
-	ModelID       string  `json:"modelId"`
-	ContextWindow *uint64 `json:"contextWindow,omitempty"`
-	ReuseSavedKey *bool   `json:"reuseSavedKey,omitempty"`
+// Close shuts down any in-process custom-path BYOK proxy server.
+func (m *ModelSource) Close() {
+	m.mu.Lock()
+	proxy := m.byokProxy
+	m.byokProxy = nil
+	m.mu.Unlock()
+	proxy.Close()
 }
 
-func encodeByokStdin(input *wire.ByokConfigInput) ([]byte, error) {
-	if input == nil {
-		return nil, nil
-	}
-	return json.Marshal(byokStdinPayload{
-		BaseURL:       input.BaseURL,
-		Path:          input.Path,
-		Endpoint:      input.Endpoint,
-		Protocol:      input.Protocol,
-		APIKey:        input.APIKey,
-		ModelID:       input.ModelID,
-		ContextWindow: input.ContextWindow,
-		ReuseSavedKey: input.ReuseSavedKey,
-	})
-}
-
-type sourceStatusDocument struct {
-	Schema       string            `json:"schema"`
-	Mode         string            `json:"mode"`
-	Runtime      string            `json:"runtime"`
-	RuntimeModel string            `json:"runtime_model"`
-	GatewayURL   *string           `json:"gateway_url"`
-	Environment  map[string]string `json:"environment"`
-	RuntimePaths map[string]string `json:"runtime_paths"`
-	Byok         wire.ByokSummary  `json:"byok"`
-	OK           *bool             `json:"ok,omitempty"`
-	Code         string            `json:"code,omitempty"`
-	Message      string            `json:"message,omitempty"`
-}
-
-// Status reads the Computer's current model source and redacted BYOK summary.
-func (m *ModelSource) Status(ctx context.Context) (wire.ModelSourceStatus, error) {
-	if m.tool == nil || !m.tool.installed() {
+// Status reads the Computer's current model source and redacted BYOK summary
+// directly from disk without spawning Python.
+func (m *ModelSource) Status(_ context.Context) (wire.ModelSourceStatus, error) {
+	if m.stateDir == "" {
 		return wire.ModelSourceStatus{}, &ModelSourceError{
 			Code:    CodeToolNotInstalled,
-			Message: "The localmodels tool is not installed on this Computer.",
+			Message: "Model source state directory is not configured on this Computer.",
 		}
 	}
-	runCtx, cancel := context.WithTimeout(ctx, m.statusTimeout)
-	defer cancel()
-	args := []string{"-P", "-s", "-m", "localmodels", "source", "status", "--base-dir", m.tool.BaseDirectory, "--json"}
-	if m.harnessRoot != "" {
-		args = append(args, "--harness-root", m.harnessRoot)
-	}
-	stdout, exitCode, err := m.runTool(runCtx, "source_status", args, nil)
+	creds, err := LoadByokCredentials(m.stateDir)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-			return wire.ModelSourceStatus{}, &ModelSourceError{
-				Code:      "MODEL_SOURCE_TIMEOUT",
-				Message:   "Timed out reading model source status on this Computer.",
-				Retryable: true,
+		slog.Warn("model_source.byok_credentials_invalid", "error", err)
+		creds = nil
+	}
+	summary := ByokSummaryFrom(creds)
+	if overlay := ReadOverlay(m.stateDir); overlay != nil {
+		return wire.ModelSourceStatus{
+			Mode:         overlay.Mode,
+			Runtime:      overlay.Runtime,
+			RuntimeModel: overlay.RuntimeModel,
+			GatewayURL:   overlay.GatewayURL,
+			Byok:         summary,
+		}, nil
+	}
+	if m.library != nil {
+		if snap := m.library.Snapshot(); snap != nil && snap.Available {
+			for _, row := range snap.Models {
+				if row.State == "loaded" && row.PiModel != "" {
+					return wire.ModelSourceStatus{
+						Mode:         "local",
+						Runtime:      "pi",
+						RuntimeModel: row.PiModel,
+						Byok:         summary,
+					}, nil
+				}
 			}
 		}
-		return wire.ModelSourceStatus{}, &ModelSourceError{
-			Code:      CodeToolFailed,
-			Message:   "Could not read model source status on this Computer.",
-			Retryable: true,
-		}
 	}
-	if exitCode != 0 {
-		if unsupported := unsupportedSourceCommand(exitCode, stdout); unsupported != nil {
-			return wire.ModelSourceStatus{}, unsupported
-		}
-		return wire.ModelSourceStatus{}, parseToolFailure(stdout, CodeToolFailed, "Could not read model source status on this Computer.", "")
-	}
-	return parseSourceStatus(stdout)
+	return wire.ModelSourceStatus{
+		Mode:    "subscription",
+		Runtime: "claude",
+		Byok:    summary,
+	}, nil
 }
 
 // TestByok sends one request to the BYOK endpoint's address in its wire
 // format, without persisting credentials or mutating the active model source.
 func (m *ModelSource) TestByok(ctx context.Context, input wire.ByokConfigInput) (wire.ByokTestResult, error) {
-	var doc struct {
-		Protocol      string `json:"protocol"`
-		URL           string `json:"url"`
-		ModelID       string `json:"model_id"`
-		ContextWindow uint64 `json:"context_window"`
+	endpoint, err := ResolveByokEndpoint(m.stateDir, &input, true, true)
+	if err != nil {
+		return wire.ByokTestResult{}, err
 	}
-	if err := m.runEndpointCommand(ctx, input, modelSourceCheckSchema, &doc, "check"); err != nil {
+	runCtx, cancel := context.WithTimeout(ctx, m.testTimeout)
+	defer cancel()
+	creds, err := ProbeByokUpstream(runCtx, m.httpClient, endpoint)
+	if err != nil {
 		return wire.ByokTestResult{}, err
 	}
 	return wire.ByokTestResult{
 		Ok:            true,
-		Protocol:      doc.Protocol,
-		URL:           doc.URL,
-		ModelID:       doc.ModelID,
-		ContextWindow: doc.ContextWindow,
+		Protocol:      creds.Protocol,
+		URL:           endpoint.RequestURL(),
+		ModelID:       creds.ModelID,
+		ContextWindow: creds.ContextWindow,
 	}, nil
 }
 
 // ListByokModels lists the models a BYOK endpoint serves without persisting
 // credentials.
 func (m *ModelSource) ListByokModels(ctx context.Context, input wire.ByokConfigInput) (wire.ByokModelList, error) {
-	var list wire.ByokModelList
-	if err := m.runEndpointCommand(ctx, input, modelSourceModelsSchema, &list, "models"); err != nil {
-		return wire.ByokModelList{}, err
-	}
-	return list, nil
-}
-
-// runEndpointCommand runs a read-only `localmodels source` command against a
-// BYOK endpoint, its API key on stdin, and decodes its document into result.
-func (m *ModelSource) runEndpointCommand(ctx context.Context, input wire.ByokConfigInput, schema string, result any, verb string, flags ...string) error {
-	if m.tool == nil || !m.tool.installed() {
-		return &ModelSourceError{
-			Code:    CodeToolNotInstalled,
-			Message: "The localmodels tool is not installed on this Computer.",
-		}
-	}
-	stdin, err := encodeByokStdin(&input)
+	endpoint, err := ResolveByokEndpoint(m.stateDir, &input, true, false)
 	if err != nil {
-		return &ModelSourceError{
-			Code:    "BYOK_INVALID_CONFIG",
-			Message: "BYOK configuration is invalid.",
-		}
+		return wire.ByokModelList{}, err
 	}
 	runCtx, cancel := context.WithTimeout(ctx, m.testTimeout)
 	defer cancel()
-	args := append([]string{"-P", "-s", "-m", "localmodels", "source", verb, "--config-stdin", "--json"}, flags...)
-	stdout, exitCode, runErr := m.runTool(runCtx, "source_"+verb, args, stdin)
-	if runErr != nil {
-		if errors.Is(runErr, context.DeadlineExceeded) || errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-			return &ModelSourceError{
-				Code:      "BYOK_CHECK_TIMEOUT",
-				Message:   "Timed out while reaching the BYOK endpoint.",
-				Retryable: true,
-			}
-		}
-		return &ModelSourceError{
-			Code:      CodeToolFailed,
-			Message:   "Could not run the BYOK endpoint check on this Computer.",
-			Retryable: true,
-		}
-	}
-	if unsupported := unsupportedSourceCommand(exitCode, stdout); unsupported != nil {
-		return unsupported
-	}
-	doc := lastJSONDocument(stdout)
-	var outcome struct {
-		Schema  string `json:"schema"`
-		OK      bool   `json:"ok"`
-		Code    string `json:"code"`
-		Message string `json:"message"`
-	}
-	if len(doc) == 0 || json.Unmarshal(doc, &outcome) != nil || (outcome.OK && json.Unmarshal(doc, result) != nil) {
-		return &ModelSourceError{
-			Code:      CodeToolFailed,
-			Message:   "The BYOK endpoint check returned an unreadable response.",
-			Retryable: true,
-		}
-	}
-	if exitCode != 0 || !outcome.OK || outcome.Schema != schema {
-		code := outcome.Code
-		if code == "" {
-			code = "BYOK_CHECK_FAILED"
-		}
-		return &ModelSourceError{
-			Code:      code,
-			Message:   sanitizeModelSourceMessage(outcome.Message, "Could not reach the BYOK endpoint.", input.APIKey),
-			Retryable: code == "BYOK_UNREACHABLE",
-		}
-	}
-	return nil
+	return ListByokModels(runCtx, m.httpClient, endpoint)
 }
 
 // WithPiSettingsSync runs fn under a shared read lock that coordinates managed
@@ -1031,22 +923,47 @@ func (m *ModelSource) WithPiSettingsSync(fn func()) {
 		return
 	}
 	if !m.settingsSyncMu.TryRLock() {
+		m.settingsSyncMissed.Store(true)
 		return
 	}
 	defer m.settingsSyncMu.RUnlock()
 	fn()
 }
 
-// Apply switches the Computer's active model source (unloading local models or
-// mounting BYOK on Bifrost as needed) and triggers synchronous Runtime refresh.
+// ManagedPiDirFor returns this ModelSource's managed Pi profile directory when
+// piModel names a configured BYOK model (`localmodels-byok/*`) on this
+// Computer, independent of whether the localmodels library kit is installed.
+func (m *ModelSource) ManagedPiDirFor(piModel string) string {
+	if m == nil || m.stateDir == "" || !IsByokRuntimeModel(piModel) {
+		return ""
+	}
+	if creds, err := LoadByokCredentials(m.stateDir); err == nil && creds != nil {
+		return ManagedPiDir(m.stateDir)
+	}
+	return ""
+}
+
+func (m *ModelSource) withSettingsSyncWriteLocked(fn func() (wire.ModelSourceStatus, error)) (wire.ModelSourceStatus, error) {
+	m.settingsSyncMu.Lock()
+	defer func() {
+		if m.settingsSyncMissed.Swap(false) && m.library != nil {
+			_, _, _ = SyncLocalPiProfile(m.stateDir, m.library.Specs(), "")
+		}
+		m.settingsSyncMu.Unlock()
+	}()
+	return fn()
+}
+
+// Apply switches the Computer's active model source and runs synchronous
+// Runtime discovery when OnApplied is configured.
 func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.ModelSourceStatus, error) {
-	if m.tool == nil || !m.tool.installed() {
+	if m.stateDir == "" {
 		return wire.ModelSourceStatus{}, &ModelSourceError{
 			Code:    CodeToolNotInstalled,
-			Message: "The localmodels tool is not installed on this Computer.",
+			Message: "Model source state directory is not configured on this Computer.",
 		}
 	}
-	if !slices.Contains([]string{"local", "subscription", "byok"}, apply.Mode) {
+	if !isSupportedModelSourceMode(apply.Mode) {
 		return wire.ModelSourceStatus{}, &ModelSourceError{
 			Code:    "MODEL_SOURCE_INVALID",
 			Message: "Unsupported model source mode.",
@@ -1064,13 +981,6 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 			Message: "Invalid local model identifier.",
 		}
 	}
-	stdin, err := encodeByokStdin(apply.Byok)
-	if err != nil {
-		return wire.ModelSourceStatus{}, &ModelSourceError{
-			Code:    "BYOK_INVALID_CONFIG",
-			Message: "BYOK configuration is invalid.",
-		}
-	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1080,58 +990,39 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(applyDeadline) {
 		applyDeadline = ctxDeadline
 	}
-	toolDeadline := applyDeadline
+	workDeadline := applyDeadline
 	if m.onApplied != nil && time.Until(applyDeadline) > 2*defaultOnAppliedReserve {
-		toolDeadline = applyDeadline.Add(-defaultOnAppliedReserve)
+		workDeadline = applyDeadline.Add(-defaultOnAppliedReserve)
 	}
-	runCtx, cancel := context.WithDeadline(ctx, toolDeadline)
+	runCtx, cancel := context.WithDeadline(ctx, workDeadline)
 	defer cancel()
-	args := m.applyArgs(apply.Mode, apply.Runtime, apply.LocalModelID, len(stdin) > 0)
-	stdout, exitCode, runErr := func() ([]byte, int, error) {
-		m.settingsSyncMu.Lock()
-		defer m.settingsSyncMu.Unlock()
-		return m.runTool(runCtx, "source_apply", args, stdin)
-	}()
-	if runErr != nil {
-		if errors.Is(runErr, context.DeadlineExceeded) || errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+	status, err := func() (wire.ModelSourceStatus, error) {
+		switch apply.Mode {
+		case "subscription":
+			return m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
+				return m.applySubscriptionLocked(runCtx, apply.Runtime, previousPaths)
+			})
+		case "byok":
+			return m.applyByokLocked(runCtx, apply.Byok, previousPaths)
+		case "local":
+			return m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
+				return m.applyLocalLocked(runCtx, apply.LocalModelID, previousPaths)
+			})
+		default:
 			return wire.ModelSourceStatus{}, &ModelSourceError{
-				Code:      "MODEL_SOURCE_TIMEOUT",
-				Message:   "Model source switch timed out on this Computer.",
-				Retryable: true,
+				Code:    "MODEL_SOURCE_INVALID",
+				Message: "Unsupported model source mode.",
 			}
 		}
-		return wire.ModelSourceStatus{}, &ModelSourceError{
-			Code:      CodeToolFailed,
-			Message:   "Could not run the model source switch on this Computer.",
-			Retryable: true,
-		}
-	}
-	if exitCode != 0 {
-		if unsupported := unsupportedSourceCommand(exitCode, stdout); unsupported != nil {
-			return wire.ModelSourceStatus{}, unsupported
-		}
-		apiKey := ""
-		if apply.Byok != nil {
-			apiKey = apply.Byok.APIKey
-		}
-		failure := parseToolFailure(stdout, CodeToolFailed, "Could not switch model source on this Computer.", apiKey)
-		var msErr *ModelSourceError
-		if errors.As(failure, &msErr) && (msErr.Code == "GATEWAY_REGISTRATION_FAILED" || msErr.Code == "BYOK_GATEWAY_FAILED") {
-			m.tool.rotateUnownedBifrostAddr()
-		}
-		return wire.ModelSourceStatus{}, failure
-	}
-	status, err := parseSourceStatus(stdout)
+	}()
 	if err != nil {
 		return wire.ModelSourceStatus{}, err
 	}
-	// Persist runtime_paths discovered by source apply into model-source.json so
-	// OverlayRuntimePaths can resolve newly installed managed runtimes immediately.
-	m.persistRuntimePaths(stdout, previousPaths)
+
 	var catalogs map[string][]RuntimeModelOption
 	if m.onApplied != nil {
 		if remaining := time.Until(applyDeadline); remaining > 0 {
-			// source apply already mutated model-source.json on disk; run Runtime
+			// model-source.json is already updated on disk; run Runtime
 			// discovery within the remaining Apply budget without inheriting cancel.
 			refreshBudget := min(m.statusTimeout, defaultOnAppliedMax, remaining)
 			refreshCtx, refreshCancel := context.WithTimeout(context.WithoutCancel(ctx), refreshBudget)
@@ -1166,7 +1057,7 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 	return status, nil
 }
 
-// verifyLocalModelTarget checks the runtime_model returned by `source apply`
+// verifyLocalModelTarget checks the runtime_model returned by `apply`
 // against the refreshed library snapshot for an explicit local model ID. It
 // returns the requested model's expected pi_model (when known) and whether the
 // returned runtime_model contradicts the library state.
@@ -1201,49 +1092,358 @@ func (m *ModelSource) verifyLocalModelTarget(requestedID, returnedModel string) 
 	return "", otherClaimsReturned
 }
 
-// applyArgs builds one `source apply`. Without a configuration on stdin, a
-// BYOK apply mounts the configuration localmodels saved.
-func (m *ModelSource) applyArgs(mode, runtime, localModelID string, configStdin bool) []string {
-	args := []string{
-		"-P", "-s", "-m", "localmodels", "source", "apply",
-		"--mode", mode,
-		"--base-dir", m.tool.BaseDirectory,
-		"--json",
+func (m *ModelSource) stopByokProxyLocked() {
+	if m.byokProxy != nil {
+		m.byokProxy.Close()
+		m.byokProxy = nil
 	}
-	if runtime != "" {
-		args = append(args, "--runtime", runtime)
+}
+
+func (m *ModelSource) unloadLocalModelsLocked(ctx context.Context) {
+	if m.library != nil {
+		m.library.UnloadAllLoaded(ctx)
+		return
 	}
+	if m.tool == nil || !m.tool.installed() {
+		return
+	}
+	stdout, exitCode, err := m.runToolOnce(ctx, m.tool.arguments(Action{Name: ActionRefresh}))
+	if err != nil || exitCode != 0 {
+		return
+	}
+	snapshot, _, err := mapStatusWithSpecs(stdout, time.Now())
+	if err != nil {
+		return
+	}
+	for _, row := range snapshot.Models {
+		if row.State == "loaded" {
+			_, _, _ = m.runToolOnce(ctx, m.tool.arguments(Action{Name: ActionUnload, Model: row.ID}))
+		}
+	}
+	_, _, _ = SyncLocalPiProfile(m.stateDir, nil, "")
+}
+
+func (m *ModelSource) applySubscriptionLocked(ctx context.Context, runtimeName string, previousPaths map[string]string) (wire.ModelSourceStatus, error) {
+	m.stopByokProxyLocked()
+	_ = RemoveProxyByokPiProvider(m.stateDir)
+	targetRuntime := runtimeName
+	if targetRuntime == "" {
+		if overlay := ReadOverlay(m.stateDir); overlay != nil && overlay.Runtime != "" {
+			targetRuntime = overlay.Runtime
+		} else {
+			targetRuntime = "claude"
+		}
+	}
+	m.unloadLocalModelsLocked(ctx)
+	// Apply holds settingsSyncMu.Lock(), so Library.Refresh inside
+	// unloadLocalModelsLocked skips its TryRLock sync and marks
+	// settingsSyncMissed; clear the flag before reading Specs() so we avoid a
+	// redundant write on unlock while still draining any subsequent refresh.
+	m.settingsSyncMissed.Store(false)
+	var remainingSpecs []DirectPiModelSpec
+	if m.library != nil {
+		remainingSpecs = m.library.Specs()
+	}
+	_, _, _ = syncLocalPiProfileWithMode(m.stateDir, remainingSpecs, "", false)
+	if err := WriteModelSourceState(m.stateDir, storedModelSourceFile{
+		Schema:       modelSourceSchema,
+		Mode:         "subscription",
+		Runtime:      targetRuntime,
+		RuntimeModel: "",
+		GatewayURL:   nil,
+		Environment:  map[string]string{},
+		RuntimePaths: previousPaths,
+	}); err != nil {
+		return wire.ModelSourceStatus{}, err
+	}
+	creds, _ := LoadByokCredentials(m.stateDir)
+	return wire.ModelSourceStatus{
+		Mode:    "subscription",
+		Runtime: targetRuntime,
+		Byok:    ByokSummaryFrom(creds),
+	}, nil
+}
+
+func (m *ModelSource) applyByokLocked(ctx context.Context, input *wire.ByokConfigInput, previousPaths map[string]string) (wire.ModelSourceStatus, error) {
+	endpoint, err := ResolveByokEndpoint(m.stateDir, input, false, true)
+	if err != nil {
+		return wire.ModelSourceStatus{}, err
+	}
+	// Run the remote network probe before locking settingsSyncMu so concurrent
+	// local-model library loads/unloads are not blocked from syncing models.json.
+	creds, err := ProbeByokUpstream(ctx, m.httpClient, endpoint)
+	if err != nil {
+		return wire.ModelSourceStatus{}, err
+	}
+	return m.withSettingsSyncWriteLocked(func() (wire.ModelSourceStatus, error) {
+		if err := SaveByokCredentials(m.stateDir, creds); err != nil {
+			return wire.ModelSourceStatus{}, err
+		}
+		return m.materializeByokLocked(creds, previousPaths)
+	})
+}
+
+func (m *ModelSource) ensureByokTargetLocked(creds ByokCredentials) (piBaseURL, piAPI string, gatewayURL *string, err error) {
+	piBaseURL, piAPI, direct := DirectPiByokTarget(creds)
+	if direct {
+		m.stopByokProxyLocked()
+		return piBaseURL, piAPI, nil, nil
+	}
+	if !m.oneShot {
+		if m.byokProxy == nil || !m.byokProxy.Matches(creds) {
+			m.stopByokProxyLocked()
+			var transport http.RoundTripper
+			if m.httpClient != nil {
+				transport = m.httpClient.Transport
+			}
+			proxy, startErr := startByokPathProxy(creds, transport)
+			if startErr != nil {
+				return "", "", nil, startErr
+			}
+			m.byokProxy = proxy
+		}
+		gw := m.byokProxy.GatewayURL()
+		return m.byokProxy.PiBaseURL(creds.Protocol), piAPI, &gw, nil
+	}
+	// One-shot CLI runs exit right after saving state; the resident Daemon
+	// binds its loopback path proxy on startup from saved byok.json.
+	return creds.BaseURL + creds.Path, piAPI, nil, nil
+}
+
+func (m *ModelSource) materializeByokLocked(creds ByokCredentials, previousPaths map[string]string) (wire.ModelSourceStatus, error) {
+	piBaseURL, piAPI, gatewayURL, err := m.ensureByokTargetLocked(creds)
+	if err != nil {
+		return wire.ModelSourceStatus{}, err
+	}
+	piDir, runtimeModel, err := WriteByokPiProfile(m.stateDir, creds, piBaseURL, piAPI)
+	if err != nil {
+		return wire.ModelSourceStatus{}, err
+	}
+	if err := WriteModelSourceState(m.stateDir, storedModelSourceFile{
+		Schema:       modelSourceSchema,
+		Mode:         "byok",
+		Runtime:      "pi",
+		RuntimeModel: runtimeModel,
+		ModelLabel:   creds.ModelID,
+		GatewayURL:   gatewayURL,
+		Environment:  map[string]string{"PI_CODING_AGENT_DIR": piDir},
+		RuntimePaths: previousPaths,
+	}); err != nil {
+		return wire.ModelSourceStatus{}, err
+	}
+	status := wire.ModelSourceStatus{
+		Mode:         "byok",
+		Runtime:      "pi",
+		RuntimeModel: runtimeModel,
+		Byok:         ByokSummaryFrom(&creds),
+	}
+	if gatewayURL != nil {
+		status.GatewayURL = *gatewayURL
+	}
+	return status, nil
+}
+
+func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string, previousPaths map[string]string) (wire.ModelSourceStatus, error) {
+	if m.tool == nil || !m.tool.installed() {
+		return wire.ModelSourceStatus{}, &ModelSourceError{
+			Code:    CodeToolNotInstalled,
+			Message: "The localmodels tool is not installed on this Computer.",
+		}
+	}
+
+	var snapshot wire.LocalModelsSnapshot
+	var specs []DirectPiModelSpec
+	if m.library != nil {
+		if localModelID != "" {
+			if err := m.library.EnsureLoadedByID(ctx, localModelID); err != nil {
+				return wire.ModelSourceStatus{}, mapLocalLoadError(err)
+			}
+		}
+		snapshot = m.library.Refresh(ctx)
+		if !snapshot.Available {
+			return wire.ModelSourceStatus{}, unavailableSnapshotError(snapshot)
+		}
+		// Clear any missed-sync marker set by our own Refresh above before
+		// snapshotting Specs() so unlock does not rewrite models.json twice.
+		m.settingsSyncMissed.Store(false)
+		specs = m.library.Specs()
+	} else {
+		var readErr error
+		snapshot, specs, readErr = m.readOneShotLocalStatusLocked(ctx)
+		if readErr != nil {
+			return wire.ModelSourceStatus{}, readErr
+		}
+		if localModelID != "" && !snapshotHasLoadedModel(snapshot, localModelID) {
+			if err := m.loadLocalModelOneShotLocked(ctx, localModelID); err != nil {
+				return wire.ModelSourceStatus{}, err
+			}
+			snapshot, specs, readErr = m.readOneShotLocalStatusLocked(ctx)
+			if readErr != nil {
+				return wire.ModelSourceStatus{}, readErr
+			}
+		}
+	}
+
+	preferredPiModel := ""
 	if localModelID != "" {
-		args = append(args, "--model", localModelID)
+		for _, row := range snapshot.Models {
+			if row.ID == localModelID && row.PiModel != "" {
+				preferredPiModel = row.PiModel
+				break
+			}
+		}
 	}
-	if m.harnessRoot != "" {
-		args = append(args, "--harness-root", m.harnessRoot)
+	creds, _ := LoadByokCredentials(m.stateDir)
+	if creds != nil {
+		if piBaseURL, piAPI, _, targetErr := m.ensureByokTargetLocked(*creds); targetErr == nil {
+			_, _, _ = SyncByokProviderOnly(m.stateDir, *creds, piBaseURL, piAPI)
+		}
 	}
-	if node := m.resolveNodePath(); node != "" {
-		args = append(args, "--node", node)
+	piDir, activePiModel, err := syncLocalPiProfileWithMode(m.stateDir, specs, preferredPiModel, false)
+	if err != nil {
+		return wire.ModelSourceStatus{}, &ModelSourceError{
+			Code:      CodeToolFailed,
+			Message:   "Could not update the local Pi model configuration.",
+			Retryable: true,
+		}
 	}
-	if configStdin {
-		args = append(args, "--config-stdin")
+	if activePiModel == "" && preferredPiModel != "" {
+		activePiModel = preferredPiModel
 	}
-	return args
+	if err := WriteModelSourceState(m.stateDir, storedModelSourceFile{
+		Schema:       modelSourceSchema,
+		Mode:         "local",
+		Runtime:      "pi",
+		RuntimeModel: activePiModel,
+		GatewayURL:   nil,
+		Environment:  map[string]string{"PI_CODING_AGENT_DIR": piDir},
+		RuntimePaths: previousPaths,
+	}); err != nil {
+		return wire.ModelSourceStatus{}, err
+	}
+	return wire.ModelSourceStatus{
+		Mode:         "local",
+		Runtime:      "pi",
+		RuntimeModel: activePiModel,
+		Byok:         ByokSummaryFrom(creds),
+	}, nil
 }
 
-func isByokRuntimeModel(id string) bool {
-	return id == "localmodels-byok" || strings.HasSuffix(id, "/localmodels-byok")
+func snapshotHasLoadedModel(snapshot wire.LocalModelsSnapshot, modelID string) bool {
+	for _, row := range snapshot.Models {
+		if row.ID == modelID && row.State == "loaded" && row.Endpoint != nil && row.Endpoint.BaseURL != "" {
+			return true
+		}
+	}
+	return false
 }
 
-func isLocalRuntimeModel(id string) bool {
-	return !isByokRuntimeModel(id) &&
-		(strings.HasPrefix(id, "localmodels/") || strings.HasPrefix(id, "localmodels-library/"))
+func (m *ModelSource) readOneShotLocalStatusLocked(ctx context.Context) (wire.LocalModelsSnapshot, []DirectPiModelSpec, error) {
+	stdout, exitCode, err := m.runToolOnce(ctx, m.tool.arguments(Action{Name: ActionRefresh}))
+	if err != nil || exitCode != 0 {
+		return wire.LocalModelsSnapshot{}, nil, &ModelSourceError{
+			Code:      CodeToolFailed,
+			Message:   "Could not read local model library status on this Computer.",
+			Retryable: true,
+		}
+	}
+	snapshot, parsedSpecs, err := mapStatusWithSpecs(stdout, time.Now())
+	if err != nil {
+		return wire.LocalModelsSnapshot{}, nil, &ModelSourceError{
+			Code:      CodeToolFailed,
+			Message:   "Local model library status did not match its contract.",
+			Retryable: true,
+		}
+	}
+	return snapshot, specsFromSnapshot(m.stateDir, snapshot, parsedSpecs), nil
 }
+
+func (m *ModelSource) loadLocalModelOneShotLocked(ctx context.Context, modelID string) error {
+	stdout, exitCode, err := m.runToolOnce(ctx, m.tool.arguments(Action{Name: ActionLoad, Model: modelID}))
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return &ModelSourceError{Code: "MODEL_SOURCE_TIMEOUT", Message: "Timed out loading the local model.", Retryable: true}
+		}
+		return &ModelSourceError{Code: CodeToolFailed, Message: "Could not load the local model on this Computer.", Retryable: true}
+	}
+	doc := lastJSONDocument(stdout)
+	if event, ok := parseEvent(doc); ok && event.Event == "error" {
+		refusal := event.refusal()
+		return &ModelSourceError{
+			Code:      refusal.Code,
+			Message:   sanitizeModelSourceMessage(refusal.Detail, "Could not load the local model on this Computer.", ""),
+			Retryable: refusal.Code == "NETWORK_UNAVAILABLE" || refusal.Code == "ENGINE_START_FAILED",
+		}
+	}
+	if exitCode != 0 {
+		return &ModelSourceError{Code: CodeToolFailed, Message: "Could not load the local model on this Computer.", Retryable: true}
+	}
+	return nil
+}
+
+func (m *ModelSource) runToolOnce(ctx context.Context, args []string) ([]byte, int, error) {
+	dir := m.jobDirectory
+	if dir == "" {
+		dir = os.TempDir()
+	}
+	stdout, _, exitCode, err := m.tool.runBuffered(ctx, m.environment, dir, "model-source", maxEventLine, args, nil)
+	return stdout, exitCode, err
+}
+
+func mapLocalLoadError(err error) error {
+	var loadErr *LocalModelLoadError
+	if errors.As(err, &loadErr) {
+		return &ModelSourceError{
+			Code:      loadErr.Code,
+			Message:   loadErr.Error(),
+			Retryable: loadErr.Code == CodeLoadTimeout,
+		}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return &ModelSourceError{Code: "MODEL_SOURCE_TIMEOUT", Message: "Timed out loading the local model.", Retryable: true}
+	}
+	return &ModelSourceError{Code: CodeToolFailed, Message: "Could not load the local model on this Computer.", Retryable: true}
+}
+
+func unavailableSnapshotError(snapshot wire.LocalModelsSnapshot) error {
+	code := CodeToolFailed
+	detail := "Could not read local models on this Computer."
+	if snapshot.Reason != nil {
+		if snapshot.Reason.Code != "" {
+			code = snapshot.Reason.Code
+		}
+		if snapshot.Reason.Detail != "" {
+			detail = snapshot.Reason.Detail
+		}
+	}
+	return &ModelSourceError{Code: code, Message: detail, Retryable: code == CodeToolFailed}
+}
+
+// IsByokRuntimeModel reports whether id names a Daemon-managed BYOK model.
+func IsByokRuntimeModel(id string) bool {
+	return id == "localmodels-byok" ||
+		strings.HasSuffix(id, "/localmodels-byok") ||
+		strings.HasPrefix(id, "localmodels-byok/")
+}
+
+// IsLocalRuntimeModel reports whether id names a Daemon-managed local model.
+func IsLocalRuntimeModel(id string) bool {
+	return !IsByokRuntimeModel(id) &&
+		(strings.HasPrefix(id, localPiProviderPrefix) ||
+			strings.HasPrefix(id, "localmodels/") ||
+			strings.HasPrefix(id, "localmodels-library/"))
+}
+
+func isByokRuntimeModel(id string) bool  { return IsByokRuntimeModel(id) }
+func isLocalRuntimeModel(id string) bool { return IsLocalRuntimeModel(id) }
 
 // agentRuntimeModel picks the model the Computer's Agents run after a switch:
 // the target model when the Runtime's catalog offers it, else a mode-compatible
-// default or catalog entry. In local mode only localmodels/ and
-// localmodels-library/ models are eligible; if none exist, an empty model ID is
-// returned so TeamHub refuses rather than routing Agents to a cloud model. When
-// explicitLocalTarget is true, local mode refuses to fall back to another local
-// model if the requested target is missing from a discovered catalog. In
+// default or catalog entry. In local mode only localmodels-lib-*, localmodels/,
+// and localmodels-library/ models are eligible; if none exist, an empty model ID
+// is returned so TeamHub refuses rather than routing Agents to a cloud model.
+// When explicitLocalTarget is true, local mode refuses to fall back to another
+// local model if the requested target is missing from a discovered catalog. In
 // subscription mode stale localmodels-byok entries are excluded. A non-local
 // Runtime without a catalog runs the target model, or its host default under
 // the id Agent Service and TeamHub use for it. The effort is the model's
@@ -1333,10 +1533,10 @@ func agentRuntimeModel(mode, runtime, target string, catalog []RuntimeModelOptio
 }
 
 func (m *ModelSource) readExecutableRuntimePaths() map[string]string {
-	if m.tool == nil || m.tool.StateDirectory == "" {
+	if m.stateDir == "" {
 		return nil
 	}
-	overlay := ReadOverlay(m.tool.StateDirectory)
+	overlay := ReadOverlay(m.stateDir)
 	if overlay == nil || len(overlay.RuntimePaths) == 0 {
 		return nil
 	}
@@ -1349,97 +1549,9 @@ func (m *ModelSource) readExecutableRuntimePaths() map[string]string {
 	return paths
 }
 
-func (m *ModelSource) persistRuntimePaths(stdout []byte, previousPaths map[string]string) {
-	if m.tool == nil || m.tool.StateDirectory == "" {
-		return
-	}
-	harness := m.harnessRoot
-	if harness == "" {
-		harness = HarnessRoot(m.tool.StateDirectory)
-	}
-	outsideHarness := func(exe string) bool {
-		return harness == "" || !pathWithin(harness, exe)
-	}
-	// Keep only paths the Daemon cannot rediscover on read (valid previous
-	// executables outside the harness, plus explicit paths reported by apply);
-	// OverlayRuntimePaths owns scanning <harness>/bin and tools/<rt>/<ver>.
-	merged := make(map[string]string)
-	for rt, exe := range previousPaths {
-		if slices.Contains(managedRuntimeNames, rt) && isExecutableFile(exe) && outsideHarness(exe) {
-			merged[rt] = exe
-		}
-	}
-	stateFile := filepath.Join(m.tool.StateDirectory, "model-source.json")
-	raw, err := readBounded(stateFile, 64*1024)
-	if err != nil {
-		return
-	}
-	var current map[string]any
-	if err := json.Unmarshal(raw, &current); err != nil {
-		return
-	}
-	if existing, ok := current["runtime_paths"].(map[string]any); ok {
-		for rt, val := range existing {
-			exe, isStr := val.(string)
-			trimmed := strings.TrimSpace(exe)
-			cleaned := filepath.Clean(trimmed)
-			if isStr && slices.Contains(managedRuntimeNames, rt) && isExecutableFile(cleaned) && outsideHarness(cleaned) && merged[rt] == "" {
-				merged[rt] = cleaned
-			}
-		}
-	}
-	docBytes := lastJSONDocument(stdout)
-	var doc sourceStatusDocument
-	if len(docBytes) > 0 && json.Unmarshal(docBytes, &doc) == nil {
-		for rt, exe := range doc.RuntimePaths {
-			trimmed := strings.TrimSpace(exe)
-			if slices.Contains(managedRuntimeNames, rt) && trimmed != "" && filepath.IsAbs(trimmed) {
-				merged[rt] = filepath.Clean(trimmed)
-			}
-		}
-	}
-	if len(merged) == 0 {
-		if _, hadPaths := current["runtime_paths"]; !hadPaths {
-			return
-		}
-		delete(current, "runtime_paths")
-	} else {
-		current["runtime_paths"] = merged
-	}
-	encoded, err := json.MarshalIndent(current, "", "  ")
-	if err != nil {
-		return
-	}
-	tmp := stateFile + ".paths.tmp"
-	if err := os.WriteFile(tmp, append(encoded, '\n'), 0o600); err != nil {
-		return
-	}
-	if err := os.Rename(tmp, stateFile); err != nil {
-		_ = os.Remove(tmp)
-	}
-}
-
-func (m *ModelSource) resolveNodePath() string {
-	if m.nodePath != "" {
-		return m.nodePath
-	}
-	if pathVal := m.environment["PATH"]; pathVal != "" {
-		for _, dir := range filepath.SplitList(pathVal) {
-			candidate := filepath.Join(dir, "node")
-			if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
-				return candidate
-			}
-		}
-	}
-	if found, err := exec.LookPath("node"); err == nil {
-		return found
-	}
-	return ""
-}
-
 // lastJSONDocument extracts the final JSON object from stdout, tolerating
 // preceding JSONL progress events, pretty-printed multi-line JSON objects, and
-// non-JSON prefix lines emitted by localmodels before the terminal document.
+// non-JSON prefix lines emitted before the terminal document.
 func lastJSONDocument(stdout []byte) []byte {
 	trimmed := bytes.TrimSpace(stdout)
 	if len(trimmed) == 0 {
@@ -1483,50 +1595,6 @@ func lastJSONDocument(stdout []byte) []byte {
 	}
 }
 
-func parseSourceStatus(stdout []byte) (wire.ModelSourceStatus, error) {
-	docBytes := lastJSONDocument(stdout)
-	var doc sourceStatusDocument
-	if len(docBytes) == 0 || json.Unmarshal(docBytes, &doc) != nil || doc.Schema != modelSourceStatusSchema {
-		return wire.ModelSourceStatus{}, &ModelSourceError{
-			Code:      CodeToolFailed,
-			Message:   "Model source status output did not match its contract.",
-			Retryable: true,
-		}
-	}
-	if !slices.Contains([]string{"local", "subscription", "byok"}, doc.Mode) ||
-		!slices.Contains([]string{"claude", "codex", "pi"}, doc.Runtime) {
-		return wire.ModelSourceStatus{}, &ModelSourceError{
-			Code:      CodeToolFailed,
-			Message:   "Model source status reported an unknown mode or runtime.",
-			Retryable: true,
-		}
-	}
-	status := wire.ModelSourceStatus{
-		Mode:         doc.Mode,
-		Runtime:      doc.Runtime,
-		RuntimeModel: doc.RuntimeModel,
-		Byok:         doc.Byok,
-	}
-	if doc.GatewayURL != nil && *doc.GatewayURL != "" {
-		status.GatewayURL = *doc.GatewayURL
-	}
-	return status, nil
-}
-
-// unsupportedSourceCommand detects a localmodels CLI without the source
-// subcommand, which exits with CLI usage status 2 and empty stdout whereas
-// structured source failures emit JSON on stdout.
-func unsupportedSourceCommand(exitCode int, stdout []byte) error {
-	if exitCode == 2 && len(bytes.TrimSpace(stdout)) == 0 {
-		return &ModelSourceError{
-			Code:      CodeModelSourceUnsupported,
-			Message:   "The localmodels tool on this Computer does not support model sources.",
-			Retryable: false,
-		}
-	}
-	return nil
-}
-
 var modelSourceURLQueryPattern = regexp.MustCompile(`(?i)(\b[a-z][a-z0-9+.-]*://[^\s?#"'\)\]}]+)\?[^\s"'<>)\]}]*`)
 
 // sanitizeModelSourceMessage removes the submitted BYOK secret, URL query
@@ -1547,35 +1615,6 @@ func sanitizeModelSourceMessage(raw, fallback, secret string) string {
 	return clip(cleaned, 500)
 }
 
-func parseToolFailure(stdout []byte, fallbackCode, fallbackMessage, secret string) error {
-	docBytes := lastJSONDocument(stdout)
-	var errDoc struct {
-		Code    string `json:"code"`
-		Message string `json:"message"`
-		Detail  string `json:"detail"`
-		Error   string `json:"error"`
-	}
-	if len(docBytes) > 0 && json.Unmarshal(docBytes, &errDoc) == nil {
-		code := strings.TrimSpace(errDoc.Code)
-		if code == "" {
-			code = fallbackCode
-		}
-		msg := strings.TrimSpace(errDoc.Message)
-		if msg == "" {
-			msg = strings.TrimSpace(errDoc.Detail)
-		}
-		if msg == "" {
-			msg = strings.TrimSpace(errDoc.Error)
-		}
-		return &ModelSourceError{
-			Code:      code,
-			Message:   sanitizeModelSourceMessage(msg, fallbackMessage, secret),
-			Retryable: code == "BYOK_UNREACHABLE" || code == "NETWORK_UNAVAILABLE" || code == "MODEL_SOURCE_TIMEOUT" || code == "BYOK_CHECK_TIMEOUT",
-		}
-	}
-	return &ModelSourceError{Code: fallbackCode, Message: fallbackMessage, Retryable: true}
-}
-
 func redactSecret(text, secret string) string {
 	trimmed := strings.TrimSpace(secret)
 	if trimmed == "" || text == "" {
@@ -1585,19 +1624,4 @@ func redactSecret(text, secret string) string {
 		text = strings.ReplaceAll(text, secret, "[REDACTED]")
 	}
 	return strings.ReplaceAll(text, trimmed, "[REDACTED]")
-}
-
-// runTool executes localmodels with stdout in a temporary file and stderr on
-// the null device (not pipes), matching Library.runOnce so a Bifrost gateway
-// child spawned by source apply survives after the CLI process exits.
-func (m *ModelSource) runTool(ctx context.Context, label string, args []string, stdin []byte) ([]byte, int, error) {
-	dir := m.jobDirectory
-	if dir == "" {
-		dir = os.TempDir()
-	}
-	output, _, exitCode, err := m.tool.runBuffered(ctx, m.environment, dir, "model-source", maxEventLine, args, stdin)
-	if err != nil && ctx.Err() != nil {
-		return nil, -1, errors.Join(fmt.Errorf("%s cancelled", label), err)
-	}
-	return output, exitCode, err
 }

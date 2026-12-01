@@ -1654,5 +1654,156 @@ describe("RunnerGateway", () => {
       makeSnapshot("loaded"),
     );
     expect(loadedWithoutPosture.pi[0]?.contextWindow).toBe(65_536);
+
+    // Mixed legacy-prefix hello ID vs direct-Pi snapshot pi_model still overlays
+    // live effective_posture context windows.
+    const directLocalId = "localmodels-lib-qwen3-4b/Qwen3-4B";
+    const directSnapshot = makeSnapshot("loaded", 24_576);
+    const mixedHello = helloWithPi(131_072);
+    const mixedOverlay = runtimeModelCatalogForComputer(
+      {
+        ...mixedHello,
+        runtime_diagnostics: mixedHello.runtime_diagnostics.map((entry) =>
+          entry.type === "pi"
+            ? {
+                ...entry,
+                models: [
+                  {
+                    id: `localmodels-library/${directLocalId}`,
+                    label: "Qwen3 4B",
+                    allowed_reasoning_effort: [],
+                    context_window: 131_072,
+                  },
+                ],
+              }
+            : entry,
+        ) as unknown as RunnerHello["runtime_diagnostics"],
+      },
+      DEFAULT_LOCAL_RUNTIME_MODELS,
+      {
+        ...directSnapshot,
+        models: [
+          {
+            ...directSnapshot.models[0]!,
+            pi_model: directLocalId,
+          },
+        ],
+      },
+    );
+    expect(mixedOverlay.pi[0]?.contextWindow).toBe(24_576);
+  });
+
+  it("maps legacy Bifrost-era Pi model IDs to direct-Pi catalog entries on lookup and placement", async () => {
+    const directLocal = "localmodels-lib-qwen3-4b-q4-k-m/Qwen3-4B-Q4_K_M";
+    const directLocalDefault = "localmodels-lib-gemma3-4b/Gemma-3-4B";
+    const directByok = "localmodels-byok/gpt-5.4";
+    const piModels = [
+      {
+        id: directLocal,
+        label: "Qwen3 4B",
+        allowed_reasoning_effort: [],
+        link: "api" as const,
+      },
+      {
+        id: directLocalDefault,
+        label: "Gemma 3 4B",
+        allowed_reasoning_effort: [],
+        is_default: true,
+        link: "api" as const,
+      },
+      {
+        id: directByok,
+        label: "GPT-5.4",
+        allowed_reasoning_effort: ["low", "high"],
+        default_reasoning_effort: "high",
+        link: "api" as const,
+      },
+    ];
+    const diagnostics = runtimeDiagnostics({ ready: ["pi"], link: "api" }).map(
+      (entry) => (entry.type === "pi" ? { ...entry, models: piModels } : entry),
+    ) as unknown as RunnerHello["runtime_diagnostics"];
+    const catalog = runtimeModelCatalogForComputer(
+      {
+        ...hello(),
+        runtimes: ["pi"],
+        runtime_diagnostics: diagnostics,
+      },
+      DEFAULT_LOCAL_RUNTIME_MODELS,
+    );
+
+    expect(
+      findRuntimeModel(catalog, "pi", `localmodels-library/${directLocal}`),
+    ).toMatchObject({ id: directLocal, runtimeModel: directLocal });
+    expect(
+      findRuntimeModel(catalog, "pi", "localmodels/localmodels-agent"),
+    ).toMatchObject({
+      id: directLocalDefault,
+      runtimeModel: directLocalDefault,
+    });
+    expect(
+      findRuntimeModel(catalog, "pi", "localmodels/localmodels-byok"),
+    ).toMatchObject({ id: directByok, runtimeModel: directByok });
+    expect(findRuntimeModel(catalog, "pi", "localmodels-byok")).toMatchObject({
+      id: directByok,
+      runtimeModel: directByok,
+    });
+    expect(
+      findRuntimeModel(catalog, "codex", `localmodels-library/${directLocal}`),
+    ).toBeUndefined();
+
+    // End-to-end placement reconciliation must emit normalized direct-Pi IDs
+    // instead of dropping legacy Pi Agents on connect.
+    const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 1_000 });
+    const registry = testRegistryOf(gateway);
+    registry.place("runner-local", {
+      agentId: "agent-legacy-local",
+      tenantId: "tenant-acme",
+      ownerActorId: "actor-alice",
+      runtimeType: "pi",
+      model: `localmodels-library/${directLocal}`,
+      workspaceGrantId: "grant-owner",
+      assignmentRevision: 1,
+    });
+    registry.place("runner-local", {
+      agentId: "agent-legacy-byok",
+      tenantId: "tenant-acme",
+      ownerActorId: "actor-alice",
+      runtimeType: "pi",
+      model: "localmodels/localmodels-byok",
+      workspaceGrantId: "grant-owner",
+      assignmentRevision: 1,
+    });
+    const peer = new RecordingPeer();
+    const connection = await gateway.acceptConnection(
+      {
+        runnerId: "runner-local",
+        credentialGeneration: 0,
+        tenantOwners: [
+          { tenantId: "tenant-acme", ownerActorId: "actor-alice" },
+        ],
+      },
+      {
+        ...hello(),
+        runtimes: ["pi"],
+        runtime_diagnostics: diagnostics,
+      },
+      peer,
+    );
+    const ensured = () =>
+      peer.sent.filter((msg) => msg.type === "agent_runner.ensure");
+    await vi.waitFor(() => expect(ensured()).toHaveLength(2));
+    expect(ensured()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          agent_id: "agent-legacy-local",
+          runtime: expect.objectContaining({ type: "pi", model: directLocal }),
+        }),
+        expect.objectContaining({
+          agent_id: "agent-legacy-byok",
+          runtime: expect.objectContaining({ type: "pi", model: directByok }),
+        }),
+      ]),
+    );
+    connection.disconnect();
   });
 });

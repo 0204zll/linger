@@ -237,16 +237,6 @@ interface UpstreamReport {
     plan: UpstreamPlan | null;
     upgrade?: UpstreamUpgrade | null;
   };
-  harness?: {
-    schema: string;
-    runtimes: {
-      runtime: RuntimeChoice;
-      installed: boolean;
-      authenticated: boolean | null;
-      estimate?: SetupEstimate;
-    }[];
-  };
-  recommendation?: SetupChoice;
 }
 export { LIBRARY_MODEL_ID } from "./setup-models.js";
 function planLibraryModel(plan: UpstreamPlan): string | undefined {
@@ -268,19 +258,16 @@ export const setupChoices: readonly SetupChoice[] = [
  *
  * Ownership boundary:
  * - `localmodels` owns hardware facts, resource budgets, upgrade hints, and
- *   local-model stack eligibility (`ready` | `blocked-now` | `unavailable`).
+ *   local-model eligibility (`ready` | `blocked-now` | `unavailable`).
  * - `local-daemon` owns CLI Runtime discovery, version compatibility, auth
  *   status, and non-local Runtime recommendation (matching
  *   `apps/web/src/features/local-computer/computer-readiness.ts`:
  *   `ready` -> `authentication_required` -> `incompatible` -> `installed`,
  *   ordered `claude` -> `codex` -> `pi`, falling back to `claude` when none is
  *   installed).
- * - Recommendation picks `"local-models"` when the local stack is `ready` and
- *   `available`; otherwise it delegates to `local-daemon` observations.
- * - When no daemon binary is available (e.g., bare dev environments or unit
- *   tests injecting `probeRuntimes: async () => null`), `inspectSetup` falls
- *   back to upstream `harness` rows and `recommendation` (retaining the legacy
- *   `blocked-now` override for tools before `stack.state`).
+ * - Recommendation picks `"local-models"` when local models are `ready` and
+ *   `available`; otherwise it delegates to `local-daemon` observations (or
+ *   defaults to `"claude"` when no daemon binary is available).
  */
 export async function inspectSetup(
   options: SetupOptions = {},
@@ -292,11 +279,10 @@ export async function inspectSetup(
   const targetHome = path.resolve(options.targetHome ?? home);
   let failure: string | undefined;
   try {
+    const probeEnv = options.env ?? process.env;
     const args = [
       "setup",
       "inspect",
-      "--root",
-      path.join(targetHome, "runtime", "harness"),
       "--model-base-dir",
       path.join(targetHome, "runtime", "localmodels", "models"),
       "--decision",
@@ -310,15 +296,12 @@ export async function inspectSetup(
       "--json",
     ];
     const tool = options.localmodels ?? runLocalmodels;
-    const probeEnv = options.env ?? process.env;
     const probeRuntimes = options.probeRuntimes ?? probeRuntimesWithDaemon;
     const [result, daemonObservations] = await Promise.all([
       tool(home, args, {
         signal: options.signal,
         ...(options.env ? { env: options.env } : {}),
         timeoutMs: 120000,
-        // Keep bundled Pi off setup inspect's PATH so legacy localmodels
-        // fallback does not treat bundled Pi as a user-installed runtime.
         bundledPi: null,
         ...(options.onEvent ? { onEvent: options.onEvent } : {}),
       }),
@@ -359,20 +342,9 @@ export async function inspectSetup(
       return { models: [] };
     });
     const value = JSON.parse(result.stdout) as UpstreamReport;
-    const hasValidHarness =
-      value.harness === undefined ||
-      (value.harness.schema === "localmodels.harness-status/v1" &&
-        Array.isArray(value.harness.runtimes));
-    const hasValidRecommendation =
-      value.recommendation === undefined ||
-      setupChoices.includes(value.recommendation);
     if (
       value.schema !== "localmodels.setup-report/v1" ||
-      !hasValidHarness ||
-      !hasValidRecommendation ||
-      typeof value.stack?.available !== "boolean" ||
-      (!daemonObservations &&
-        (!value.harness || value.recommendation === undefined))
+      typeof value.stack?.available !== "boolean"
     )
       throw new Error("Invalid upstream report");
     const plan = value.stack.plan;
@@ -536,57 +508,39 @@ export async function inspectSetup(
     const upgrade = parseUpgrade(value.stack.upgrade);
     const libraryModel = plan ? planLibraryModel(plan) : undefined;
     const memory = value.stack.memory ? counts(value.stack.memory) : undefined;
-    const upstreamRuntimes = value.harness?.runtimes ?? [];
-    const upstreamEstimates = new Map(
-      upstreamRuntimes.map((row) => [row.runtime, row.estimate]),
-    );
     // Single source of truth: local-daemon owns AI Runtime discovery, version
     // checks and authentication status; localmodels owns hardware and local
-    // model eligibility. Fall back to upstream harness rows only when no daemon
-    // binary is available (e.g., bare dev environments or unit mocks).
-    const reportedRuntimes: SetupReport["runtimes"] = daemonObservations
-      ? (["codex", "claude", "pi"] as const).map((choice) => {
-          const obs = daemonObservations.find((item) => item.type === choice);
-          const status: DaemonRuntimeStatus = obs?.status ?? "not_installed";
-          const installed = obs?.installed ?? false;
-          const auth =
-            status === "ready"
-              ? ("authenticated" as const)
-              : status === "error"
-                ? ("unknown" as const)
-                : ("unauthenticated" as const);
-          return {
-            choice,
-            installed,
-            auth,
-            status,
-            ...(obs?.version ? { version: obs.version } : {}),
-            ...(obs?.requiredVersion
-              ? { requiredVersion: obs.requiredVersion }
-              : {}),
-            estimate: estimate(upstreamEstimates.get(choice)),
-          };
-        })
-      : upstreamRuntimes.map((row) => ({
-          choice: row.runtime,
-          installed: row.installed,
-          auth:
-            row.authenticated === null
-              ? "unknown"
-              : row.authenticated
-                ? "authenticated"
-                : "unauthenticated",
-          estimate: estimate(row.estimate),
-        }));
-    const installed = upstreamRuntimes.filter((row) => row.installed);
-    const recommendation: SetupChoice = daemonObservations
-      ? state === "ready" && value.stack.available
+    // model eligibility.
+    const reportedRuntimes: SetupReport["runtimes"] = (
+      ["codex", "claude", "pi"] as const
+    ).map((choice) => {
+      const obs = daemonObservations?.find((item) => item.type === choice);
+      const status: DaemonRuntimeStatus = obs?.status ?? "not_installed";
+      const installed = obs?.installed ?? false;
+      const auth =
+        status === "ready"
+          ? ("authenticated" as const)
+          : status === "error"
+            ? ("unknown" as const)
+            : ("unauthenticated" as const);
+      return {
+        choice,
+        installed,
+        auth,
+        status,
+        ...(obs?.version ? { version: obs.version } : {}),
+        ...(obs?.requiredVersion
+          ? { requiredVersion: obs.requiredVersion }
+          : {}),
+        estimate: estimate(),
+      };
+    });
+    const recommendation: SetupChoice =
+      state === "ready" && value.stack.available
         ? "local-models"
-        : recommendRuntimeFromDaemon(daemonObservations, "claude")
-      : state === "blocked-now" && value.recommendation === "local-models"
-        ? ((installed.find((row) => row.authenticated) ?? installed[0])
-            ?.runtime ?? "codex")
-        : value.recommendation!;
+        : daemonObservations
+          ? recommendRuntimeFromDaemon(daemonObservations, "claude")
+          : "claude";
     return {
       hardware: {
         platform: value.facts.platform,

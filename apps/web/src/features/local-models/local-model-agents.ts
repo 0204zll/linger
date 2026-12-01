@@ -7,6 +7,7 @@ import type {
   TeamHubTenantAgentUpdateInput,
 } from "@/features/teamhub/teamhub-types";
 
+import { normalizeLocalPiModel } from "@/features/rooms/members/use-agent-model-selection";
 import type { ModelEntry } from "./local-models-rules";
 
 /** A Sponsor-owned Agent eligible to run against a loaded Local Model on one Computer. */
@@ -115,7 +116,8 @@ export function isAgentUsingModel(
     Boolean(entry.model.pi_model) &&
     agent.currentComputerId === computerId &&
     agent.currentRuntimeType === "pi" &&
-    agent.currentModel === entry.model.pi_model
+    normalizeLocalPiModel(agent.currentModel) ===
+      normalizeLocalPiModel(entry.model.pi_model)
   );
 }
 
@@ -149,7 +151,7 @@ export function primaryLocalModelAgent(
 
 /**
  * Builds the `PATCH /agents/{agentId}` runtime payload that switches `agent` onto
- * a Bifrost-backed local model via Pi without carrying incompatible effort settings.
+ * a local model directly via Pi without carrying incompatible effort settings.
  */
 export function buildLocalModelRuntimeUpdate(
   agent: AssignableLocalModelAgent,

@@ -288,43 +288,161 @@ func TestProviderInstallationsMarkTheAPILink(t *testing.T) {
 	discovered := provider.DiscoveryResult{Installations: map[string]provider.RuntimeDiagnostic{
 		"codex":  {Type: "codex", ExecutablePath: "/bin/codex", Models: []provider.RuntimeModel{{ID: "gpt", Link: "api"}}},
 		"claude": {Type: "claude", ExecutablePath: "/bin/claude", Models: []provider.RuntimeModel{{ID: "opus", Link: "subscription"}}},
+		"pi":     {Type: "pi", ExecutablePath: "/bin/pi", Models: []provider.RuntimeModel{{ID: "localmodels-byok/demo", Link: "subscription"}}},
 	}}
 	installations, _ := providerInstallations(discovered, nil, "")
 	if !installations["codex"].APILink || installations["claude"].APILink {
 		t.Fatalf("API links = codex %v, claude %v", installations["codex"].APILink, installations["claude"].APILink)
 	}
 	state := t.TempDir()
-	gateway := map[string]string{"CLAUDE_CONFIG_DIR": filepath.Join(state, "byok-home", ".claude")}
+	gateway := map[string]string{
+		"CLAUDE_CONFIG_DIR":   filepath.Join(state, "byok-home", ".claude"),
+		"PI_CODING_AGENT_DIR": localmodels.ManagedPiDir(state),
+	}
 	installations, _ = providerInstallations(discovered, gateway, state)
-	if claude := installations["claude"]; !claude.ModelGateway || !claude.APILink {
-		t.Fatalf("gateway Claude = %+v", claude)
+	if pi := installations["pi"]; !pi.ModelGateway || !pi.APILink {
+		t.Fatalf("managed Pi = %+v", pi)
+	}
+	if claude := installations["claude"]; claude.ModelGateway || claude.APILink {
+		t.Fatalf("Claude must never be treated as a managed gateway runtime = %+v", claude)
 	}
 }
 
 func TestByokRuntimeCatalogsShowTheEnteredModel(t *testing.T) {
 	diagnostics := []provider.RuntimeDiagnostic{
+		{Type: "pi", Models: []provider.RuntimeModel{
+			{ID: "default", Label: "Default", IsDefault: true},
+			{ID: "localmodels-byok/vendor/model", Label: "localmodels-byok"},
+			{ID: "localmodels-lib-qwen3-4b/Qwen3-4B", Label: "Qwen3 4B", IsDefault: true},
+		}},
 		{Type: "claude", Models: []provider.RuntimeModel{
 			{ID: "default", Label: "Default", IsDefault: true},
-			{ID: "localmodels-byok", Label: "localmodels-byok"},
+			{ID: "localmodels-byok/vendor/model", Label: "localmodels-byok"},
 		}},
 		{Type: "codex", Models: []provider.RuntimeModel{{ID: "gpt-5", Label: "gpt-5", IsDefault: true}}},
 	}
-	byok := &localmodels.OverlayState{Mode: "byok", RuntimeModel: "localmodels-byok", ModelLabel: "vendor/model"}
+	byok := &localmodels.OverlayState{Mode: "byok", Runtime: "pi", RuntimeModel: "localmodels-byok/vendor/model", ModelLabel: "vendor/model"}
 
 	shaped := byokRuntimeCatalogs(diagnostics, byok)
-	if want := []provider.RuntimeModel{{ID: "localmodels-byok", Label: "vendor/model", IsDefault: true}}; !reflect.DeepEqual(shaped[0].Models, want) {
-		t.Fatalf("Claude models = %+v, want %+v", shaped[0].Models, want)
+	wantPi := []provider.RuntimeModel{
+		{ID: "localmodels-byok/vendor/model", Label: "vendor/model", IsDefault: true},
+		{ID: "localmodels-lib-qwen3-4b/Qwen3-4B", Label: "Qwen3 4B", IsDefault: false},
+	}
+	if !reflect.DeepEqual(shaped[0].Models, wantPi) {
+		t.Fatalf("Pi models = %+v, want %+v", shaped[0].Models, wantPi)
 	}
 	if !reflect.DeepEqual(shaped[1].Models, diagnostics[1].Models) {
-		t.Fatalf("a Runtime without the BYOK route changed: %+v", shaped[1].Models)
+		t.Fatalf("Claude subscription catalog must never be touched by BYOK: %+v", shaped[1].Models)
 	}
-	if len(diagnostics[0].Models) != 2 || diagnostics[0].Models[1].Label != "localmodels-byok" {
+	if !reflect.DeepEqual(shaped[2].Models, diagnostics[2].Models) {
+		t.Fatalf("Codex subscription catalog must never be touched by BYOK: %+v", shaped[2].Models)
+	}
+	if len(diagnostics[0].Models) != 3 || diagnostics[0].Models[1].Label != "localmodels-byok" {
 		t.Fatalf("input diagnostics were modified: %+v", diagnostics[0].Models)
 	}
-	for _, source := range []*localmodels.OverlayState{nil, {Mode: "local", RuntimeModel: "localmodels-byok", ModelLabel: "x"}} {
-		if got := byokRuntimeCatalogs(diagnostics, source); len(got[0].Models) != 2 {
+	for _, source := range []*localmodels.OverlayState{nil, {Mode: "local", RuntimeModel: "localmodels-byok/vendor/model", ModelLabel: "x"}} {
+		if got := byokRuntimeCatalogs(diagnostics, source); len(got[0].Models) != 3 {
 			t.Fatalf("source %+v reshaped the catalog: %+v", source, got[0].Models)
 		}
+	}
+}
+
+func TestByokRuntimeCatalogsShapesCoexistingByokInLocalAndSubscriptionModes(t *testing.T) {
+	diagnostics := []provider.RuntimeDiagnostic{{
+		Type: "pi",
+		Models: []provider.RuntimeModel{
+			{ID: "localmodels-lib-qwen3-4b/Qwen3-4B", Label: "Qwen3 4B", AllowedReasoningEffort: []string{"low", "high"}, DefaultReasoningEffort: "high", IsDefault: true},
+			{ID: "localmodels-byok/vendor/model", Label: "localmodels-byok", AllowedReasoningEffort: []string{"low", "high"}, DefaultReasoningEffort: "high"},
+		},
+	}}
+	for _, tc := range []struct {
+		name   string
+		source *localmodels.OverlayState
+	}{
+		{"nil source", nil},
+		{"local mode", &localmodels.OverlayState{Mode: "local", Runtime: "pi", RuntimeModel: "localmodels-lib-qwen3-4b/Qwen3-4B"}},
+		{"subscription mode", &localmodels.OverlayState{Mode: "subscription", Runtime: "pi"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := byokRuntimeCatalogs(diagnostics, tc.source)
+			if len(got[0].Models) != 2 {
+				t.Fatalf("models count = %d, want 2: %+v", len(got[0].Models), got[0].Models)
+			}
+			localModel := got[0].Models[0]
+			if !localModel.IsDefault || localModel.DefaultReasoningEffort != "high" {
+				t.Fatalf("local model was unexpectedly altered: %+v", localModel)
+			}
+			byokModel := got[0].Models[1]
+			if byokModel.IsDefault {
+				t.Fatalf("coexisting BYOK model should not steal default in %s: %+v", tc.name, byokModel)
+			}
+			if byokModel.Label != "vendor/model" {
+				t.Fatalf("BYOK label = %q, want vendor/model", byokModel.Label)
+			}
+			if byokModel.DefaultReasoningEffort != "none" || !reflect.DeepEqual(byokModel.AllowedReasoningEffort, []string{"none", "low", "high"}) {
+				t.Fatalf("BYOK reasoning efforts = %v default %q, want [none low high] default none", byokModel.AllowedReasoningEffort, byokModel.DefaultReasoningEffort)
+			}
+			if diagnostics[0].Models[1].DefaultReasoningEffort != "high" {
+				t.Fatalf("input diagnostics were mutated: %+v", diagnostics[0].Models[1])
+			}
+		})
+	}
+}
+
+func TestResolveLocalModelsStateDirPrefersConfigThenEnvThenFallback(t *testing.T) {
+	base := t.TempDir()
+	configState := filepath.Join(base, "from-config")
+	envState := filepath.Join(base, "from-env")
+	daemonState := filepath.Join(base, "daemon-state")
+
+	got := resolveLocalModelsStateDir(computerconfig.Config{
+		StateDirectory: daemonState,
+		LocalModels:    &computerconfig.LocalModels{StateDirectory: configState},
+	}, map[string]string{"LINGER_LOCALMODELS_STATE": envState})
+	if got != configState {
+		t.Fatalf("with LocalModels config = %q, want %q", got, configState)
+	}
+
+	got = resolveLocalModelsStateDir(computerconfig.Config{
+		StateDirectory: daemonState,
+	}, map[string]string{"LINGER_LOCALMODELS_STATE": envState})
+	if got != envState {
+		t.Fatalf("without LocalModels config and absolute env = %q, want %q", got, envState)
+	}
+
+	got = resolveLocalModelsStateDir(computerconfig.Config{
+		StateDirectory: daemonState,
+	}, map[string]string{"LINGER_LOCALMODELS_STATE": "relative/path"})
+	wantFallback := filepath.Join(daemonState, "model-source")
+	if got != wantFallback {
+		t.Fatalf("with relative env = %q, want %q", got, wantFallback)
+	}
+}
+
+func TestPrefixWarmupPiInstallationInjectsManagedPiDir(t *testing.T) {
+	stateDir := t.TempDir()
+	originalEnv := map[string]string{"PATH": "/usr/bin"}
+	catalog := lingercontext.NewProviderCatalog(map[string]lingercontext.ProviderInstallation{
+		"pi": {
+			Type:           "pi",
+			ExecutablePath: "/opt/linger/pi",
+			Environment:    originalEnv,
+		},
+	})
+
+	install, ok := prefixWarmupPiInstallation(catalog, stateDir)
+	if !ok {
+		t.Fatal("prefixWarmupPiInstallation returned ok=false, want true")
+	}
+	wantPiDir := localmodels.ManagedPiDir(stateDir)
+	if install.Environment["PI_CODING_AGENT_DIR"] != wantPiDir {
+		t.Fatalf("PI_CODING_AGENT_DIR = %q, want %q", install.Environment["PI_CODING_AGENT_DIR"], wantPiDir)
+	}
+	if install.Environment["PATH"] != "/usr/bin" {
+		t.Fatalf("PATH = %q, want /usr/bin", install.Environment["PATH"])
+	}
+	if _, mutated := originalEnv["PI_CODING_AGENT_DIR"]; mutated {
+		t.Fatalf("original catalog environment was mutated: %v", originalEnv)
 	}
 }
 
@@ -350,7 +468,7 @@ func TestByokRuntimeCatalogsStartTheEnteredModelWithoutReasoning(t *testing.T) {
 	}
 
 	// A catalog without "none" gains it; one that offers no efforts stays so.
-	withoutNone := []provider.RuntimeDiagnostic{{Type: "claude", Models: []provider.RuntimeModel{
+	withoutNone := []provider.RuntimeDiagnostic{{Type: "pi", Models: []provider.RuntimeModel{
 		{ID: "localmodels/localmodels-byok", AllowedReasoningEffort: []string{"low", "high"}, DefaultReasoningEffort: "high"},
 	}}}
 	if got := byokRuntimeCatalogs(withoutNone, byok)[0].Models[0]; got.DefaultReasoningEffort != "none" || !reflect.DeepEqual(got.AllowedReasoningEffort, []string{"none", "low", "high"}) {
@@ -366,50 +484,6 @@ func TestByokRuntimeCatalogsStartTheEnteredModelWithoutReasoning(t *testing.T) {
 		t.Fatalf("a model without efforts gained one: %+v", got)
 	}
 }
-
-func TestWithManagedPiPathRespectsConfiguredPiAndClonesSafely(t *testing.T) {
-	if got := withManagedPiPath(nil, ""); got != nil {
-		t.Fatalf("empty managed path returned %v", got)
-	}
-	configured := map[string]string{"codex": "/bin/codex", "pi": "/custom/pi"}
-	if got := withManagedPiPath(configured, "/managed/pi"); got["pi"] != "/custom/pi" {
-		t.Fatalf("managed Pi overwrote configured path: %v", got)
-	}
-	original := map[string]string{"codex": "/bin/codex"}
-	merged := withManagedPiPath(original, "/managed/pi")
-	if merged["pi"] != "/managed/pi" || original["pi"] != "" {
-		t.Fatalf("merged=%v original=%v", merged, original)
-	}
-}
-
-func TestWithPiProvisionStatusMarksNotInstalledPiAsErrorWhenFailed(t *testing.T) {
-	original := []provider.RuntimeDiagnostic{
-		{Type: "codex", Status: "not_installed", Error: &provider.DiagnosticError{Code: "RUNTIME_NOT_INSTALLED", Message: "missing"}},
-		{Type: "pi", Status: "not_installed", Error: &provider.DiagnosticError{Code: "RUNTIME_NOT_INSTALLED", Message: "missing"}},
-		{Type: "claude", Status: "ready"},
-	}
-	unchanged := withPiProvisionStatus(original, false)
-	if unchanged[1].Status != "not_installed" {
-		t.Fatalf("expected not_installed when failed=false, got %+v", unchanged[1])
-	}
-
-	marked := withPiProvisionStatus(original, true)
-	if marked[1].Status != "error" || marked[1].Error == nil || marked[1].Error.Code != "RUNTIME_DIAGNOSTIC_FAILED" {
-		t.Fatalf("expected Pi error status when failed=true, got %+v", marked[1])
-	}
-	if marked[0].Status != "not_installed" || marked[2].Status != "ready" {
-		t.Fatalf("non-Pi diagnostics changed unexpectedly: %+v", marked)
-	}
-	if original[1].Status != "not_installed" {
-		t.Fatalf("input diagnostics mutated in place: %+v", original[1])
-	}
-
-	readyPi := []provider.RuntimeDiagnostic{{Type: "pi", Status: "ready"}}
-	if got := withPiProvisionStatus(readyPi, true); got[0].Status != "ready" {
-		t.Fatalf("ready Pi overwritten: %+v", got[0])
-	}
-}
-
 func TestByokRuntimeCatalogsRepeatedShapingPreservesRouteAndDoesNotMutate(t *testing.T) {
 	input := []provider.RuntimeDiagnostic{
 		{
@@ -468,7 +542,7 @@ func TestByokRuntimeCatalogsRepeatedShapingPreservesRouteAndDoesNotMutate(t *tes
 func TestShapeDiscoveredResultReappliesByokOverlayAcrossPeriodicRefreshes(t *testing.T) {
 	root := t.TempDir()
 	stateDir := filepath.Join(root, "localmodels")
-	piAgentDir := filepath.Join(stateDir, "byok-home", ".pi", "agent")
+	piAgentDir := localmodels.ManagedPiDir(stateDir)
 	if err := os.MkdirAll(piAgentDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -517,7 +591,7 @@ func TestShapeDiscoveredResultReappliesByokOverlayAcrossPeriodicRefreshes(t *tes
 		}
 		unshaped.Installations = provider.InstallationsFromDiagnostics(unshaped.Diagnostics)
 
-		shaped := shapeDiscoveredResult(unshaped, stateDir, false, nil, nil)
+		shaped := shapeDiscoveredResult(unshaped, stateDir, nil, nil)
 		nextProviders, nextRuntimes := providerInstallations(shaped, env, stateDir)
 		providerCatalog.Replace(nextProviders)
 		controller.UpdateDiagnostics(shaped.Diagnostics)
@@ -557,7 +631,7 @@ func TestPeriodicMonitorPreservesPersistedByokOverlayAfterRestart(t *testing.T) 
 	}
 	root := t.TempDir()
 	stateDir := filepath.Join(root, "localmodels")
-	piAgentDir := filepath.Join(stateDir, "byok-home", ".pi", "agent")
+	piAgentDir := localmodels.ManagedPiDir(stateDir)
 	if err := os.MkdirAll(piAgentDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -642,7 +716,7 @@ done
 		}
 	}
 	shape := func(result provider.DiscoveryResult) provider.DiscoveryResult {
-		return shapeDiscoveredResult(result, stateDir, false, nil, nil)
+		return shapeDiscoveredResult(result, stateDir, nil, nil)
 	}
 	wantModels := []provider.RuntimeModel{{
 		ID:                     "localmodels/localmodels-byok",
@@ -830,7 +904,7 @@ func TestTheFirstDiscoveryListsRememberedLocalModels(t *testing.T) {
 		Type: "pi", Status: "authentication_required", Protocol: "rpc", ExecutablePath: filepath.Join(directory, "pi"),
 		Models: []provider.RuntimeModel{}, Error: &provider.DiagnosticError{Code: "RUNTIME_AUTHENTICATION_REQUIRED", Message: "sign in"},
 	}}}
-	shaped := shapeDiscoveredResult(raw, t.TempDir(), false, localmodels.NewPiCatalog(directory), nil)
+	shaped := shapeDiscoveredResult(raw, t.TempDir(), localmodels.NewPiCatalog(directory), nil)
 	pi := shaped.Diagnostics[0]
 	if pi.Status != "ready" || pi.Error != nil || len(pi.Models) != 1 || pi.Models[0].ID != piModel || pi.Models[0].DefaultReasoningEffort != "high" {
 		t.Fatalf("pi = %+v", pi)
@@ -1804,9 +1878,9 @@ done
 		PiVersion: "1.5.2",
 	}
 
-	discoverPi := func(configured map[string]string, managedPi, searchPath string) provider.RuntimeDiagnostic {
+	discoverPi := func(configured map[string]string, searchPath string) provider.RuntimeDiagnostic {
 		t.Helper()
-		configuredPaths, managedPaths, bundledPaths := daemonDiscoveryPaths(configured, stateDir, managedPi, toolInstallation)
+		configuredPaths, managedPaths, bundledPaths := daemonDiscoveryPaths(configured, stateDir, toolInstallation)
 		result, err := provider.Discover(t.Context(), provider.DiscoveryOptions{
 			ConfiguredPaths:  configuredPaths,
 			ManagedPaths:     managedPaths,
@@ -1831,26 +1905,26 @@ done
 
 	// 1. Explicit SIMPLEX_PI_PATH (computer.RuntimePaths["pi"]) beats PATH 1.6,
 	//    harness 1.7, and bundled 1.5.2.
-	got := discoverPi(map[string]string{"pi": explicitPi}, harnessNewerPi, userBin)
+	got := discoverPi(map[string]string{"pi": explicitPi}, userBin)
 	if got.Version != "1.8.0" || got.ExecutablePath != canonical(explicitPi) {
 		t.Fatalf("explicit pi precedence: got version=%q exe=%q, want 1.8.0 at %q", got.Version, got.ExecutablePath, canonical(explicitPi))
 	}
 
 	// 2. User PATH 1.6 beats strictly newer harness 1.7 and bundled 1.5.2.
-	got = discoverPi(nil, harnessNewerPi, userBin)
+	got = discoverPi(nil, userBin)
 	if got.Version != "1.6.0" || got.ExecutablePath != canonical(pathPi) {
 		t.Fatalf("user PATH vs harness 1.7: got version=%q exe=%q, want 1.6.0 at %q", got.Version, got.ExecutablePath, canonical(pathPi))
 	}
 
 	// 3. Strictly newer harness 1.7 beats bundled 1.5.2 when user PATH is empty.
-	got = discoverPi(nil, "", emptyBin)
+	got = discoverPi(nil, emptyBin)
 	if got.Version != "1.7.0" || got.ExecutablePath != canonical(harnessNewerPi) {
 		t.Fatalf("harness 1.7 vs bundled 1.5.2: got version=%q exe=%q, want 1.7.0 at %q", got.Version, got.ExecutablePath, canonical(harnessNewerPi))
 	}
 
 	// 4. Legacy harness 1.2 and equal harness 1.5.2 lose to bundled 1.5.2 even
-	//    when model-source.json or managedPi names harness 1.2 or configured
-	//    names the bundled-pi wrapper.
+	//    when model-source.json names harness 1.2 or configured names the
+	//    bundled-pi wrapper.
 	if err := os.RemoveAll(filepath.Join(harness, "tools", "pi", "1.7.0")); err != nil {
 		t.Fatal(err)
 	}
@@ -1866,7 +1940,7 @@ done
 	if err := os.WriteFile(filepath.Join(stateDir, "model-source.json"), overlayDoc, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got = discoverPi(map[string]string{"pi": bundledWrapperPi}, harnessLegacyPi, emptyBin)
+	got = discoverPi(map[string]string{"pi": bundledWrapperPi}, emptyBin)
 	if got.Version != "1.5.2" || got.ExecutablePath != canonical(bundledPi) {
 		t.Fatalf("legacy/equal harness (%q, %q) vs bundled 1.5.2: got version=%q exe=%q, want 1.5.2 at %q",
 			harnessLegacyPi, harnessEqualPi, got.Version, got.ExecutablePath, canonical(bundledPi))
@@ -2077,146 +2151,6 @@ fi
 	if _, ok := published.Installations["pi"]; !ok {
 		t.Fatalf("Phase 2 installations missing pi: %+v", published.Installations)
 	}
-}
-
-func TestDeferredPiBackfillReconcilesLocalModelsHarness(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("fixture uses a POSIX shell")
-	}
-	newFakeLocalModelsLibrary := func(t *testing.T, initialHarnessDir string) (library *localmodels.Library, stateDir, harnessDir, callsLog string, runtimeChanged chan struct{}) {
-		t.Helper()
-		root, err := filepath.EvalSymlinks(t.TempDir())
-		if err != nil {
-			t.Fatal(err)
-		}
-		stateDir = filepath.Join(root, "local-models", "state")
-		moduleDir := filepath.Join(root, "local-models", "kit")
-		modelsDir := filepath.Join(root, "local-models", "models")
-		jobDir := filepath.Join(root, "jobs")
-		harnessDir = localmodels.HarnessRoot(stateDir)
-		for _, dir := range []string{stateDir, moduleDir, modelsDir, jobDir, harnessDir} {
-			if err := os.MkdirAll(dir, 0o700); err != nil {
-				t.Fatal(err)
-			}
-		}
-		callsLog = filepath.Join(root, "calls.log")
-		fakePython := filepath.Join(root, "fake-python")
-		provisionedPi := filepath.Join(harnessDir, "tools", "pi", "1.5.2", "pi")
-		script := fmt.Sprintf(`#!/bin/sh
-printf '%%s\n' "$*" >> "$CALLS_LOG"
-case " $* " in
-  *" library status "*)
-    cat <<'EOF'
-{"schema":"localmodels.library-status/v1","tool_version":"0.9.0","observed_at":"2026-11-13T08:00:00+00:00","host":{"platform":"linux","arch":"x86_64","os_label":"Linux","engine_label":"llama.cpp","ram_total_bytes":68719476736,"disk_free_bytes":536870912000,"gpus":[]},"pools":[],"models":[{"id":"qwen3-4b:Q4_K_M","name":"Qwen3 4B","description":"test","quant":"Q4_K_M","context_tokens":32768,"vision":false,"download_bytes":3221225472,"memory_bytes":4294967296,"fit":"gpu","recommended":false,"availability":{"downloadable":true},"pool":"gpu:0","state":"loaded","pi_model":"localmodels-library/qwen3-4b","endpoint":{"base_url":"http://127.0.0.1:18100/v1","gateway_model":"localmodels-library/qwen3-4b"}}]}
-EOF
-    exit 0 ;;
-  *" harness status "*)
-    printf '{"schema":"localmodels.harness-status/v1","runtimes":[{"runtime":"pi","installed":true,"executable":"%s","argvPrefix":[]}]}\n'
-    exit 0 ;;
-esac
-exit 1
-`, provisionedPi)
-		if err := os.WriteFile(fakePython, []byte(script), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		runtimeChanged = make(chan struct{}, 4)
-		library = localmodels.New(localmodels.Options{
-			Tool: &localmodels.Tool{
-				Python:          fakePython,
-				ModuleDirectory: moduleDir,
-				StateDirectory:  stateDir,
-				BaseDirectory:   modelsDir,
-			},
-			Environment: map[string]string{
-				"HOME":      root,
-				"PATH":      "/usr/bin:/bin",
-				"CALLS_LOG": callsLog,
-			},
-			JobDirectory:     jobDir,
-			HarnessDirectory: initialHarnessDir,
-			RuntimeChanged: func() {
-				select {
-				case runtimeChanged <- struct{}{}:
-				default:
-				}
-			},
-		})
-		t.Cleanup(library.Close)
-		return library, stateDir, harnessDir, callsLog, runtimeChanged
-	}
-
-	t.Run("missing_or_broken_pi_on_backfill_enables_harness_provisioning", func(t *testing.T) {
-		library, stateDir, harnessDir, callsLog, runtimeChanged := newFakeLocalModelsLibrary(t, "")
-		// Refresh observes a loaded model while Pi is still deferred: must not
-		// provision before backfill reports Pi's diagnostic.
-		library.Refresh(t.Context())
-		phase1 := provider.DiscoveryResult{
-			Diagnostics: []provider.RuntimeDiagnostic{
-				{Type: "codex", Status: "ready", Protocol: "app-server", ExecutablePath: "/usr/bin/codex"},
-			},
-			Installations: map[string]provider.RuntimeDiagnostic{
-				"codex": {Type: "codex", Status: "ready", Protocol: "app-server", ExecutablePath: "/usr/bin/codex"},
-			},
-		}
-		reconcileLocalModelsHarness(library, true, stateDir, phase1)
-		if got := library.PiExecutable(); got != "" {
-			t.Fatalf("PiExecutable before Pi backfill = %q, want empty", got)
-		}
-		rawCalls, _ := os.ReadFile(callsLog)
-		if strings.Contains(string(rawCalls), "harness ") {
-			t.Fatalf("unexpected harness call before Pi backfill: %s", string(rawCalls))
-		}
-
-		// Phase 2 backfill reports Pi broken/unavailable (not in Installations).
-		backfillBroken := provider.DiscoveryResult{
-			Diagnostics: []provider.RuntimeDiagnostic{
-				{Type: "codex", Status: "ready", Protocol: "app-server", ExecutablePath: "/usr/bin/codex"},
-				{Type: "pi", Status: "error", Protocol: "rpc"},
-			},
-			Installations: map[string]provider.RuntimeDiagnostic{
-				"codex": {Type: "codex", Status: "ready", Protocol: "app-server", ExecutablePath: "/usr/bin/codex"},
-			},
-		}
-		reconcileLocalModelsHarness(library, true, stateDir, backfillBroken)
-
-		wantPi := filepath.Join(harnessDir, "tools", "pi", "1.5.2", "pi")
-		deadline := time.Now().Add(5 * time.Second)
-		for time.Now().Before(deadline) {
-			if library.PiExecutable() == wantPi {
-				break
-			}
-			select {
-			case <-runtimeChanged:
-			case <-time.After(10 * time.Millisecond):
-			}
-		}
-		if got := library.PiExecutable(); got != wantPi {
-			t.Fatalf("PiExecutable after broken Pi backfill = %q, want %q", got, wantPi)
-		}
-	})
-
-	t.Run("found_pi_on_backfill_clears_harness_provisioning", func(t *testing.T) {
-		library, stateDir, _, callsLog, _ := newFakeLocalModelsLibrary(t, localmodels.HarnessRoot(filepath.Join(t.TempDir(), "local-models", "state")))
-		backfillFound := provider.DiscoveryResult{
-			Diagnostics: []provider.RuntimeDiagnostic{
-				{Type: "codex", Status: "ready", Protocol: "app-server", ExecutablePath: "/usr/bin/codex"},
-				{Type: "pi", Status: "ready", Protocol: "rpc", ExecutablePath: "/usr/local/bin/pi"},
-			},
-			Installations: map[string]provider.RuntimeDiagnostic{
-				"codex": {Type: "codex", Status: "ready", Protocol: "app-server", ExecutablePath: "/usr/bin/codex"},
-				"pi":    {Type: "pi", Status: "ready", Protocol: "rpc", ExecutablePath: "/usr/local/bin/pi"},
-			},
-		}
-		reconcileLocalModelsHarness(library, true, stateDir, backfillFound)
-		library.Refresh(t.Context())
-		if got := library.PiExecutable(); got != "" {
-			t.Fatalf("PiExecutable after finding Pi on backfill = %q, want empty", got)
-		}
-		rawCalls, _ := os.ReadFile(callsLog)
-		if strings.Contains(string(rawCalls), "harness ") {
-			t.Fatalf("unexpected harness call after Pi was found on backfill: %s", string(rawCalls))
-		}
-	})
 }
 
 func TestWithBundledPowerShellPath(t *testing.T) {

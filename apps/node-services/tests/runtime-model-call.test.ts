@@ -1766,4 +1766,115 @@ describe("Structured model invoke outcomes and interactive-isolated background b
     expect(textReply.output).toBe("ok");
     expect(invokeModel).toHaveBeenCalledTimes(3);
   });
+
+  it("routes legacy local Pi selectors to their matching local model instead of falling back to a paid BYOK default", async () => {
+    const legacyLocalPlacement: ModelPlacement = {
+      ...alice,
+      runtimeType: "pi",
+      model: "localmodels-library/localmodels-lib-qwen3-4b/Qwen3-4B",
+    };
+    const legacyGenericLocalPlacement: ModelPlacement = {
+      ...alice,
+      agentId: "agent-legacy-generic",
+      runtimeType: "pi",
+      model: "localmodels/localmodels-agent",
+    };
+    const legacyByokPlacement: ModelPlacement = {
+      ...alice,
+      agentId: "agent-legacy-byok",
+      runtimeType: "pi",
+      model: "localmodels/localmodels-byok",
+    };
+    const { modelCall, invokeModel } = setup({
+      placements: [legacyLocalPlacement],
+      runtimeModels: (_computerId, runtimeType) =>
+        runtimeType === "pi"
+          ? [
+              {
+                id: "localmodels-byok/claude-sonnet-4",
+                runtimeModel: "localmodels-byok/claude-sonnet-4",
+                contextWindow: 200_000,
+                isDefault: true,
+              },
+              {
+                id: "localmodels-lib-qwen3-4b/Qwen3-4B",
+                runtimeModel: "localmodels-lib-qwen3-4b/Qwen3-4B",
+                contextWindow: 32_768,
+                isDefault: false,
+              },
+            ]
+          : [],
+      outcomes: [
+        {
+          outcome: "completed",
+          text: "local-1",
+          model: "localmodels-lib-qwen3-4b/Qwen3-4B",
+          duration_ms: 5,
+        },
+        {
+          outcome: "completed",
+          text: "local-2",
+          model: "localmodels-lib-qwen3-4b/Qwen3-4B",
+          duration_ms: 5,
+        },
+        {
+          outcome: "completed",
+          text: "byok-1",
+          model: "localmodels-byok/claude-sonnet-4",
+          duration_ms: 5,
+        },
+      ],
+    });
+
+    await expect(
+      modelCall.contextWindow?.({ placement: legacyLocalPlacement }),
+    ).resolves.toBe(32_768);
+    await expect(
+      modelCall.contextWindow?.({ placement: legacyByokPlacement }),
+    ).resolves.toBe(200_000);
+
+    await modelCall.text({
+      kind: "agent_memory",
+      key: "legacy-local-1",
+      placement: legacyLocalPlacement,
+      input: "extract memory",
+    });
+    await modelCall.text({
+      kind: "agent_memory",
+      key: "legacy-local-2",
+      placement: legacyGenericLocalPlacement,
+      input: "extract memory",
+    });
+    await modelCall.text({
+      kind: "agent_memory",
+      key: "legacy-byok-1",
+      placement: legacyByokPlacement,
+      input: "extract memory",
+    });
+
+    expect(invokeModel).toHaveBeenNthCalledWith(
+      1,
+      alice.computerId,
+      expect.objectContaining({
+        runtimeType: "pi",
+        model: "localmodels-lib-qwen3-4b/Qwen3-4B",
+      }),
+    );
+    expect(invokeModel).toHaveBeenNthCalledWith(
+      2,
+      alice.computerId,
+      expect.objectContaining({
+        runtimeType: "pi",
+        model: "localmodels-lib-qwen3-4b/Qwen3-4B",
+      }),
+    );
+    expect(invokeModel).toHaveBeenNthCalledWith(
+      3,
+      alice.computerId,
+      expect.objectContaining({
+        runtimeType: "pi",
+        model: "localmodels-byok/claude-sonnet-4",
+      }),
+    );
+  });
 });

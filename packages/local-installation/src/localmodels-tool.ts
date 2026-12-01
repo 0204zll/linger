@@ -22,7 +22,6 @@ import {
   withInstanceLock,
   type Instance,
 } from "./instance.js";
-import { freePort, portFree } from "./ports.js";
 import { runProcess, type ProcessOptions } from "./process.js";
 import {
   validatePublishedServiceSource,
@@ -37,6 +36,7 @@ import {
   type BundledPi,
 } from "./bundled-pi.js";
 import { runBounded, sha256File } from "./verified-stamps.js";
+import { retireLegacyFoundationsController } from "./model-gateway.js";
 export type LocalmodelsToolSource = PublishedServiceSource & {
   sourceCommit: string;
   manifestSha256: string;
@@ -750,26 +750,9 @@ export async function ensureLocalmodelsTool(
     preparing.delete(key);
   }
 }
-const DEFAULT_BIFROST_HOST = "127.0.0.1";
-const DEFAULT_BIFROST_PORT = 18480;
-const DEFAULT_BIFROST_ADDR = `${DEFAULT_BIFROST_HOST}:${DEFAULT_BIFROST_PORT}`;
 const MAX_OWNED_MANIFEST_BYTES = 1024 * 1024;
 
-interface LoopbackBifrostAddress {
-  addr: string;
-  port: number;
-}
-
-interface BifrostAddressDependencies {
-  portFree?: (port: number) => Promise<boolean>;
-  freePort?: (
-    reserved: Set<number>,
-    options?: { preferred?: number },
-  ) => Promise<number>;
-}
-
-interface RunCommandControl extends BifrostAddressDependencies {
-  allocateBifrostAddr?: boolean;
+interface RunCommandControl {
   resolveBundledPi?: typeof resolveBundledPi;
 }
 
@@ -782,13 +765,9 @@ const STRIPPED_LOCALMODELS_ENVIRONMENT = new Set([
   "PYTHONIOENCODING",
   "LOCALMODELS_STATE",
   "LOCALMODELS_TOOLS_DIR",
-  "LOCALMODELS_BIFROST_DIR",
-  "LOCALMODELS_BIFROST_ADDR",
   "SIMPLEX_REGION",
   "SIMPLEX_REGION_FILE",
 ]);
-
-const resolvingBifrostAddr = new Map<string, Promise<string>>();
 
 /** LOCALMODELS_STATE of every call for this home. */
 export function localmodelsStateDirectory(
@@ -817,30 +796,6 @@ export function localmodelsBaseDirectory(
 /** LOCALMODELS_TOOLS_DIR of every call for this home. */
 export function localmodelsToolsDirectory(home: string): string {
   return path.join(path.resolve(home), "runtime", "localmodels", "tools");
-}
-/** LOCALMODELS_BIFROST_DIR of every call for this home. */
-export function localmodelsBifrostDirectory(home: string): string {
-  return path.join(path.resolve(home), "runtime", "localmodels", "bifrost");
-}
-/** Persisted loopback Bifrost address file for this home. */
-export function localmodelsBifrostAddrFile(home: string): string {
-  return path.join(
-    path.resolve(home),
-    "runtime",
-    "localmodels",
-    "bifrost-addr",
-  );
-}
-function parseLoopbackBifrostAddress(
-  raw: unknown,
-): LoopbackBifrostAddress | undefined {
-  if (typeof raw !== "string") return undefined;
-  const trimmed = raw.trim();
-  const match = /^127\.0\.0\.1:([1-9][0-9]{0,4})$/.exec(trimmed);
-  if (!match) return undefined;
-  const port = Number(match[1]);
-  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) return undefined;
-  return { addr: `${DEFAULT_BIFROST_HOST}:${port}`, port };
 }
 /**
  * The approved stack plan Quick Install saved for this home. The path is
@@ -999,27 +954,6 @@ function field(value: unknown, key: string): unknown {
     ? (value as Record<string, unknown>)[key]
     : undefined;
 }
-interface OwnedBifrostRecord {
-  address?: LoopbackBifrostAddress;
-  appDir?: string;
-}
-async function readOwnedBifrost(toolsDir: string): Promise<OwnedBifrostRecord> {
-  const owned = await readOwnedJson(path.join(toolsDir, "owned.json"));
-  const bifrost = field(field(owned, "gateway"), "bifrost");
-  const appDir = field(bifrost, "app_dir");
-  return {
-    address: parseLoopbackBifrostAddress(field(bifrost, "addr")),
-    appDir:
-      typeof appDir === "string" && path.isAbsolute(appDir)
-        ? path.normalize(appDir)
-        : undefined,
-  };
-}
-async function readOwnedBifrostAddress(
-  toolsDir: string,
-): Promise<LoopbackBifrostAddress | undefined> {
-  return (await readOwnedBifrost(toolsDir)).address;
-}
 // Deployment names of every service a stack plan deploys, as localmodels'
 // stack_verify.parts lists them.
 function planDeploymentNames(plan: unknown): string[] {
@@ -1039,12 +973,11 @@ function planDeploymentNames(plan: unknown): string[] {
 /**
  * The shared tools directory this home still runs from, or undefined when it
  * uses its own. A home whose plan was applied before per-home isolation keeps
- * its deployments' ownership, Pi profile and Bifrost in localmodels' default
- * tools directory; running it against an empty per-home directory reads as
- * "deployments removed" and the plan as changed, so the home stays where its
- * plan was applied. Only a deployment the shared owned.json places under this
- * home's models counts, since names repeat across homes. The choice is
- * recorded once.
+ * its deployments' ownership in localmodels' default tools directory; running
+ * it against an empty per-home directory reads as "deployments removed" and the
+ * plan as changed, so the home stays where its plan was applied. Only a
+ * deployment the shared owned.json places under this home's models counts,
+ * since names repeat across homes. The choice is recorded once.
  */
 export async function legacyLocalmodelsTools(
   home: string,
@@ -1086,43 +1019,6 @@ export async function legacyLocalmodelsTools(
   await atomicPrivate(marker, `${legacy}\n`);
   return legacy;
 }
-async function readSavedBifrostAddress(
-  addrFile: string,
-): Promise<LoopbackBifrostAddress | undefined> {
-  try {
-    const raw = await readPrivate(addrFile);
-    return raw ? parseLoopbackBifrostAddress(raw) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-function isReadOnlyOrStopCommand(args: readonly string[]): boolean {
-  const [group, verb] = args;
-  if (group === "harness" || group === "debug") return true;
-  if (group === "stack") return verb === "down" || verb === "remove";
-  if (group === "library")
-    return (
-      verb === "status" ||
-      verb === "unload" ||
-      verb === "remove" ||
-      verb === "cancel"
-    );
-  if (group === "speech")
-    return (
-      verb === "status" ||
-      verb === "unload" ||
-      verb === "remove" ||
-      verb === "cancel" ||
-      verb === "stop"
-    );
-  if (group === "foundations") return verb === "stop";
-  if (group === "gateway") return verb === "stop";
-  if (group === "source")
-    return verb === "status" || verb === "check" || verb === "models";
-  if (group === "setup")
-    return verb === "inspect" || verb === "review" || verb === "binding";
-  return false;
-}
 function stripInheritedEnvironment(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const cleaned: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(base)) {
@@ -1130,54 +1026,6 @@ function stripInheritedEnvironment(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
       cleaned[key] = value;
   }
   return cleaned;
-}
-/**
- * Resolves the per-home loopback Bifrost address: prefers this home's owned
- * gateway record, then its persisted bifrost-addr file, and on allocating
- * calls picks 127.0.0.1:18480 when free or persists an ephemeral free port
- * when another process holds 18480. Read-only and stop calls never probe or
- * persist a port.
- */
-export async function resolveLocalmodelsBifrostAddr(
-  home: string,
-  options: { allocate?: boolean } = {},
-  dependencies: BifrostAddressDependencies = {},
-): Promise<string> {
-  const allocate = options.allocate ?? true;
-  const toolsDir = localmodelsToolsDirectory(home);
-  const addrFile = localmodelsBifrostAddrFile(home);
-  const checkFree =
-    dependencies.portFree ??
-    ((port: number) => portFree(port, "tcp", { allInterfaces: true }));
-  const pickFree =
-    dependencies.freePort ??
-    ((reserved: Set<number>, opts?: { preferred?: number }) =>
-      freePort(reserved, { ...opts, allInterfaces: true }));
-  const resolveOnce = async (): Promise<string> => {
-    const owned = await readOwnedBifrostAddress(toolsDir);
-    if (owned) return owned.addr;
-    const saved = await readSavedBifrostAddress(addrFile);
-    if (saved && (!allocate || (await checkFree(saved.port))))
-      return saved.addr;
-    if (!allocate) return DEFAULT_BIFROST_ADDR;
-    const port = await pickFree(new Set(), { preferred: DEFAULT_BIFROST_PORT });
-    const addr = `${DEFAULT_BIFROST_HOST}:${port}`;
-    await privateDirectory(path.dirname(addrFile));
-    await atomicPrivate(addrFile, `${addr}\n`);
-    return addr;
-  };
-  if (!allocate || dependencies.portFree || dependencies.freePort)
-    return resolveOnce();
-  const key = path.resolve(home);
-  const pending = resolvingBifrostAddr.get(key);
-  if (pending) return pending;
-  const task = resolveOnce();
-  resolvingBifrostAddr.set(key, task);
-  try {
-    return await task;
-  } finally {
-    resolvingBifrostAddr.delete(key);
-  }
 }
 function formatDownloadedBytes(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -1191,7 +1039,7 @@ export async function runLocalmodels(
   dependencies: {
     run?: typeof runProcess;
     resolveBundledPi?: typeof resolveBundledPi;
-  } & BifrostAddressDependencies = {},
+  } = {},
 ) {
   return runLocalmodelsCommand(
     home,
@@ -1200,9 +1048,6 @@ export async function runLocalmodels(
     () => ensureLocalmodelsTool(home, options),
     dependencies.run,
     {
-      allocateBifrostAddr: !isReadOnlyOrStopCommand(args),
-      portFree: dependencies.portFree,
-      freePort: dependencies.freePort,
       resolveBundledPi: dependencies.resolveBundledPi,
     },
   );
@@ -1235,201 +1080,30 @@ function downloadStageMessage(
   return undefined;
 }
 
-// LOCALMODELS_* paths and Bifrost address for one call. A legacy home gets
-// its shared tools directory and only the Bifrost directory and address that
-// directory's owned.json records, so localmodels falls back to its own
-// defaults for the rest exactly as it did when the plan was applied.
-async function localmodelsIsolation(
-  home: string,
-  args: readonly string[],
-  control: RunCommandControl,
-): Promise<NodeJS.ProcessEnv> {
+// LOCALMODELS_TOOLS_DIR for one call. A legacy home keeps its shared tools
+// directory recorded before per-home isolation.
+async function localmodelsIsolation(home: string): Promise<NodeJS.ProcessEnv> {
   const legacy = await legacyLocalmodelsTools(home);
   if (legacy) {
-    const owned = await readOwnedBifrost(legacy);
     return {
       LOCALMODELS_TOOLS_DIR: legacy,
-      ...(owned.appDir ? { LOCALMODELS_BIFROST_DIR: owned.appDir } : {}),
-      ...(owned.address
-        ? { LOCALMODELS_BIFROST_ADDR: owned.address.addr }
-        : {}),
     };
   }
   const tools = localmodelsToolsDirectory(home);
-  const bifrost = localmodelsBifrostDirectory(home);
   await privateDirectory(tools);
-  await privateDirectory(bifrost);
   return {
     LOCALMODELS_TOOLS_DIR: tools,
-    LOCALMODELS_BIFROST_DIR: bifrost,
-    LOCALMODELS_BIFROST_ADDR: await resolveLocalmodelsBifrostAddr(
-      home,
-      {
-        allocate: control.allocateBifrostAddr ?? !isReadOnlyOrStopCommand(args),
-      },
-      control,
-    ),
-  };
-}
-
-export interface BifrostPrefetchResult {
-  ok: boolean;
-  cached?: boolean;
-  unsupported?: boolean;
-  version?: string;
-  name?: string;
-  bytes?: number;
-  message?: string;
-}
-
-const PREFETCH_BIFROST_PYTHON = `
-import json, os, platform, sys
-from pathlib import Path
-from localmodels import gateway_bifrost, harness, hosts
-try:
-    from localmodels.harness_core import fetch_artifact
-except ImportError:
-    # Kits before 0.1.0.dev63 keep the fetch helper private in harness.
-    fetch_artifact = harness._fetch
-
-tools_dir = Path(os.path.expanduser(hosts.tools_dir()))
-lock = harness.load_lock()
-if "bifrost" not in lock:
-    print(json.dumps({"ok": False, "unsupported": True, "message": "the tool lock has no Bifrost"}))
-    sys.exit(0)
-machine = platform.machine().lower()
-arch = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64"}.get(machine, machine)
-try:
-    build = harness.tool_build(lock["bifrost"]["builds"], sys.platform, arch, "Bifrost")
-except harness.HarnessError as exc:
-    print(json.dumps({"ok": False, "unsupported": True, "message": str(exc)}))
-    sys.exit(0)
-artifact = harness.tool_artifact(build)
-version = lock["bifrost"]["version"]
-actions, _ = gateway_bifrost.plan_tools({}, sys.platform, arch, False, str(tools_dir), lock)
-bifrost_action = next((a for a in actions if a["tool"] == "bifrost"), None)
-if bifrost_action is None:
-    raise harness.HarnessError("Bifrost plan did not return a bifrost action")
-archive = Path(harness.archive_files(tools_dir, artifact)[0])
-already_cached = (
-    bifrost_action["action"] == "reuse"
-    or (archive.is_file() and harness.digest(str(archive)) == artifact["sha256"])
-)
-if not already_cached:
-    fetch_artifact(tools_dir, artifact, lambda _line: None)
-print(json.dumps({
-    "ok": True,
-    "cached": already_cached,
-    "version": version,
-    "name": artifact["name"],
-    "bytes": artifact["size_bytes"],
-}))
-`.trim();
-
-/**
- * Downloads the pinned Bifrost archive into localmodels' per-home archive
- * cache using the kit's own locked fetch helper, without writing owned.json,
- * allocating a port, or starting the gateway.
- */
-export async function prefetchLocalmodelsBifrost(
-  home: string,
-  options: Options = {},
-  dependencies: {
-    run?: typeof runProcess;
-    ensureTool?: typeof ensureLocalmodelsTool;
-  } = {},
-): Promise<BifrostPrefetchResult> {
-  options.signal?.throwIfAborted();
-  const tool = await (dependencies.ensureTool ?? ensureLocalmodelsTool)(
-    home,
-    options,
-  );
-  options.signal?.throwIfAborted();
-  const env = await localmodelsEnvironment(
-    home,
-    tool,
-    ["source", "status"],
-    options,
-    { allocateBifrostAddr: false },
-  );
-  options.signal?.throwIfAborted();
-  const run = dependencies.run ?? runProcess;
-  let result: Awaited<ReturnType<typeof runProcess>>;
-  try {
-    result = await run(
-      tool.python,
-      ["-P", "-s", "-c", PREFETCH_BIFROST_PYTHON],
-      {
-        ...options,
-        cwd: tool.moduleDir,
-        env,
-        signal: options.signal,
-        timeoutMs: options.timeoutMs ?? 10 * 60_000,
-      },
-    );
-  } catch (error) {
-    if (options.signal?.aborted) throw error;
-    return {
-      ok: false,
-      message: error instanceof Error ? error.message : String(error),
-    };
-  }
-  options.signal?.throwIfAborted();
-  if (result.code !== 0) {
-    return {
-      ok: false,
-      message: result.stderr.trim().slice(-500) || `exit ${result.code}`,
-    };
-  }
-  const lastLine = result.stdout
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .at(-1);
-  if (!lastLine) {
-    return { ok: false, message: "Bifrost prefetch returned no output." };
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(lastLine);
-  } catch {
-    return { ok: false, message: "Bifrost prefetch returned invalid JSON." };
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return {
-      ok: false,
-      message: "Bifrost prefetch returned an unexpected payload.",
-    };
-  }
-  const record = parsed as Record<string, unknown>;
-  if (typeof record.ok !== "boolean") {
-    return { ok: false, message: "Bifrost prefetch payload is missing ok." };
-  }
-  return {
-    ok: record.ok,
-    ...(typeof record.cached === "boolean" ? { cached: record.cached } : {}),
-    ...(typeof record.unsupported === "boolean"
-      ? { unsupported: record.unsupported }
-      : {}),
-    ...(typeof record.version === "string" ? { version: record.version } : {}),
-    ...(typeof record.name === "string" ? { name: record.name } : {}),
-    ...(typeof record.bytes === "number" && Number.isFinite(record.bytes)
-      ? { bytes: record.bytes }
-      : {}),
-    ...(typeof record.message === "string" ? { message: record.message } : {}),
   };
 }
 
 async function localmodelsEnvironment(
   home: string,
   tool: ToolLocation,
-  args: readonly string[],
   options: Options,
-  control: RunCommandControl,
 ): Promise<NodeJS.ProcessEnv> {
   const state = localmodelsStateDirectory(home);
   await privateDirectory(state);
-  const isolation = await localmodelsIsolation(home, args, control);
+  const isolation = await localmodelsIsolation(home);
   const resolvedRegion = await cachedRegion(home, { signal: options.signal });
   const env: NodeJS.ProcessEnv = {
     ...stripInheritedEnvironment({ ...process.env, ...options.env }),
@@ -1466,7 +1140,7 @@ async function runLocalmodelsCommand(
   const tool = await loadTool();
   if (!tool) throw new Error("The installed localmodels tool kit is missing.");
   const checkedAt = Date.now();
-  const env = await localmodelsEnvironment(home, tool, args, options, control);
+  const env = await localmodelsEnvironment(home, tool, options);
   const isSetupInspect = args[0] === "setup" && args[1] === "inspect";
   const resolvedBundledPi =
     options.bundledPi !== undefined
@@ -1481,24 +1155,13 @@ async function runLocalmodelsCommand(
     ? await withBundledPiPath(env, { home, bundledPi })
     : env;
   const harnessApply = args[0] === "harness" && args[1] === "apply";
-  const sourceApply = args[0] === "source" && args[1] === "apply";
-  const label =
-    args[0] === "gateway"
-      ? "Downloading the application model gateway"
-      : sourceApply
-        ? "Downloading the model gateway"
-        : "Downloading the selected Harness";
-  const subject: ProgressSubject =
-    args[0] === "gateway" || sourceApply ? "gateway" : "harness";
-  const named =
-    subject === "harness" && options.progressName
-      ? { name: options.progressName }
-      : {};
+  const label = "Downloading the selected Harness";
+  const subject: ProgressSubject = "harness";
+  const named = options.progressName ? { name: options.progressName } : {};
   type LocalmodelsPhase = "download" | "extract" | "verify" | "install";
   const phaseMs: Partial<Record<LocalmodelsPhase, number>> = {};
   let activePhase: LocalmodelsPhase | undefined;
   let phaseStartedAt: number | undefined;
-  let lastDownloadAt: number | undefined;
   let downloadRetries = 0;
   let downloadSwitches = 0;
   const closePhase = (at: number) => {
@@ -1534,7 +1197,6 @@ async function runLocalmodelsCommand(
         if (value.state === "retrying") downloadRetries += 1;
         else if (value.state === "switching") downloadSwitches += 1;
         enterPhase("download", now);
-        lastDownloadAt = now;
         const message = downloadStageMessage(value, label, harnessApply);
         if (message)
           options.onEvent?.({
@@ -1593,7 +1255,6 @@ async function runLocalmodelsCommand(
         continue;
       const now = Date.now();
       enterPhase("download", now);
-      lastDownloadAt = now;
       options.onEvent?.({
         kind: "stage",
         stage: "runtime",
@@ -1624,17 +1285,7 @@ async function runLocalmodelsCommand(
     },
   );
   const endedAt = Date.now();
-  let postDownloadMs: number | undefined;
-  if (
-    sourceApply &&
-    activePhase === "download" &&
-    lastDownloadAt !== undefined
-  ) {
-    closePhase(lastDownloadAt);
-    postDownloadMs = Math.max(0, endedAt - lastDownloadAt);
-  } else {
-    closePhase(endedAt);
-  }
+  closePhase(endedAt);
   const seconds = (ms: number) => (ms / 1000).toFixed(1);
   const parts: string[] = [];
   if (phaseMs.download !== undefined)
@@ -1647,8 +1298,6 @@ async function runLocalmodelsCommand(
     parts.push(`verify ${seconds(phaseMs.verify)}s`);
   if (phaseMs.install !== undefined)
     parts.push(`install ${seconds(phaseMs.install)}s`);
-  if (postDownloadMs !== undefined)
-    parts.push(`post-download ${seconds(postDownloadMs)}s`);
   if (parts.length > 0) {
     options.onEvent?.({
       kind: "log",
@@ -1670,17 +1319,12 @@ const CANCEL_WAIT_MS = 10_000;
  * Stops what the pinned kit runs for a home, through that kit: first every
  * load the model library is running (`library cancel`), reading the library
  * every 500 ms for up to 10 s until none is loading, then every model the
- * last read shows loaded (`library unload`), whose engines `stack down`
- * leaves running, so a load that finished before its cancel is unloaded. A
- * model still loading after the wait is a stop failure. Then, unless `keepController`, the model controller
- * under <home>/runtime/model-services, and last the stack's processes and
- * the gateway the tool started (`stack down`), the library's Bifrost
- * included. An uninstall or an install over this release stops all of it; a
- * quit keeps the controller, which belongs to the services that keep
- * running. Nothing is downloaded. An absent pinned kit is skipped; a pinned
- * kit that is present but fails verification is reported as a stop failure.
- * Every stop command runs even when an earlier command fails; the error
- * names each that did not stop.
+ * last read shows loaded or failed after a server/load failure (`library unload`),
+ * so a load that finished before its cancel is unloaded. A model still loading
+ * after the wait is a stop failure. Nothing is downloaded. An absent pinned
+ * kit is skipped; a pinned kit that is present but fails verification is
+ * reported as a stop failure. Every stop command runs even when an earlier
+ * command fails; the error names each that did not stop.
  */
 export async function stopLocalmodels(
   home: string,
@@ -1710,7 +1354,12 @@ export async function stopLocalmodels(
       },
     );
   }
-  if (!installed) return;
+  if (!installed) {
+    if (!options.keepController) {
+      await retireLegacyFoundationsController(home, options.signal);
+    }
+    return;
+  }
   const run =
     dependencies.run ??
     ((home, args, options = {}) =>
@@ -1720,7 +1369,6 @@ export async function stopLocalmodels(
         options,
         () => installedPinnedTool(home),
         dependencies.runProcess,
-        { allocateBifrostAddr: false },
       ));
   const base = localmodelsBaseDirectory(home);
   const failed: string[] = [];
@@ -1842,7 +1490,8 @@ export async function stopLocalmodels(
     }
     await unloadAll(unloadableLibraryModels(last) ?? []);
   }
-  if (existsSync(path.join(localmodelsStateDirectory(home), "speech"))) {
+  const stateDir = localmodelsStateDirectory(home);
+  if (existsSync(path.join(stateDir, "speech"))) {
     const speechStatus = await step(
       ["speech", "status", "--base-dir", base, "--json"],
       "speech status",
@@ -1865,15 +1514,25 @@ export async function stopLocalmodels(
       }
     }
   }
-  if (!options.keepController)
-    await step([
-      "foundations",
-      "stop",
-      "--root",
-      modelServicesRoot(home),
-      "--json",
-    ]);
-  await step(["stack", "down", "--json"]);
+  if (!options.keepController) {
+    await retireLegacyFoundationsController(home, options.signal);
+  }
+  // If an earlier stack-managed release left active run records behind (stored
+  // under state/stacks/*.run.json, or state/runs/*.run.json in older layouts),
+  // ask localmodels to bring them down best-effort so upgraded installs never
+  // leak legacy stack engines.
+  const legacyRunEntries = await Promise.all(
+    ["stacks", "runs"].map((dir) =>
+      readdir(path.join(stateDir, dir)).catch(() => [] as string[]),
+    ),
+  );
+  if (
+    legacyRunEntries.some((entries) =>
+      entries.some((name) => name.endsWith(".run.json")),
+    )
+  ) {
+    await step(["stack", "down", "--json"], "stack down", false);
+  }
   if (failed.length) throw new Error(failed.join("; "));
 }
 

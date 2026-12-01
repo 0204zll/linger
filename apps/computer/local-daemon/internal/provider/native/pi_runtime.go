@@ -318,6 +318,7 @@ func (p *piRuntime) launchProcess(plan piLaunchPlan, lock *os.File) (*piProcess,
 	agentDir := piAgentDirFromEnv(childEnvironment(p.profile.Env))
 	proc.agentDir = agentDir
 	proc.compactionSettings = piLoadCompactionSettings(agentDir)
+	proc.modelsDigest, _ = piFileFingerprint(filepath.Join(agentDir, "models.json"))
 	proc.shape, proc.lock, proc.mcp, proc.front, proc.releaseTemp = plan.shape, lock, mcp, front, releaseTemp
 	proc.canSyncMCP = plan.canSyncMCP
 	proc.setModel(plan.spec.Model)

@@ -3,6 +3,7 @@ import path from "node:path";
 import { atomicPrivate, privateDirectory, type Instance } from "./instance.js";
 import { runProcess } from "./process.js";
 import { lineRedactor } from "./redaction.js";
+export { resolveSourceDaemonExecutable } from "./daemon-executable.js";
 
 function meetsMinimum(output: string, minimumVersion: string): boolean {
   if (output.trim() === "linger-computer dev") return true;

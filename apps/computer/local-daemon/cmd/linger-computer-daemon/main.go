@@ -72,6 +72,10 @@ func main() {
 	if len(os.Args) == 3 && os.Args[1] == "antigravity-hook" {
 		os.Exit(native.AntigravityRunHook(os.Stdin, os.Stdout, os.Stderr, os.Args[2]))
 	}
+	// Stateless one-shot model-source CLI used by the Desktop shell and installer.
+	if len(os.Args) >= 2 && os.Args[1] == "model-source" {
+		os.Exit(runModelSourceCLI(context.Background(), os.Args[2:], computerconfig.ProcessEnvironment(), os.Stdin, os.Stdout))
+	}
 	if handoff := recoverPendingUpgrade(os.Args[1:]); handoff != nil {
 		if execErr := handoff.Exec(); execErr != nil {
 			_, _ = fmt.Fprintln(os.Stderr, execErr)
@@ -163,21 +167,6 @@ func run(args []string) (resultErr error) {
 	native.ConfigureAntigravityHookTempBase(operationTempBase)
 	defer func() { _ = native.CloseAntigravitySharedHookEndpoint() }()
 	baseProviderEnvironment := runtimeProviderEnvironment(environment, computer.GatewayToken, computer.CodexAuthFile)
-	var localModelsStateDir string
-	if computer.LocalModels != nil {
-		localModelsStateDir = computer.LocalModels.StateDirectory
-	}
-	currentProviderEnvironment := func() map[string]string {
-		return localmodels.OverlayEnvironment(baseProviderEnvironment, localModelsStateDir)
-	}
-	var localModels *localmodels.Library
-	// The Pi catalog merge needs no Library: until one has read the library,
-	// the remembered entries stand in, so the first discovery and the hello
-	// already list the models a quit unloaded.
-	var piCatalog *localmodels.PiCatalog
-	if computer.LocalModels != nil {
-		piCatalog = localmodels.NewPiCatalog(filepath.Join(computer.StateDirectory, "local-models"))
-	}
 	toolInstallation, err := localtools.Installed(executable)
 	if err != nil {
 		return err
@@ -189,12 +178,87 @@ func run(args []string) (resultErr error) {
 	} else if toolInstallation.PowerShellPath != "" {
 		baseProviderEnvironment = withBundledPowerShellPath(baseProviderEnvironment, toolInstallation.PowerShellPath, runtime.GOOS)
 	}
-	currentDiscoveryOptions := func() provider.DiscoveryOptions {
-		var managedPi string
-		if localModels != nil {
-			managedPi = localModels.PiExecutable()
+	localModelsStateDir := resolveLocalModelsStateDir(computer, environment)
+	currentProviderEnvironment := func() map[string]string {
+		return localmodels.OverlayEnvironment(baseProviderEnvironment, localModelsStateDir)
+	}
+	// A load or unload changes Pi's model list: the library asks for a
+	// full Runtime discovery.
+	runtimeRefresh := make(chan struct{}, 1)
+	var localDaemon *daemon.Daemon
+	var controller *controlController
+	var localModelsTool *localmodels.Tool
+	if tool := computer.LocalModels; tool != nil {
+		localModelsTool = &localmodels.Tool{
+			Python: tool.Python, ModuleDirectory: tool.ModuleDirectory,
+			StateDirectory: tool.StateDirectory, BaseDirectory: tool.BaseDirectory,
 		}
-		configuredPaths, managedPaths, bundledPaths := daemonDiscoveryPaths(computer.RuntimePaths, localModelsStateDir, managedPi, toolInstallation)
+	}
+	jobDir := filepath.Join(computer.StateDirectory, "local-models", "jobs")
+	managedPiRoots := localmodels.NewManagedPiRootCache(localModelsStateDir)
+	var activeModelSource atomic.Pointer[localmodels.ModelSource]
+	withPiSettingsSync := func(fn func()) {
+		activeModelSource.Load().WithPiSettingsSync(fn)
+	}
+	var warmupPrefixFn func(context.Context, localmodels.PrefixWarmupTarget) (bool, error)
+	localModels := localmodels.New(localmodels.Options{
+		Tool: localModelsTool, Environment: baseProviderEnvironment,
+		JobDirectory:        jobDir,
+		ProbeCacheDirectory: filepath.Join(computer.StateDirectory, "local-models"),
+		ManagedPiRoots:      managedPiRoots,
+		WithPiSettingsSync:  withPiSettingsSync,
+		// The library publishes only from Act and Refresh, which the Daemon
+		// calls once it runs.
+		Publish: func(snapshot wire.LocalModelsSnapshot) { localDaemon.PublishLocalModels(snapshot) },
+		RuntimeChanged: func() {
+			select {
+			case runtimeRefresh <- struct{}{}:
+			default:
+			}
+		},
+		CatalogChanged: func() {
+			select {
+			case runtimeRefresh <- struct{}{}:
+			default:
+			}
+		},
+		WarmupPrefix: func(warmupCtx context.Context, target localmodels.PrefixWarmupTarget) (bool, error) {
+			if warmupPrefixFn == nil {
+				return false, nil
+			}
+			return warmupPrefixFn(warmupCtx, target)
+		},
+	})
+	defer localModels.Close()
+	localModels.StartSettling()
+	var onModelSourceApplied func(context.Context) map[string][]localmodels.RuntimeModelOption
+	modelSource := localmodels.NewModelSource(localmodels.ModelSourceOptions{
+		StateDirectory: localModelsStateDir,
+		Tool:           localModelsTool,
+		Library:        localModels,
+		Environment:    baseProviderEnvironment,
+		JobDirectory:   jobDir,
+		OnApplied: func(applyCtx context.Context) map[string][]localmodels.RuntimeModelOption {
+			if onModelSourceApplied != nil {
+				return onModelSourceApplied(applyCtx)
+			}
+			return nil
+		},
+	})
+	defer modelSource.Close()
+	activeModelSource.Store(modelSource)
+	// Upgrade legacy Bifrost-era BYOK state or bind the in-process proxy for
+	// custom-path BYOK endpoints before initial Runtime discovery runs.
+	modelSource.ReconcileOnStartup(context.Background())
+	// The Pi catalog merge needs no Library: until one has read the library,
+	// the remembered entries stand in, so the first discovery and the hello
+	// already list the models a quit unloaded.
+	var piCatalog *localmodels.PiCatalog
+	if computer.LocalModels != nil {
+		piCatalog = localmodels.NewPiCatalog(filepath.Join(computer.StateDirectory, "local-models"))
+	}
+	currentDiscoveryOptions := func() provider.DiscoveryOptions {
+		configuredPaths, managedPaths, bundledPaths := daemonDiscoveryPaths(computer.RuntimePaths, localModelsStateDir, toolInstallation)
 		return provider.DiscoveryOptions{
 			ConfiguredPaths:  configuredPaths,
 			ManagedPaths:     managedPaths,
@@ -207,11 +271,7 @@ func run(args []string) (resultErr error) {
 		}
 	}
 	shapeDiscovered := func(result provider.DiscoveryResult) provider.DiscoveryResult {
-		var snapshot *wire.LocalModelsSnapshot
-		if localModels != nil {
-			snapshot = localModels.Snapshot()
-		}
-		return shapeDiscoveredResult(result, localModelsStateDir, localModels != nil && localModels.PiProvisionFailed(), piCatalog, snapshot)
+		return shapeDiscoveredResult(result, localModelsStateDir, piCatalog, localModels.Snapshot())
 	}
 	terminalCache := provider.NewTerminalEnvironmentCache()
 	discover := func(ctx context.Context, options provider.DiscoveryOptions) (provider.DiscoveryResult, error) {
@@ -269,10 +329,9 @@ func run(args []string) (resultErr error) {
 	if err != nil {
 		return err
 	}
-	managedPiRoots := localmodels.NewManagedPiRootCache(localModelsStateDir)
 	initialRoots := managedPiRoots.Refresh(providerEnvironment)
 	providers, runtimes := providerInstallations(discovered, providerEnvironment, localModelsStateDir)
-	syncManagedPiCompactionThresholds(providerEnvironment, providers["pi"].ContextWindows, initialRoots, nil)
+	syncManagedPiCompactionThresholds(providerEnvironment, providers["pi"].ContextWindows, initialRoots, withPiSettingsSync)
 	providerCatalog := lingercontext.NewProviderCatalog(providers)
 	workspaceGrants := make(map[string]lingercontext.WorkspaceGrant)
 	wireGrants := make([]map[string]any, 0, len(computer.WorkspaceGrants))
@@ -390,101 +449,28 @@ func run(args []string) (resultErr error) {
 	if err != nil {
 		return err
 	}
-	// A load or unload changes Pi's model list: the library asks for a
-	// full Runtime discovery.
-	runtimeRefresh := make(chan struct{}, 1)
-	var localDaemon *daemon.Daemon
-	var controller *controlController
-	var localModelsTool *localmodels.Tool
-	if tool := computer.LocalModels; tool != nil {
-		localModelsTool = &localmodels.Tool{
-			Python: tool.Python, ModuleDirectory: tool.ModuleDirectory,
-			StateDirectory: tool.StateDirectory, BaseDirectory: tool.BaseDirectory,
-		}
-		if toolInstallation != nil && toolInstallation.PiEntry != "" {
-			localModelsTool.BundledPiBinDir = filepath.Dir(toolInstallation.PiEntry)
-			localModelsTool.BundledPiVersion = toolInstallation.PiVersion
-		}
-	}
-	jobDir := filepath.Join(computer.StateDirectory, "local-models", "jobs")
-	var nodePath string
-	if toolInstallation != nil {
-		nodePath = toolInstallation.NodePath
-	}
-	piEnabled := len(computer.EnabledRuntimes) == 0 || slices.Contains(computer.EnabledRuntimes, "pi")
-	_, hasPi := discovered.Installations["pi"]
-	piDeferred := slices.Contains(backfillRuntimes, "pi")
-	libraryHarnessDir := ""
-	if piEnabled && !hasPi && !piDeferred {
-		libraryHarnessDir = localmodels.HarnessRoot(localModelsStateDir)
-	}
 	var warmupMCPServers func(context.Context) (json.RawMessage, func(), error)
 	if toolManager != nil && resolver.ToolGuide != "" {
 		warmupMCPServers = localtools.OpenWarmupComputerMCP
 	}
-	var activeModelSource atomic.Pointer[localmodels.ModelSource]
-	withPiSettingsSync := func(fn func()) {
-		activeModelSource.Load().WithPiSettingsSync(fn)
-	}
-	localModels = localmodels.New(localmodels.Options{
-		Tool: localModelsTool, Environment: baseProviderEnvironment,
-		JobDirectory:        jobDir,
-		ProbeCacheDirectory: filepath.Join(computer.StateDirectory, "local-models"),
-		HarnessDirectory:    libraryHarnessDir,
-		NodePath:            nodePath,
-		ManagedPiRoots:      managedPiRoots,
-		WithPiSettingsSync:  withPiSettingsSync,
-		// The library publishes only from Act and Refresh, which the Daemon
-		// calls once it runs.
-		Publish: func(snapshot wire.LocalModelsSnapshot) { localDaemon.PublishLocalModels(snapshot) },
-		RuntimeChanged: func() {
-			select {
-			case runtimeRefresh <- struct{}{}:
-			default:
+	warmupPrefixFn = (&daemon.PrefixWarmupRunner{
+		ContentURL: func() string {
+			if localDaemon == nil {
+				return ""
 			}
+			return localDaemon.ContentURL()
 		},
-		CatalogChanged: func() {
-			select {
-			case runtimeRefresh <- struct{}{}:
-			default:
-			}
+		PiInstallation: func() (lingercontext.ProviderInstallation, bool) {
+			return prefixWarmupPiInstallation(providerCatalog, localModelsStateDir)
 		},
-		WarmupPrefix: (&daemon.PrefixWarmupRunner{
-			ContentURL: func() string {
-				if localDaemon == nil {
-					return ""
-				}
-				return localDaemon.ContentURL()
-			},
-			PiInstallation: func() (lingercontext.ProviderInstallation, bool) {
-				install, ok, lookupErr := providerCatalog.Lookup(context.Background(), "pi")
-				if lookupErr == nil && ok && install.ExecutablePath != "" {
-					return install, true
-				}
-				if localModels != nil {
-					if exe := localModels.PiExecutable(); exe != "" {
-						return lingercontext.ProviderInstallation{
-							Type:           "pi",
-							ExecutablePath: exe,
-							Environment:    currentProviderEnvironment(),
-							ModelGateway:   true,
-							APILink:        true,
-						}, true
-					}
-				}
-				return lingercontext.ProviderInstallation{}, false
-			},
-			ManagedMCPExtension:  piExtension,
-			ServiceCommand:       serviceCommand,
-			ToolGuide:            resolver.ToolGuide,
-			HostEnvironmentGuide: resolver.HostEnvironmentGuide,
-			TeamHubCLI:           teamhubBin != "",
-			TempBase:             operationTempBase,
-			WarmupMCPServers:     warmupMCPServers,
-		}).Warmup,
-	})
-	defer localModels.Close()
-	localModels.StartSettling()
+		ManagedMCPExtension:  piExtension,
+		ServiceCommand:       serviceCommand,
+		ToolGuide:            resolver.ToolGuide,
+		HostEnvironmentGuide: resolver.HostEnvironmentGuide,
+		TeamHubCLI:           teamhubBin != "",
+		TempBase:             operationTempBase,
+		WarmupMCPServers:     warmupMCPServers,
+	}).Warmup
 	localSpeech := localmodels.NewSpeech(localmodels.SpeechOptions{
 		Tool:         localModelsTool,
 		Environment:  baseProviderEnvironment,
@@ -494,7 +480,6 @@ func run(args []string) (resultErr error) {
 	defer localSpeech.Close()
 	antigravityExecutable := &antigravityExecutableTracker{path: discovered.Installations["antigravity"].ExecutablePath}
 	applyDiscovered := func(publishCtx context.Context, next provider.DiscoveryResult) error {
-		reconcileLocalModelsHarness(localModels, piEnabled, localModelsStateDir, next)
 		if antigravityExecutable.changed(next) && localDaemon != nil {
 			localDaemon.InvalidateAntigravityResidents("executable_changed")
 		}
@@ -511,29 +496,21 @@ func run(args []string) (resultErr error) {
 			inventory,
 		)
 	}
-	modelSource := localmodels.NewModelSource(localmodels.ModelSourceOptions{
-		Tool:            localModelsTool,
-		Environment:     baseProviderEnvironment,
-		JobDirectory:    jobDir,
-		NodePath:        nodePath,
-		LibrarySnapshot: localModels.Snapshot,
-		OnApplied: func(applyCtx context.Context) map[string][]localmodels.RuntimeModelOption {
-			localModels.Refresh(applyCtx)
-			var catalogs map[string][]localmodels.RuntimeModelOption
-			if next, discoverErr := discover(applyCtx, currentDiscoveryOptions()); discoverErr == nil {
-				if pubErr := applyDiscovered(applyCtx, next); pubErr != nil {
-					slog.Warn("model_source.runtime_publish_failed", "error", pubErr)
-				}
-				catalogs = runtimeModelCatalogs(next.Diagnostics)
+	onModelSourceApplied = func(applyCtx context.Context) map[string][]localmodels.RuntimeModelOption {
+		localModels.Refresh(applyCtx)
+		var catalogs map[string][]localmodels.RuntimeModelOption
+		if next, discoverErr := discover(applyCtx, currentDiscoveryOptions()); discoverErr == nil {
+			if pubErr := applyDiscovered(applyCtx, next); pubErr != nil {
+				slog.Warn("model_source.runtime_publish_failed", "error", pubErr)
 			}
-			select {
-			case runtimeRefresh <- struct{}{}:
-			default:
-			}
-			return catalogs
-		},
-	})
-	activeModelSource.Store(modelSource)
+			catalogs = runtimeModelCatalogs(next.Diagnostics)
+		}
+		select {
+		case runtimeRefresh <- struct{}{}:
+		default:
+		}
+		return catalogs
+	}
 	codexModelSessions := &provider.CodexSessions{Root: filepath.Join(computer.StateDirectory, "model-invoke", "codex-sessions")}
 	antigravityHome, _ := localworkspace.AntigravitySourceHome(providerEnvironment)
 	localDaemon, err = daemon.New(daemon.Options{
@@ -1132,14 +1109,13 @@ func installedTeamHubCLIBinAt(executable string) string {
 	return directory
 }
 
-func daemonDiscoveryPaths(configured map[string]string, stateDir, managedPi string, toolInstallation *localtools.Installation) (configuredPaths, managedPaths, bundledPaths map[string]string) {
+func daemonDiscoveryPaths(configured map[string]string, stateDir string, toolInstallation *localtools.Installation) (configuredPaths, managedPaths, bundledPaths map[string]string) {
 	var bundledPiVersion string
 	if toolInstallation != nil {
 		bundledPiVersion = toolInstallation.PiVersion
 	}
 	layers := localmodels.ResolveRuntimePathsWithBundled(configured, stateDir, bundledPiVersion)
-	filteredManagedPi := localmodels.FilterManagedPiPath(managedPi, stateDir, bundledPiVersion)
-	return layers.Configured, withManagedPiPath(layers.Managed, filteredManagedPi), bundledRuntimePaths(toolInstallation)
+	return layers.Configured, layers.Managed, bundledRuntimePaths(toolInstallation)
 }
 
 // startupDiscoverySplit splits startup Runtime discovery into an immediate
@@ -1162,40 +1138,11 @@ func startupDiscoverySplit(preferred string, enabled []string) (initial []string
 	return []string{preferred}, backfill
 }
 
-func hasRuntimeDiagnostic(diagnostics []provider.RuntimeDiagnostic, runtimeType string) bool {
-	return slices.ContainsFunc(diagnostics, func(diagnostic provider.RuntimeDiagnostic) bool {
-		return diagnostic.Type == runtimeType
-	})
-}
-
-func reconcileLocalModelsHarness(library *localmodels.Library, piEnabled bool, localModelsStateDir string, next provider.DiscoveryResult) {
-	if library == nil || !piEnabled || !hasRuntimeDiagnostic(next.Diagnostics, "pi") {
-		return
-	}
-	if _, ok := next.Installations["pi"]; ok {
-		library.SetHarnessDirectory("")
-		return
-	}
-	library.SetHarnessDirectory(localmodels.HarnessRoot(localModelsStateDir))
-}
-
 func bundledRuntimePaths(installation *localtools.Installation) map[string]string {
 	if installation == nil || installation.PiEntry == "" {
 		return nil
 	}
 	return map[string]string{"pi": installation.PiEntry}
-}
-
-func withManagedPiPath(paths map[string]string, managed string) map[string]string {
-	if managed == "" || paths["pi"] != "" {
-		return paths
-	}
-	cloned := maps.Clone(paths)
-	if cloned == nil {
-		cloned = make(map[string]string, 1)
-	}
-	cloned["pi"] = managed
-	return cloned
 }
 
 func withBundledPowerShellPath(env map[string]string, powerShellPath, goos string) map[string]string {
@@ -1223,23 +1170,6 @@ func withBundledPowerShellPath(env map[string]string, powerShellPath, goos strin
 		delete(cloned, key)
 	}
 	cloned["PATH"] = provider.AppendWindowsSearchPath(existing, filepath.Dir(powerShellPath))
-	return cloned
-}
-
-func withPiProvisionStatus(diagnostics []provider.RuntimeDiagnostic, failed bool) []provider.RuntimeDiagnostic {
-	if !failed {
-		return diagnostics
-	}
-	cloned := slices.Clone(diagnostics)
-	for i := range cloned {
-		if cloned[i].Type == "pi" && cloned[i].Status == "not_installed" {
-			cloned[i].Status = "error"
-			cloned[i].Error = &provider.DiagnosticError{
-				Code:    "RUNTIME_DIAGNOSTIC_FAILED",
-				Message: "Automatic Pi runtime setup failed",
-			}
-		}
-	}
 	return cloned
 }
 
@@ -1325,37 +1255,75 @@ func runtimeModelCatalogs(diagnostics []provider.RuntimeDiagnostic) map[string][
 	return catalogs
 }
 
-// shapeDiscoveredResult applies the persisted BYOK catalog overlay and managed
-// Pi provisioning status without mutating the input, and rebuilds Installations
-// so provider lookup sees the same shaped catalog.
-func shapeDiscoveredResult(result provider.DiscoveryResult, localModelsStateDir string, piProvisionFailed bool, piCatalog *localmodels.PiCatalog, snapshot *wire.LocalModelsSnapshot) provider.DiscoveryResult {
+// shapeDiscoveredResult applies the persisted BYOK catalog overlay and local
+// Pi catalog entries without mutating the input, and rebuilds Installations so
+// provider lookup sees the same shaped catalog.
+func shapeDiscoveredResult(result provider.DiscoveryResult, localModelsStateDir string, piCatalog *localmodels.PiCatalog, snapshot *wire.LocalModelsSnapshot) provider.DiscoveryResult {
 	source := localmodels.ReadOverlay(localModelsStateDir)
 	diagnostics := byokRuntimeCatalogs(result.Diagnostics, source)
 	diagnostics = piCatalog.Merge(diagnostics, source, snapshot)
-	diagnostics = withPiProvisionStatus(diagnostics, piProvisionFailed)
 	return provider.DiscoveryResult{
 		Diagnostics:   diagnostics,
 		Installations: provider.InstallationsFromDiagnostics(diagnostics),
 	}
 }
 
-// byokRuntimeCatalogs shows a BYOK source as the one model the person entered.
-// The Runtime's own catalog names the gateway route instead, and Claude also
-// lists aliases that all resolve to it.
+// byokRuntimeCatalogs shapes Pi's BYOK catalog entries across every source mode
+// (display label and default reasoning effort disabled until explicitly chosen)
+// so coexisting BYOK entries in local or subscription modes never inherit an
+// unsupported reasoning level. In BYOK mode it also marks the active BYOK model
+// default and preserves loaded local models alongside it. External subscription
+// Runtimes (Codex, Claude, Antigravity) are never modified.
 func byokRuntimeCatalogs(diagnostics []provider.RuntimeDiagnostic, source *localmodels.OverlayState) []provider.RuntimeDiagnostic {
-	if source == nil || source.Mode != "byok" || source.RuntimeModel == "" || source.ModelLabel == "" {
-		return diagnostics
-	}
 	shaped := append([]provider.RuntimeDiagnostic(nil), diagnostics...)
+	changed := false
 	for index, diagnostic := range shaped {
-		i := slices.IndexFunc(diagnostic.Models, func(model provider.RuntimeModel) bool { return model.ID == source.RuntimeModel })
-		if i < 0 {
+		if diagnostic.Type != "pi" || len(diagnostic.Models) == 0 {
 			continue
 		}
-		model := diagnostic.Models[i]
-		model.Label, model.IsDefault = source.ModelLabel, true
-		model.AllowedReasoningEffort, model.DefaultReasoningEffort = byokReasoningEfforts(model.AllowedReasoningEffort, model.DefaultReasoningEffort)
-		shaped[index].Models = []provider.RuntimeModel{model}
+		if source != nil && source.Mode == "byok" && source.RuntimeModel != "" && source.ModelLabel != "" {
+			if i := slices.IndexFunc(diagnostic.Models, func(model provider.RuntimeModel) bool { return model.ID == source.RuntimeModel }); i >= 0 {
+				byokModel := diagnostic.Models[i]
+				byokModel.Label, byokModel.IsDefault = source.ModelLabel, true
+				byokModel.AllowedReasoningEffort, byokModel.DefaultReasoningEffort = byokReasoningEfforts(byokModel.AllowedReasoningEffort, byokModel.DefaultReasoningEffort)
+				models := make([]provider.RuntimeModel, 0, len(diagnostic.Models))
+				models = append(models, byokModel)
+				for idx, model := range diagnostic.Models {
+					if idx == i || !localmodels.IsLocalRuntimeModel(model.ID) {
+						continue
+					}
+					model.IsDefault = false
+					models = append(models, model)
+				}
+				shaped[index].Models = models
+				changed = true
+				continue
+			}
+		}
+		var models []provider.RuntimeModel
+		for idx, model := range diagnostic.Models {
+			if !localmodels.IsByokRuntimeModel(model.ID) {
+				continue
+			}
+			if models == nil {
+				models = append([]provider.RuntimeModel(nil), diagnostic.Models...)
+			}
+			updated := model
+			if source != nil && source.RuntimeModel == model.ID && source.ModelLabel != "" {
+				updated.Label = source.ModelLabel
+			} else if suffix, ok := strings.CutPrefix(model.ID, "localmodels-byok/"); ok && suffix != "" {
+				updated.Label = suffix
+			}
+			updated.AllowedReasoningEffort, updated.DefaultReasoningEffort = byokReasoningEfforts(updated.AllowedReasoningEffort, updated.DefaultReasoningEffort)
+			models[idx] = updated
+		}
+		if models != nil {
+			shaped[index].Models = models
+			changed = true
+		}
+	}
+	if !changed {
+		return diagnostics
 	}
 	return shaped
 }
@@ -1376,4 +1344,41 @@ func byokReasoningEfforts(allowed []string, defaultEffort string) ([]string, str
 		return allowed, allowed[i]
 	}
 	return append([]string{"none"}, allowed...), "none"
+}
+
+// resolveLocalModelsStateDir picks the shared state directory for model-source
+// files (model-source.json, byok.json, pi-home). When the localmodels kit is
+// absent (pure-BYOK installs), LINGER_LOCALMODELS_STATE keeps the Daemon on the
+// same directory as the installer instead of splitting into <state>/model-source.
+func resolveLocalModelsStateDir(computer computerconfig.Config, environment map[string]string) string {
+	if computer.LocalModels != nil && computer.LocalModels.StateDirectory != "" {
+		return computer.LocalModels.StateDirectory
+	}
+	if envState := strings.TrimSpace(environment["LINGER_LOCALMODELS_STATE"]); filepath.IsAbs(envState) {
+		return filepath.Clean(envState)
+	}
+	return filepath.Join(computer.StateDirectory, "model-source")
+}
+
+// prefixWarmupPiInstallation returns Pi's installation for PolyStrata KV prefix
+// warm-up with PI_CODING_AGENT_DIR pointed at Linger's managed pi-home profile.
+// Local models live in pi-home/.pi/agent/models.json even when the user's active
+// model source is subscription or before runtimeChanged refreshes providerCatalog.
+func prefixWarmupPiInstallation(providerCatalog *lingercontext.ProviderCatalog, localModelsStateDir string) (lingercontext.ProviderInstallation, bool) {
+	if providerCatalog == nil {
+		return lingercontext.ProviderInstallation{}, false
+	}
+	install, ok, lookupErr := providerCatalog.Lookup(context.Background(), "pi")
+	if lookupErr != nil || !ok || install.ExecutablePath == "" {
+		return lingercontext.ProviderInstallation{}, false
+	}
+	if piDir := localmodels.ManagedPiDir(localModelsStateDir); piDir != "" {
+		env := maps.Clone(install.Environment)
+		if env == nil {
+			env = make(map[string]string, 1)
+		}
+		env["PI_CODING_AGENT_DIR"] = piDir
+		install.Environment = env
+	}
+	return install, true
 }

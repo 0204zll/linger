@@ -1,6 +1,5 @@
 import {
   BYOK_PROTOCOL_ENDPOINTS,
-  BYOK_RUNTIME_PROTOCOLS,
   DEFAULT_BYOK_PATH,
   normalizeByokBaseUrl,
   normalizeByokPath,
@@ -26,14 +25,6 @@ const protocolEntries: readonly (readonly [ByokProtocol, string])[] = [
   ["anthropic", BYOK_PROTOCOL_ENDPOINTS.anthropic],
 ];
 
-const protocolDefaultRuntime: Readonly<
-  Record<ByokProtocol, ModelSourceRuntime>
-> = {
-  anthropic: "claude",
-  "openai-chat": "pi",
-  "openai-responses": "codex",
-};
-
 export interface ByokParsedUrl {
   readonly baseUrl: string;
   readonly endpoint: string;
@@ -46,8 +37,7 @@ export interface ByokParsedUrl {
 
 export interface ParseByokUrlOptions {
   readonly preserveEmptyEndpointForUrl?: string;
-  readonly preserveRuntime?: ModelSourceRuntime;
-  readonly preserveRuntimeForUrl?: string;
+  readonly preserveProtocol?: ByokProtocol;
 }
 
 /** Trims surrounding whitespace and trailing slashes from a full BYOK URL. */
@@ -73,9 +63,10 @@ function isAnthropicHostname(hostname: string): boolean {
 
 /**
  * Splits a single user-entered BYOK URL into the wire fields TeamHub and
- * Bifrost expect (`base_url`, `path`, `endpoint`, `protocol`) and selects a
- * matching default runtime. Returns null when the input is not a clean
- * http(s) URL without query, hash, or embedded credentials.
+ * Linger's built-in Pi runtime expect (`base_url`, `path`, `endpoint`,
+ * `protocol`). BYOK always runs directly on Pi regardless of API protocol.
+ * Returns null when the input is not a clean http(s) URL without query,
+ * hash, or embedded credentials.
  */
 export function parseByokFullUrl(
   rawUrl: string,
@@ -115,11 +106,9 @@ export function parseByokFullUrl(
   ) {
     path = rawPathname;
     endpoint = "";
-    protocol = isAnthropicHostname(parsed.hostname)
-      ? "anthropic"
-      : options.preserveRuntime
-        ? BYOK_RUNTIME_PROTOCOLS[options.preserveRuntime]
-        : "openai-chat";
+    protocol =
+      options.preserveProtocol ??
+      (isAnthropicHostname(parsed.hostname) ? "anthropic" : "openai-chat");
     explicitEndpoint = true;
   } else {
     path = rawPathname || DEFAULT_BYOK_PATH;
@@ -132,13 +121,6 @@ export function parseByokFullUrl(
 
   if (!validByokPath(path) || !validByokPath(endpoint)) return null;
 
-  const runtime =
-    options?.preserveRuntime &&
-    options.preserveRuntimeForUrl &&
-    normalized === options.preserveRuntimeForUrl
-      ? options.preserveRuntime
-      : protocolDefaultRuntime[protocol];
-
   return {
     baseUrl: parsed.origin,
     endpoint,
@@ -146,7 +128,7 @@ export function parseByokFullUrl(
     origin: parsed.origin,
     path,
     protocol,
-    runtime,
+    runtime: "pi",
   };
 }
 

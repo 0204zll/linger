@@ -1,0 +1,104 @@
+import { describe, expect, it } from "vitest";
+import {
+  findRuntimeModelMatch,
+  managedPiModelSource,
+  normalizeLocalPiModel,
+} from "./local-pi-model.js";
+
+describe("normalizeLocalPiModel", () => {
+  it("strips the legacy localmodels-library/ prefix only for localmodels-lib-* models", () => {
+    expect(
+      normalizeLocalPiModel(
+        "  localmodels-library/localmodels-lib-qwen3-4b/Qwen3-4B  ",
+      ),
+    ).toBe("localmodels-lib-qwen3-4b/Qwen3-4B");
+    expect(normalizeLocalPiModel("localmodels-lib-qwen3-4b/Qwen3-4B")).toBe(
+      "localmodels-lib-qwen3-4b/Qwen3-4B",
+    );
+    expect(normalizeLocalPiModel("localmodels-library/qwen3-coder-30b")).toBe(
+      "localmodels-library/qwen3-coder-30b",
+    );
+    expect(normalizeLocalPiModel("localmodels-byok/gpt-5")).toBe(
+      "localmodels-byok/gpt-5",
+    );
+    expect(normalizeLocalPiModel(undefined)).toBeUndefined();
+    expect(normalizeLocalPiModel(null)).toBeUndefined();
+  });
+});
+
+describe("findRuntimeModelMatch", () => {
+  const mixedPiCatalog = [
+    { id: "localmodels-byok/claude-sonnet-4", isDefault: true },
+    { id: "localmodels-lib-qwen3-4b/Qwen3-4B", isDefault: false },
+    { id: "localmodels-lib-llama3-8b/Llama3-8B", isDefault: false },
+  ] as const;
+
+  it("matches legacy localmodels-library/ selectors without falling back to BYOK default", () => {
+    expect(
+      findRuntimeModelMatch(
+        mixedPiCatalog,
+        "pi",
+        "localmodels-library/localmodels-lib-llama3-8b/Llama3-8B",
+      )?.id,
+    ).toBe("localmodels-lib-llama3-8b/Llama3-8B");
+  });
+
+  it("matches legacy localmodels/localmodels-agent to a local library model even when BYOK is default", () => {
+    expect(
+      findRuntimeModelMatch(
+        mixedPiCatalog,
+        "pi",
+        "localmodels/localmodels-agent",
+      )?.id,
+    ).toBe("localmodels-lib-qwen3-4b/Qwen3-4B");
+  });
+
+  it("matches legacy BYOK sentinels to localmodels-byok/* even when a local model is default", () => {
+    const localDefaultCatalog = [
+      { id: "localmodels-lib-qwen3-4b/Qwen3-4B", isDefault: true },
+      { id: "localmodels-byok/gpt-5", isDefault: false },
+    ] as const;
+    expect(
+      findRuntimeModelMatch(
+        localDefaultCatalog,
+        "pi",
+        "localmodels/localmodels-byok",
+      )?.id,
+    ).toBe("localmodels-byok/gpt-5");
+    expect(
+      findRuntimeModelMatch(localDefaultCatalog, "pi", "localmodels-byok")?.id,
+    ).toBe("localmodels-byok/gpt-5");
+  });
+
+  it("handles <runtime>-default and keeps non-Pi matching strict", () => {
+    expect(findRuntimeModelMatch(mixedPiCatalog, "pi", "pi-default")?.id).toBe(
+      "localmodels-byok/claude-sonnet-4",
+    );
+    expect(
+      findRuntimeModelMatch(
+        [{ id: "claude-sonnet-4", isDefault: true }],
+        "claude",
+        "localmodels-library/localmodels-lib-qwen3-4b/Qwen3-4B",
+      ),
+    ).toBeUndefined();
+  });
+
+  it("honors snake_case is_default from API catalog entries and classifies managed sources", () => {
+    const apiCatalog = [
+      { id: "localmodels-lib-a/A", is_default: false },
+      { id: "localmodels-lib-b/B", is_default: true },
+      { id: "localmodels-byok/gpt-5", is_default: false },
+    ] as const;
+    expect(
+      findRuntimeModelMatch(apiCatalog, "pi", "localmodels/localmodels-agent")
+        ?.id,
+    ).toBe("localmodels-lib-b/B");
+    expect(managedPiModelSource("localmodels/localmodels-agent")).toBe("local");
+    expect(
+      managedPiModelSource("localmodels-library/localmodels-lib-a/A"),
+    ).toBe("local");
+    expect(managedPiModelSource("localmodels/localmodels-byok")).toBe("byok");
+    expect(managedPiModelSource("localmodels-byok/gpt-5")).toBe("byok");
+    expect(managedPiModelSource("anthropic/claude-sonnet-4")).toBeUndefined();
+  });
+});

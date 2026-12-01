@@ -1,167 +1,132 @@
-/** localmodels owns gateway installation and provider credential handling. */
+/**
+ * Retires legacy application model gateway descriptors and foundations
+ * controller processes left by earlier releases. Current releases connect Pi
+ * directly to local model servers and BYOK endpoints without a separate model
+ * gateway process or descriptor.
+ */
+import { lstat, readFile, rm } from "node:fs/promises";
 import path from "node:path";
-import { lstat, rm } from "node:fs/promises";
-import { atomicPrivate, readPrivate, type Instance } from "./instance.js";
-import { modelServicesRoot, runLocalmodels } from "./localmodels-tool.js";
-import { localmodelsFailure } from "./localmodels-failure.js";
-import {
-  setupSelection,
-  type SetupChoice,
-  type SetupSelection,
-} from "./setup-plan.js";
+import { readPrivate, type Instance } from "./instance.js";
+import type { SetupChoice, SetupSelection } from "./setup-plan.js";
 import type { InstallerEvent } from "./events.js";
 
-interface LocalGateway {
-  schema: "localmodels.service-controller-binding/v1";
-  baseUrl: string;
-  keyFile: string;
-  bridgeRoot: string;
-}
-function validateLocal(instance: Instance, value: unknown): LocalGateway {
-  const binding = value as LocalGateway;
-  const control = modelServicesRoot(path.resolve(instance.root, "../.."));
+const MAX_LEGACY_CONTROL_BYTES = 64 * 1024;
+
+// Reads a non-secret legacy descriptor (e.g. control.json written with default
+// 0644 permissions) while refusing symlinks, oversized files, and foreign
+// owners on POSIX.
+async function readOwnedRegularFile(file: string): Promise<string | undefined> {
+  const info = await lstat(file);
+  if (!info.isFile() || info.isSymbolicLink()) return undefined;
+  if (info.size > MAX_LEGACY_CONTROL_BYTES) return undefined;
   if (
-    !binding ||
-    binding.schema !== "localmodels.service-controller-binding/v1" ||
-    binding.keyFile !== path.join(control, "control.key") ||
-    binding.bridgeRoot !== path.join(control, "bridge")
-  )
-    throw new Error("Invalid local stack gateway descriptor.");
-  const url = new URL(binding.baseUrl);
-  if (
-    url.protocol !== "http:" ||
-    url.hostname !== "127.0.0.1" ||
-    !url.port ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash ||
-    url.pathname !== "/"
-  )
-    throw new Error("Invalid local stack gateway address.");
-  return {
-    schema: binding.schema,
-    baseUrl: url.origin,
-    keyFile: binding.keyFile,
-    bridgeRoot: binding.bridgeRoot,
-  };
-}
-async function validateLocalKey(
-  instance: Instance,
-  value: unknown,
-): Promise<void> {
-  const binding = validateLocal(instance, value);
-  const directory = await lstat(path.dirname(binding.keyFile));
-  if (
-    !directory.isDirectory() ||
-    directory.isSymbolicLink() ||
-    (process.platform !== "win32" &&
-      (directory.uid !== process.getuid?.() || directory.mode & 0o077))
-  )
-    throw new Error("Unsafe local stack gateway directory.");
-  const raw = await readPrivate(binding.keyFile);
-  let key: unknown;
-  try {
-    key = raw ? JSON.parse(raw) : undefined;
-  } catch {
-    throw new Error("Invalid local stack gateway credential.");
+    process.platform !== "win32" &&
+    typeof process.getuid === "function" &&
+    info.uid !== process.getuid()
+  ) {
+    return undefined;
   }
-  if (typeof key !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(key))
-    throw new Error("Invalid local stack gateway credential.");
+  return await readFile(file, "utf8");
 }
-interface Dependencies {
-  run?: typeof runLocalmodels;
-}
+
 const root = (instance: Instance) => path.join(instance.root, "model-gateway");
+const gatewayStateFile = (instance: Instance) =>
+  path.join(root(instance), "gateway.json");
 const descriptorFile = (instance: Instance) =>
   path.join(instance.root, "model-gateway.json");
+
 /**
- * Only the local model source needs an application gateway, whichever runtime
- * serves it. A runtime on its own sign-in or API key needs none; a gateway an
- * earlier release started for it is stopped and its descriptor removed. Its
- * private directory is kept.
+ * Retires any legacy model gateway descriptor left by an earlier release.
  */
 export async function prepareModelGateway(
   instance: Instance,
-  choice: SetupChoice | SetupSelection,
+  _choice: SetupChoice | SetupSelection,
   options: {
     home: string;
     signal: AbortSignal;
     onEvent?: (event: InstallerEvent) => void;
   },
-  dependencies: Dependencies = {},
 ): Promise<void> {
-  const source = setupSelection(choice).modelSource;
-  if (source !== "local" && source !== "byok")
-    return retireModelGateway(instance, options, dependencies);
-  // The SDK controller fronts the approved stack or BYOK Bifrost catalog.
-  const raw = await readPrivate(
-    path.join(instance.root, "model-services.json"),
-  );
-  if (!raw) {
-    if (source === "byok") return;
-    throw new Error("The local stack application gateway is not prepared.");
-  }
-  const parsed = JSON.parse(raw) as unknown;
-  if (
-    source === "byok" &&
-    parsed &&
-    typeof parsed === "object" &&
-    "state" in parsed &&
-    (parsed as { state?: unknown }).state === "unavailable"
-  )
-    return;
-  const binding = validateLocal(instance, parsed);
-  await validateLocalKey(instance, binding);
-  await atomicPrivate(descriptorFile(instance), JSON.stringify(binding));
-}
-async function retireModelGateway(
-  instance: Instance,
-  options: { signal: AbortSignal; onEvent?: (event: InstallerEvent) => void },
-  dependencies: Dependencies,
-): Promise<void> {
-  const owned = await readPrivate(path.join(root(instance), "gateway.json"));
+  options.signal.throwIfAborted();
+  const owned = await readPrivate(gatewayStateFile(instance));
   if (owned) {
     options.onEvent?.({
       kind: "log",
       stage: "runtime",
       message:
-        "Stopping the application model gateway from an earlier installation; this runtime no longer needs it.",
+        "Removing the legacy application model gateway state from an earlier installation; this release no longer uses a model gateway.",
     });
-    try {
-      await stopModelGateway(instance, options.signal, dependencies);
-    } catch (error) {
-      options.signal.throwIfAborted();
-      // A gateway that keeps running is unused; setup does not depend on it.
-      options.onEvent?.({
-        kind: "log",
-        stage: "runtime",
-        message: `The earlier application model gateway could not be stopped: ${(error as Error).message}`,
-      });
-    }
+    await stopModelGateway(instance, options.signal);
   }
   await rm(descriptorFile(instance), { force: true });
 }
+
 export async function stopModelGateway(
   instance: Instance,
   signal: AbortSignal | undefined,
-  dependencies: Dependencies = {},
 ): Promise<void> {
-  // Only earlier releases started an owned gateway; the local stack and its
-  // model controller have their own lifecycle owners.
-  if (!(await readPrivate(path.join(root(instance), "gateway.json")))) return;
-  const args = ["gateway", "stop", "--root", root(instance), "--json"];
-  const result = await (dependencies.run ?? runLocalmodels)(
-    path.resolve(instance.root, "../.."),
-    args,
-    { signal, timeoutMs: 30_000 },
-  );
-  if (result.code !== 0) {
-    const { cause } = localmodelsFailure(args, result);
-    throw new Error(
-      cause
-        ? `The owned model gateway could not be stopped: ${cause}`
-        : "The owned model gateway could not be stopped.",
-    );
+  signal?.throwIfAborted();
+  await rm(gatewayStateFile(instance), { force: true });
+  await rm(descriptorFile(instance), { force: true });
+}
+
+/**
+ * Best-effort retirement of a pre-direct-Pi foundations controller running
+ * under `<home>/runtime/model-services` via its authenticated loopback stop
+ * endpoint, freeing any GPU memory held by legacy foundation models across
+ * macOS, Linux, and Windows even after `localmodels foundations` is removed.
+ */
+export async function retireLegacyFoundationsController(
+  home: string,
+  signal?: AbortSignal,
+  fetcher: typeof fetch = fetch,
+): Promise<void> {
+  const rootDir = path.join(path.resolve(home), "runtime", "model-services");
+  const [configRaw, keyRaw] = await Promise.all([
+    readOwnedRegularFile(path.join(rootDir, "control.json")).catch(
+      () => undefined,
+    ),
+    readPrivate(path.join(rootDir, "control.key")).catch(() => undefined),
+  ]);
+  if (!configRaw || !keyRaw) return;
+  signal?.throwIfAborted();
+  let port: unknown;
+  let key: unknown;
+  try {
+    const config = JSON.parse(configRaw) as {
+      schema?: unknown;
+      port?: unknown;
+    };
+    if (config?.schema !== "localmodels.service-controller/v1") return;
+    port = config.port;
+    key = JSON.parse(keyRaw);
+  } catch {
+    return;
+  }
+  if (
+    typeof port !== "number" ||
+    !Number.isSafeInteger(port) ||
+    port < 1 ||
+    port > 65535 ||
+    typeof key !== "string" ||
+    !key
+  ) {
+    return;
+  }
+  try {
+    const requestSignal = signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(2_000)])
+      : AbortSignal.timeout(2_000);
+    await fetcher(`http://127.0.0.1:${port}/v1/controller/stop`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${key}`,
+        "Content-Type": "application/json",
+      },
+      body: "{}",
+      signal: requestSignal,
+    });
+  } catch {
+    signal?.throwIfAborted();
   }
 }

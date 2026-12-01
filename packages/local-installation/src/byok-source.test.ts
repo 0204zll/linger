@@ -6,6 +6,8 @@ import {
   checkByokEndpoint,
   isAllowedByokUrl,
   listByokModels,
+  managedPiAgentDirectory,
+  mountSavedByokSource,
   prepareByokNativeRuntime,
   prepareByokRuntime,
   applyNativeSource,
@@ -35,6 +37,9 @@ afterEach(async () => {
 describe("isAllowedByokUrl", () => {
   it("allows HTTPS and private LAN/loopback HTTP endpoints", () => {
     expect(isAllowedByokUrl("https://api.openai.com/v1/")).toBe(true);
+    expect(isAllowedByokUrl("https://224.models.example/v1")).toBe(true);
+    expect(isAllowedByokUrl("https://0.models.example/v1")).toBe(true);
+    expect(isAllowedByokUrl("https://169.254.example.com/v1")).toBe(true);
     expect(isAllowedByokUrl("http://127.0.0.1:8000/v1")).toBe(true);
     expect(isAllowedByokUrl("http://192.168.10.117:8080/v1")).toBe(true);
     expect(isAllowedByokUrl("http://100.88.1.5:11434/v1")).toBe(true);
@@ -71,26 +76,48 @@ describe("isAllowedByokUrl", () => {
       expect(() => validateByokConfiguration({ ...base, ...bad })).toThrow();
   });
 
-  it("blocks link-local metadata, public HTTP, and URL credentials", () => {
+  it("blocks link-local metadata, public HTTP, IPv6 IMDS/bypass, and URL credentials", () => {
     expect(isAllowedByokUrl("http://169.254.169.254/latest/meta-data")).toBe(
       false,
     );
+    expect(isAllowedByokUrl("http://100.100.100.200/latest/meta-data")).toBe(
+      false,
+    );
+    expect(isAllowedByokUrl("http://[fd00:ec2::254]/latest/meta-data")).toBe(
+      false,
+    );
+    expect(isAllowedByokUrl("https://[fd00:ec2::254]/v1")).toBe(false);
+    expect(isAllowedByokUrl("http://[::ffff:169.254.169.254]/v1")).toBe(false);
+    expect(isAllowedByokUrl("http://[::ffff:100.100.100.200]/v1")).toBe(false);
+    expect(isAllowedByokUrl("http://[fe80::1]/v1")).toBe(false);
+    expect(isAllowedByokUrl("http://[ff02::1]/v1")).toBe(false);
+    expect(isAllowedByokUrl("http://[2001:db8::1]/v1")).toBe(false);
+    expect(isAllowedByokUrl("http://0.0.0.0:8000/v1")).toBe(false);
+    expect(isAllowedByokUrl("https://0.0.0.0/v1")).toBe(false);
+    expect(isAllowedByokUrl("https://224.0.0.1/v1")).toBe(false);
+    expect(isAllowedByokUrl("http://224.models.example/v1")).toBe(false);
+    expect(isAllowedByokUrl("http://255.255.255.255/v1")).toBe(false);
     expect(isAllowedByokUrl("https://metadata.google.internal/v1")).toBe(false);
+    expect(isAllowedByokUrl("https://metadata.goog/v1")).toBe(false);
+    expect(isAllowedByokUrl("https://instance-data.ec2.internal/v1")).toBe(
+      false,
+    );
     expect(isAllowedByokUrl("http://api.example.com/v1")).toBe(false);
     expect(isAllowedByokUrl("https://user@api.example.com/v1")).toBe(false);
+    expect(isAllowedByokUrl("https://api.example.com/v1?foo=bar")).toBe(false);
+    expect(isAllowedByokUrl("https://api.example.com/v1#frag")).toBe(false);
+    expect(isAllowedByokUrl("https://[2001:db8::1]/v1")).toBe(true);
+    expect(isAllowedByokUrl("http://[::1]:11434/v1")).toBe(true);
+    expect(isAllowedByokUrl("http://[fd12:3456:789a::1]:11434/v1")).toBe(true);
   });
 });
 
-describe("BYOK localmodels integration", () => {
-  it("passes BYOK secrets over stdin and never in argv", async () => {
+describe("BYOK daemon model-source integration", () => {
+  it("passes BYOK secrets over stdin to daemon model-source check and never in argv", async () => {
     const home = await makeHome();
     const calls: { args: string[]; input?: string }[] = [];
-    const fakeLocalmodels = vi.fn(
-      async (
-        _home: string,
-        args: string[],
-        options: { input?: string } = {},
-      ) => {
+    const runDaemon = vi.fn(
+      async (args: string[], options: { input?: string } = {}) => {
         calls.push({ args, input: options.input });
         return {
           code: 0,
@@ -117,7 +144,7 @@ describe("BYOK localmodels integration", () => {
         runtime: "codex",
       },
       new AbortController().signal,
-      { localmodels: fakeLocalmodels },
+      { runDaemon },
     );
     expect(report).toEqual({
       ok: true,
@@ -127,9 +154,8 @@ describe("BYOK localmodels integration", () => {
       contextWindow: 200_000,
     });
     expect(calls).toHaveLength(1);
+    expect(calls[0]!.args).toEqual(["check", "--config-stdin", "--json"]);
     expect(calls[0]!.args.join(" ")).not.toContain("sk-private-secret");
-    expect(calls[0]!.args).toContain("--config-stdin");
-    expect(calls[0]!.args).not.toContain("--runtime");
     expect(JSON.parse(calls[0]!.input!)).toEqual({
       baseUrl: "https://api.example.com",
       path: "/v1",
@@ -138,6 +164,37 @@ describe("BYOK localmodels integration", () => {
       apiKey: "sk-private-secret",
       modelId: "gpt-5.4",
     });
+  });
+
+  it("fails explicitly when the daemon executable is unavailable for check or models", async () => {
+    const home = await makeHome();
+    await expect(
+      checkByokEndpoint(
+        home,
+        {
+          baseUrl: "https://api.example.com",
+          path: "/v1",
+          endpoint: "/chat/completions",
+          protocol: "openai-chat",
+          modelId: "gpt-4o",
+        },
+        new AbortController().signal,
+        { runDaemon: async () => null },
+      ),
+    ).rejects.toMatchObject({ code: "BYOK_CHECK_FAILED" });
+    await expect(
+      listByokModels(
+        home,
+        {
+          baseUrl: "https://api.example.com",
+          path: "/v1",
+          endpoint: "/chat/completions",
+          protocol: "openai-chat",
+        },
+        new AbortController().signal,
+        { runDaemon: async () => null },
+      ),
+    ).rejects.toMatchObject({ code: "BYOK_MODELS_FAILED" });
   });
 
   it("lists models at the endpoint's model address with the key on stdin", async () => {
@@ -153,7 +210,7 @@ describe("BYOK localmodels integration", () => {
       },
       new AbortController().signal,
       {
-        localmodels: async (_home, args, options = {}) => {
+        runDaemon: async (args, options = {}) => {
           calls.push({ args, input: options.input });
           return {
             code: 0,
@@ -177,12 +234,7 @@ describe("BYOK localmodels integration", () => {
         { id: "glm-4.5" },
       ],
     });
-    expect(calls[0]!.args).toEqual([
-      "source",
-      "models",
-      "--config-stdin",
-      "--json",
-    ]);
+    expect(calls[0]!.args).toEqual(["models", "--config-stdin", "--json"]);
     expect(JSON.parse(calls[0]!.input!)).toMatchObject({
       path: "/api/paas/v4",
       apiKey: "sk-list-secret",
@@ -199,7 +251,7 @@ describe("BYOK localmodels integration", () => {
         },
         new AbortController().signal,
         {
-          localmodels: async () => ({
+          runDaemon: async () => ({
             code: 1,
             stdout: JSON.stringify({
               ok: false,
@@ -214,8 +266,9 @@ describe("BYOK localmodels integration", () => {
     ).rejects.toMatchObject({ code: "BYOK_NOT_FOUND" });
   });
 
-  it("mounts BYOK on Bifrost even when native runtime lacks vendor OAuth", async () => {
+  it("configures direct-Pi BYOK even when native runtime lacks vendor OAuth", async () => {
     const home = await makeHome();
+    const calls: string[][] = [];
     const outcome = await prepareByokRuntime(
       {
         baseUrl: "https://api.anthropic.com",
@@ -238,18 +291,32 @@ describe("BYOK localmodels integration", () => {
           message: "Login required",
           details: { code: "RUNTIME_AUTH_REQUIRED" },
         }),
-        localmodels: async () => ({
-          code: 0,
-          stdout: JSON.stringify({ ok: true }),
-          stderr: "",
-        }),
+        runDaemon: async (args) => {
+          calls.push(args);
+          return {
+            code: 0,
+            stdout: JSON.stringify({ ok: true }),
+            stderr: "",
+          };
+        },
       },
     );
     expect(outcome.code).toBe(0);
     expect(outcome.state).toBe("ready");
+    expect(calls[0]).toEqual(
+      expect.arrayContaining([
+        "apply",
+        "--mode",
+        "byok",
+        "--runtime",
+        "pi",
+        "--config-stdin",
+        "--json",
+      ]),
+    );
   });
 
-  it("sets a subscription source through localmodels, never writing it itself", async () => {
+  it("sets a subscription source through daemon model-source without touching localmodels", async () => {
     const home = await makeHome();
     const calls: string[][] = [];
     const outcome = await applyNativeSource(
@@ -258,7 +325,7 @@ describe("BYOK localmodels integration", () => {
       "codex",
       { signal: new AbortController().signal },
       {
-        localmodels: async (_home, args) => {
+        runDaemon: async (args) => {
           calls.push(args);
           return { code: 0, stdout: "{}", stderr: "" };
         },
@@ -266,22 +333,24 @@ describe("BYOK localmodels integration", () => {
     );
     expect(outcome).toBeUndefined();
     expect(calls).toHaveLength(1);
-    expect(calls[0]!.slice(0, 6)).toEqual([
-      "source",
+    expect(calls[0]).toEqual([
       "apply",
+      "--state-dir",
+      path.join(home, "runtime", "localmodels", "state"),
       "--mode",
       "subscription",
       "--runtime",
       "codex",
+      "--json",
     ]);
     expect(calls[0]).not.toContain("--config-stdin");
     expect(await readByokEnvironment(home)).toBeUndefined();
   });
 
-  it("reports what localmodels refused when setting a source, including after JSONL progress lines", async () => {
+  it("reports what daemon model-source refused when setting a source", async () => {
     const calls: string[][] = [];
     const stdout = [
-      '{"kind":"stage","stage":"gateway","state":"starting"}',
+      '{"kind":"stage","stage":"runtime","state":"running"}',
       JSON.stringify(
         {
           code: "MODEL_UNKNOWN",
@@ -297,7 +366,7 @@ describe("BYOK localmodels integration", () => {
       "pi",
       { signal: new AbortController().signal, model: "qwen3.8-27b:UD-Q4_K_M" },
       {
-        localmodels: async (_home, args) => {
+        runDaemon: async (args) => {
           calls.push(args);
           return {
             code: 2,
@@ -307,16 +376,18 @@ describe("BYOK localmodels integration", () => {
         },
       },
     );
-    expect(calls[0]!.slice(0, 8)).toEqual([
-      "source",
-      "apply",
-      "--mode",
-      "local",
-      "--runtime",
-      "pi",
-      "--model",
-      "qwen3.8-27b:UD-Q4_K_M",
-    ]);
+    expect(calls[0]).toEqual(
+      expect.arrayContaining([
+        "apply",
+        "--mode",
+        "local",
+        "--runtime",
+        "pi",
+        "--model",
+        "qwen3.8-27b:UD-Q4_K_M",
+        "--json",
+      ]),
+    );
     expect(outcome).toEqual({
       code: 1,
       state: "failed",
@@ -325,7 +396,7 @@ describe("BYOK localmodels integration", () => {
     });
   });
 
-  it("reads the runtime environment overrides localmodels recorded", async () => {
+  it("reads the runtime environment overrides recorded in model-source.json", async () => {
     const home = await makeHome();
     const state = path.join(home, "runtime", "localmodels", "state");
     await privateDirectory(state);
@@ -335,18 +406,18 @@ describe("BYOK localmodels integration", () => {
         schema: "localmodels.model-source/v1",
         mode: "byok",
         runtime: "pi",
-        runtime_model: "localmodels-byok",
+        runtime_model: "localmodels-byok/vendor",
         model_label: "vendor/model",
-        gateway_url: "http://127.0.0.1:18480",
+        gateway_url: null,
         environment: { PI_CODING_AGENT_DIR: "/abs/pi", OTHER: "/ignored" },
       }),
     );
     expect(await readByokEnvironment(home)).toEqual({
       mode: "byok",
       runtime: "pi",
-      runtimeModel: "localmodels-byok",
+      runtimeModel: "localmodels-byok/vendor",
       environment: { PI_CODING_AGENT_DIR: "/abs/pi" },
-      gatewayUrl: "http://127.0.0.1:18480",
+      gatewayUrl: undefined,
     });
   });
 
@@ -383,7 +454,7 @@ describe("BYOK localmodels integration", () => {
           state: "ready",
           message: "ok",
         }),
-        localmodels: () =>
+        runDaemon: () =>
           new Promise((resolve, reject) => {
             resolveApply = resolve;
             rejectApply = reject;
@@ -391,8 +462,6 @@ describe("BYOK localmodels integration", () => {
           }),
       },
     );
-    // Wait for async filesystem reads inside applySource to reach localmodels
-    // before advancing the fake clock.
     await applyStarted;
     await vi.advanceTimersByTimeAsync(9_900);
     const beforeTen = events.length;
@@ -400,12 +469,12 @@ describe("BYOK localmodels integration", () => {
     const heartbeats = events.slice(beforeTen);
     if (settle === "resolve")
       resolveApply({ code: 0, stdout: "{}", stderr: "" });
-    else rejectApply(new Error("localmodels crashed"));
+    else rejectApply(new Error("daemon crashed"));
     const outcome = await promise.catch((error: Error) => error);
     return { events, beforeTen, heartbeats, outcome };
   }
 
-  it("logs elapsed progress every 10s while mounting the BYOK gateway", async () => {
+  it("logs elapsed progress every 10s while configuring the BYOK profile", async () => {
     vi.useFakeTimers();
     try {
       const { events, beforeTen, heartbeats, outcome } =
@@ -415,14 +484,14 @@ describe("BYOK localmodels integration", () => {
       expect(stages).toEqual([
         expect.objectContaining({
           kind: "stage",
-          message: expect.stringMatching(/^Mounting BYOK endpoint/),
+          message: expect.stringMatching(/^Configuring direct BYOK profile/),
         }),
       ]);
       expect(heartbeats).toEqual([
         {
           kind: "log",
           stage: "runtime",
-          message: "Local BYOK model gateway is starting (10s elapsed).\n",
+          message: "Configuring BYOK endpoint (10s elapsed).\n",
         },
       ]);
       const count = events.length;
@@ -450,7 +519,7 @@ describe("BYOK localmodels integration", () => {
     }
   });
 
-  it("logs separate elapsed timings for runtime preparation and gateway mount", async () => {
+  it("logs separate elapsed timings for runtime preparation and BYOK profile setup", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
@@ -475,7 +544,7 @@ describe("BYOK localmodels integration", () => {
             vi.advanceTimersByTime(1_300);
             return { code: 0, state: "ready", message: "ok" };
           },
-          localmodels: async () => {
+          runDaemon: async () => {
             vi.advanceTimersByTime(2_700);
             return { code: 0, stdout: "{}", stderr: "" };
           },
@@ -485,7 +554,7 @@ describe("BYOK localmodels integration", () => {
       expect(events).toContainEqual({
         kind: "log",
         stage: "runtime",
-        message: "BYOK preparation timings (s): runtime 1.3, gateway 2.7.\n",
+        message: "BYOK preparation timings (s): runtime 1.3, profile 2.7.\n",
       });
     } finally {
       vi.useRealTimers();
@@ -546,7 +615,7 @@ describe("prepareByokNativeRuntime", () => {
     });
   });
 
-  it("enables bundled Pi harness fast-bind only for pi and skips harness plan/apply during prepareByokRuntime", async () => {
+  it("enables bundled Pi fast-bind for pi and configures BYOK through daemon without Python", async () => {
     const prepareNative = vi.fn<typeof prepareRuntime>(async () => ({
       code: 0,
       state: "ready",
@@ -571,8 +640,6 @@ describe("prepareByokNativeRuntime", () => {
       ["codex", false],
     ]);
 
-    // End-to-end prepareByokRuntime with pi skips harness plan/apply when bundled Pi matches
-    // while still running `source apply --mode byok --runtime pi`.
     const home = await makeHome();
     const isolatedUserHome = path.join(home, "user-home");
     const bundledBin = path.join(home, "bundled-pi", "bin");
@@ -585,7 +652,7 @@ describe("prepareByokNativeRuntime", () => {
     await fs.writeFile(bundledExe, "#!/bin/sh\n", { mode: 0o755 });
 
     const calls: string[][] = [];
-    const localmodels = vi.fn(async (_home: string, args: string[]) => {
+    const runDaemon = vi.fn(async (args: string[]) => {
       calls.push(args);
       return { code: 0, stdout: JSON.stringify({ ok: true }), stderr: "" };
     });
@@ -617,7 +684,7 @@ describe("prepareByokNativeRuntime", () => {
         onDescriptor: (descriptor) => descriptors.push(descriptor),
       },
       {
-        localmodels,
+        runDaemon,
         probeRuntimes,
         run: async () => ({ code: 0, stdout: "1.5.2\n", stderr: "" }),
         resolveBundledPi: async () => ({
@@ -631,14 +698,17 @@ describe("prepareByokNativeRuntime", () => {
     expect(outcome).toMatchObject({ code: 0, state: "ready" });
     expect(probeRuntimes).not.toHaveBeenCalled();
     expect(calls).toHaveLength(1);
-    expect(calls[0]!.slice(0, 6)).toEqual([
-      "source",
-      "apply",
-      "--mode",
-      "byok",
-      "--runtime",
-      "pi",
-    ]);
+    expect(calls[0]).toEqual(
+      expect.arrayContaining([
+        "apply",
+        "--mode",
+        "byok",
+        "--runtime",
+        "pi",
+        "--config-stdin",
+        "--json",
+      ]),
+    );
     expect(descriptors).toHaveLength(1);
     expect(descriptors[0]).toMatchObject({
       runtime: "pi",
@@ -651,52 +721,123 @@ describe("prepareByokNativeRuntime", () => {
 describe("restoreByokSource", () => {
   const ok = async () => ({ code: 0, stdout: "{}", stderr: "" });
 
-  it("mounts the saved BYOK source from its saved configuration when the gateway is down", async () => {
+  it("is a no-op for direct-Pi BYOK state without spawning any process", async () => {
     const home = await makeHome();
-    await writeSource(home, byokSource());
-    const localmodels = vi.fn(ok);
-    const fetch = vi.fn(async () => {
-      throw new Error("connect ECONNREFUSED");
+    await writeSource(home, byokSource(null));
+    const runDaemon = vi.fn(ok);
+    await expect(
+      restoreByokSource(
+        home,
+        { signal: new AbortController().signal, onEvent: () => {} },
+        { runDaemon },
+      ),
+    ).resolves.toBeUndefined();
+    expect(runDaemon).not.toHaveBeenCalled();
+  });
+
+  it("is a no-op for custom-path direct-Pi BYOK pointing at pi-home even when gateway_url is set", async () => {
+    const home = await makeHome();
+    const piDir = managedPiAgentDirectory(home);
+    await writeSource(home, {
+      ...byokSource("http://127.0.0.1:43120"),
+      environment: { PI_CODING_AGENT_DIR: piDir },
     });
+    const runDaemon = vi.fn(ok);
+    await expect(
+      restoreByokSource(
+        home,
+        { signal: new AbortController().signal, onEvent: () => {} },
+        { runDaemon },
+      ),
+    ).resolves.toBeUndefined();
+    await expect(
+      mountSavedByokSource(
+        home,
+        {
+          runtime: "pi",
+          gatewayUrl: "http://127.0.0.1:43120",
+          environment: { PI_CODING_AGENT_DIR: piDir },
+        },
+        { signal: new AbortController().signal, onEvent: () => {} },
+        { runDaemon },
+      ),
+    ).resolves.toBeUndefined();
+    expect(runDaemon).not.toHaveBeenCalled();
+  });
+
+  it("migrates legacy Bifrost BYOK pointing at byok-home even when runtime is pi", async () => {
+    const home = await makeHome();
+    await writeSource(home, {
+      ...byokSource("http://127.0.0.1:18480"),
+      environment: {
+        PI_CODING_AGENT_DIR: path.join(
+          home,
+          "runtime",
+          "localmodels",
+          "state",
+          "byok-home",
+          ".pi",
+          "agent",
+        ),
+      },
+    });
+    const runDaemon = vi.fn(ok);
+    await expect(
+      restoreByokSource(
+        home,
+        { signal: new AbortController().signal, onEvent: () => {} },
+        { runDaemon },
+      ),
+    ).resolves.toBeUndefined();
+    expect(runDaemon).toHaveBeenCalledTimes(1);
+    const [args] = runDaemon.mock.calls[0] as unknown as [string[]];
+    expect(args).toEqual(
+      expect.arrayContaining(["apply", "--mode", "byok", "--runtime", "pi"]),
+    );
+  });
+
+  it("migrates a legacy Bifrost BYOK source to direct Pi through daemon without probing the old gateway", async () => {
+    const home = await makeHome();
+    await writeSource(home, byokSource("http://127.0.0.1:18480"));
+    const runDaemon = vi.fn(ok);
     await restoreByokSource(
       home,
       { signal: new AbortController().signal, onEvent: () => {} },
-      { localmodels, fetch },
+      { runDaemon },
     );
-    expect(fetch).toHaveBeenCalledWith(
-      "http://127.0.0.1:18480/health",
-      expect.objectContaining({ redirect: "error" }),
-    );
-    expect(localmodels).toHaveBeenCalledTimes(1);
-    const [, args, options] = localmodels.mock.calls[0] as unknown as [
-      string,
+    expect(runDaemon).toHaveBeenCalledTimes(1);
+    const [args, options] = runDaemon.mock.calls[0] as unknown as [
       string[],
       Record<string, unknown>,
     ];
-    expect(args.slice(0, 6)).toEqual([
-      "source",
+    expect(args).toEqual([
       "apply",
+      "--state-dir",
+      path.join(home, "runtime", "localmodels", "state"),
       "--mode",
       "byok",
       "--runtime",
       "pi",
+      "--json",
     ]);
-    expect(args.at(-1)).toBe("--json");
     expect(args).not.toContain("--config-stdin");
     expect(options).not.toHaveProperty("input");
   });
 
-  it("leaves a gateway that already answers alone", async () => {
+  it("migrates a legacy non-Pi BYOK source to direct Pi", async () => {
     const home = await makeHome();
-    await writeSource(home, byokSource());
-    const localmodels = vi.fn(ok);
-    const fetch = vi.fn(async () => new Response("ok", { status: 200 }));
+    await writeSource(home, { ...byokSource(null), runtime: "claude" });
+    const runDaemon = vi.fn(ok);
     await restoreByokSource(
       home,
       { signal: new AbortController().signal, onEvent: () => {} },
-      { localmodels, fetch },
+      { runDaemon },
     );
-    expect(localmodels).not.toHaveBeenCalled();
+    expect(runDaemon).toHaveBeenCalledTimes(1);
+    const [args] = runDaemon.mock.calls[0] as unknown as [string[]];
+    expect(args).toEqual(
+      expect.arrayContaining(["apply", "--mode", "byok", "--runtime", "pi"]),
+    );
   });
 
   it.each([
@@ -707,42 +848,18 @@ describe("restoreByokSource", () => {
   ])("does nothing for a %s source", async (_name, source) => {
     const home = await makeHome();
     if (source !== undefined) await writeSource(home, source);
-    const localmodels = vi.fn(ok);
-    const fetch = vi.fn(async () => new Response("ok"));
+    const runDaemon = vi.fn(ok);
     await restoreByokSource(
       home,
       { signal: new AbortController().signal, onEvent: () => {} },
-      { localmodels, fetch },
+      { runDaemon },
     );
-    expect(localmodels).not.toHaveBeenCalled();
-    expect(fetch).not.toHaveBeenCalled();
+    expect(runDaemon).not.toHaveBeenCalled();
   });
 
-  it.each([
-    "http://10.0.0.5:18480",
-    "https://127.0.0.1:18480",
-    "http://127.0.0.1",
-    "http://user:pw@127.0.0.1:18480",
-    "http://127.0.0.1:18480/?x=1",
-    "not a url",
-    null,
-  ])("never probes the gateway URL %s and applies", async (gatewayUrl) => {
+  it("logs and returns a failed migration without throwing", async () => {
     const home = await makeHome();
-    await writeSource(home, byokSource(gatewayUrl));
-    const localmodels = vi.fn(ok);
-    const fetch = vi.fn(async () => new Response("ok"));
-    await restoreByokSource(
-      home,
-      { signal: new AbortController().signal, onEvent: () => {} },
-      { localmodels, fetch },
-    );
-    expect(fetch).not.toHaveBeenCalled();
-    expect(localmodels).toHaveBeenCalledTimes(1);
-  });
-
-  it("logs and returns a failed mount without throwing", async () => {
-    const home = await makeHome();
-    await writeSource(home, byokSource(null));
+    await writeSource(home, byokSource("http://127.0.0.1:18480"));
     const events: { kind: string; message: string }[] = [];
     const failure = await restoreByokSource(
       home,
@@ -751,7 +868,7 @@ describe("restoreByokSource", () => {
         onEvent: (event) => events.push(event),
       },
       {
-        localmodels: vi.fn(async () => ({
+        runDaemon: vi.fn(async () => ({
           code: 1,
           stdout: JSON.stringify({
             code: "BYOK_UNREACHABLE",
@@ -778,41 +895,41 @@ describe("restoreByokSource", () => {
           onEvent: (event) => events.push(event),
         },
         {
-          localmodels: vi.fn(async () => ({
+          runDaemon: vi.fn(async () => ({
             code: 1,
-            stdout: "raw private tool output",
+            stdout: "raw private daemon output",
             stderr: "",
           })),
         },
       ),
     ).toMatchObject({ code: "BYOK_GATEWAY_FAILED" });
-    expect(JSON.stringify(events)).not.toContain("raw private tool output");
+    expect(JSON.stringify(events)).not.toContain("raw private daemon output");
     expect(events.some((event) => event.kind === "log")).toBe(true);
   });
 
-  it("keeps the cause of a tool that could not run", async () => {
+  it("keeps the cause when the daemon call throws", async () => {
     const home = await makeHome();
-    await writeSource(home, byokSource(null));
+    await writeSource(home, byokSource("http://127.0.0.1:18480"));
     expect(
       await restoreByokSource(
         home,
         { signal: new AbortController().signal, onEvent: () => {} },
         {
-          localmodels: vi.fn(async () => {
-            throw new Error("The installed localmodels tool kit is missing.");
+          runDaemon: vi.fn(async () => {
+            throw new Error("The Computer daemon binary is missing.");
           }),
         },
       ),
     ).toEqual({
       code: "BYOK_GATEWAY_FAILED",
-      message: "The installed localmodels tool kit is missing.",
+      message: "The Computer daemon binary is missing.",
     });
   });
 
-  it("waits for a quit-time stop holding the lock, then mounts", async () => {
+  it("waits for a quit-time stop holding the lock, then migrates legacy BYOK", async () => {
     const home = await makeHome();
-    await writeSource(home, byokSource(null));
-    const localmodels = vi.fn(ok);
+    await writeSource(home, byokSource("http://127.0.0.1:18480"));
+    const runDaemon = vi.fn(ok);
     let release!: () => void;
     let held!: () => void;
     const holding = new Promise<void>((resolve) => (held = resolve));
@@ -824,20 +941,20 @@ describe("restoreByokSource", () => {
     const restored = restoreByokSource(
       home,
       { signal: new AbortController().signal, onEvent: () => {} },
-      { localmodels, lockRetryMs: 5, lockWaitMs: 10_000 },
+      { runDaemon, lockRetryMs: 5, lockWaitMs: 10_000 },
     );
     await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(localmodels).not.toHaveBeenCalled();
+    expect(runDaemon).not.toHaveBeenCalled();
     release();
     await stop;
     expect(await restored).toBeUndefined();
-    expect(localmodels).toHaveBeenCalledTimes(1);
+    expect(runDaemon).toHaveBeenCalledTimes(1);
   });
 
   it("gives up on a lock that is never released without applying", async () => {
     const home = await makeHome();
-    await writeSource(home, byokSource(null));
-    const localmodels = vi.fn(ok);
+    await writeSource(home, byokSource("http://127.0.0.1:18480"));
+    const runDaemon = vi.fn(ok);
     let release!: () => void;
     let held!: () => void;
     const holding = new Promise<void>((resolve) => (held = resolve));
@@ -850,24 +967,24 @@ describe("restoreByokSource", () => {
       await restoreByokSource(
         home,
         { signal: new AbortController().signal, onEvent: () => {} },
-        { localmodels, lockRetryMs: 5, lockWaitMs: 30 },
+        { runDaemon, lockRetryMs: 5, lockWaitMs: 30 },
       ),
     ).toMatchObject({ code: "LOCAL_MODELS_BUSY" });
-    expect(localmodels).not.toHaveBeenCalled();
+    expect(runDaemon).not.toHaveBeenCalled();
     release();
     await stop;
   });
 
   it("lets a cancel through", async () => {
     const home = await makeHome();
-    await writeSource(home, byokSource(null));
+    await writeSource(home, byokSource("http://127.0.0.1:18480"));
     const controller = new AbortController();
     await expect(
       restoreByokSource(
         home,
         { signal: controller.signal, onEvent: () => {} },
         {
-          localmodels: vi.fn(async () => {
+          runDaemon: vi.fn(async () => {
             controller.abort();
             throw new Error("aborted");
           }),
@@ -877,11 +994,11 @@ describe("restoreByokSource", () => {
   });
 });
 
-describe("source apply timeouts and progress", () => {
+describe("source apply timeouts", () => {
   const onEvent = () => {};
 
-  it("bounds a BYOK apply by silence, not wall clock, and forwards events", async () => {
-    const localmodels = vi.fn(async () => ({
+  it("bounds a BYOK apply by silence, not wall clock", async () => {
+    const runDaemon = vi.fn(async () => ({
       code: 0,
       stdout: "{}",
       stderr: "",
@@ -899,50 +1016,49 @@ describe("source apply timeouts and progress", () => {
       { home: await makeHome(), signal: new AbortController().signal, onEvent },
       {
         prepareNative: async () => ({ code: 0, state: "ready", message: "" }),
-        localmodels,
+        runDaemon,
       },
     );
-    const options = (localmodels.mock.calls[0] as unknown[])[2] as Record<
+    const options = (runDaemon.mock.calls[0] as unknown[])[1] as Record<
       string,
       unknown
     >;
-    expect(options).toMatchObject({ idleTimeoutMs: 240_000, onEvent });
+    expect(options).toMatchObject({ idleTimeoutMs: 240_000 });
     expect(options).not.toHaveProperty("timeoutMs");
   });
 
-  it("bounds a native source apply by silence and still reads its failure", async () => {
-    const localmodels = vi.fn(async () => ({
+  it("bounds a native source apply by silence and reads its failure", async () => {
+    const runDaemon = vi.fn(async () => ({
       code: 2,
       stdout: JSON.stringify({
-        code: "GATEWAY_FAILED",
-        message: "No gateway.",
+        code: "MODEL_SOURCE_FAILED",
+        message: "No model loaded.",
       }),
-      stderr:
-        '{"kind":"stage","stage":"download","state":"connecting","host":"registry.npmmirror.com"}\n',
+      stderr: "",
     }));
     const outcome = await applyNativeSource(
       await makeHome(),
       "local",
       "pi",
       { signal: new AbortController().signal, onEvent },
-      { localmodels },
+      { runDaemon },
     );
     expect(outcome).toMatchObject({
-      message: "No gateway.",
-      details: { code: "GATEWAY_FAILED" },
+      message: "No model loaded.",
+      details: { code: "MODEL_SOURCE_FAILED" },
     });
-    const options = (localmodels.mock.calls[0] as unknown[])[2] as Record<
+    const options = (runDaemon.mock.calls[0] as unknown[])[1] as Record<
       string,
       unknown
     >;
-    expect(options).toMatchObject({ idleTimeoutMs: 240_000, onEvent });
+    expect(options).toMatchObject({ idleTimeoutMs: 240_000 });
     expect(options).not.toHaveProperty("timeoutMs");
   });
 
-  it("keeps the resume mount's wall clock and forwards its events", async () => {
+  it("keeps the legacy migration mount's wall clock", async () => {
     const home = await makeHome();
-    await writeSource(home, byokSource(null));
-    const localmodels = vi.fn(async () => ({
+    await writeSource(home, byokSource("http://127.0.0.1:18480"));
+    const runDaemon = vi.fn(async () => ({
       code: 0,
       stdout: "{}",
       stderr: "",
@@ -950,13 +1066,14 @@ describe("source apply timeouts and progress", () => {
     await restoreByokSource(
       home,
       { signal: new AbortController().signal, onEvent },
-      { localmodels },
+      { runDaemon },
     );
-    const apply = localmodels.mock.calls.find((call) =>
-      (call as unknown[])[1]?.toString().startsWith("source,apply"),
-    ) as unknown[] | undefined;
-    expect(apply?.[2]).toMatchObject({ timeoutMs: 90_000, onEvent });
-    expect(apply?.[2]).not.toHaveProperty("idleTimeoutMs");
+    const options = (runDaemon.mock.calls[0] as unknown[])[1] as Record<
+      string,
+      unknown
+    >;
+    expect(options).toMatchObject({ timeoutMs: 90_000 });
+    expect(options).not.toHaveProperty("idleTimeoutMs");
   });
 });
 
@@ -998,17 +1115,6 @@ describe("runtime_paths persistence across model-source apply", () => {
         exeName("pi"),
       ),
     );
-    await writeExecutable(
-      path.join(
-        home,
-        "runtime",
-        "harness",
-        "tools",
-        "pi",
-        "0.10.0",
-        exeName("pi"),
-      ),
-    );
     const claudeFromStdout = await writeExecutable(
       path.join(home, "stdout-bin", exeName("claude")),
     );
@@ -1032,18 +1138,17 @@ describe("runtime_paths persistence across model-source apply", () => {
       "pi",
       { signal: new AbortController().signal },
       {
-        localmodels: async () => {
-          // Simulate localmodels rewriting model-source.json without runtime_paths.
+        runDaemon: async () => {
           await atomicPrivate(
             path.join(stateDir, "model-source.json"),
             JSON.stringify({
               schema: "localmodels.model-source/v1",
               mode: "local",
               runtime: "pi",
-              runtime_model: "localmodels-library/qwen3.8",
+              runtime_model: "localmodels-lib-qwen3/qwen3.8",
               model_label: null,
-              gateway_url: "http://127.0.0.1:18480",
-              environment: { PI_CODING_AGENT_DIR: "/abs/gateway-pi" },
+              gateway_url: null,
+              environment: { PI_CODING_AGENT_DIR: "/abs/local-pi" },
             }),
           );
           return {
@@ -1065,8 +1170,8 @@ describe("runtime_paths persistence across model-source apply", () => {
       schema: "localmodels.model-source/v1",
       mode: "local",
       runtime: "pi",
-      runtime_model: "localmodels-library/qwen3.8",
-      environment: { PI_CODING_AGENT_DIR: "/abs/gateway-pi" },
+      runtime_model: "localmodels-lib-qwen3/qwen3.8",
+      environment: { PI_CODING_AGENT_DIR: "/abs/local-pi" },
       runtime_paths: {
         codex: customCodex,
         claude: claudeFromStdout,
@@ -1134,16 +1239,16 @@ describe("runtime_paths persistence across model-source apply", () => {
           });
           return { code: 0, state: "ready", message: "ok" };
         },
-        localmodels: async () => {
+        runDaemon: async () => {
           await atomicPrivate(
             path.join(stateDir, "model-source.json"),
             JSON.stringify({
               schema: "localmodels.model-source/v1",
               mode: "byok",
               runtime: "pi",
-              runtime_model: "localmodels-byok",
+              runtime_model: "localmodels-byok/gpt-4o",
               model_label: "gpt-4o",
-              gateway_url: "http://127.0.0.1:18480",
+              gateway_url: null,
               environment: {},
             }),
           );
@@ -1163,7 +1268,6 @@ describe("runtime_paths persistence across model-source apply", () => {
     const persisted = await readModelSourceJson(home);
     expect(persisted.runtime_paths).toEqual({ pi: descriptorPi });
 
-    // Harness executables passed via descriptor must not be pinned in model-source.json.
     const harnessOutcome = await prepareByokRuntime(
       {
         baseUrl: "https://api.example.com",
@@ -1192,16 +1296,16 @@ describe("runtime_paths persistence across model-source apply", () => {
           });
           return { code: 0, state: "ready", message: "ok" };
         },
-        localmodels: async () => {
+        runDaemon: async () => {
           await atomicPrivate(
             path.join(stateDir, "model-source.json"),
             JSON.stringify({
               schema: "localmodels.model-source/v1",
               mode: "byok",
               runtime: "pi",
-              runtime_model: "localmodels-byok",
+              runtime_model: "localmodels-byok/gpt-4o",
               model_label: "gpt-4o",
-              gateway_url: "http://127.0.0.1:18480",
+              gateway_url: null,
               environment: {},
             }),
           );
@@ -1241,7 +1345,7 @@ describe("runtime_paths persistence across model-source apply", () => {
       ),
     );
     await writeSource(home, {
-      ...byokSource(null),
+      ...byokSource("http://127.0.0.1:18480"),
       runtime_paths: { codex: customCodex, pi: harnessPi },
     });
 
@@ -1249,10 +1353,10 @@ describe("runtime_paths persistence across model-source apply", () => {
       home,
       { signal: new AbortController().signal, onEvent: () => {} },
       {
-        localmodels: async () => {
+        runDaemon: async () => {
           await atomicPrivate(
             path.join(stateDir, "model-source.json"),
-            JSON.stringify(byokSource("http://127.0.0.1:18480")),
+            JSON.stringify(byokSource(null)),
           );
           return { code: 0, stdout: "{}", stderr: "" };
         },

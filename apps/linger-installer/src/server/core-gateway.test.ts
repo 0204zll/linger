@@ -157,6 +157,7 @@ it("reports the selected runtime's paths for an external Computer, never other v
     environment: {
       LINGER_CODEX_PATH: "/home/me/.linger/runtime/harness/tools/codex",
       CODEX_HOME: "/home/me/.linger/runtime/harness/codex-home",
+      LINGER_LOCALMODELS_STATE: "/test/runtime/localmodels/state",
     },
   });
 });
@@ -174,6 +175,7 @@ it("reports the local model's Pi for local models", async () => {
   ).resolves.toEqual({
     setupChoice: "local-models",
     environment: {
+      LINGER_LOCALMODELS_STATE: "/test/runtime/localmodels/state",
       LINGER_PI_PATH: "/test/runtime/localmodels/pi",
       PI_CODING_AGENT_DIR: "/test/runtime/localmodels/pi-agent",
     },
@@ -236,6 +238,7 @@ it("answers runtime lookups from the install's descriptors, one probe at a time"
   await expect(first).resolves.toEqual({
     setupChoice: "pi",
     environment: {
+      LINGER_LOCALMODELS_STATE: "/test/runtime/localmodels/state",
       LINGER_PI_PATH: "/test/runtime/pi",
       PI_CODING_AGENT_DIR: "/test/runtime/pi-agent",
     },
@@ -265,7 +268,10 @@ it("probes the runtime again once another install starts", async () => {
   );
   await expect(adapter.runtime("default")).resolves.toEqual({
     setupChoice: "pi",
-    environment: { LINGER_PI_PATH: "/test/probed/pi" },
+    environment: {
+      LINGER_LOCALMODELS_STATE: "/test/runtime/localmodels/state",
+      LINGER_PI_PATH: "/test/probed/pi",
+    },
   });
   expect(mocks.managedEnvironment).toHaveBeenCalledTimes(2);
 });

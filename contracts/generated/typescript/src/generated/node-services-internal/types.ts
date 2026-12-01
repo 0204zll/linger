@@ -1765,6 +1765,8 @@ export interface components {
       runtime_model: string;
       reasoning_effort?: components["schemas"]["AgentReasoningEffort"];
       gateway_url?: string;
+      /** @description True when the Computer connects BYOK and local models directly to built-in Pi without a separate gateway, keeping external subscription Runtimes isolated. */
+      direct_pi?: boolean;
       byok: components["schemas"]["ByokSummary"];
     };
     /** @description Upstream endpoint configuration supplied by the Computer owner. Requests go to base_url + path + endpoint in protocol, and models are listed at base_url + path + /models. The API key is never persisted in TeamHub or Agent Service; only the Local Computer stores it in a private 0600 file. */

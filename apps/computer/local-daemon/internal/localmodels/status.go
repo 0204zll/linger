@@ -99,24 +99,31 @@ type libraryStatus struct {
 		Holders         []wire.LocalModelPoolHolder `json:"holders"`
 		ExternalHolders []json.RawMessage           `json:"external_holders"`
 	} `json:"pools"`
-	Models []libraryModel             `json:"models"`
+	Models []json.RawMessage          `json:"models"`
 	Debug  *wire.LocalModelsDebugInfo `json:"debug,omitempty"`
 }
 
 // mapStatus turns one library-status/v1 document into the wire snapshot.
+func mapStatus(encoded []byte, now time.Time) (wire.LocalModelsSnapshot, error) {
+	snapshot, _, err := mapStatusWithSpecs(encoded, now)
+	return snapshot, err
+}
+
+// mapStatusWithSpecs turns one library-status/v1 document into the wire
+// snapshot plus internal direct-mode Pi specs emitted on loaded models.
 // Structural and security invariants still reject an invalid document, while
 // extensible display/diagnostic enums degrade forward-compatibly so a newer
 // localmodels catalog or diagnostic release never bricks the entire library.
-func mapStatus(encoded []byte, now time.Time) (wire.LocalModelsSnapshot, error) {
+func mapStatusWithSpecs(encoded []byte, now time.Time) (wire.LocalModelsSnapshot, []DirectPiModelSpec, error) {
 	var status libraryStatus
 	if err := json.Unmarshal(encoded, &status); err != nil {
-		return wire.LocalModelsSnapshot{}, fmt.Errorf("decode library status: %w", err)
+		return wire.LocalModelsSnapshot{}, nil, fmt.Errorf("decode library status: %w", err)
 	}
 	if status.Schema != statusSchema {
-		return wire.LocalModelsSnapshot{}, fmt.Errorf("library status schema is %q", status.Schema)
+		return wire.LocalModelsSnapshot{}, nil, fmt.Errorf("library status schema is %q", status.Schema)
 	}
 	if status.Host == nil {
-		return wire.LocalModelsSnapshot{}, errors.New("library status has no host")
+		return wire.LocalModelsSnapshot{}, nil, errors.New("library status has no host")
 	}
 	host := *status.Host
 	// The tool reports the machine's own architecture name; the wire knows two.
@@ -127,7 +134,7 @@ func mapStatus(encoded []byte, now time.Time) (wire.LocalModelsSnapshot, error) 
 		host.Arch = "arm64"
 	}
 	if !slices.Contains([]string{"linux", "darwin", "windows"}, host.Platform) || (host.Arch != "x86_64" && host.Arch != "arm64") {
-		return wire.LocalModelsSnapshot{}, fmt.Errorf("library status host %s/%s is outside the contract", status.Host.Platform, status.Host.Arch)
+		return wire.LocalModelsSnapshot{}, nil, fmt.Errorf("library status host %s/%s is outside the contract", status.Host.Platform, status.Host.Arch)
 	}
 	host.OsLabel, host.EngineLabel = clip(host.OsLabel, 200), clip(host.EngineLabel, 200)
 	host.ModelsDir = clip(strings.TrimSpace(host.ModelsDir), 4096)
@@ -146,7 +153,7 @@ func mapStatus(encoded []byte, now time.Time) (wire.LocalModelsSnapshot, error) 
 	for _, pool := range status.Pools {
 		kind, index, err := poolKind(pool.ID)
 		if err != nil {
-			return wire.LocalModelsSnapshot{}, err
+			return wire.LocalModelsSnapshot{}, nil, err
 		}
 		holders := pool.Holders
 		if holders == nil {
@@ -178,18 +185,30 @@ func mapStatus(encoded []byte, now time.Time) (wire.LocalModelsSnapshot, error) 
 			Holders: holders, ExternalHolders: externalHolders,
 		})
 	}
+	var specs []DirectPiModelSpec
 	for _, rawModel := range status.Models {
-		model := rawModel.LocalModel
-		model.Storage = sanitizeStorage(rawModel.Storage, model.State)
+		var entry libraryModel
+		if err := json.Unmarshal(rawModel, &entry); err != nil {
+			return wire.LocalModelsSnapshot{}, nil, fmt.Errorf("decode library model: %w", err)
+		}
+		model := entry.LocalModel
+		model.Storage = sanitizeStorage(entry.Storage, model.State)
 		sanitizeModel(&model)
 		if err := checkModel(model); err != nil {
-			return wire.LocalModelsSnapshot{}, err
+			return wire.LocalModelsSnapshot{}, nil, err
 		}
 		model.Description = clip(model.Description, 2000)
 		// Only a loaded model answers at an endpoint; Agents reach it through
 		// Pi by pi_model.
 		if model.State != "loaded" {
 			model.Endpoint = nil
+		} else {
+			var extra struct {
+				PiSpec *DirectPiModelSpec `json:"pi_spec"`
+			}
+			if json.Unmarshal(rawModel, &extra) == nil && extra.PiSpec != nil {
+				specs = append(specs, *extra.PiSpec)
+			}
 		}
 		// concurrency_probing is owned by the Daemon's post-load probe and
 		// never comes from localmodels directly.
@@ -199,7 +218,7 @@ func mapStatus(encoded []byte, now time.Time) (wire.LocalModelsSnapshot, error) 
 		}
 		snapshot.Models = append(snapshot.Models, model)
 	}
-	return snapshot, nil
+	return snapshot, specs, nil
 }
 
 func sanitizeStorage(raw json.RawMessage, state string) *wire.LocalModelStorage {

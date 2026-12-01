@@ -49,12 +49,17 @@ import { AgentCreationProgress } from "./agent-creation-progress";
 import { createAgentMessages } from "./create-agent.messages";
 import { runtimeModelLabel } from "./members/runtime-model-label";
 import {
-  ComputerStatus,
   ChoiceLabel,
+  ComputerStatus,
+  ModelStandbyBadge,
   SettingSelect,
+  standbyPiModelIds,
   StatusDot,
 } from "./members/runtime-setting-rows";
-import { reasoningEffortLabel } from "./members/use-agent-model-selection";
+import {
+  normalizeLocalPiModel,
+  reasoningEffortLabel,
+} from "./members/use-agent-model-selection";
 
 const localRuntimeLabels: Record<TeamHubLocalRuntimeType, string> = {
   claude: "Claude Code",
@@ -172,18 +177,24 @@ export function QuickCreateLocalAgentDialog({
       : undefined;
   const localModels = useQuery({
     ...localModelsQueryOptions(client, tenantId, selectedComputerId),
-    // The Runtime list words Pi's status from its local models, so they load
-    // whenever Pi waits on them, not only once Pi is the chosen Runtime.
+    // The Runtime list words Pi's status from its local models, and the Pi
+    // Model picker marks downloaded unloaded models as Standby.
     enabled: Boolean(
       !setupOpen &&
       selectedComputerId &&
-      selectedComputer?.runtimes.some(
-        (runtime) =>
-          runtime.type === "pi" && runtime.status === "authentication_required",
-      ),
+      (selectedRuntime?.type === "pi" ||
+        selectedComputer?.runtimes.some(
+          (runtime) =>
+            runtime.type === "pi" &&
+            runtime.status === "authentication_required",
+        )),
     ),
   });
   const piModelsState = classifyPiLocalModelsState(localModels.data);
+  const standbyModels =
+    selectedRuntime?.type === "pi"
+      ? standbyPiModelIds(localModels.data)
+      : undefined;
 
   function selectComputer(value: string) {
     setComputerId(value);
@@ -428,11 +439,24 @@ export function QuickCreateLocalAgentDialog({
                   placeholder={t(createAgentMessages.noModels)}
                   value={selectedModel?.id ?? ""}
                 >
-                  {modelOptions.map((model) => (
-                    <SelectItem key={model.id} value={model.id}>
-                      {runtimeModelLabel(model, t)}
-                    </SelectItem>
-                  ))}
+                  {modelOptions.map((model) => {
+                    const label = runtimeModelLabel(model, t);
+                    const isStandby = Boolean(
+                      standbyModels?.has(normalizeLocalPiModel(model.id)),
+                    );
+                    return (
+                      <SelectItem key={model.id} value={model.id}>
+                        {isStandby ? (
+                          <ChoiceLabel
+                            name={label}
+                            status={<ModelStandbyBadge />}
+                          />
+                        ) : (
+                          label
+                        )}
+                      </SelectItem>
+                    );
+                  })}
                 </SettingSelect>
                 {selectedRuntime?.type === "pi" && modelOptions.length > 0 ? (
                   <p className="pb-1 pl-[calc(7rem+0.75rem)] text-xs text-muted-foreground">

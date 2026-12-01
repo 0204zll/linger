@@ -569,3 +569,29 @@ test("reports warm and cold resume timings via onTimings and log summary", async
   expect(failedTimings?.coldStartMs).toBeGreaterThanOrEqual(0);
   expect(failedLogs.join("")).toMatch(/Resume timings \(cold, ms\):/);
 });
+
+test("warm resume forwards resolved daemonExecutable to restoreByok and restoreLocalModels", async () => {
+  const restore = vi.fn(async () => undefined);
+  const restoreByok = vi.fn(async () => undefined);
+  const daemonExecutable = "/home/instances/local/computer/daemon";
+  expect(
+    await resumeSourceInstance(options, {
+      load: async () => instance,
+      engines: native(vi.fn(), true),
+      pending: async () => false,
+      restore,
+      restoreByok,
+      resolveDaemonExecutable: () => daemonExecutable,
+    }),
+  ).toMatchObject({ code: 0, state: "ready" });
+  expect(restoreByok).toHaveBeenCalledWith(
+    home,
+    expect.objectContaining({ signal: options.signal }),
+    { daemonExecutable },
+  );
+  expect(restore).toHaveBeenCalledWith(
+    instance,
+    expect.objectContaining({ signal: options.signal }),
+    { daemonExecutable },
+  );
+});

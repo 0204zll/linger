@@ -591,17 +591,16 @@ Gateway and runs Agents. The daemon exits with the app.
   skeleton, TeamHub binaries, and offline native runtime) into the default home
   (`#startPrestage`, skipped for remote URLs, developer checkouts, unsupported
   macOS, or custom locations; on Windows it checks `windowsPrivateLocation`
-  first and never mutates setup UI progress or phase). The model gateway
-  (Bifrost) is never pre-fetched: inspection, BYOK model listing and endpoint
-  tests download nothing, and an install fetches the gateway only when its
-  source uses it (BYOK). Closing the setup window (`cancelPrestage()`) or
-  switching the install location (`chooseLocation()`) cancels the idle
-  pre-stage, while `runChild` awaits child exit on abort and
-  `#prestageSettling` drains prior cleanup so `.partial` cleanup and TeamHub
-  unquarantine abort cleanup never race a subsequent install. Starting Install
-  joins or reuses an in-flight or completed same-home pre-stage, so
-  `hosts.file_lock` is free and `source apply`/`stack apply` can resume partial
-  downloads with live progress instead of blocking on the lock. A byte
+  first and never mutates setup UI progress or phase). BYOK and local models
+  connect directly to Linger's bundled Pi with no separate Bifrost gateway:
+  inspection, BYOK model listing and endpoint tests download nothing. Closing
+  the setup window (`cancelPrestage()`) or switching the install location
+  (`chooseLocation()`) cancels the idle pre-stage, while `runChild` awaits child
+  exit on abort and `#prestageSettling` drains prior cleanup so `.partial`
+  cleanup and TeamHub unquarantine abort cleanup never race a subsequent
+  install. Starting Install joins or reuses an in-flight or completed same-home
+  pre-stage, so `hosts.file_lock` is free and `library download` can resume
+  partial downloads with live progress instead of blocking on the lock. A byte
   counter's `subject` (installer `ProgressCounter.subject`, `source` for the
   desktop's own source download) carries into `transfer.subject`/`name`, and
   the page's line words only fetched bytes as downloads (`bundled` keeps the
@@ -963,11 +962,15 @@ Gateway and runs Agents. The daemon exits with the app.
   then `library cancel` for each `loading` model, `library status` every
   500 ms for up to 10 s until none is loading, and `library unload` for each
   model the last read shows `loaded`; a model still loading then is a stop
-  failure), to end its foundations
-  controller under `runtime/model-services` (`foundations stop`), and to stop
-  the stack's processes and the gateway the tool started, the library's
-  Bifrost included (`stack down`); it downloads nothing, and Linger does not
-  end the tool's processes itself. Every stop command runs even when an
+  failure), to retire any legacy foundations controller under
+  `runtime/model-services` via its authenticated loopback `/v1/controller/stop`
+  endpoint (`model-gateway.ts`), to run `stack down` best-effort when legacy
+  `stacks/*.run.json` or `runs/*.run.json` records remain, and to remove legacy
+  model gateway
+  descriptor/state files (without scanning or signalling orphaned pre-direct-Pi
+  Bifrost processes); it downloads nothing, and Linger does not signal external
+  tool PIDs itself. Every stop
+  command runs even when an
   earlier command fails. A present tool kit that fails verification makes
   the stop fail, so the uninstaller retains the application for repair and
   retry.
@@ -983,8 +986,9 @@ Gateway and runs Agents. The daemon exits with the app.
   escalation), then runs `installer.js --home <default home> [--extra-home <custom>] --stop --instance desktop`
   under `ELECTRON_RUN_AS_NODE` with output in `<home>/installer/quit-stop.log`.
   That stops every local background service (`teamhub`, `livekit`,
-  `node-services`, `web`, `postgres`), the model controller (`foundations`),
-  and local models/Bifrost. Desktop waits up to `QUIT_STOP_WAIT_MS` (20 s) so
+  `node-services`, `web`, `postgres`), unloads local models, and performs
+  best-effort retirement of any legacy foundations controller. Desktop waits up
+  to `QUIT_STOP_WAIT_MS` (20 s) so
   processes and ports release cleanly before `app.exit(0)`, detaching only if
   teardown exceeds that budget. If the installed kit fails verification, the
   helper exits with a failure and logs the repair guidance; the app still

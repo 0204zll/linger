@@ -2,6 +2,7 @@ import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 
+import { resolveSourceDaemonExecutable } from "@linger/local-installation/daemon-executable";
 import { loadInstance } from "@linger/local-installation/instance";
 import {
   localModelsDegradedFromError,
@@ -71,6 +72,7 @@ export async function resumeSourceInstance(
     pending = userEnvironmentPending,
     restore = restoreLocalModels,
     restoreByok = restoreByokSource,
+    resolveDaemonExecutable = resolveSourceDaemonExecutable,
   } = {},
 ): Promise<InstallOutcome> {
   const startedAt = performance.now();
@@ -116,23 +118,29 @@ export async function resumeSourceInstance(
     }
     if (warm) {
       timings.path = "warm";
-      // A quit stops the local models and the Bifrost gateway a BYOK source
-      // runs on, but leaves the services running, so they come back here
-      // rather than with the services.
+      // A quit stops the local models while leaving the services running, so
+      // they come back here rather than with the services.
       const onEvent = (event: { message?: string }) => {
         if (event.message) options.log(event.message);
       };
-      // Mount a saved BYOK gateway first because `source apply --mode byok`
-      // unloads local models before registering BYOK on Bifrost; restoring any
-      // previously loaded library models afterwards keeps both active, and a
+      const daemonExecutable = resolveDaemonExecutable(instance);
+      const home = path.resolve(instance.root, "../..");
+      // Reconcile any saved BYOK profile first, then restore previously loaded
+      // library models so both coexist in the unified managed Pi profile and a
       // failure in one never blocks restoring the other.
       let byokGateway: Awaited<ReturnType<typeof restoreByok>> | undefined;
       const byokStartedAt = performance.now();
       try {
-        byokGateway = await restoreByok(path.resolve(instance.root, "../.."), {
-          signal: options.signal,
-          onEvent,
-        });
+        byokGateway = daemonExecutable
+          ? await restoreByok(
+              home,
+              { signal: options.signal, onEvent },
+              { daemonExecutable },
+            )
+          : await restoreByok(home, {
+              signal: options.signal,
+              onEvent,
+            });
       } finally {
         timings.restoreByokGatewayMs = Math.max(
           0,
@@ -147,14 +155,17 @@ export async function resumeSourceInstance(
       const restoredLocalModels = new Set<string>();
       const restoreStartedAt = performance.now();
       try {
-        const restored = await restore(instance, {
+        const restoreOptions = {
           signal: options.signal,
           onEvent,
-          onRestored: (models) => {
+          onRestored: (models: string[]) => {
             localModelsRestored = true;
             for (const id of models) restoredLocalModels.add(id);
           },
-        });
+        };
+        const restored = daemonExecutable
+          ? await restore(instance, restoreOptions, { daemonExecutable })
+          : await restore(instance, restoreOptions);
         if (restored)
           localModelsDegraded = localModelsDegradedFromOutcome(restored);
       } catch (error) {

@@ -44,13 +44,18 @@ import {
 } from "./agent-move-target";
 import { agentRuntimeMessages } from "./agent-runtime.messages";
 import {
-  ComputerStatus,
   ChoiceLabel,
+  ComputerStatus,
+  ModelStandbyBadge,
   SettingSelect,
+  standbyPiModelIds,
   StatusDot,
 } from "./runtime-setting-rows";
 import { useAgentMoveTarget } from "./use-agent-move-target";
-import { reasoningEffortLabel } from "./use-agent-model-selection";
+import {
+  normalizeLocalPiModel,
+  reasoningEffortLabel,
+} from "./use-agent-model-selection";
 
 type Runtime = NonNullable<TeamHubTenantAgentUpdateInput["runtime"]>;
 
@@ -115,10 +120,17 @@ export function EditAgentRuntimeDialog({
     ),
   });
   const piModelsState = classifyPiLocalModelsState(localModels.data);
+  const standbyModels =
+    selection.runtimeType === "pi"
+      ? standbyPiModelIds(localModels.data)
+      : undefined;
   const unavailableModelLabel =
     (localModels.data?.available
-      ? localModels.data.models.find((item) => item.model.pi_model === model)
-          ?.model.name
+      ? localModels.data.models.find(
+          (item) =>
+            normalizeLocalPiModel(item.model.pi_model) ===
+            normalizeLocalPiModel(model),
+        )?.model.name
       : undefined) ?? model;
   const loading = computers.isPending;
   const placementLocked = field === "model" || field === "reasoning";
@@ -287,11 +299,23 @@ export function EditAgentRuntimeDialog({
                     })}
               </SelectItem>
             ) : null}
-            {selection.modelOptions.map((item) => (
-              <SelectItem key={item.id} value={item.id}>
-                {item.label}
-              </SelectItem>
-            ))}
+            {selection.modelOptions.map((item) => {
+              const isStandby = Boolean(
+                standbyModels?.has(normalizeLocalPiModel(item.id)),
+              );
+              return (
+                <SelectItem key={item.id} value={item.id}>
+                  {isStandby ? (
+                    <ChoiceLabel
+                      name={item.label}
+                      status={<ModelStandbyBadge />}
+                    />
+                  ) : (
+                    item.label
+                  )}
+                </SelectItem>
+              );
+            })}
           </SettingSelect>
           {selection.runtimeType === "pi" &&
           selection.computerId &&

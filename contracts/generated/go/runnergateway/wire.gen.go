@@ -942,6 +942,7 @@ type ModelSourceStatus struct {
 	RuntimeModel    string      `json:"runtime_model"`
 	ReasoningEffort string      `json:"reasoning_effort,omitempty"`
 	GatewayURL      string      `json:"gateway_url,omitempty"`
+	DirectPi        *bool       `json:"direct_pi,omitempty"`
 	Byok            ByokSummary `json:"byok"`
 }
 

@@ -469,8 +469,15 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   detail entry in `internal/app/handlers_model_source.go`).
 - A Computer's model source lives on the Computer
   (`internal/app/handlers_model_source.go`); TeamHub never stores a BYOK key.
-  A switch checks for running work, runs `apply` on the Computer, then moves
-  the owner's Agents on it in one transaction
+  On direct-Pi Computers (`ModelSourceStatus.direct_pi == true`), BYOK and
+  local model switches target `pi` Agents plus any legacy BYOK sentinel Agents
+  (`localmodels-byok` / `*/localmodels-byok`) via `OnlyRuntimeType: "pi"` in
+  `agentregistry.SwitchComputerRuntime` and `BusyComputerAgents`, leaving
+  external subscription Agents (`codex`, `claude`, `antigravity`) untouched
+  even while they have running work; legacy Daemons without `direct_pi` retain
+  previous unscoped switching semantics.
+  A switch checks for running work on targeted Agents, runs `apply` on the
+  Computer, then moves the owner's targeted Agents on it in one transaction
   (`agentregistry.SwitchComputerRuntime`). Both `apply` and the Agent switch run
   under a context detached from the HTTP client's cancellation (bounded by
   `modelSourceApplyLifetime`, 190 s) so navigating away mid-switch cannot leave

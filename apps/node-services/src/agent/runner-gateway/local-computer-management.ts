@@ -1,4 +1,8 @@
 import {
+  findRuntimeModelMatch,
+  normalizeLocalPiModel,
+} from "@linger/service-kit/local-pi-model";
+import {
   formatRuntimeFailureDetail,
   type RuntimeExecutionFailure,
 } from "../executor/provider.js";
@@ -643,19 +647,14 @@ export const resolveOperationModel = (
   };
 };
 
+export { normalizeLocalPiModel };
+
 export const findRuntimeModel = (
   catalog: LocalRuntimeModelCatalog,
   runtimeType: LocalRuntimeType,
   modelId: string,
-): LocalRuntimeModelDefinition | undefined => {
-  const models = catalog[runtimeType];
-  const exact = models.find(({ id }) => id === modelId);
-  if (exact) return exact;
-  if (modelId === `${runtimeType}-default` && models.length > 0) {
-    return models.find(({ isDefault }) => isDefault === true) ?? models[0];
-  }
-  return undefined;
-};
+): LocalRuntimeModelDefinition | undefined =>
+  findRuntimeModelMatch(catalog[runtimeType], runtimeType, modelId);
 
 /** Claude reports no context window. On the signed-in account a model runs
  * with Anthropic's standard window unless its id selects the 1M one. */
@@ -707,7 +706,7 @@ export const runtimeModelCatalogForComputer = (
   if (localModelsSnapshot?.available) {
     for (const row of localModelsSnapshot.models) {
       if (row.pi_model) {
-        localModelsByPiId.set(row.pi_model, row);
+        localModelsByPiId.set(normalizeLocalPiModel(row.pi_model), row);
       }
     }
   }
@@ -745,7 +744,9 @@ export const runtimeModelCatalogForComputer = (
       const contextWindow = resolveModelContextWindow(
         runtimeType,
         model,
-        runtimeType === "pi" ? localModelsByPiId.get(model.id) : undefined,
+        runtimeType === "pi"
+          ? localModelsByPiId.get(normalizeLocalPiModel(model.id))
+          : undefined,
       );
       return {
         id: model.id,

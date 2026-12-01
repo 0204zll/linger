@@ -28,12 +28,9 @@ import (
 
 // Defaults for Options left zero.
 const (
-	defaultProgressInterval      = 2 * time.Second
-	defaultStatusTimeout         = 2 * time.Minute
-	defaultActionTimeout         = 15 * time.Minute
-	defaultEnsurePiTimeout       = 24 * time.Minute
-	defaultEnsurePiRetryInterval = 30 * time.Second
-	maxEnsurePiRetryInterval     = 5 * time.Minute
+	defaultProgressInterval = 2 * time.Second
+	defaultStatusTimeout    = 2 * time.Minute
+	defaultActionTimeout    = 15 * time.Minute
 	// maxRereadInterval bounds the backoff of status reads after failures.
 	maxRereadInterval = time.Minute
 	tailPollInterval  = 100 * time.Millisecond
@@ -64,11 +61,6 @@ type Options struct {
 	// ProbeCacheDirectory holds concurrency-probes.json. When empty, New falls
 	// back to filepath.Dir(JobDirectory), then Tool.StateDirectory.
 	ProbeCacheDirectory string
-	// HarnessDirectory holds the on-demand Pi runtime provisioned when a
-	// local model is loaded on a Computer without Pi.
-	HarnessDirectory string
-	// NodePath is an optional local Node executable passed via --node to harness plan.
-	NodePath string
 	// Publish receives every new snapshot, in order. It is called only from
 	// Act and Refresh and the jobs they start.
 	Publish func(wire.LocalModelsSnapshot)
@@ -79,11 +71,9 @@ type Options struct {
 	// catalog lists changed, including on the first read that finds any.
 	CatalogChanged func()
 	// ProgressInterval bounds how often job progress is published.
-	ProgressInterval      time.Duration
-	StatusTimeout         time.Duration
-	ActionTimeout         time.Duration
-	EnsurePiTimeout       time.Duration
-	EnsurePiRetryInterval time.Duration
+	ProgressInterval time.Duration
+	StatusTimeout    time.Duration
+	ActionTimeout    time.Duration
 	// EnsureLoadTimeout bounds EnsureLoaded's wait for one model.
 	EnsureLoadTimeout time.Duration
 	// WarmupPrefix runs post-load static prefix warm-up for loaded PolyStrata models.
@@ -123,28 +113,24 @@ type Options struct {
 // reads the job records localmodels keeps on disk, and polls it while a job
 // it did not start is running.
 type Library struct {
-	tool                  *Tool
-	environment           map[string]string
-	jobDirectory          string
-	harnessDirectory      string
-	nodePath              string
-	publish               func(wire.LocalModelsSnapshot)
-	runtimeChanged        func()
-	catalogChanged        func()
-	progressInterval      time.Duration
-	statusTimeout         time.Duration
-	actionTimeout         time.Duration
-	ensurePiTimeout       time.Duration
-	ensurePiRetryInterval time.Duration
-	ensureLoadTimeout     time.Duration
-	idleUnloadTTL         time.Duration
-	idleSweepInterval     time.Duration
-	managedPiRoots        *ManagedPiRootCache
-	withPiSettingsSync    func(func())
-	now                   func() time.Time
-	healthCheck           func(ctx context.Context, healthURL string) bool
-	ctx                   context.Context
-	stop                  context.CancelFunc
+	tool               *Tool
+	environment        map[string]string
+	jobDirectory       string
+	publish            func(wire.LocalModelsSnapshot)
+	runtimeChanged     func()
+	catalogChanged     func()
+	progressInterval   time.Duration
+	statusTimeout      time.Duration
+	actionTimeout      time.Duration
+	ensureLoadTimeout  time.Duration
+	idleUnloadTTL      time.Duration
+	idleSweepInterval  time.Duration
+	managedPiRoots     *ManagedPiRootCache
+	withPiSettingsSync func(func())
+	now                func() time.Time
+	healthCheck        func(ctx context.Context, healthURL string) bool
+	ctx                context.Context
+	stop               context.CancelFunc
 
 	// refreshMu serializes status reads so an older read never replaces a
 	// newer one.
@@ -157,6 +143,7 @@ type Library struct {
 	mu      sync.Mutex
 	closed  bool
 	current *wire.LocalModelsSnapshot
+	specs   []DirectPiModelSpec
 	// loaded identifies the loaded models of the last status read; nil
 	// before the first one.
 	loaded *string
@@ -170,10 +157,6 @@ type Library struct {
 	catalog *string
 	// unreadable is whether the last status read failed.
 	unreadable    bool
-	piExecutable  string
-	piEnsuring    bool
-	piFailures    int
-	piRetryAt     time.Time
 	jobs          map[string]*job
 	probes        map[string]*activeProbe
 	probeUnknown  map[string]probeFingerprint
@@ -249,10 +232,8 @@ func New(options Options) *Library {
 	}
 	library := &Library{
 		tool: options.Tool, environment: options.Environment, jobDirectory: options.JobDirectory,
-		harnessDirectory: options.HarnessDirectory, nodePath: options.NodePath,
 		publish: options.Publish, runtimeChanged: options.RuntimeChanged, catalogChanged: options.CatalogChanged,
 		progressInterval: options.ProgressInterval, statusTimeout: options.StatusTimeout, actionTimeout: options.ActionTimeout,
-		ensurePiTimeout: options.EnsurePiTimeout, ensurePiRetryInterval: options.EnsurePiRetryInterval,
 		ensureLoadTimeout: options.EnsureLoadTimeout,
 		warmupPrefix:      options.WarmupPrefix,
 		idleUnloadTTL:     idleUnloadTTL, idleSweepInterval: idleSweepInterval,
@@ -288,12 +269,6 @@ func New(options Options) *Library {
 	}
 	if library.actionTimeout <= 0 {
 		library.actionTimeout = defaultActionTimeout
-	}
-	if library.ensurePiTimeout <= 0 {
-		library.ensurePiTimeout = defaultEnsurePiTimeout
-	}
-	if library.ensurePiRetryInterval <= 0 {
-		library.ensurePiRetryInterval = defaultEnsurePiRetryInterval
 	}
 	if library.publish == nil {
 		library.publish = func(wire.LocalModelsSnapshot) {}
@@ -348,108 +323,47 @@ func (l *Library) track(n int) bool {
 // closedRefusal answers an action that arrives after Close.
 var closedRefusal = wire.LocalModelActionRefusal{Code: CodeToolFailed, Detail: "local model supervision has stopped"}
 
-// PiExecutable returns the managed Pi executable provisioned for local
-// models, or an empty string when none has been resolved.
-func (l *Library) PiExecutable() string {
+// Specs returns the last observed direct-mode Pi specs for loaded local models.
+func (l *Library) Specs() []DirectPiModelSpec {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.piExecutable
+	return slices.Clone(l.specs)
 }
 
-// PiProvisionFailed reports whether automatic Pi setup has failed and not yet
-// recovered, so Runtime diagnostics can surface an error instead of leaving Pi
-// in not_installed indefinitely.
-func (l *Library) PiProvisionFailed() bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.piExecutable == "" && !l.piEnsuring && l.piFailures > 0
-}
-
-// SetHarnessDirectory updates the harness directory used for on-demand Pi
-// provisioning. Setting a non-empty directory after a loaded local model has
-// already been observed schedules Pi provisioning immediately.
-func (l *Library) SetHarnessDirectory(dir string) {
-	l.mu.Lock()
-	l.harnessDirectory = dir
-	shouldEnsure := dir != "" && l.loaded != nil && *l.loaded != ""
-	l.mu.Unlock()
-	if shouldEnsure {
-		l.scheduleEnsurePi()
-	}
-}
-
-func (l *Library) scheduleEnsurePi() {
-	if l.tool == nil || !l.tool.installed() {
-		return
-	}
-	l.mu.Lock()
-	harnessDir := l.harnessDirectory
-	now := l.now()
-	if harnessDir == "" || l.closed || l.ctx.Err() != nil || l.piExecutable != "" || l.piEnsuring || (!l.piRetryAt.IsZero() && now.Before(l.piRetryAt)) {
-		l.mu.Unlock()
-		return
-	}
-	l.piEnsuring = true
-	l.wg.Add(1)
-	l.mu.Unlock()
-
-	go func() {
-		defer l.wg.Done()
-		ctx, cancel := context.WithTimeout(l.ctx, l.ensurePiTimeout)
-		executable, err := l.tool.EnsurePi(ctx, l.environment, harnessDir, l.nodePath)
-		cancel()
-
-		l.mu.Lock()
-		l.piEnsuring = false
-		if l.closed || l.ctx.Err() != nil {
-			l.mu.Unlock()
-			return
-		}
-		if err == nil && executable != "" {
-			l.piExecutable = executable
-			l.piFailures = 0
-			l.piRetryAt = time.Time{}
-			shouldRefresh := l.warmupPrefix != nil && !l.closed && l.ctx.Err() == nil
-			if shouldRefresh {
-				l.wg.Add(1)
-			}
-			l.mu.Unlock()
-			slog.Info("local_models.pi_ready", "executable", executable)
-			l.runtimeChanged()
-			if shouldRefresh {
-				go func() {
-					defer l.wg.Done()
-					l.Refresh(l.ctx)
-				}()
-			}
-			return
-		}
-		l.piFailures++
-		firstFailure := l.piFailures == 1
-		backoff := min(l.ensurePiRetryInterval<<min(l.piFailures-1, 4), maxEnsurePiRetryInterval)
-		l.piRetryAt = l.now().Add(backoff)
-		l.mu.Unlock()
-		if err != nil {
-			slog.Warn("local_models.pi_install_failed", "error", err, "retry_in", backoff)
-		}
-		if firstFailure {
-			l.runtimeChanged()
-		}
-	}()
-}
-
-// Refresh reads the library now, publishes the snapshot and returns it.
+// Refresh reads the library now, syncs the managed direct-Pi local model
+// profile, publishes the snapshot, and returns it.
 func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 	l.refreshMu.Lock()
 	readAfterSettle := l.settled()
-	snapshot := l.read(ctx)
+	snapshot, parsedSpecs := l.read(ctx)
 	if ctx.Err() != nil {
 		// A read cut short by its caller says nothing about the library.
 		l.refreshMu.Unlock()
 		return snapshot
 	}
+	var effectiveSpecs []DirectPiModelSpec
 	if snapshot.Available {
 		l.reconcileProbes(&snapshot)
+		toolStateDir := ""
+		if l.tool != nil {
+			toolStateDir = l.tool.StateDirectory
+		}
+		effectiveSpecs = specsFromSnapshot(toolStateDir, snapshot, parsedSpecs)
+		l.mu.Lock()
+		l.specs = effectiveSpecs
+		l.mu.Unlock()
+		if toolStateDir != "" {
+			syncProfile := func() {
+				if _, _, err := SyncLocalPiProfile(toolStateDir, effectiveSpecs, ""); err != nil {
+					slog.Warn("local_models.pi_profile_sync_failed", "error", err)
+				}
+			}
+			if l.withPiSettingsSync != nil {
+				l.withPiSettingsSync(syncProfile)
+			} else {
+				syncProfile()
+			}
+		}
 		l.reconcilePrefixWarmups(&snapshot)
 	} else {
 		l.cancelAllProbes()
@@ -457,11 +371,10 @@ func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 	}
 	changed := false
 	catalogChanged := false
-	hasLoaded := false
 	l.mu.Lock()
 	if snapshot.Available {
+		l.specs = effectiveSpecs
 		key := loadedKey(snapshot)
-		hasLoaded = key != ""
 		changed = l.loaded != nil && *l.loaded != key
 		l.loaded = &key
 		// The Pi catalog the Daemon reports also lists every downloaded
@@ -480,8 +393,8 @@ func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 	if committed.Available {
 		l.syncPiCompactionSettings(committed)
 	}
-	// localmodels registers a loaded model with Pi and unregisters it on
-	// unload; the Runtime diagnostics must be read again to list it.
+	// Loading or unloading changes the models pi-home/.pi/agent/models.json
+	// exposes to Pi; Runtime diagnostics must be read again to list them.
 	if changed {
 		l.runtimeChanged()
 	}
@@ -490,9 +403,6 @@ func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 	}
 	l.reconcile(committed)
 	l.refreshMu.Unlock()
-	if hasLoaded {
-		l.scheduleEnsurePi()
-	}
 	return committed
 }
 
@@ -508,7 +418,7 @@ func (l *Library) PiModelContextWindow(piModel string) int {
 		return 0
 	}
 	for _, row := range l.current.Models {
-		if row.PiModel == piModel {
+		if sameLocalPiModel(row.PiModel, piModel) {
 			return effectiveContextWindow(row)
 		}
 	}
@@ -528,7 +438,7 @@ func (l *Library) PiModelEffectiveContextWindow(piModel string) int {
 		return 0
 	}
 	for _, row := range l.current.Models {
-		if row.PiModel == piModel {
+		if sameLocalPiModel(row.PiModel, piModel) {
 			return loadedEffectiveContextWindow(row)
 		}
 	}
@@ -543,22 +453,11 @@ func (l *Library) syncPiCompactionSettings(snapshot wire.LocalModelsSnapshot) {
 	if stateDir == "" {
 		return
 	}
-	overlay := ReadOverlay(stateDir)
-	if overlay != nil && overlay.Mode != "local" {
-		if l.managedPiRoots != nil {
-			l.managedPiRoots.Set(staticManagedPiRoots(stateDir))
-		}
-		return
-	}
-	legacy := legacyLoadedGateway(stateDir, l.environment, overlay)
-	agentDir := localGatewayPiProfile(l.environment, stateDir, overlay, legacy)
 	roots := staticManagedPiRoots(stateDir)
-	if legacy != nil && legacy.toolsDir != "" {
-		roots = normalizeManagedPiRoots(append(roots, legacy.toolsDir)...)
-	}
 	if l.managedPiRoots != nil {
 		l.managedPiRoots.Set(roots)
 	}
+	agentDir := ManagedPiDir(stateDir)
 	if agentDir == "" {
 		return
 	}
@@ -575,6 +474,9 @@ func (l *Library) syncPiCompactionSettings(snapshot wire.LocalModelsSnapshot) {
 		}
 		if cw > 0 {
 			overrides[row.PiModel] = cw
+			if norm := NormalizeLocalPiModel(row.PiModel); norm != "" && norm != row.PiModel {
+				overrides[norm] = cw
+			}
 		}
 	}
 	if len(overrides) == 0 {
@@ -592,21 +494,115 @@ func (l *Library) syncPiCompactionSettings(snapshot wire.LocalModelsSnapshot) {
 	syncOverrides()
 }
 
-func (l *Library) read(ctx context.Context) wire.LocalModelsSnapshot {
+// UnloadAllLoaded unloads every currently loaded local model and refreshes the
+// library snapshot and managed Pi profile. Used when switching to subscription
+// mode to release GPU/RAM.
+func (l *Library) UnloadAllLoaded(ctx context.Context) {
 	if l.tool == nil || !l.tool.installed() {
-		return unavailable(CodeToolNotInstalled, "", l.now())
+		return
+	}
+	snapshot := l.Refresh(ctx)
+	if !snapshot.Available {
+		return
+	}
+	unloadedAny := false
+	for _, row := range snapshot.Models {
+		if row.State != "loaded" {
+			continue
+		}
+		l.mu.Lock()
+		if l.closed {
+			l.mu.Unlock()
+			return
+		}
+		ensure := l.ensures[row.ID]
+		if ensure == nil {
+			ensure = &ensureLoad{turn: make(chan struct{}, 1)}
+			l.ensures[row.ID] = ensure
+		}
+		l.mu.Unlock()
+
+		select {
+		case ensure.turn <- struct{}{}:
+		case <-ctx.Done():
+			return
+		case <-l.ctx.Done():
+			return
+		}
+		l.cancelProbe(row.ID)
+		l.mu.Lock()
+		l.cancelPrefixWarmupLocked(row.ID)
+		l.unloading[row.ID] = struct{}{}
+		l.mu.Unlock()
+
+		unloadCtx, cancel := context.WithTimeout(ctx, l.actionTimeout)
+		_, exitCode, err := l.runOnce(unloadCtx, Action{Name: ActionUnload, Model: row.ID})
+		cancel()
+
+		l.mu.Lock()
+		delete(l.unloading, row.ID)
+		l.mu.Unlock()
+		<-ensure.turn
+
+		if err == nil && exitCode == 0 {
+			unloadedAny = true
+		} else {
+			slog.Warn("local_models.unload_failed", "model", row.ID, "exit_code", exitCode, "error", err)
+		}
+	}
+	if unloadedAny {
+		l.Refresh(ctx)
+	}
+}
+
+// EnsureLoadedByID loads the downloaded library model identified by modelID
+// unless it is already loaded, waiting until it finishes loading.
+func (l *Library) EnsureLoadedByID(ctx context.Context, modelID string) error {
+	if modelID == "" || l.tool == nil || !l.tool.installed() {
+		return nil
+	}
+	waitedFrom := time.Now()
+	if !l.settled() {
+		if err := l.awaitSettled(ctx); err != nil {
+			return err
+		}
+	}
+	snapshot := l.Refresh(ctx)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !snapshot.Available {
+		return &LocalModelLoadError{Code: CodeLoadFailed, ModelID: modelID}
+	}
+	index := slices.IndexFunc(snapshot.Models, func(model wire.LocalModel) bool { return model.ID == modelID })
+	if index < 0 {
+		return &LocalModelLoadError{Code: "MODEL_UNKNOWN", ModelID: modelID}
+	}
+	row := snapshot.Models[index]
+	l.mu.Lock()
+	unloading := l.isUnloadingLocked(row.ID)
+	l.mu.Unlock()
+	if !unloading && row.State == "loaded" && l.touchActivityIfNotUnloading(row.ID) {
+		return nil
+	}
+	return l.ensureByID(ctx, row.ID, loadState(row), waitedFrom)
+}
+
+func (l *Library) read(ctx context.Context) (wire.LocalModelsSnapshot, []DirectPiModelSpec) {
+	if l.tool == nil || !l.tool.installed() {
+		return unavailable(CodeToolNotInstalled, "", l.now()), nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, l.statusTimeout)
 	defer cancel()
 	stdout, exitCode, err := l.runOnce(ctx, Action{Name: ActionRefresh})
 	if err != nil || exitCode != 0 {
 		slog.Warn("local_models.status_failed", "exit_code", exitCode, "error", err)
-		return unavailable(CodeToolFailed, "localmodels did not report its library status", l.now())
+		return unavailable(CodeToolFailed, "localmodels did not report its library status", l.now()), nil
 	}
-	snapshot, err := mapStatus(stdout, l.now())
+	snapshot, specs, err := mapStatusWithSpecs(stdout, l.now())
 	if err != nil {
 		slog.Warn("local_models.status_invalid", "error", err)
-		return unavailable(CodeToolFailed, "localmodels reported a library status outside its contract", l.now())
+		return unavailable(CodeToolFailed, "localmodels reported a library status outside its contract", l.now()), nil
 	}
 	// Older localmodels kits omit host.models_dir; derive <base_dir>/models so
 	// Linger's double-nested weights folder is still surfaced accurately.
@@ -620,7 +616,7 @@ func (l *Library) read(ctx context.Context) wire.LocalModelsSnapshot {
 		}
 	}
 	l.restoreCauses(&snapshot)
-	return snapshot
+	return snapshot, specs
 }
 
 // restoreCauses puts each kept cause and refusal detail back on its failed
@@ -1151,7 +1147,6 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 	}
 	l.mu.Lock()
 	delete(l.jobs, action.Model)
-	rotateGatewayAddr := false
 	l.jobEnded[action.Model] = l.commits
 	if action.Name == ActionLoad && final != nil && final.Event == "result" {
 		l.touchActivityLocked(action.Model)
@@ -1159,14 +1154,9 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 	if final != nil && final.Event == "error" {
 		if cause := final.cause(); cause != nil {
 			l.causes[action.Model] = cause
-		} else if final.Code == "GATEWAY_REGISTRATION_FAILED" && final.Cause == "" {
-			rotateGatewayAddr = true
 		}
 	}
 	l.mu.Unlock()
-	if rotateGatewayAddr && l.tool != nil {
-		l.tool.rotateUnownedBifrostAddr()
-	}
 	l.Refresh(l.ctx)
 	if action.Name == ActionLoad {
 		l.runtimeChanged()
@@ -1184,7 +1174,7 @@ func (l *Library) superviseJob(action Action, events <-chan libraryEvent, ended 
 func (l *Library) phaseStarted(event libraryEvent) {
 	l.refreshMu.Lock()
 	readAfterSettle := l.settled()
-	snapshot := l.read(l.ctx)
+	snapshot, _ := l.read(l.ctx)
 	if l.ctx.Err() != nil {
 		l.refreshMu.Unlock()
 		return
@@ -1437,7 +1427,7 @@ func (l *Library) EnsureLoaded(ctx context.Context, piModel string) error {
 	l.mu.Lock()
 	read := l.current != nil
 	known := read && l.current.Available
-	cached := l.rowLocked(func(model wire.LocalModel) bool { return model.PiModel == piModel })
+	cached := l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) })
 	l.mu.Unlock()
 	if known && cached == nil {
 		// pi_model is present while the model is on the Computer, and the
@@ -1454,7 +1444,7 @@ func (l *Library) EnsureLoaded(ctx context.Context, piModel string) error {
 	l.mu.Lock()
 	read = l.current != nil
 	known = read && l.current.Available
-	cached = l.rowLocked(func(model wire.LocalModel) bool { return model.PiModel == piModel })
+	cached = l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) })
 	unloading := cached != nil && l.isUnloadingLocked(cached.ID)
 	snapshotTrusted := !l.settleWaited || l.postSettleSnapshot
 	l.mu.Unlock()
@@ -1496,7 +1486,7 @@ func (l *Library) EnsureLoaded(ctx context.Context, piModel string) error {
 	if !snapshot.Available {
 		return nil
 	}
-	index := slices.IndexFunc(snapshot.Models, func(model wire.LocalModel) bool { return model.PiModel == piModel })
+	index := slices.IndexFunc(snapshot.Models, func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) })
 	if index < 0 {
 		return nil
 	}
@@ -1504,16 +1494,10 @@ func (l *Library) EnsureLoaded(ctx context.Context, piModel string) error {
 	l.mu.Lock()
 	unloading = l.isUnloadingLocked(row.ID)
 	l.mu.Unlock()
-	if !unloading && row.State == "loaded" && l.localGatewayHealthy(ctx) && l.touchActivityIfNotUnloading(row.ID) {
+	if !unloading && row.State == "loaded" && l.touchActivityIfNotUnloading(row.ID) {
 		return nil
 	}
-	state := loadState(row)
-	if !unloading && state == "loaded" {
-		// The model server answered status, but its local gateway did not;
-		// treat it as failed so ensureByID resets and reloads it cleanly.
-		state = "failed"
-	}
-	return l.ensureByID(ctx, row.ID, state, waitedFrom)
+	return l.ensureByID(ctx, row.ID, loadState(row), waitedFrom)
 }
 
 // ensureByID loads id, last seen in state, unless it is loaded, and waits
@@ -1559,11 +1543,8 @@ func (l *Library) ensureByID(ctx context.Context, id, state string, waitedFrom t
 	}
 	l.mu.Unlock()
 	if state == "loaded" {
-		if l.localGatewayHealthy(ctx) {
-			l.touchActivity(id)
-			return nil
-		}
-		state = "failed"
+		l.touchActivity(id)
+		return nil
 	}
 	slog.Info(event, "phase", "started", "model", id, "state", state)
 	err := l.load(ctx, id, state)
@@ -1774,7 +1755,7 @@ func (l *Library) AcquireUse(piModel string) func() {
 				}
 			}
 		}
-	} else if row := l.rowLocked(func(model wire.LocalModel) bool { return model.PiModel == piModel }); row != nil {
+	} else if row := l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) }); row != nil {
 		ids = []string{row.ID}
 	}
 	for _, id := range ids {
@@ -1823,7 +1804,7 @@ func (l *Library) IsStandbyModel(piModel string) bool {
 	if l.current == nil || !l.current.Available {
 		return false
 	}
-	row := l.rowLocked(func(model wire.LocalModel) bool { return model.PiModel == piModel })
+	row := l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) })
 	return row != nil && (row.State != "loaded" || l.isUnloadingLocked(row.ID))
 }
 
@@ -1845,7 +1826,7 @@ func (l *Library) WillLoad(piModel string) bool {
 	if l.current == nil || !l.current.Available {
 		return false
 	}
-	row := l.rowLocked(func(model wire.LocalModel) bool { return model.PiModel == piModel })
+	row := l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) })
 	if row == nil {
 		return false
 	}
@@ -1881,7 +1862,7 @@ func (l *Library) IsLoadedHealthy(ctx context.Context, piModel string) bool {
 		l.mu.Unlock()
 		return true
 	}
-	row := l.rowLocked(func(model wire.LocalModel) bool { return model.PiModel == piModel })
+	row := l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) })
 	unloading := row != nil && l.isUnloadingLocked(row.ID)
 	l.mu.Unlock()
 	if row == nil {
@@ -1891,6 +1872,25 @@ func (l *Library) IsLoadedHealthy(ctx context.Context, piModel string) bool {
 		return false
 	}
 	return l.cachedLoadedHealthy(ctx, *row)
+}
+
+// ManagedPiDirFor returns this Library's managed Pi profile directory when
+// piModel names a known local library model on this Computer, or "" otherwise.
+// Used after EnsureLoaded wakes a standby model so a Pi Run whose admission
+// predated the managed profile write still receives PI_CODING_AGENT_DIR.
+func (l *Library) ManagedPiDirFor(piModel string) string {
+	if piModel == "" || l.tool == nil || l.tool.StateDirectory == "" {
+		return ""
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.current == nil || !l.current.Available {
+		return ""
+	}
+	if l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) }) == nil {
+		return ""
+	}
+	return ManagedPiDir(l.tool.StateDirectory)
 }
 
 func (l *Library) touchActivity(id string) {

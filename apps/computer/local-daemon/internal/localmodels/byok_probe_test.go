@@ -1,0 +1,610 @@
+package localmodels
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
+)
+
+func TestValidateByokURLPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		raw     string
+		wantOK  bool
+		private bool
+	}{
+		{"https://api.openai.com/", true, false},
+		{"https://api.anthropic.com", true, false},
+		{"http://127.0.0.1:8000", true, true},
+		{"http://localhost:11434", true, true},
+		{"http://192.168.1.50:8080", true, true},
+		{"http://100.80.1.2:8080", true, true},
+		{"http://mybox.local:8080", true, true},
+		{"http://api.openai.com", false, false},
+		{"http://0.0.0.0:8080", false, false},
+		{"http://169.254.169.254", false, false},
+		{"https://metadata.google.internal", false, false},
+		{"https://user:pass@api.example.com", false, false},
+		{"https://api.example.com?key=123", false, false},
+		{"https://api.example.com#frag", false, false},
+		{"ftp://api.example.com", false, false},
+	} {
+		cleaned, private, err := ValidateByokURL(tc.raw)
+		if (err == nil) != tc.wantOK {
+			t.Fatalf("ValidateByokURL(%q) err=%v, wantOK=%v", tc.raw, err, tc.wantOK)
+		}
+		if tc.wantOK && (private != tc.private || strings.HasSuffix(cleaned, "/")) {
+			t.Fatalf("ValidateByokURL(%q) = (%q, %v), want private=%v without trailing slash", tc.raw, cleaned, private, tc.private)
+		}
+	}
+}
+
+func TestDirectPiByokTargetMapping(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		creds      ByokCredentials
+		wantDirect bool
+		wantBase   string
+		wantAPI    string
+	}{
+		{
+			name:       "openai chat standard",
+			creds:      ByokCredentials{Protocol: "openai-chat", BaseURL: "https://api.openai.com", Path: "/v1", Endpoint: "/chat/completions"},
+			wantDirect: true, wantBase: "https://api.openai.com/v1", wantAPI: "openai-completions",
+		},
+		{
+			name:       "openai responses standard",
+			creds:      ByokCredentials{Protocol: "openai-responses", BaseURL: "https://api.openai.com", Path: "/v1", Endpoint: "/responses"},
+			wantDirect: true, wantBase: "https://api.openai.com/v1", wantAPI: "openai-responses",
+		},
+		{
+			name:       "anthropic standard /v1/messages",
+			creds:      ByokCredentials{Protocol: "anthropic", BaseURL: "https://api.anthropic.com", Path: "/v1", Endpoint: "/messages"},
+			wantDirect: true, wantBase: "https://api.anthropic.com", wantAPI: "anthropic-messages",
+		},
+		{
+			name:       "anthropic nested /anthropic/v1/messages",
+			creds:      ByokCredentials{Protocol: "anthropic", BaseURL: "https://proxy.example.com", Path: "/anthropic/v1", Endpoint: "/messages"},
+			wantDirect: true, wantBase: "https://proxy.example.com/anthropic", wantAPI: "anthropic-messages",
+		},
+		{
+			name:       "anthropic without /v1 requires path proxy",
+			creds:      ByokCredentials{Protocol: "anthropic", BaseURL: "https://proxy.example.com", Path: "", Endpoint: "/messages"},
+			wantDirect: false, wantAPI: "anthropic-messages",
+		},
+		{
+			name:       "custom openai chat path requires path proxy",
+			creds:      ByokCredentials{Protocol: "openai-chat", BaseURL: "https://proxy.example.com", Path: "/v2", Endpoint: "/custom-chat"},
+			wantDirect: false, wantAPI: "openai-completions",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, api, direct := DirectPiByokTarget(tc.creds)
+			if direct != tc.wantDirect || base != tc.wantBase || api != tc.wantAPI {
+				t.Fatalf("DirectPiByokTarget = (%q, %q, %v), want (%q, %q, %v)", base, api, direct, tc.wantBase, tc.wantAPI, tc.wantDirect)
+			}
+		})
+	}
+}
+
+func TestByokCredentialsV1MigrationAndSummaryRedaction(t *testing.T) {
+	stateDir := t.TempDir()
+	if err := privatefs.EnsureDir(stateDir); err != nil {
+		t.Fatal(err)
+	}
+	v1 := `{"schema":"localmodels.byok-credentials/v1","protocol":"anthropic","upstream_url":"https://api.anthropic.com","api_key":"sk-ant-secret","model_id":"claude-sonnet-4-5","context_window":200000,"key_saved":true}`
+	if err := privatefs.WriteFile(filepath.Join(stateDir, "byok.json"), []byte(v1), false); err != nil {
+		t.Fatal(err)
+	}
+	creds, err := LoadByokCredentials(stateDir)
+	if err != nil {
+		t.Fatalf("LoadByokCredentials v1 error: %v", err)
+	}
+	if creds.Schema != byokCredentialsSchema || creds.BaseURL != "https://api.anthropic.com" || creds.Path != "/v1" || creds.Endpoint != "/messages" || creds.APIKey != "sk-ant-secret" {
+		t.Fatalf("migrated v1 creds = %+v", creds)
+	}
+	summary := ByokSummaryFrom(creds)
+	encoded, _ := json.Marshal(summary)
+	if strings.Contains(string(encoded), "sk-ant-secret") {
+		t.Fatalf("ByokSummary leaked API key: %s", encoded)
+	}
+	if !summary.Configured || !summary.KeySaved || summary.ModelID != "claude-sonnet-4-5" || summary.Path != "/v1" || summary.Endpoint != "/messages" {
+		t.Fatalf("unexpected ByokSummary: %+v", summary)
+	}
+}
+
+func TestProbeByokUpstreamAndListModelsProtocols(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/chat/completions":
+			if r.Header.Get("Authorization") != "Bearer sk-good" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"OK"}}]}`)
+		case "/v1/responses":
+			if r.Header.Get("Authorization") != "Bearer sk-good" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			_, _ = io.WriteString(w, `{"output":[{"type":"message"}]}`)
+		case "/v1/messages":
+			if r.Header.Get("x-api-key") != "sk-ant" || r.Header.Get("anthropic-version") == "" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = io.WriteString(w, `{"content":[{"type":"text","text":"OK"}]}`)
+		case "/v1/models":
+			_, _ = io.WriteString(w, `{"data":[{"id":"zeta","name":"Zeta","context_length":262144},{"id":"alpha","context_window":131072}]}`)
+		case "/v1/missing":
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusBadGateway)
+		}
+	}))
+	defer srv.Close()
+
+	stateDir := t.TempDir()
+	for _, tc := range []struct {
+		protocol, endpoint, key, model string
+		wantWindow                     uint64
+	}{
+		{"openai-chat", "/chat/completions", "sk-good", "alpha", 131072},
+		{"openai-responses", "/responses", "sk-good", "zeta", 262144},
+		{"anthropic", "/messages", "sk-ant", "vendor/zeta", 262144},
+	} {
+		ep, err := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+			BaseURL: srv.URL, Path: "/v1", Endpoint: tc.endpoint, Protocol: tc.protocol, APIKey: tc.key, ModelID: tc.model,
+		}, true, true)
+		if err != nil {
+			t.Fatalf("%s ResolveByokEndpoint error: %v", tc.protocol, err)
+		}
+		creds, err := ProbeByokUpstream(t.Context(), srv.Client(), ep)
+		if err != nil {
+			t.Fatalf("%s ProbeByokUpstream error: %v", tc.protocol, err)
+		}
+		if creds.ContextWindow != tc.wantWindow {
+			t.Fatalf("%s ContextWindow = %d, want %d", tc.protocol, creds.ContextWindow, tc.wantWindow)
+		}
+	}
+
+	// Auth failure -> BYOK_AUTH_FAILED without leaking key.
+	badAuthEp, _ := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+		BaseURL: srv.URL, Path: "/v1", Endpoint: "/chat/completions", Protocol: "openai-chat", APIKey: "sk-wrong-secret", ModelID: "alpha",
+	}, true, true)
+	_, err := ProbeByokUpstream(t.Context(), srv.Client(), badAuthEp)
+	var msErr *ModelSourceError
+	if !errors.As(err, &msErr) || msErr.Code != "BYOK_AUTH_FAILED" || strings.Contains(msErr.Message, "sk-wrong-secret") {
+		t.Fatalf("bad auth error = %+v (%v)", msErr, err)
+	}
+
+	// 404 -> BYOK_NOT_FOUND.
+	missingEp, _ := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+		BaseURL: srv.URL, Path: "/v1", Endpoint: "/missing", Protocol: "openai-chat", APIKey: "sk-good", ModelID: "alpha",
+	}, true, true)
+	_, err = ProbeByokUpstream(t.Context(), srv.Client(), missingEp)
+	if !errors.As(err, &msErr) || msErr.Code != "BYOK_NOT_FOUND" {
+		t.Fatalf("404 error = %+v (%v), want BYOK_NOT_FOUND", msErr, err)
+	}
+
+	// ListByokModels returns sorted models with context windows.
+	listEp, _ := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+		BaseURL: srv.URL, Path: "/v1", Endpoint: "/chat/completions", Protocol: "openai-chat", APIKey: "sk-good",
+	}, true, false)
+	list, err := ListByokModels(t.Context(), srv.Client(), listEp)
+	if err != nil || len(list.Models) != 2 || list.Models[0].ID != "alpha" || list.Models[1].ID != "zeta" || list.Models[1].Name != "Zeta" {
+		t.Fatalf("ListByokModels = %+v, %v", list, err)
+	}
+}
+
+func TestEscapePiConfigLiteralPreventsCommandAndEnvExpansion(t *testing.T) {
+	for _, tc := range []struct {
+		in, want string
+	}{
+		{"sk-plain-123", "sk-plain-123"},
+		{"!rm -rf /", "$!rm -rf /"},
+		{"sk-$HOME-${USER}", "sk-$$HOME-$${USER}"},
+		{"!a$b", "$!a$$b"},
+	} {
+		if got := escapePiConfigLiteral(tc.in); got != tc.want {
+			t.Fatalf("escapePiConfigLiteral(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	stateDir := t.TempDir()
+	piDir, selector, err := WriteByokPiProfile(stateDir, ByokCredentials{
+		Protocol: "anthropic", BaseURL: "https://api.anthropic.com", Path: "/v1", Endpoint: "/messages",
+		APIKey: "!evil$KEY", ModelID: "claude-sonnet-4-5", ContextWindow: 200000,
+	}, "https://api.anthropic.com", "anthropic-messages")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if selector != "localmodels-byok/claude-sonnet-4-5" {
+		t.Fatalf("selector = %q", selector)
+	}
+	raw, err := os.ReadFile(filepath.Join(piDir, "models.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc piModelsFile
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if got := doc.Providers[byokPiProviderID].APIKey; got != "$!evil$$KEY" {
+		t.Fatalf("models.json apiKey = %q, want $!evil$$KEY", got)
+	}
+}
+
+func TestResolveByokAPIKeyEnforcesSameOriginEvenWithReuseSavedKey(t *testing.T) {
+	stateDir := t.TempDir()
+	if err := SaveByokCredentials(stateDir, ByokCredentials{
+		Schema:        byokCredentialsSchema,
+		Protocol:      "openai-chat",
+		BaseURL:       "https://api.example.com",
+		Path:          "/v1",
+		Endpoint:      "/chat/completions",
+		APIKey:        "sk-saved-secret",
+		ModelID:       "alpha",
+		ContextWindow: 65536,
+		KeySaved:      true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reuse := true
+	_, err := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+		BaseURL:       "https://attacker.example",
+		Path:          "/v1",
+		Endpoint:      "/chat/completions",
+		Protocol:      "openai-chat",
+		ModelID:       "alpha",
+		ReuseSavedKey: &reuse,
+	}, true, true)
+	var msErr *ModelSourceError
+	if !errors.As(err, &msErr) || msErr.Code != "BYOK_INVALID_CONFIG" {
+		t.Fatalf("cross-origin reuse_saved_key err = %v, want BYOK_INVALID_CONFIG", err)
+	}
+
+	ep, err := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+		BaseURL:       "https://api.example.com",
+		Path:          "/v1",
+		Endpoint:      "/chat/completions",
+		Protocol:      "openai-chat",
+		ModelID:       "beta",
+		ReuseSavedKey: &reuse,
+	}, true, true)
+	if err != nil {
+		t.Fatalf("same-origin reuse_saved_key err = %v", err)
+	}
+	if ep.APIKey != "sk-saved-secret" {
+		t.Fatalf("same-origin APIKey = %q, want sk-saved-secret", ep.APIKey)
+	}
+	if ep.ContextWindow == 65536 || ep.ExplicitContextWindow {
+		t.Fatalf("switching model must not inherit old ContextWindow 65536, got %d (explicit=%v)", ep.ContextWindow, ep.ExplicitContextWindow)
+	}
+}
+
+func TestValidateByokDialAddrBlocksMetadataAndPlainHTTPPublicIP(t *testing.T) {
+	for _, tc := range []struct {
+		addr           string
+		requirePrivate bool
+		wantOK         bool
+	}{
+		{"169.254.169.254", false, false},
+		{"169.254.169.254", true, false},
+		{"fe80::1", false, false},
+		{"0.0.0.0", false, false},
+		{"8.8.8.8", false, true},
+		{"8.8.8.8", true, false},
+		{"127.0.0.1", true, true},
+		{"192.168.1.10", true, true},
+	} {
+		err := validateByokDialAddr(netip.MustParseAddr(tc.addr), tc.requirePrivate)
+		if (err == nil) != tc.wantOK {
+			t.Fatalf("validateByokDialAddr(%q, requirePrivate=%v) err = %v, wantOK=%v", tc.addr, tc.requirePrivate, err, tc.wantOK)
+		}
+	}
+}
+
+func TestProbeByokUpstreamPreservesExplicitContextWindow(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/models" {
+			_, _ = w.Write([]byte(`{"data":[{"id":"alpha","context_length":262144}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"chatcmpl-1","choices":[{"message":{"role":"assistant","content":"ok"}}]}`))
+	}))
+	defer srv.Close()
+
+	stateDir := t.TempDir()
+	explicit := uint64(32768)
+	ep, err := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+		BaseURL:       srv.URL,
+		Path:          "/v1",
+		Endpoint:      "/chat/completions",
+		Protocol:      "openai-chat",
+		APIKey:        "sk-good",
+		ModelID:       "alpha",
+		ContextWindow: &explicit,
+	}, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	creds, err := ProbeByokUpstream(t.Context(), srv.Client(), ep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if creds.ContextWindow != 32768 {
+		t.Fatalf("ContextWindow = %d, want explicit 32768 (not overwritten by /models)", creds.ContextWindow)
+	}
+}
+
+func TestSaveByokCredentialsTightensGroupWritableStateDir(t *testing.T) {
+	stateDir := t.TempDir()
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(stateDir, 0o775); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := SaveByokCredentials(stateDir, ByokCredentials{
+		Protocol:      "openai-chat",
+		BaseURL:       "https://api.example.com",
+		Path:          "/v1",
+		Endpoint:      "/chat/completions",
+		APIKey:        "sk-umask-0002",
+		ModelID:       "alpha",
+		ContextWindow: 65536,
+	}); err != nil {
+		t.Fatalf("SaveByokCredentials failed on 0775 stateDir: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		dirInfo, err := os.Stat(stateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if perm := dirInfo.Mode().Perm(); perm != 0o700 {
+			t.Fatalf("stateDir perm = %04o, want 0700", perm)
+		}
+		fileInfo, err := os.Stat(filepath.Join(stateDir, byokCredentialsFileName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if perm := fileInfo.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("byok.json perm = %04o, want 0600", perm)
+		}
+	}
+}
+
+func TestFilterByokDialAddrsAllowsDualStackMdnsLocalHost(t *testing.T) {
+	// Dual-stack mDNS .local host returning both fe80:: link-local and 192.168.x.x private IPv4.
+	allowed, err := filterByokDialAddrs([]netip.Addr{
+		netip.MustParseAddr("fe80::1"),
+		netip.MustParseAddr("192.168.1.50"),
+	}, true)
+	if err != nil {
+		t.Fatalf("filterByokDialAddrs dual-stack .local err = %v, want nil", err)
+	}
+	if len(allowed) != 1 || allowed[0] != netip.MustParseAddr("192.168.1.50") {
+		t.Fatalf("allowed = %v, want [192.168.1.50]", allowed)
+	}
+
+	// Plain HTTP with only link-local and public IPs must still be rejected.
+	if _, err := filterByokDialAddrs([]netip.Addr{
+		netip.MustParseAddr("fe80::1"),
+		netip.MustParseAddr("8.8.8.8"),
+	}, true); err == nil {
+		t.Fatal("filterByokDialAddrs allowed plain HTTP to link-local/public IPs")
+	}
+
+	// HTTPS rejects lookups whose records are all link-local/metadata.
+	if _, err := filterByokDialAddrs([]netip.Addr{
+		netip.MustParseAddr("fe80::1"),
+		netip.MustParseAddr("169.254.169.254"),
+	}, false); err == nil {
+		t.Fatal("filterByokDialAddrs allowed metadata/link-local only lookup")
+	}
+
+	// HTTPS filters out link-local records while keeping reachable unicast IP.
+	allowedHTTPS, err := filterByokDialAddrs([]netip.Addr{
+		netip.MustParseAddr("fe80::1"),
+		netip.MustParseAddr("93.184.216.34"),
+	}, false)
+	if err != nil {
+		t.Fatalf("filterByokDialAddrs HTTPS err = %v", err)
+	}
+	if len(allowedHTTPS) != 1 || allowedHTTPS[0] != netip.MustParseAddr("93.184.216.34") {
+		t.Fatalf("allowedHTTPS = %v, want [93.184.216.34]", allowedHTTPS)
+	}
+}
+
+func TestByokCredentialsV1MigrationSplitsExistingUpstreamPath(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		upstreamURL string
+		wantBase    string
+		wantPath    string
+		wantReqURL  string
+	}{
+		{
+			name:        "upstream already includes /v1",
+			upstreamURL: "https://api.openai.com/v1",
+			wantBase:    "https://api.openai.com",
+			wantPath:    "/v1",
+			wantReqURL:  "https://api.openai.com/v1/chat/completions",
+		},
+		{
+			name:        "upstream includes nested custom prefix with trailing slash",
+			upstreamURL: "https://gw.example.com/openai/v1/",
+			wantBase:    "https://gw.example.com",
+			wantPath:    "/openai/v1",
+			wantReqURL:  "https://gw.example.com/openai/v1/chat/completions",
+		},
+		{
+			name:        "bare origin defaults path to /v1",
+			upstreamURL: "https://api.openai.com",
+			wantBase:    "https://api.openai.com",
+			wantPath:    "/v1",
+			wantReqURL:  "https://api.openai.com/v1/chat/completions",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			if err := privatefs.EnsureDir(stateDir); err != nil {
+				t.Fatal(err)
+			}
+			v1 := `{"schema":"localmodels.byok-credentials/v1","protocol":"openai-chat","upstream_url":"` + tc.upstreamURL + `","api_key":"sk-v1","model_id":"gpt-4o","context_window":128000,"key_saved":true}`
+			if err := privatefs.WriteFile(filepath.Join(stateDir, "byok.json"), []byte(v1), false); err != nil {
+				t.Fatal(err)
+			}
+			creds, err := LoadByokCredentials(stateDir)
+			if err != nil {
+				t.Fatalf("LoadByokCredentials: %v", err)
+			}
+			if creds.BaseURL != tc.wantBase || creds.Path != tc.wantPath || creds.RequestURL() != tc.wantReqURL {
+				t.Fatalf("migrated = (base=%q path=%q req=%q), want (%q, %q, %q)", creds.BaseURL, creds.Path, creds.RequestURL(), tc.wantBase, tc.wantPath, tc.wantReqURL)
+			}
+		})
+	}
+}
+
+func TestValidateByokURLRejectsIMDSAndMalformedDelimiters(t *testing.T) {
+	for _, bad := range []string{
+		"http://100.100.100.200/latest",
+		"http://[fd00:ec2::254]/latest",
+		"https://metadata.goog",
+		"https://instance-data.ec2.internal",
+		"http://0.1.2.3:8080",
+		"http://255.255.255.255:8080",
+		"https://api.example.com?",
+		"https://api.example.com#",
+		"https://api.example.com:",
+	} {
+		if _, _, err := ValidateByokURL(bad); err == nil {
+			t.Fatalf("ValidateByokURL(%q) succeeded, want rejection", bad)
+		}
+	}
+}
+
+func TestByokCredentialsProtectLegacyPermissionsAndRecoverFromCorruptFile(t *testing.T) {
+	stateDir := t.TempDir()
+	if err := privatefs.EnsureDir(stateDir); err != nil {
+		t.Fatal(err)
+	}
+	byokPath := filepath.Join(stateDir, byokCredentialsFileName)
+	validJSON := `{"schema":"localmodels.byok-credentials/v2","protocol":"openai-chat","base_url":"https://api.openai.com","path":"/v1","endpoint":"/chat/completions","api_key":"sk-legacy-perm","model_id":"gpt-4o","context_window":128000,"key_saved":true}`
+	if err := os.WriteFile(byokPath, []byte(validJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	creds, err := LoadByokCredentials(stateDir)
+	if err != nil {
+		t.Fatalf("LoadByokCredentials should tighten 0644 file: %v", err)
+	}
+	if creds == nil || creds.APIKey != "sk-legacy-perm" {
+		t.Fatalf("loaded creds = %+v", creds)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(byokPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("byok.json mode = %#o, want 0600", info.Mode().Perm())
+		}
+	}
+
+	// Corrupt byok.json must not block overwriting with explicit fresh BYOK input.
+	if err := os.WriteFile(byokPath, []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ep, err := ResolveByokEndpoint(stateDir, &wire.ByokConfigInput{
+		BaseURL:  "https://api.openai.com",
+		Path:     "/v1",
+		Endpoint: "/chat/completions",
+		Protocol: "openai-chat",
+		APIKey:   "sk-fresh",
+		ModelID:  "gpt-4o",
+	}, false, true)
+	if err != nil || ep.APIKey != "sk-fresh" {
+		t.Fatalf("ResolveByokEndpoint with fresh input over corrupt file = (%+v, %v)", ep, err)
+	}
+}
+
+func TestByokPathProxyGuardsHostOriginMethodAndUpstreamRedirects(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect-chat" {
+			http.Redirect(w, r, "http://169.254.169.254/latest", http.StatusFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer upstream.Close()
+
+	proxy, err := startByokPathProxy(ByokCredentials{
+		Protocol: "openai-chat",
+		BaseURL:  upstream.URL,
+		Path:     "",
+		Endpoint: "/redirect-chat",
+	}, nil)
+	if err != nil {
+		t.Fatalf("startByokPathProxy: %v", err)
+	}
+	defer proxy.Close()
+
+	// Non-loopback Host header (DNS rebinding) is rejected.
+	reqBadHost, _ := http.NewRequest(http.MethodPost, proxy.GatewayURL()+"/v1/chat/completions", nil)
+	reqBadHost.Host = "evil.example.com"
+	respBadHost, err := http.DefaultClient.Do(reqBadHost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respBadHost.Body.Close()
+	if respBadHost.StatusCode != http.StatusForbidden {
+		t.Fatalf("rebound host status = %d, want 403", respBadHost.StatusCode)
+	}
+
+	// Browser Origin header is rejected.
+	reqOrigin, _ := http.NewRequest(http.MethodPost, proxy.GatewayURL()+"/v1/chat/completions", nil)
+	reqOrigin.Header.Set("Origin", "https://evil.example.com")
+	respOrigin, err := http.DefaultClient.Do(reqOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respOrigin.Body.Close()
+	if respOrigin.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-origin status = %d, want 403", respOrigin.StatusCode)
+	}
+
+	// Disallowed HTTP method is rejected.
+	reqDelete, _ := http.NewRequest(http.MethodDelete, proxy.GatewayURL()+"/v1/chat/completions", nil)
+	respDelete, err := http.DefaultClient.Do(reqDelete)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respDelete.Body.Close()
+	if respDelete.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("DELETE status = %d, want 405", respDelete.StatusCode)
+	}
+
+	// Upstream 3xx redirect is blocked with 502 instead of forwarded to Pi.
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	respRedirect, err := client.Post(proxy.GatewayURL()+"/v1/chat/completions", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respRedirect.Body.Close()
+	if respRedirect.StatusCode != http.StatusBadGateway {
+		t.Fatalf("upstream 3xx status = %d, want 502", respRedirect.StatusCode)
+	}
+}

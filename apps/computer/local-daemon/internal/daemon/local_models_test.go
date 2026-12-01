@@ -27,6 +27,7 @@ type fakeLocalModels struct {
 	loadedHealthy map[string]bool
 	activeLeases  map[string]int
 	leaseReleases int
+	managedPiDir  string
 }
 
 func (f *fakeLocalModels) Act(_ context.Context, action localmodels.Action, _ time.Time) (*wire.LocalModelActionRefusal, bool) {

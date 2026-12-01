@@ -402,3 +402,41 @@ func TestAntigravityContextWindowsPreserveBoundedDeclaredValues(t *testing.T) {
 		"overflow":     linkSubscription,
 	})
 }
+
+func TestGatewayContextWindowsBlocksRedirectsAndDisallowedEndpoints(t *testing.T) {
+	var targetHits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/models", http.StatusFound)
+	}))
+	defer redirector.Close()
+
+	if _, err := gatewayContextWindows(t.Context(), gatewayEndpoint{
+		baseURL: redirector.URL,
+		apiKey:  "sk-ant-do-not-leak",
+	}); err == nil {
+		t.Fatal("expected redirect response to fail without following")
+	}
+	if targetHits.Load() != 0 {
+		t.Fatalf("gatewayContextWindows followed redirect and leaked X-Api-Key (%d hits)", targetHits.Load())
+	}
+
+	for _, blocked := range []string{
+		"http://api.openai.com/v1",
+		"http://169.254.169.254/latest",
+		"http://100.100.100.200/latest",
+		"http://[fd00:ec2::254]/latest",
+		"https://metadata.google.internal",
+		"https://metadata.goog",
+		"https://instance-data.ec2.internal",
+	} {
+		if _, err := gatewayContextWindows(t.Context(), gatewayEndpoint{baseURL: blocked}); err == nil {
+			t.Fatalf("gatewayContextWindows(%q) succeeded, want rejection", blocked)
+		}
+	}
+}

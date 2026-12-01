@@ -116,6 +116,7 @@ import {
   type ModelsPageTab,
   useModelSourceSwitch,
 } from "./model-source-panel";
+import { normalizeLocalPiModel } from "@/features/rooms/members/use-agent-model-selection";
 import {
   modelSourceQueryKey,
   modelSourceQueryOptions,
@@ -783,12 +784,12 @@ function ComputerModels({
             setDialog={setDialog}
             showVoiceModels={voicePolicy?.local_speech_enabled === true}
             status={status}
+            switching={switching}
             switchingModelId={
               switcher.pending?.mode === "local"
                 ? switcher.pending.local_model_id
                 : undefined
             }
-            switching={switching}
             tenantId={tenantId}
             view={view}
           />
@@ -920,7 +921,7 @@ function Library({
     !offline &&
     canManageAgents &&
     piReady &&
-    (!status?.mode || status.mode === "local");
+    (status?.direct_pi === true || !status?.mode || status.mode === "local");
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [selectedVariants, setSelectedVariants] = useState<
     Record<string, string>
@@ -1126,7 +1127,8 @@ function Library({
               const matches =
                 onThisComputerPi &&
                 Boolean(item.model.pi_model) &&
-                item.model.pi_model === updated.runtime.model;
+                normalizeLocalPiModel(item.model.pi_model) ===
+                  normalizeLocalPiModel(updated.runtime.model);
               return {
                 ...item,
                 used_by: matches
@@ -1342,22 +1344,6 @@ function Library({
     }
   }
 
-  const isModelSelected = (entry: ModelEntry) =>
-    status?.mode === "local" &&
-    (entry.status === "loaded" || entry.status === "idle") &&
-    Boolean(
-      status.runtime_model &&
-      (entry.model.pi_model === status.runtime_model ||
-        entry.model.id === status.runtime_model),
-    );
-
-  const canUseModelForAgents = (entry: ModelEntry) =>
-    !offline &&
-    !readOnly &&
-    Boolean(status) &&
-    (entry.status === "loaded" || entry.status === "idle") &&
-    !isModelSelected(entry);
-
   const desktopDriver = useDesktopDriverUpdate(
     isLocalDesktop && !offline && !readOnly,
   );
@@ -1402,6 +1388,23 @@ function Library({
     setDriverBannerDismissed(true);
     void desktopDriver?.api.clearInstallState?.().catch(() => undefined);
   }
+
+  const isModelSelected = (entry: ModelEntry) =>
+    status?.mode === "local" &&
+    (entry.status === "loaded" || entry.status === "idle") &&
+    Boolean(
+      status.runtime_model &&
+      (normalizeLocalPiModel(entry.model.pi_model) ===
+        normalizeLocalPiModel(status.runtime_model) ||
+        entry.model.id === status.runtime_model),
+    );
+
+  const canUseModelForAgents = (entry: ModelEntry) =>
+    !offline &&
+    !readOnly &&
+    Boolean(status) &&
+    (entry.status === "loaded" || entry.status === "idle") &&
+    !isModelSelected(entry);
 
   const renderModelGroup = (group: ModelCardGroup, inSpotlight = false) => {
     const selectedId = selectedVariants[group.key];

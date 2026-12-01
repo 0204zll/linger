@@ -40,7 +40,7 @@ func TestValidModelSourceSwitchMatchesRuntimeAndInputsToMode(t *testing.T) {
 	}{
 		{"byok", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Runtime: &claude, Byok: byok}, true},
 		{"byok on pi", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Runtime: &pi, Byok: byok}, true},
-		{"byok without runtime", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Byok: byok}, false},
+		{"byok without runtime", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Byok: byok}, true},
 		{"byok without endpoint", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Runtime: &claude}, false},
 		{"byok blank URL", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Runtime: &claude, Byok: blankURL}, false},
 		{"byok full address", httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Runtime: &claude, Byok: fullAddress}, true},
@@ -76,6 +76,45 @@ func TestModelSourceRefusalCodesMapRoomErrors(t *testing.T) {
 	}
 	if modelSourceErrorMessages[httpapi.ModelSourceErrorCodeLocalModelNoRoom] == "" {
 		t.Fatal("LOCAL_MODEL_NO_ROOM has no message")
+	}
+}
+
+func TestModelSourceSwitchOnlyRuntimeScopesByokAndLocalToPi(t *testing.T) {
+	if got := modelSourceSwitchOnlyRuntime(httpapi.ModelSourceModeByok, true); got != "pi" {
+		t.Fatalf("direct-Pi byok scope = %q, want pi", got)
+	}
+	if got := modelSourceSwitchOnlyRuntime(httpapi.ModelSourceModeLocal, true); got != "pi" {
+		t.Fatalf("direct-Pi local scope = %q, want pi", got)
+	}
+	if got := modelSourceSwitchOnlyRuntime(httpapi.ModelSourceModeSubscription, true); got != "" {
+		t.Fatalf("direct-Pi subscription scope = %q, want empty", got)
+	}
+	if got := modelSourceSwitchOnlyRuntime(httpapi.ModelSourceModeByok, false); got != "" {
+		t.Fatalf("legacy byok scope = %q, want empty", got)
+	}
+	if got := modelSourceSwitchOnlyRuntime(httpapi.ModelSourceModeLocal, false); got != "" {
+		t.Fatalf("legacy local scope = %q, want empty", got)
+	}
+
+	claude := httpapi.ModelSourceRuntimeClaude
+	byokAnthropic := &httpapi.ByokInput{
+		BaseUrl: "https://api.example.com", Path: "/v1", Endpoint: "/messages",
+		Protocol: httpapi.ByokProtocolAnthropic, ModelId: "claude-sonnet",
+	}
+	if got := modelSourceCommandRuntime(httpapi.ModelSourceSwitchRequest{
+		Mode: httpapi.ModelSourceModeByok, Runtime: &claude, Byok: byokAnthropic,
+	}, true); got == nil || *got != httpapi.ModelSourceRuntimePi {
+		t.Fatalf("direct-Pi BYOK commandRuntime = %v, want pi", got)
+	}
+	if got := modelSourceCommandRuntime(httpapi.ModelSourceSwitchRequest{
+		Mode: httpapi.ModelSourceModeByok, Runtime: &claude, Byok: byokAnthropic,
+	}, false); got == nil || *got != httpapi.ModelSourceRuntimeClaude {
+		t.Fatalf("legacy BYOK commandRuntime = %v, want claude", got)
+	}
+	if got := modelSourceCommandRuntime(httpapi.ModelSourceSwitchRequest{
+		Mode: httpapi.ModelSourceModeByok, Byok: byokAnthropic,
+	}, false); got == nil || *got != httpapi.ModelSourceRuntimeClaude {
+		t.Fatalf("legacy BYOK omitted runtime commandRuntime = %v, want claude", got)
 	}
 }
 

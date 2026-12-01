@@ -384,6 +384,7 @@ describe("collectDiagnostics", () => {
       [
         `exec llama-server --port 8081 --api-key deployment-raw-key -m ${path.join(home, "runtime", "localmodels", "models", "m.gguf")}`,
         "Bearer server-log-secret",
+        "Upstream rejected custom key byok-secret-never-bundle",
         "CUDA out of memory",
         "",
       ].join("\n"),

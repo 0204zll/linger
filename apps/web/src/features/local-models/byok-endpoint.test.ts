@@ -55,7 +55,7 @@ describe("byok-endpoint full URL parsing", () => {
       origin: "https://api.openai.com",
       path: "/v1",
       protocol: "openai-responses",
-      runtime: "codex",
+      runtime: "pi",
     });
 
     expect(parseByokFullUrl("https://api.anthropic.com/v1/messages")).toEqual({
@@ -65,7 +65,7 @@ describe("byok-endpoint full URL parsing", () => {
       origin: "https://api.anthropic.com",
       path: "/v1",
       protocol: "anthropic",
-      runtime: "claude",
+      runtime: "pi",
     });
 
     expect(
@@ -99,7 +99,7 @@ describe("byok-endpoint full URL parsing", () => {
       origin: "https://api.anthropic.com",
       path: "/v1",
       protocol: "anthropic",
-      runtime: "claude",
+      runtime: "pi",
     });
 
     expect(parseByokFullUrl("http://localhost:11434")).toEqual({
@@ -113,22 +113,20 @@ describe("byok-endpoint full URL parsing", () => {
     });
   });
 
-  it("preserves an existing BYOK runtime or empty endpoint when the saved URL is unchanged", () => {
+  it("always targets pi and preserves saved protocol for an empty endpoint when the saved URL is unchanged", () => {
     expect(
       parseByokFullUrl("https://api.example.com/v1/chat/completions", {
-        preserveRuntime: "claude",
-        preserveRuntimeForUrl: "https://api.example.com/v1/chat/completions",
+        preserveProtocol: "anthropic",
       }),
     ).toMatchObject({
       protocol: "openai-chat",
-      runtime: "claude",
+      runtime: "pi",
     });
 
     expect(
       parseByokFullUrl("https://gateway.example.com/custom", {
         preserveEmptyEndpointForUrl: "https://gateway.example.com/custom",
-        preserveRuntime: "pi",
-        preserveRuntimeForUrl: "https://gateway.example.com/custom",
+        preserveProtocol: "openai-chat",
       }),
     ).toEqual({
       baseUrl: "https://gateway.example.com",
@@ -137,6 +135,36 @@ describe("byok-endpoint full URL parsing", () => {
       origin: "https://gateway.example.com",
       path: "/custom",
       protocol: "openai-chat",
+      runtime: "pi",
+    });
+
+    expect(
+      parseByokFullUrl("https://gw.corp.example/claude", {
+        preserveEmptyEndpointForUrl: "https://gw.corp.example/claude",
+        preserveProtocol: "anthropic",
+      }),
+    ).toEqual({
+      baseUrl: "https://gw.corp.example",
+      endpoint: "",
+      explicitEndpoint: true,
+      origin: "https://gw.corp.example",
+      path: "/claude",
+      protocol: "anthropic",
+      runtime: "pi",
+    });
+
+    expect(
+      parseByokFullUrl("https://gw.corp.example/responses-proxy", {
+        preserveEmptyEndpointForUrl: "https://gw.corp.example/responses-proxy",
+        preserveProtocol: "openai-responses",
+      }),
+    ).toEqual({
+      baseUrl: "https://gw.corp.example",
+      endpoint: "",
+      explicitEndpoint: true,
+      origin: "https://gw.corp.example",
+      path: "/responses-proxy",
+      protocol: "openai-responses",
       runtime: "pi",
     });
   });

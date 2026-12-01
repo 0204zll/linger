@@ -2709,8 +2709,11 @@ type ModelSourceRuntime string
 // ModelSourceStatus Active model source and redacted BYOK metadata on one Local Computer.
 type ModelSourceStatus struct {
 	// Byok Redacted BYOK configuration metadata reported by the Computer. path and endpoint are omitted when empty: a configured summary without them appends nothing there.
-	Byok       ByokSummary `json:"byok"`
-	GatewayUrl *string     `json:"gateway_url,omitempty"`
+	Byok ByokSummary `json:"byok"`
+
+	// DirectPi True when the Computer connects BYOK and local models directly to built-in Pi without a separate gateway, keeping external subscription Runtimes isolated.
+	DirectPi   *bool   `json:"direct_pi,omitempty"`
+	GatewayUrl *string `json:"gateway_url,omitempty"`
 
 	// Mode Active model source mode on a Local Computer.
 	Mode            ModelSourceMode       `json:"mode"`

@@ -23,7 +23,49 @@ import (
 // localModelActionLifetime bounds how long the Computer may take to accept
 // an action; it matches the Agent Service's 30-second ack budget and stays
 // inside HTTPGateway's local-models client timeout.
-const localModelActionLifetime = 30 * time.Second
+const (
+	localModelActionLifetime = 30 * time.Second
+	legacyLocalPiPrefix      = "localmodels-library/"
+	localPiProviderPrefix    = "localmodels-lib-"
+	legacyLocalAgentPiModel  = "localmodels/localmodels-agent"
+)
+
+func normalizeLocalPiModel(piModel string) string {
+	trimmed := strings.TrimSpace(piModel)
+	if rest, ok := strings.CutPrefix(trimmed, legacyLocalPiPrefix); ok && strings.HasPrefix(rest, localPiProviderPrefix) {
+		return rest
+	}
+	return trimmed
+}
+
+// legacyLocalAgentTargetIndex returns the single library model index that a
+// pre-direct-Pi `localmodels/localmodels-agent` Agent resolves to when the
+// snapshot no longer exposes a literal `localmodels/localmodels-agent` entry.
+func legacyLocalAgentTargetIndex(models []httpapi.LocalModel) int {
+	loadedIndex := -1
+	fallbackIndex := -1
+	for index, model := range models {
+		if model.PiModel == nil {
+			continue
+		}
+		normalized := normalizeLocalPiModel(*model.PiModel)
+		if normalized == legacyLocalAgentPiModel {
+			return -1
+		}
+		if !strings.HasPrefix(normalized, localPiProviderPrefix) {
+			continue
+		}
+		if loadedIndex < 0 && model.State == httpapi.LocalModelStateLoaded {
+			loadedIndex = index
+		} else if fallbackIndex < 0 && model.State != httpapi.LocalModelStateAbsent && model.State != httpapi.LocalModelStateDownloading {
+			fallbackIndex = index
+		}
+	}
+	if loadedIndex >= 0 {
+		return loadedIndex
+	}
+	return fallbackIndex
+}
 
 var (
 	localModelIDPattern        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$`)
@@ -158,13 +200,16 @@ func localModelsView(record agentruntimestate.LocalModelsRecord, viewerID string
 	if snapshot.Pools != nil {
 		view.Pools = snapshot.Pools
 	}
-	for _, model := range snapshot.Models {
+	legacyAgentIndex := legacyLocalAgentTargetIndex(snapshot.Models)
+	for index, model := range snapshot.Models {
 		users := []httpapi.LocalModelUser{}
 		// An Agent on runtime pi stores the model's pi_model, which the model
 		// keeps while it is on the Computer, loaded or not.
 		if model.PiModel != nil {
+			targetModel := normalizeLocalPiModel(*model.PiModel)
 			for _, user := range record.Users {
-				if user.RuntimeModel == *model.PiModel {
+				normalizedUser := normalizeLocalPiModel(user.RuntimeModel)
+				if targetModel != "" && (normalizedUser == targetModel || (index == legacyAgentIndex && normalizedUser == legacyLocalAgentPiModel)) {
 					users = append(users, httpapi.LocalModelUser{AgentId: user.AgentID, Name: user.Name})
 				}
 			}

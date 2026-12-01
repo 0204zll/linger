@@ -53,7 +53,8 @@ export type ServiceFeature =
   | "local_models_storage"
   | "local_models_admission_v2"
   | "local_model_loading_status"
-  | "browser_pairing";
+  | "browser_pairing"
+  | "direct_pi_model_source";
 export type JsonValue =
   | null
   | boolean
@@ -2584,6 +2585,10 @@ export interface ModelSourceStatus {
    */
   reasoning_effort?: string;
   gateway_url?: string;
+  /**
+   * True when the Computer connects BYOK and local models directly to built-in Pi without a separate gateway, keeping external subscription Runtimes isolated.
+   */
+  direct_pi?: boolean;
   byok: ByokSummary;
 }
 /**

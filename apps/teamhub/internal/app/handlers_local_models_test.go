@@ -40,8 +40,8 @@ const storedLocalModelsSnapshotJSON = `{"available":true,"observed_at":"2026-11-
   "pool":"gpu:0","state":"absent"}]}`
 
 // pi_model is <pi provider>/<pi model id>, what an Agent on runtime pi
-// stores as its runtime model; only an exact match uses the model, loaded or
-// not.
+// stores as its runtime model; direct-Pi and legacy localmodels-library/
+// selectors for the same localmodels-lib-* model match each other.
 func TestLocalModelsViewMatchesAgentsToModelsOnTheComputer(t *testing.T) {
 	now := time.Date(2026, 11, 13, 10, 0, 30, 0, time.UTC)
 	seen := now.Add(-20 * time.Second)
@@ -56,6 +56,7 @@ func TestLocalModelsViewMatchesAgentsToModelsOnTheComputer(t *testing.T) {
 			{AgentID: "agent_3", Name: "Cy", RuntimeModel: "localmodels-lib-qwen3-8-27b-iq3s-ud-iq3-s/Qwen3.8-27B-UD-IQ3_S"},
 			{AgentID: "agent_4", Name: "Di", RuntimeModel: "pi-default"},
 			{AgentID: "agent_5", Name: "Eve", RuntimeModel: "localmodels-library/localmodels-lib-idle-q4/Idle-Q4"},
+			{AgentID: "agent_6", Name: "Fay", RuntimeModel: "other-provider/Qwen3.8-27B-UD-IQ3_S"},
 		},
 	}
 	view, err := localModelsView(record, "actor_owner", now)
@@ -67,7 +68,7 @@ func TestLocalModelsViewMatchesAgentsToModelsOnTheComputer(t *testing.T) {
 		view.ObservedAt == nil || len(view.Pools) != 1 || len(view.Models) != 5 {
 		t.Fatalf("view=%+v", view)
 	}
-	if users := view.Models[0].UsedBy; len(users) != 1 || users[0].AgentId != "agent_1" || users[0].Name != "Ada" {
+	if users := view.Models[0].UsedBy; len(users) != 2 || users[0].AgentId != "agent_1" || users[0].Name != "Ada" || users[1].AgentId != "agent_3" || users[1].Name != "Cy" {
 		t.Fatalf("loaded model users=%+v", users)
 	}
 	first := view.Models[0].Model
@@ -92,6 +93,21 @@ func TestLocalModelsViewMatchesAgentsToModelsOnTheComputer(t *testing.T) {
 	if users := view.Models[2].UsedBy; len(users) != 1 || users[0].AgentId != "agent_5" {
 		t.Fatalf("idle model users=%+v", users)
 	}
+	directSnapshot := strings.Replace(
+		storedLocalModelsSnapshotJSON,
+		`"pi_model":"localmodels-library/localmodels-lib-idle-q4/Idle-Q4"`,
+		`"pi_model":"localmodels-lib-idle-q4/Idle-Q4"`,
+		1,
+	)
+	directRecord := record
+	directRecord.Snapshot = json.RawMessage(directSnapshot)
+	directView, err := localModelsView(directRecord, "actor_owner", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if users := directView.Models[2].UsedBy; len(users) != 1 || users[0].AgentId != "agent_5" {
+		t.Fatalf("direct pi_model must match legacy Agent selector: users=%+v", users)
+	}
 	if view.Models[3].Model.Pool != nil || view.Models[3].Model.Fit != "none" || len(view.Models[3].UsedBy) != 0 {
 		t.Fatalf("a model that fits nowhere has no pool: %+v", view.Models[3])
 	}
@@ -104,6 +120,52 @@ func TestLocalModelsViewMatchesAgentsToModelsOnTheComputer(t *testing.T) {
 	view, err = localModelsView(record, "actor_member", now)
 	if err != nil || view.ViewerIsOwner || view.Computer.Status != httpapi.LocalModelsComputerOffline {
 		t.Fatalf("stale Computer for a member: view=%+v err=%v", view, err)
+	}
+}
+
+func TestLocalModelsViewAttributesLegacyLocalAgentSentinelToSingleDirectPiTarget(t *testing.T) {
+	now := time.Date(2026, 11, 13, 10, 0, 30, 0, time.UTC)
+	seen := now.Add(-10 * time.Second)
+	multiModelSnapshot := `{"available":true,"observed_at":"2026-11-13T10:00:00Z","tool_version":"2.0.0","pools":[],"models":[
+	 {"id":"idle:Q4","name":"Idle","description":"","quant":"Q4","context_tokens":8192,"vision":false,
+	  "download_bytes":10,"memory_bytes":30,"fit":"gpu","recommended":false,"availability":{"downloadable":true},
+	  "state":"idle","pi_model":"localmodels-lib-idle-q4/Idle-Q4"},
+	 {"id":"qwen3-4b:Q4_K_M","name":"Qwen3 4B","description":"","quant":"Q4_K_M","context_tokens":32768,"vision":false,
+	  "download_bytes":10,"memory_bytes":40,"fit":"gpu","recommended":false,"availability":{"downloadable":true},
+	  "state":"loaded","pi_model":"localmodels-lib-qwen3-4b/Qwen3-4B"}
+	]}`
+	record := agentruntimestate.LocalModelsRecord{
+		ComputerID: "computer_1", DisplayName: "Studio", Status: "online", LastSeenAt: &seen,
+		Owner:    agentruntimestate.LocalComputerOwner{TenantID: "tenant_1", OwnerActorID: "actor_owner"},
+		Snapshot: json.RawMessage(multiModelSnapshot),
+		Users: []agentruntimestate.LocalModelUser{
+			{AgentID: "agent_legacy", Name: "Legacy Local", RuntimeModel: "localmodels/localmodels-agent"},
+		},
+	}
+	view, err := localModelsView(record, "actor_owner", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Models[0].UsedBy) != 0 {
+		t.Fatalf("idle model must not also claim legacy sentinel when a loaded model exists: %+v", view.Models[0].UsedBy)
+	}
+	if users := view.Models[1].UsedBy; len(users) != 1 || users[0].AgentId != "agent_legacy" {
+		t.Fatalf("loaded model must claim legacy local sentinel: %+v", users)
+	}
+
+	// Single idle model still receives the legacy local sentinel.
+	singleIdleSnapshot := `{"available":true,"observed_at":"2026-11-13T10:00:00Z","tool_version":"2.0.0","pools":[],"models":[
+	 {"id":"idle:Q4","name":"Idle","description":"","quant":"Q4","context_tokens":8192,"vision":false,
+	  "download_bytes":10,"memory_bytes":30,"fit":"gpu","recommended":false,"availability":{"downloadable":true},
+	  "state":"idle","pi_model":"localmodels-lib-idle-q4/Idle-Q4"}
+	]}`
+	record.Snapshot = json.RawMessage(singleIdleSnapshot)
+	singleView, err := localModelsView(record, "actor_owner", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if users := singleView.Models[0].UsedBy; len(users) != 1 || users[0].AgentId != "agent_legacy" {
+		t.Fatalf("single direct-Pi local model must claim legacy local sentinel: %+v", users)
 	}
 }
 

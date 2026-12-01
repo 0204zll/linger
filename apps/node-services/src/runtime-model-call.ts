@@ -1,6 +1,7 @@
 import type { ModelLease } from "./model-tasks.js";
 import { Ajv, type ValidateFunction } from "ajv";
 import { isRecord, sleep } from "@linger/service-kit";
+import { findRuntimeModelMatch } from "@linger/service-kit/local-pi-model";
 import { sha256Hex, type JsonLogger } from "@linger/service-kit/node";
 import type {
   ModelInvoke,
@@ -832,7 +833,7 @@ function resolveTarget(
   const models = gateway.runtimeModels(placement.computerId, runtimeType);
   const configured =
     runtimeType === placement.runtimeType && placement.model
-      ? models?.find(({ id }) => id === placement.model)
+      ? findRuntimeModelMatch(models, runtimeType, placement.model)
       : undefined;
   const fallbackModel = defaultRuntimeModel(models);
   const model =

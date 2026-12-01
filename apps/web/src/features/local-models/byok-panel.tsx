@@ -172,8 +172,7 @@ export function ByokPanel({
   const parsedUrl = parseByokFullUrl(urlValue, {
     preserveEmptyEndpointForUrl:
       saved.configured && !saved.endpoint ? initialUrl : undefined,
-    preserveRuntime: status.mode === "byok" ? status.runtime : undefined,
-    preserveRuntimeForUrl: status.mode === "byok" ? initialUrl : undefined,
+    preserveProtocol: saved.configured ? saved.protocol : undefined,
   });
   const urlInvalid = urlValue.trim() !== "" && !parsedUrl;
   // Never reuse a saved key when the owner points BYOK at a different host.
@@ -302,7 +301,23 @@ export function ByokPanel({
     if (models.isPending) models.reset();
     abortController(testAbortRef);
     if (test.isPending) test.reset();
-    switcher.request({ byok: input, mode: "byok", runtime: parsedUrl.runtime });
+    const directPi = status.direct_pi === true;
+    const legacyRuntime =
+      !directPi &&
+      status.mode === "byok" &&
+      saved.configured &&
+      normalizeByokFullUrl(urlValue) === initialUrl
+        ? status.runtime
+        : parsedUrl.protocol === "anthropic"
+          ? "claude"
+          : parsedUrl.protocol === "openai-responses"
+            ? "codex"
+            : "pi";
+    switcher.request({
+      byok: input,
+      mode: "byok",
+      runtime: directPi ? "pi" : legacyRuntime,
+    });
   }
 
   function save(event: FormEvent) {

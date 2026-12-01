@@ -23,6 +23,11 @@ installation core.
   structured model-ID matching (`INKLING_2_MINI_ANNOUNCEMENT_URL`,
   `INKLING_2_MINI_HF_URL`, `isInkling2MiniModelId`), exported as
   `@linger/service-kit/featured-models` for Web, Desktop, and the installer.
+- `src/local-pi-model.ts`: isomorphic Pi local/BYOK model selector
+  normalization, source classification, and catalog matching
+  (`normalizeLocalPiModel`, `managedPiModelSource`, `findRuntimeModelMatch`),
+  exported as `@linger/service-kit/local-pi-model` for Web, Node services, and
+  `@linger/local-installation`.
 - `src/messages.ts`: isomorphic message formatting (`defineMessages`,
   `formatMessage`, `resolveMessage`; plurals through `Intl.PluralRules`,
   `{name}` placeholders and `<tag>` spans), exported as

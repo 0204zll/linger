@@ -3,7 +3,15 @@ import { afterEach, describe, expect, it } from "vitest";
 import { resetLanguageForTest, setLanguage, translate } from "@/i18n/language";
 import zhCN from "@/i18n/locales/zh-CN.json";
 
-import { reasoningEffortLabel } from "./use-agent-model-selection";
+import type { LocalModelsView } from "@/features/local-models/local-models-queries";
+import type { TeamHubTenantAgent } from "@/features/teamhub/teamhub-types";
+
+import { type LocalComputer, resolveModelOnRuntime } from "./agent-move-target";
+import { standbyPiModelIds } from "./runtime-setting-rows";
+import {
+  normalizeLocalPiModel,
+  reasoningEffortLabel,
+} from "./use-agent-model-selection";
 
 afterEach(() => resetLanguageForTest());
 
@@ -26,5 +34,128 @@ describe("reasoningEffortLabel", () => {
     expect(reasoningEffortLabel("super_high")).toBe("Super high");
     expect(reasoningEffortLabel("tier-2")).toBe("Tier 2");
     expect(reasoningEffortLabel("toString")).toBe("ToString");
+  });
+});
+
+describe("normalizeLocalPiModel", () => {
+  it("strips the legacy localmodels-library prefix only for localmodels-lib models", () => {
+    expect(
+      normalizeLocalPiModel(
+        "localmodels-library/localmodels-lib-qwen3-coder-30b/Qwen3-Coder-30B",
+      ),
+    ).toBe("localmodels-lib-qwen3-coder-30b/Qwen3-Coder-30B");
+    expect(
+      normalizeLocalPiModel("localmodels-lib-qwen3-coder-30b/Qwen3-Coder-30B"),
+    ).toBe("localmodels-lib-qwen3-coder-30b/Qwen3-Coder-30B");
+    expect(normalizeLocalPiModel("localmodels-library/qwen3-coder-30b")).toBe(
+      "localmodels-library/qwen3-coder-30b",
+    );
+    expect(normalizeLocalPiModel(undefined)).toBeUndefined();
+  });
+
+  it("normalizes standbyPiModelIds across legacy and direct-Pi prefixes", () => {
+    const view = {
+      available: true,
+      models: [
+        {
+          model: {
+            pi_model: "localmodels-library/localmodels-lib-qwen3-4b/Qwen3-4B",
+            state: "idle",
+          },
+        },
+        {
+          model: {
+            pi_model: "localmodels-lib-loaded/Loaded",
+            state: "loaded",
+          },
+        },
+      ],
+    } as unknown as LocalModelsView;
+    const standby = standbyPiModelIds(view);
+    expect(standby.has("localmodels-lib-qwen3-4b/Qwen3-4B")).toBe(true);
+    expect(
+      standby.has(
+        normalizeLocalPiModel(
+          "localmodels-library/localmodels-lib-qwen3-4b/Qwen3-4B",
+        ),
+      ),
+    ).toBe(true);
+    expect(standby.has("localmodels-lib-loaded/Loaded")).toBe(false);
+  });
+});
+
+describe("resolveModelOnRuntime", () => {
+  const piAgent = (model: string) =>
+    ({
+      runtime: {
+        model,
+        placement: {
+          computer_id: "computer-old",
+          runtime_type: "pi",
+          type: "local",
+          workspace_grant_id: "grant-workspace",
+        },
+      },
+    }) as unknown as TeamHubTenantAgent;
+
+  const piRuntime = (
+    models: LocalComputer["runtimes"][number]["models"],
+  ): LocalComputer["runtimes"][number] => ({
+    models,
+    status: "ready",
+    type: "pi",
+  });
+
+  const byokModel = {
+    id: "localmodels-byok/gpt-5.4",
+    label: "GPT-5.4",
+    is_default: true,
+  };
+  const localModel = {
+    id: "localmodels-lib-qwen3-4b/Qwen3-4B",
+    label: "Qwen3 4B",
+    is_default: false,
+  };
+
+  it("preserves local and BYOK source categories for legacy sentinels regardless of catalog order", () => {
+    expect(
+      resolveModelOnRuntime(
+        piAgent("localmodels/localmodels-agent"),
+        piRuntime([byokModel, localModel]),
+      ).model,
+    ).toBe(localModel.id);
+
+    expect(
+      resolveModelOnRuntime(
+        piAgent("localmodels/localmodels-byok"),
+        piRuntime([
+          { ...localModel, is_default: true },
+          { ...byokModel, is_default: false },
+        ]),
+      ).model,
+    ).toBe(byokModel.id);
+
+    expect(
+      resolveModelOnRuntime(
+        piAgent("localmodels-byok"),
+        piRuntime([localModel, byokModel]),
+      ).model,
+    ).toBe(byokModel.id);
+  });
+
+  it("leaves the model empty instead of crossing local and BYOK when the target lacks that source", () => {
+    expect(
+      resolveModelOnRuntime(
+        piAgent("localmodels/localmodels-agent"),
+        piRuntime([byokModel]),
+      ).model,
+    ).toBe("");
+
+    expect(
+      resolveModelOnRuntime(
+        piAgent("localmodels/localmodels-byok"),
+        piRuntime([localModel]),
+      ).model,
+    ).toBe("");
   });
 });

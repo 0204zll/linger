@@ -180,10 +180,11 @@ const newestRegularFiles = async (
 };
 
 const MAX_SECRET_FILE_BYTES = 4 * 1024;
+const MAX_BYOK_STATE_BYTES = 64 * 1024;
 
-// Per-deployment localmodels bearer keys stay out of the zip as files, and
-// their values are also scrubbed from every bundled text in case an engine or
-// step record echoes `--api-key <value>` in argv form.
+// Per-deployment localmodels bearer keys and saved BYOK API keys stay out of
+// the zip as files, and their values are also scrubbed from every bundled text
+// in case an engine, daemon log, or step record echoes them verbatim.
 const localmodelsSecretValues = async (home: string): Promise<string[]> => {
   const keyFiles = await listFiles(
     path.join(home, "runtime", "localmodels", "models", "deployments"),
@@ -205,6 +206,32 @@ const localmodelsSecretValues = async (home: string): Promise<string[]> => {
       return value.length >= 4 ? value : undefined;
     }),
   );
+  const byokFile = path.join(
+    home,
+    "runtime",
+    "localmodels",
+    "state",
+    "byok.json",
+  );
+  const byokInfo = await lstat(byokFile).catch(() => undefined);
+  if (
+    byokInfo &&
+    !byokInfo.isSymbolicLink() &&
+    byokInfo.isFile() &&
+    byokInfo.size > 0 &&
+    byokInfo.size <= MAX_BYOK_STATE_BYTES
+  ) {
+    try {
+      const parsed = JSON.parse(await readFile(byokFile, "utf8")) as {
+        api_key?: unknown;
+      };
+      const apiKey =
+        typeof parsed?.api_key === "string" ? parsed.api_key.trim() : "";
+      if (apiKey.length >= 4) secrets.push(apiKey);
+    } catch {
+      /* Ignore unreadable or malformed byok.json during diagnostics collection. */
+    }
+  }
   return secrets.filter((value): value is string => Boolean(value));
 };
 

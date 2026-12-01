@@ -1,2618 +1,887 @@
-import {
-  chmod,
-  mkdtemp,
-  mkdir,
-  writeFile,
-  readFile,
-  rm,
-  stat,
-  symlink,
-} from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { afterEach, expect, test, vi } from "vitest";
 import {
+  hasSavedLocalModelsPlan,
   isLocalRuntimeModel,
   localModelsDegradedFromError,
   localModelsDegradedFromOutcome,
-  prepareLocalModels,
   localModelsEnvironment,
+  localModelsLockFile,
+  prepareLocalModels,
   reasonCodeList,
   restoreByokSource,
   restoreLocalModels,
   stackProgress,
-  localModelsLockFile,
   withLocalModelsLock,
+  type LocalModelsPlanSummary,
 } from "./local-models.js";
 import { lastJsonObject } from "./byok-source.js";
 import { writeSetupChoice } from "./setup-selection.js";
-import { runProcess } from "./process.js";
 import {
   localmodelsStateDirectory,
   readResumeLocalModels,
-  runLocalmodels,
   writeResumeLocalModels,
+  type runLocalmodels,
 } from "./localmodels-tool.js";
 import { expectPrivate } from "./test-support/private.js";
-import { INSTANCE_BUSY, type Instance } from "./instance.js";
+import {
+  atomicPrivate,
+  INSTANCE_BUSY,
+  privateDirectory,
+  type Instance,
+} from "./instance.js";
+
 const roots: string[] = [];
 afterEach(async () => {
   await Promise.all(
     roots.splice(0).map((p) => rm(p, { recursive: true, force: true })),
   );
 });
-async function fixture() {
-  const home = await mkdtemp(path.join(os.tmpdir(), "model-delegation-"));
+
+const MODEL_ID = "qwen3.8-27b-iq3s:UD-IQ3_S";
+const PI_MODEL = "localmodels-lib-qwen3-8-27b-iq3s-ud-iq3-s/qwen3.8-27b";
+
+interface FakeModelRow {
+  id: string;
+  name?: string;
+  pi_model?: string;
+  state: string;
+  pool?: string;
+  context_tokens?: number;
+  download_bytes?: number;
+  memory_bytes?: number;
+  recommended?: boolean;
+  fits_now?: boolean;
+  availability?: { downloadable: boolean; reason?: { code: string } };
+  license?: string;
+  error?: { code?: string; detail?: string };
+}
+
+function libraryStatusOutput(
+  models: FakeModelRow[],
+  gpus: { index: number; name: string }[] = [{ index: 0, name: "RTX 4090" }],
+) {
+  return JSON.stringify({
+    schema: "localmodels.library-status/v1",
+    host: {
+      platform: "linux",
+      arch: "x86_64",
+      gpus,
+    },
+    models: models.map((m) => ({
+      id: m.id,
+      name: m.name ?? "Qwen 3.8 27B",
+      pi_model: m.pi_model ?? PI_MODEL,
+      state: m.state,
+      pool: m.pool ?? "gpu:0",
+      context_tokens: m.context_tokens ?? 131072,
+      download_bytes: m.download_bytes ?? 14_000_000_000,
+      memory_bytes: m.memory_bytes ?? 18_000_000_000,
+      recommended: m.recommended ?? false,
+      fits_now: m.fits_now ?? true,
+      availability: m.availability ?? { downloadable: true },
+      ...(m.license ? { license: m.license } : {}),
+      ...(m.error ? { error: m.error } : {}),
+    })),
+  });
+}
+
+async function fixture(
+  initialModels: FakeModelRow[] = [
+    {
+      id: MODEL_ID,
+      state: "absent",
+      recommended: true,
+      fits_now: true,
+      license: "Apache-2.0",
+    },
+  ],
+) {
+  const home = await mkdtemp(path.join(os.tmpdir(), "model-library-"));
   roots.push(home);
   const root = path.join(home, "instances/test");
   await mkdir(root, { recursive: true });
-  const id = "a".repeat(64);
-  const summary = {
-    planId: id,
-    gpuIndex: 2,
-    gpuName: "upstream GPU",
-    llm: "upstream-selected",
-    contextWindow: 131072,
-    downloadBytes: 100,
-    diskBytes: 200,
-    memoryBytes: 300,
-    components: ["upstream-selected", "Pi"],
-    warnings: ["upstream license warning"],
+  let models = initialModels;
+  const setModels = (next: FakeModelRow[]) => {
+    models = next;
   };
-  const piExecutable = path.join(home, "upstream-pi");
-  await writeFile(piExecutable, "#!/bin/sh\n", { mode: 0o755 });
-  if (process.platform !== "win32") await chmod(piExecutable, 0o755);
-  const binding = {
-    schema: "localmodels.stack-binding/v1",
-    ready: true,
-    planId: id,
-    pi: {
-      executable: piExecutable,
-      environment: { PI_CODING_AGENT_DIR: "/upstream/profile" },
-      configFingerprint: "b".repeat(64),
-    },
-    reasons: [],
-  };
-  const call = vi.fn<typeof runLocalmodels>(async (_home, args) => {
-    if (args[0] === "stack" && args[1] === "plan") {
-      await writeFile(
-        args[args.indexOf("--out") + 1]!,
-        JSON.stringify({ schema: "localmodels.stack-plan/v1", plan_id: id }),
-        { mode: 0o600 },
+  const call = vi.fn<typeof runLocalmodels>(async (_home, args, options) => {
+    if (args[0] === "library" && args[1] === "status") {
+      return { code: 0, stdout: libraryStatusOutput(models), stderr: "" };
+    }
+    if (args[0] === "library" && args[1] === "download") {
+      options?.onOutput?.(
+        `${JSON.stringify({
+          schema: "localmodels.library-event/v1",
+          event: "progress",
+          model: args[2],
+          phase: "download",
+          done: 500,
+          total: 1000,
+          bytes_per_second: 250,
+        })}\n`,
+      );
+      const resultLine = JSON.stringify({
+        schema: "localmodels.library-event/v1",
+        event: "result",
+        ok: true,
+        model: { id: args[2], state: "loaded", pi_model: PI_MODEL },
+      });
+      options?.onOutput?.(`${resultLine}\n`);
+      models = models.map((m) =>
+        m.id === args[2] ? { ...m, state: "loaded" } : m,
+      );
+      return { code: 0, stdout: `${resultLine}\n`, stderr: "" };
+    }
+    if (args[0] === "library" && args[1] === "load") {
+      models = models.map((m) =>
+        m.id === args[2] ? { ...m, state: "loaded" } : m,
+      );
+      return {
+        code: 0,
+        stdout: `${JSON.stringify({
+          schema: "localmodels.library-event/v1",
+          event: "result",
+          ok: true,
+          model: { id: args[2], state: "loaded", pi_model: PI_MODEL },
+        })}\n`,
+        stderr: "",
+      };
+    }
+    if (args[0] === "library" && args[1] === "unload") {
+      models = models.map((m) =>
+        m.id === args[2] ? { ...m, state: "idle", error: undefined } : m,
       );
       return { code: 0, stdout: "{}", stderr: "" };
     }
-    if (args[0] === "setup" && args[1] === "review")
-      return {
-        code: 0,
-        stdout: JSON.stringify({
-          schema: "localmodels.stack-review/v1",
-          ...summary,
-        }),
-        stderr: "",
-      };
-    if (args[0] === "setup" && args[1] === "binding")
-      return { code: 0, stdout: JSON.stringify(binding), stderr: "" };
-    return { code: 0, stdout: "private token=never-public", stderr: "" };
+    return { code: 0, stdout: "{}", stderr: "" };
   });
   return {
     home,
     instance: { root } as Instance,
-    id,
-    summary,
-    binding,
     call,
+    setModels,
     options: { signal: new AbortController().signal, onEvent: vi.fn() },
   };
 }
-test("delegates planning and review without pinning a model, decision or GPU", async () => {
+
+test("plans directly via library status without --direct or stack commands and requires approval", async () => {
   const f = await fixture();
   const result = await prepareLocalModels(f.instance, f.options, {
     localmodels: f.call,
   });
   expect(result).toMatchObject({
     code: 4,
+    state: "action_required",
     details: {
       code: "LOCAL_MODELS_APPROVAL_REQUIRED",
-      localModelsPlan: f.summary,
+      localModelsPlan: {
+        llm: MODEL_ID,
+        gpuIndex: 0,
+        gpuName: "RTX 4090",
+        contextWindow: 131072,
+        downloadBytes: 14_000_000_000,
+        diskBytes: 14_000_000_000,
+        memoryBytes: 18_000_000_000,
+        components: [MODEL_ID, "Pi"],
+        warnings: [`${MODEL_ID}: Apache-2.0`],
+      },
     },
   });
-  const plan = f.call.mock.calls.find((c) => c[1][1] === "plan")![1];
-  expect(plan[plan.indexOf("--base-dir") + 1]).toBe(
-    path.join(f.home, "runtime/localmodels/models"),
-  );
-  expect(plan).not.toContain("--llm");
-  expect(
-    plan.slice(plan.indexOf("--decision"), plan.indexOf("--decision") + 2),
-  ).toEqual(["--decision", "none"]);
-  expect(plan).not.toContain("--gpu");
-  expect(f.call.mock.calls.some((c) => c[1][1] === "apply")).toBe(false);
+  const plan = (result?.details as { localModelsPlan: LocalModelsPlanSummary })
+    .localModelsPlan;
+  expect(plan.planId).toMatch(/^[a-f0-9]{64}$/);
+  expect(f.call).toHaveBeenCalledTimes(1);
+  expect(f.call.mock.calls[0]?.[1]).toEqual([
+    "library",
+    "status",
+    "--base-dir",
+    path.join(f.home, "runtime", "localmodels", "models"),
+    "--json",
+  ]);
+  expect(await hasSavedLocalModelsPlan(f.home)).toBe(true);
   await expectPrivate(path.join(f.home, "runtime/localmodels/plan.json"));
 });
+
 test("plans exactly the model picked in setup and keeps it through approval", async () => {
-  const f = await fixture();
-  const planner: { quant?: string; defaultQuants: Record<string, string> } = {
-    defaultQuants: {
-      "qwen3.6-35b-a3b": "UD-IQ4_XS",
-      "inkling-2-mini": "UD-Q4_K_M",
-      "inkling-2-mini-q3-poly": "UD-Q3_K_XL",
-      "ornith-1.5-9b": "Q4_K_M",
+  const f = await fixture([
+    { id: MODEL_ID, state: "absent", recommended: true, fits_now: true },
+    {
+      id: "inkling-2-mini:UD-Q4_K_M",
+      pi_model: "localmodels-lib-inkling/inkling",
+      state: "absent",
+      recommended: false,
+      fits_now: true,
     },
-  };
-  const call = vi.fn<typeof runLocalmodels>(async (home, args, options) => {
-    if (args[0] === "stack" && args[1] === "plan") {
-      const llm = args.indexOf("--llm");
-      const id = args[llm + 1]!;
-      const quantIdx = args.indexOf("--quant");
-      if (id === "inkling-2-mini-q3-poly" && quantIdx >= 0) {
-        return {
-          code: 2,
-          stdout: "",
-          stderr:
-            "stack: --quant: inkling-2-mini-q3-poly is a Strata recipe; these pin llama.cpp only",
-        };
-      }
-      const quant =
-        planner.quant ??
-        (quantIdx >= 0 ? args[quantIdx + 1] : planner.defaultQuants[id]);
-      await writeFile(
-        args[args.indexOf("--out") + 1]!,
-        JSON.stringify({
-          schema: "localmodels.stack-plan/v1",
-          plan_id: f.id,
-          llm: {
-            model: {
-              id,
-              quant,
-            },
-          },
-        }),
-        { mode: 0o600 },
-      );
-      return { code: 0, stdout: "{}", stderr: "" };
-    }
-    return f.call(home, args, options);
-  });
-  const picked = { ...f.options, localModel: "qwen3.6-35b-a3b:UD-IQ4_XS" };
-  await prepareLocalModels(f.instance, picked, { localmodels: call });
-  const plans = () => call.mock.calls.filter((c) => c[1][1] === "plan");
-  expect(plans()[0]![1].slice(2, 4)).toEqual(["--llm", "qwen3.6-35b-a3b"]);
-  expect(plans()[0]![1]).not.toContain("--quant");
-  const inputs = JSON.parse(
-    await readFile(
-      path.join(f.home, "runtime/localmodels/plan-inputs.json"),
-      "utf8",
-    ),
-  );
-  expect(inputs.llm).toBe("qwen3.6-35b-a3b:UD-IQ4_XS");
-  // The approval retry carries the same pick and applies the saved plan.
-  await prepareLocalModels(
-    f.instance,
-    { ...picked, localModelsApproval: f.id },
-    { localmodels: call },
-  );
-  expect(plans()).toHaveLength(1);
-  expect(call.mock.calls.some((c) => c[1][1] === "apply")).toBe(true);
-  // The same pick again keeps the plan; another pick plans again.
-  await prepareLocalModels(f.instance, picked, { localmodels: call });
-  expect(plans()).toHaveLength(1);
-  // A Strata/PolyStrata recipe succeeds on the first call without --quant.
-  await prepareLocalModels(
-    f.instance,
-    { ...f.options, localModel: "inkling-2-mini-q3-poly:UD-Q3_K_XL" },
-    { localmodels: call },
-  );
-  expect(plans()).toHaveLength(2);
-  expect(plans()[1]![1]).toContain("inkling-2-mini-q3-poly");
-  expect(plans()[1]![1]).not.toContain("--quant");
-  // A non-default quant on a multi-variant llama.cpp model retries with --quant.
-  await prepareLocalModels(
-    f.instance,
-    { ...f.options, localModel: "qwen3.6-35b-a3b:UD-Q4_K_M" },
-    { localmodels: call },
-  );
-  expect(plans()).toHaveLength(4);
-  expect(plans()[2]![1]).not.toContain("--quant");
-  expect(plans()[3]![1].slice(2, 6)).toEqual([
-    "--llm",
-    "qwen3.6-35b-a3b",
-    "--quant",
-    "UD-Q4_K_M",
   ]);
-  // A planner that swaps in another quant is refused before saving its plan.
-  planner.quant = "UD-IQ3_XXS";
-  const before = await readFile(
-    path.join(f.home, "runtime/localmodels/plan.json"),
-    "utf8",
-  );
-  const swapped = await prepareLocalModels(
+  const picked = { ...f.options, localModel: "inkling-2-mini:UD-Q4_K_M" };
+  const first = await prepareLocalModels(f.instance, picked, {
+    localmodels: f.call,
+  });
+  const plan = (first?.details as { localModelsPlan: LocalModelsPlanSummary })
+    .localModelsPlan;
+  expect(plan.llm).toBe("inkling-2-mini:UD-Q4_K_M");
+  expect(
+    await prepareLocalModels(
+      f.instance,
+      { ...picked, localModelsApproval: plan.planId },
+      { localmodels: f.call },
+    ),
+  ).toBeUndefined();
+  expect(
+    f.call.mock.calls.some(
+      ([, args]) =>
+        args[1] === "download" && args[2] === "inkling-2-mini:UD-Q4_K_M",
+    ),
+  ).toBe(true);
+  // Picking another model replans for it; an unknown model returns unavailable.
+  const replanned = await prepareLocalModels(
     f.instance,
-    { ...f.options, localModel: "ornith-1.5-9b:Q4_K_M" },
-    { localmodels: call },
+    { ...f.options, localModel: MODEL_ID },
+    { localmodels: f.call },
   );
-  expect(swapped).toMatchObject({
+  expect(
+    (replanned?.details as { localModelsPlan: LocalModelsPlanSummary })
+      .localModelsPlan.llm,
+  ).toBe(MODEL_ID);
+  const missing = await prepareLocalModels(
+    f.instance,
+    { ...f.options, localModel: "unknown-model:Q4_K_M" },
+    { localmodels: f.call },
+  );
+  expect(missing).toMatchObject({
     code: 4,
     details: { code: "LOCAL_MODELS_UNAVAILABLE" },
   });
-  expect(
-    await readFile(path.join(f.home, "runtime/localmodels/plan.json"), "utf8"),
-  ).toBe(before);
 });
-test("asks review and binding for English messages", async () => {
+
+test("wrong approval never downloads and returns the saved plan summary", async () => {
   const f = await fixture();
-  await prepareLocalModels(f.instance, f.options, { localmodels: f.call });
-  await prepareLocalModels(
-    f.instance,
-    { ...f.options, localModelsApproval: f.id },
-    { localmodels: f.call },
-  );
-  for (const step of ["review", "binding"]) {
-    const args = f.call.mock.calls.find(
-      ([, args]) => args[0] === "setup" && args[1] === step,
-    )![1];
-    expect(
-      args.slice(args.indexOf("--lang"), args.indexOf("--lang") + 2),
-    ).toEqual(["--lang", "en"]);
-  }
-});
-test("a wrong confirmation never applies or replans a saved plan", async () => {
-  const f = await fixture();
-  await prepareLocalModels(f.instance, f.options, { localmodels: f.call });
+  const first = await prepareLocalModels(f.instance, f.options, {
+    localmodels: f.call,
+  });
+  const savedPlan = (
+    first?.details as { localModelsPlan: LocalModelsPlanSummary }
+  ).localModelsPlan;
   f.call.mockClear();
-  await prepareLocalModels(
+
+  const second = await prepareLocalModels(
     f.instance,
     { ...f.options, localModelsApproval: "c".repeat(64) },
     { localmodels: f.call },
   );
-  expect(
-    f.call.mock.calls.some((c) => ["plan", "apply"].includes(c[1][1]!)),
-  ).toBe(false);
-});
-test("applies exactly the approved saved plan and binds only the upstream verified descriptor", async () => {
-  const f = await fixture();
-  await prepareLocalModels(f.instance, f.options, { localmodels: f.call });
-  f.call.mockClear();
-  expect(
-    await prepareLocalModels(
-      f.instance,
-      { ...f.options, localModelsApproval: f.id },
-      { localmodels: f.call },
-    ),
-  ).toBeUndefined();
-  expect(f.call.mock.calls.find((c) => c[1][1] === "apply")![1]).toEqual([
-    "stack",
-    "apply",
-    path.join(f.home, "runtime/localmodels/plan.json"),
-    "--approve",
-    f.id,
-    "--jsonl",
-  ]);
-  expect(
-    JSON.parse(
-      await readFile(
-        path.join(f.home, "runtime/localmodels/binding.json"),
-        "utf8",
-      ),
-    ),
-  ).toEqual(f.binding);
-});
-test("reports why the planner refused and logs its output", async () => {
-  const f = await fixture();
-  const events: string[] = [];
-  f.call.mockImplementation(async () => ({
-    code: 2,
-    stdout: "",
-    stderr: "stack: no verified LLM fits this computer\n",
-  }));
-  const result = await prepareLocalModels(
-    f.instance,
-    { ...f.options, onEvent: (event) => events.push(event.message ?? "") },
-    { localmodels: f.call },
-  );
-  expect(result).toMatchObject({
-    details: { code: "LOCAL_MODELS_UNAVAILABLE" },
-    message: expect.stringContaining(
-      "stack: no verified LLM fits this computer",
-    ),
-  });
-  expect(events.join("\n")).toContain("localmodels stack plan exited with");
-});
-test("preserves structured stack-plan causeCode when the planner cannot reach the Hub", async () => {
-  const f = await fixture();
-  f.call.mockImplementation(async () => ({
-    code: 2,
-    stdout: `${JSON.stringify({
-      schema: "localmodels.stack-plan-error/v1",
-      event: "error",
-      code: "HUB_UNREACHABLE",
-      hosts: ["huggingface.co", "hf-mirror.com"],
-    })}\n`,
-    stderr: "stack: cannot reach hf-mirror.com to look up the model files\n",
-  }));
-  const result = await prepareLocalModels(f.instance, f.options, {
-    localmodels: f.call,
-  });
-  expect(result).toMatchObject({
-    details: {
-      code: "LOCAL_MODELS_UNAVAILABLE",
-      causeCode: "HUB_UNREACHABLE",
-    },
-    message: expect.stringContaining("cannot reach hf-mirror.com"),
-  });
-});
-test("never records a successful binding when apply fails", async () => {
-  const f = await fixture();
-  await prepareLocalModels(f.instance, f.options, { localmodels: f.call });
-  const original = f.call.getMockImplementation()!;
-  f.call.mockImplementation(async (...a) =>
-    a[1][1] === "apply"
-      ? { code: 2, stdout: "private", stderr: "" }
-      : original(...a),
-  );
-  expect(
-    await prepareLocalModels(
-      f.instance,
-      { ...f.options, localModelsApproval: f.id },
-      { localmodels: f.call },
-    ),
-  ).toMatchObject({ code: 4, state: "action_required" });
-  await expect(
-    stat(path.join(f.home, "runtime/localmodels/binding.json")),
-  ).rejects.toThrow();
-});
-test("reports why a deployment stopped, from output that is not captured", async () => {
-  const f = await fixture();
-  await prepareLocalModels(f.instance, f.options, { localmodels: f.call });
-  const original = f.call.getMockImplementation()!;
-  f.call.mockImplementation(async (...a) => {
-    if (a[1][1] !== "apply") return original(...a);
-    a[2]!.onOutput!(
-      '{"event":"progress","component":"llm","phase":"download","done":1,"total":2}\n',
-    );
-    a[2]!.onOutput!("stack: port 8080 is held by another program\n");
-    return { code: 1, stdout: "", stderr: "" };
-  });
-  const result = await prepareLocalModels(
-    f.instance,
-    { ...f.options, localModelsApproval: f.id },
-    { localmodels: f.call },
-  );
-  expect(result).toMatchObject({
-    details: { code: "LOCAL_MODELS_RECOVERY_REQUIRED" },
-    message:
-      "Local model installation or verification did not finish: stack: port 8080 is held by another program. Existing resources were preserved.",
-  });
-});
-test("keeps the tool's error code and reason when a deployment fails to start", async () => {
-  const f = await fixture();
-  await prepareLocalModels(f.instance, f.options, { localmodels: f.call });
-  const original = f.call.getMockImplementation()!;
-  f.call.mockImplementation(async (...a) => {
-    if (a[1][1] !== "apply") return original(...a);
-    a[2]!.onOutput!(
-      `${JSON.stringify({
-        schema: "localmodels.stack-error/v1",
-        event: "error",
-        code: "STACK_APPLY_FAILED",
-        category: "execution",
-        message: "deployment interrupted: the service may have started",
-      })}\n`,
-    );
-    return { code: 1, stdout: "", stderr: "" };
-  });
-  const result = await prepareLocalModels(
-    f.instance,
-    { ...f.options, localModelsApproval: f.id },
-    { localmodels: f.call },
-  );
-  expect(result).toMatchObject({
-    details: {
-      code: "LOCAL_MODELS_RECOVERY_REQUIRED",
-      causeCode: "STACK_APPLY_FAILED",
-    },
-    message:
-      "Local model installation or verification did not finish: deployment interrupted: the service may have started. Existing resources were preserved.",
-  });
-});
-test("normalizes refused() punctuation across missing periods, trailing periods, and empty causes", async () => {
-  for (const [stderr, want] of [
-    [
-      "stack: port 8080 is held by another program\n",
-      "The upstream planner could not create a local model plan: stack: port 8080 is held by another program. Existing resources were preserved.",
-    ],
-    [
-      "stack: no verified LLM fits this computer.\n",
-      "The upstream planner could not create a local model plan: stack: no verified LLM fits this computer. Existing resources were preserved.",
-    ],
-    [
-      "",
-      "The upstream planner could not create a local model plan. Existing resources were preserved.",
-    ],
-  ] as const) {
-    const f = await fixture();
-    f.call.mockImplementation(async () => ({ code: 2, stdout: "", stderr }));
-    const result = await prepareLocalModels(f.instance, f.options, {
-      localmodels: f.call,
-    });
-    expect(result).toMatchObject({
-      details: { code: "LOCAL_MODELS_UNAVAILABLE" },
-      message: want,
-    });
-    expect(result?.message).not.toContain("..");
-  }
-});
-test("forwards actual split JSONL byte counters but never raw output", async () => {
-  const f = await fixture();
-  await prepareLocalModels(f.instance, f.options, { localmodels: f.call });
-  const original = f.call.getMockImplementation()!;
-  f.call.mockImplementation(async (...a) => {
-    if (a[1][1] === "apply") {
-      a[2]?.onOutput?.(
-        'private token=hidden\n{"event":"progress","component":"llm","phase":"download","done":4,',
-      );
-      a[2]?.onOutput?.('"total":10}\n');
-    }
-    return original(...a);
-  });
-  await prepareLocalModels(
-    f.instance,
-    { ...f.options, localModelsApproval: f.id },
-    { localmodels: f.call },
-  );
-  expect(f.options.onEvent.mock.calls.flat()).toContainEqual(
-    expect.objectContaining({
-      progress: {
-        completed: 4,
-        total: 10,
-        unit: "bytes",
-        partial: true,
-        subject: "model",
-      },
-    }),
-  );
-  expect(JSON.stringify(f.options.onEvent.mock.calls)).not.toContain("hidden");
-});
-test("replanning requires a separate review and never silently approves", async () => {
-  const f = await fixture();
-  await prepareLocalModels(f.instance, f.options, { localmodels: f.call });
-  f.call.mockClear();
-  expect(
-    await prepareLocalModels(
-      f.instance,
-      { ...f.options, localModelsReplan: true, localModelsApproval: f.id },
-      { localmodels: f.call },
-    ),
-  ).toMatchObject({ code: 4 });
-  expect(f.call).not.toHaveBeenCalled();
-  expect(
-    await prepareLocalModels(
-      f.instance,
-      { ...f.options, localModelsReplan: true },
-      { localmodels: f.call },
-    ),
-  ).toMatchObject({ details: { code: "LOCAL_MODELS_APPROVAL_REQUIRED" } });
-  expect(f.call.mock.calls.some((c) => c[1][1] === "apply")).toBe(false);
-});
-// A deployed stack whose binding is ready, then observed not ready once.
-async function deployedThenNotReady(reason: string) {
-  const f = await fixture();
-  await prepareLocalModels(f.instance, f.options, { localmodels: f.call });
-  await prepareLocalModels(
-    f.instance,
-    { ...f.options, localModelsApproval: f.id },
-    { localmodels: f.call },
-  );
-  const ready = structuredClone(f.binding);
-  f.binding.ready = false;
-  f.binding.pi = null as never;
-  f.binding.reasons = [{ code: reason, message: "upstream text" }] as never;
-  f.call.mockClear();
-  return { ...f, ready };
-}
-test.each(["deployment-unavailable", "gateway-unavailable"])(
-  "a stopped deployed stack (%s) restarts with stack up without re-planning via stack apply",
-  async (reason) => {
-    const f = await deployedThenNotReady(reason);
-    const original = f.call.getMockImplementation()!;
-    f.call.mockImplementation(async (...a) => {
-      // stack up starts the existing deployment and gateway in place, even
-      // across a localmodels kit upgrade or retired catalog model where stack
-      // apply would fail with STACK_PLAN_CHANGED or STACK_REPLAN_FAILED.
-      if (a[1][0] === "stack" && a[1][1] === "up") {
-        Object.assign(f.binding, f.ready);
-        return {
-          code: 0,
-          stdout: JSON.stringify({
-            schema: "localmodels.stack-up/v1",
-            plan_id: f.id,
-            ok: true,
-            parts: [],
-            gateway: "started",
-            notes: [],
-          }),
-          stderr: "",
-        };
-      }
-      return original(...a);
-    });
-    expect(
-      await prepareLocalModels(f.instance, f.options, { localmodels: f.call }),
-    ).toBeUndefined();
-    const stackCalls = f.call.mock.calls.filter(
-      ([, args]) => args[0] === "stack",
-    );
-    expect(stackCalls.map(([, args]) => args)).toEqual([
-      [
-        "stack",
-        "up",
-        path.join(f.home, "runtime/localmodels/plan.json"),
-        "--share-gpu",
-        "--json",
-      ],
-    ]);
-    // Model startup can take longer than the 120 s metadata command timeout.
-    expect(stackCalls[0]![2]?.timeoutMs).toBeUndefined();
-    expect(
-      JSON.parse(
-        await readFile(
-          path.join(f.home, "runtime/localmodels/binding.json"),
-          "utf8",
-        ),
-      ),
-    ).toEqual(f.ready);
-    expect(f.options.onEvent).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kind: "log",
-        stage: "runtime",
-        message: expect.stringContaining(reason),
-      }),
-    );
-  },
-);
-test("stack up omits --share-gpu when the deployed plan was approved without GPU sharing", async () => {
-  const f = await fixture();
-  await prepareLocalModels(
-    f.instance,
-    { ...f.options, shareGpu: false },
-    { localmodels: f.call },
-  );
-  await prepareLocalModels(
-    f.instance,
-    { ...f.options, localModelsApproval: f.id },
-    { localmodels: f.call },
-  );
-  const ready = structuredClone(f.binding);
-  f.binding.ready = false;
-  f.binding.pi = null as never;
-  f.binding.reasons = [
-    { code: "deployment-unavailable", message: "stopped" },
-  ] as never;
-  f.call.mockClear();
-  const original = f.call.getMockImplementation()!;
-  f.call.mockImplementation(async (...a) => {
-    if (a[1][0] === "stack" && a[1][1] === "up") {
-      Object.assign(f.binding, ready);
-      return { code: 0, stdout: JSON.stringify({ ok: true }), stderr: "" };
-    }
-    return original(...a);
-  });
-  expect(
-    await prepareLocalModels(f.instance, f.options, { localmodels: f.call }),
-  ).toBeUndefined();
-  expect(
-    f.call.mock.calls
-      .map(([, args]) => args)
-      .filter((args) => args[0] === "stack"),
-  ).toEqual([
-    [
-      "stack",
-      "up",
-      path.join(f.home, "runtime/localmodels/plan.json"),
-      "--json",
-    ],
-  ]);
-});
-test("a saved binding observed not ready (pi-extensions-unavailable) applies the approved plan again", async () => {
-  const f = await deployedThenNotReady("pi-extensions-unavailable");
-  const original = f.call.getMockImplementation()!;
-  f.call.mockImplementation(async (...a) => {
-    // stack apply brings the stack and its Pi back.
-    if (a[1][1] === "apply") Object.assign(f.binding, f.ready);
-    return original(...a);
-  });
-  expect(
-    await prepareLocalModels(f.instance, f.options, { localmodels: f.call }),
-  ).toBeUndefined();
-  const stack = f.call.mock.calls
-    .map(([, args]) => args)
-    .filter((args) => args[0] === "stack");
-  expect(stack).toEqual([
-    [
-      "stack",
-      "apply",
-      path.join(f.home, "runtime/localmodels/plan.json"),
-      "--approve",
-      f.id,
-      "--jsonl",
-    ],
-  ]);
-  expect(
-    JSON.parse(
-      await readFile(
-        path.join(f.home, "runtime/localmodels/binding.json"),
-        "utf8",
-      ),
-    ),
-  ).toEqual(f.ready);
-  expect(f.options.onEvent).toHaveBeenCalledWith(
-    expect.objectContaining({
-      kind: "log",
-      stage: "runtime",
-      message: expect.stringContaining("pi-extensions-unavailable"),
-    }),
-  );
-});
-test("falls back to stack apply when stack up starts services but binding still needs Pi repair", async () => {
-  const f = await deployedThenNotReady("deployment-unavailable");
-  const original = f.call.getMockImplementation()!;
-  f.call.mockImplementation(async (...a) => {
-    if (a[1][0] === "stack" && a[1][1] === "up") {
-      f.binding.reasons = [
-        { code: "pi-extensions-unavailable", message: "missing jiti" },
-      ] as never;
-      return { code: 0, stdout: JSON.stringify({ ok: true }), stderr: "" };
-    }
-    if (a[1][0] === "stack" && a[1][1] === "apply")
-      Object.assign(f.binding, f.ready);
-    return original(...a);
-  });
-  expect(
-    await prepareLocalModels(f.instance, f.options, { localmodels: f.call }),
-  ).toBeUndefined();
-  expect(
-    f.call.mock.calls
-      .filter(([, args]) => args[0] === "stack")
-      .map(([, args]) => `${args[0]} ${args[1]}`),
-  ).toEqual(["stack up", "stack apply"]);
-});
-test("falls back to stack apply when stack up fails due to drift and apply repairs it", async () => {
-  const f = await deployedThenNotReady("deployment-unavailable");
-  const original = f.call.getMockImplementation()!;
-  f.call.mockImplementation(async (...a) => {
-    if (a[1][0] === "stack" && a[1][1] === "up")
-      return {
-        code: 2,
-        stdout: "",
-        stderr:
-          "stack: the deployments on this computer no longer match this plan\n",
-      };
-    if (a[1][0] === "stack" && a[1][1] === "apply")
-      Object.assign(f.binding, f.ready);
-    return original(...a);
-  });
-  expect(
-    await prepareLocalModels(f.instance, f.options, { localmodels: f.call }),
-  ).toBeUndefined();
-  expect(
-    f.call.mock.calls
-      .filter(([, args]) => args[0] === "stack")
-      .map(([, args]) => `${args[0]} ${args[1]}`),
-  ).toEqual(["stack up", "stack apply"]);
-  expect(f.options.onEvent).toHaveBeenCalledWith(
-    expect.objectContaining({
-      kind: "log",
-      stage: "runtime",
-      message: expect.stringContaining(
-        "localmodels stack up exited with code 2",
-      ),
-    }),
-  );
-});
-test.each([
-  [
-    "STACK_REPLAN_FAILED",
-    {
-      schema: "localmodels.stack-error/v1",
-      event: "error",
-      code: "STACK_APPLY_FAILED",
-      category: "guard",
-      causeCode: "STACK_REPLAN_FAILED",
-    },
-    "no longer fits this computer's current memory or model catalog",
-  ],
-  [
-    "STACK_PLAN_CHANGED",
-    {
-      schema: "localmodels.stack-error/v1",
-      event: "error",
-      code: "STACK_APPLY_FAILED",
-      category: "guard",
-      causeCode: "STACK_PLAN_CHANGED",
-      changedFields: ["llm"],
-    },
-    "changed since the plan was approved (llm)",
-  ],
-])(
-  "surfaces structured %s causeCode without raw JSON when upgrade fallback stack apply is rejected",
-  async (causeCode, payload, expectedText) => {
-    const f = await deployedThenNotReady("deployment-unavailable");
-    const original = f.call.getMockImplementation()!;
-    f.call.mockImplementation(async (...a) => {
-      if (a[1][0] === "stack" && a[1][1] === "up")
-        return {
-          code: 2,
-          stdout: "",
-          stderr: "stack: plan has no stack apply record\n",
-        };
-      if (a[1][0] === "stack" && a[1][1] === "apply") {
-        a[2]!.onOutput!(`${JSON.stringify(payload)}\n`);
-        return { code: 2, stdout: "", stderr: "" };
-      }
-      return original(...a);
-    });
-    const result = await prepareLocalModels(f.instance, f.options, {
-      localmodels: f.call,
-    });
-    expect(result).toMatchObject({
-      state: "action_required",
-      details: {
-        code: "LOCAL_MODELS_RECOVERY_REQUIRED",
-        causeCode,
-        reasons: ["deployment-unavailable"],
-      },
-      message: expect.stringContaining(expectedText),
-    });
-    expect(result?.message).not.toContain("localmodels.stack-error/v1");
-    expect(result?.message).not.toContain("{");
-  },
-);
-test("an incompatible saved plan from an older release asks for recovery and logs redacted output", async () => {
-  const f = await deployedThenNotReady("deployment-unavailable");
-  const original = f.call.getMockImplementation()!;
-  f.call.mockImplementation(async (...a) =>
-    a[1][0] === "setup" && a[1][1] === "review"
-      ? {
-          code: 2,
-          stdout: "",
-          stderr: "invalid plan schema token=sk-abcdefghijklmnopqrstuvwx\n",
-        }
-      : original(...a),
-  );
-  const result = await prepareLocalModels(f.instance, f.options, {
-    localmodels: f.call,
-  });
-  expect(result).toMatchObject({
+  expect(second).toMatchObject({
     code: 4,
-    state: "action_required",
     details: {
-      code: "LOCAL_MODELS_RECOVERY_REQUIRED",
-      causeCode: "STACK_PLAN_INVALID",
+      code: "LOCAL_MODELS_APPROVAL_REQUIRED",
+      localModelsPlan: savedPlan,
     },
   });
-  const logs = f.options.onEvent.mock.calls
-    .map(([event]) => event)
-    .filter((event) => event.kind === "log")
-    .map((event) => event.message)
-    .join("\n");
-  expect(logs).toContain("invalid plan schema");
-  expect(logs).not.toContain("sk-abcdefghijklmnopqrstuvwx");
-});
-test("a transient review launch or timeout error propagates instead of blaming the saved plan", async () => {
-  const f = await deployedThenNotReady("deployment-unavailable");
-  const original = f.call.getMockImplementation()!;
-  f.call.mockImplementation(async (...a) => {
-    if (a[1][0] === "setup" && a[1][1] === "review")
-      throw new Error("The installed localmodels tool kit is missing.");
-    return original(...a);
-  });
-  await expect(
-    prepareLocalModels(f.instance, f.options, { localmodels: f.call }),
-  ).rejects.toThrow("The installed localmodels tool kit is missing.");
-});
-test("a stack still not ready after applying the approved plan again asks for recovery", async () => {
-  const f = await deployedThenNotReady("gateway-unavailable");
-  const result = await prepareLocalModels(f.instance, f.options, {
-    localmodels: f.call,
-  });
-  expect(result).toMatchObject({
-    state: "action_required",
-    details: {
-      code: "LOCAL_MODELS_RECOVERY_REQUIRED",
-      reasons: ["gateway-unavailable"],
-    },
-  });
-  expect(
-    f.call.mock.calls.filter(([, args]) => args[1] === "apply"),
-  ).toHaveLength(1);
-  // The earlier ready binding is never replaced by one not verified.
-  expect(
-    JSON.parse(
-      await readFile(
-        path.join(f.home, "runtime/localmodels/binding.json"),
-        "utf8",
-      ),
-    ),
-  ).toEqual(f.ready);
-});
-test("normalizes terminal punctuation when binding verification fails with a sentence ending in a period", async () => {
-  const f = await fixture();
-  await prepareLocalModels(f.instance, f.options, { localmodels: f.call });
-  f.binding.ready = false;
-  f.binding.pi = null as never;
-  f.binding.reasons = [
-    {
-      code: "binding-unavailable",
-      message:
-        "Pi's configuration or this computer's state cannot be read safely. Restore the existing install and try again.",
-    },
-  ] as never;
-  const result = await prepareLocalModels(
-    f.instance,
-    { ...f.options, localModelsApproval: f.id },
-    { localmodels: f.call },
-  );
-  expect(result).toMatchObject({
-    state: "action_required",
-    details: {
-      code: "LOCAL_MODELS_RECOVERY_REQUIRED",
-      reasons: ["binding-unavailable"],
-    },
-    message:
-      "The upstream tool could not verify the local stack binding: Pi's configuration or this computer's state cannot be read safely. Restore the existing install and try again. Existing resources were preserved.",
-  });
-  expect(result?.message).not.toContain("..");
-});
-test("a failed re-apply of the approved plan reports the upstream cause", async () => {
-  const f = await deployedThenNotReady("deployment-unavailable");
-  const original = f.call.getMockImplementation()!;
-  f.call.mockImplementation(async (...a) => {
-    if (a[1][1] !== "apply") return original(...a);
-    a[2]!.onOutput!("stack: port 8080 is held by another program\n");
-    return { code: 1, stdout: "", stderr: "" };
-  });
-  expect(
-    await prepareLocalModels(f.instance, f.options, { localmodels: f.call }),
-  ).toMatchObject({
-    state: "action_required",
-    // What made it apply the plan again.
-    details: {
-      code: "LOCAL_MODELS_RECOVERY_REQUIRED",
-      reasons: ["deployment-unavailable"],
-    },
-    message: expect.stringContaining(
-      "stack: port 8080 is held by another program",
-    ),
-  });
-});
-test("a not-ready binding is never re-applied once resource choices changed", async () => {
-  const f = await deployedThenNotReady("binding-unavailable");
-  const result = await prepareLocalModels(
-    f.instance,
-    { ...f.options, shareGpu: false },
-    { localmodels: f.call },
-  );
-  expect(result).toMatchObject({
-    details: { code: "LOCAL_MODELS_RECOVERY_REQUIRED" },
-  });
-  // Resource-choice changes require replanning and must not carry stale binding reasons.
-  expect(result?.details).not.toHaveProperty("reasons");
-  expect(
-    f.call.mock.calls.some(
-      ([, args]) =>
-        args[0] === "stack" && ["plan", "up", "apply"].includes(args[1]!),
-    ),
-  ).toBe(false);
-});
-test("cancellation propagates without pretending to finish", async () => {
-  const f = await fixture();
-  const c = new AbortController();
-  c.abort();
-  await expect(
-    prepareLocalModels(
-      f.instance,
-      { ...f.options, signal: c.signal },
-      { localmodels: f.call },
-    ),
-  ).rejects.toMatchObject({ name: "AbortError" });
-  expect(f.call).not.toHaveBeenCalled();
-});
-test("Computer environment consumes the authoritative binding without parsing Pi formats", async () => {
-  const f = await fixture();
-  const { writeSetupChoice } = await import("./setup-selection.js");
-  await writeSetupChoice(f.instance, "local-models");
-  await prepareLocalModels(f.instance, f.options, { localmodels: f.call });
-  await prepareLocalModels(
-    f.instance,
-    { ...f.options, localModelsApproval: f.id },
-    { localmodels: f.call },
-  );
-  expect(await localModelsEnvironment(f.instance)).toEqual({
-    LINGER_PI_PATH: f.binding.pi.executable,
-    PI_CODING_AGENT_DIR: "/upstream/profile",
-    LINGER_LOCAL_MODELS_REVISION: "b".repeat(64),
-  });
-});
-
-test("localModelsEnvironment falls back to current bundled Pi or omits LINGER_PI_PATH when binding path is missing", async () => {
-  const f = await fixture();
-  await writeSetupChoice(f.instance, "local-models");
-  await prepareLocalModels(f.instance, f.options, { localmodels: f.call });
-  await prepareLocalModels(
-    f.instance,
-    { ...f.options, localModelsApproval: f.id },
-    { localmodels: f.call },
-  );
-  // Simulate moving or deleting the app directory persisted in binding.json.
-  await rm(f.binding.pi.executable);
-
-  const fallbackBin = path.join(f.home, "moved-app", "bin");
-  await mkdir(fallbackBin, { recursive: true });
-  const fallbackExe = path.join(fallbackBin, "pi");
-  await writeFile(fallbackExe, "#!/bin/sh\n", { mode: 0o755 });
-
-  expect(
-    await localModelsEnvironment(f.instance, {
-      resolveBundledPi: async () => ({
-        binDir: fallbackBin,
-        executable: fallbackExe,
-        version: "1.5.2",
-      }),
-    }),
-  ).toEqual({
-    LINGER_PI_PATH: fallbackExe,
-    PI_CODING_AGENT_DIR: "/upstream/profile",
-    LINGER_LOCAL_MODELS_REVISION: "b".repeat(64),
-  });
-
-  // When no bundled Pi is available, omit LINGER_PI_PATH instead of emitting a dead path.
-  const withoutFallback = await localModelsEnvironment(f.instance, {
-    resolveBundledPi: async () => undefined,
-  });
-  expect(withoutFallback).toEqual({
-    PI_CODING_AGENT_DIR: "/upstream/profile",
-    LINGER_LOCAL_MODELS_REVISION: "b".repeat(64),
-  });
-  expect(withoutFallback).not.toHaveProperty("LINGER_PI_PATH");
-
-  if (process.platform !== "win32") {
-    // A dangling symlink in binding.json is also treated as unusable.
-    await symlink(
-      path.join(f.home, "gone-app", "bin", "pi"),
-      f.binding.pi.executable,
-    );
-    expect(
-      await localModelsEnvironment(f.instance, {
-        resolveBundledPi: async () => ({
-          binDir: fallbackBin,
-          executable: fallbackExe,
-          version: "1.5.2",
-        }),
-      }),
-    ).toEqual({
-      LINGER_PI_PATH: fallbackExe,
-      PI_CODING_AGENT_DIR: "/upstream/profile",
-      LINGER_LOCAL_MODELS_REVISION: "b".repeat(64),
-    });
-  }
-});
-
-test("prepareLocalModels stops with recovery guidance instead of running doomed stack apply when a saved plan reuses a missing Pi executable", async () => {
-  const f = await deployedThenNotReady("pi-unavailable");
-  const missingPi = path.join(f.home, "Downloads", "Linger.app", "bin", "pi");
-  const planPath = path.join(f.home, "runtime/localmodels/plan.json");
-  await writeFile(
-    planPath,
-    JSON.stringify({
-      schema: "localmodels.stack-plan/v1",
-      plan_id: f.id,
-      harness: {
-        tools: [{ tool: "pi", action: "reuse", path: missingPi }],
-      },
-    }),
-    { mode: 0o600 },
-  );
-
-  const outcome = await prepareLocalModels(f.instance, f.options, {
-    localmodels: f.call,
-  });
-  expect(outcome).toMatchObject({
-    code: 4,
-    state: "action_required",
-    message:
-      "The saved local model plan references a Pi executable that no longer exists (for example after moving the Linger app). Review a new plan; existing resources were preserved.",
-    details: { code: "LOCAL_MODELS_RECOVERY_REQUIRED" },
-  });
-  expect(
-    f.call.mock.calls.some(
-      ([, args]) => args[0] === "stack" && args[1] === "apply",
-    ),
-  ).toBe(false);
-});
-// A deployed local-models setup that a quit stopped, with the model source
-// saved as `mode`, or none saved.
-async function stoppedLocalSetup(mode?: string) {
-  const f = await deployedThenNotReady("gateway-unavailable");
-  await writeSetupChoice(f.instance, "local-models");
-  if (mode) {
-    const state = path.join(f.home, "runtime/localmodels/state");
-    await mkdir(state, { recursive: true });
-    await writeFile(
-      path.join(state, "model-source.json"),
-      JSON.stringify({
-        schema: "localmodels.model-source/v1",
-        mode,
-        runtime: mode === "local" ? "pi" : "claude",
-        runtime_model: "",
-        model_label: null,
-        gateway_url: null,
-        environment: {},
-      }),
-      { mode: 0o600 },
-    );
-  }
-  const original = f.call.getMockImplementation()!;
-  f.call.mockImplementation(async (...a) => {
-    // stack up brings the stopped stack and its gateway back without re-planning.
-    if (a[1][0] === "stack" && a[1][1] === "up")
-      Object.assign(f.binding, f.ready);
-    return original(...a);
-  });
-  return f;
-}
-function commands(f: {
-  call: { mock: { calls: Parameters<typeof runLocalmodels>[] } };
-}) {
-  return f.call.mock.calls.map(([, args]) => `${args[0]} ${args[1]}`);
-}
-test.each([undefined, "local"])(
-  "a stopped local stack is restored via stack up while the model source is %s",
-  async (mode) => {
-    const f = await stoppedLocalSetup(mode);
-    expect(
-      await restoreLocalModels(f.instance, f.options, { localmodels: f.call }),
-    ).toBeUndefined();
-    expect(commands(f)).toEqual([
-      "setup binding",
-      "setup review",
-      "setup binding",
-      "stack up",
-      "setup binding",
-      "source apply",
-    ]);
-    expect(f.call.mock.calls.at(-1)![1].slice(0, 6)).toEqual([
-      "source",
-      "apply",
-      "--mode",
-      "local",
-      "--runtime",
-      "pi",
-    ]);
-  },
-);
-test("a ready local stack with no saved runtimeModel costs one binding check and never loads an arbitrary idle model", async () => {
-  for (const mode of [undefined, "local"] as const) {
-    const f = await stoppedLocalSetup(mode);
-    Object.assign(f.binding, f.ready);
-    const original = f.call.getMockImplementation()!;
-    f.call.mockImplementation(async (...a) => {
-      if (a[1][0] === "library" && a[1][1] === "status") {
-        return {
-          code: 0,
-          stdout: JSON.stringify({
-            schema: "localmodels.library-status/v1",
-            models: [
-              {
-                id: "unrequested:Q4_K_M",
-                state: "idle",
-                pi_model: "localmodels-library/unrequested/Unrequested",
-              },
-            ],
-          }),
-          stderr: "",
-        };
-      }
-      return original(...a);
-    });
-    expect(
-      await restoreLocalModels(f.instance, f.options, { localmodels: f.call }),
-    ).toBeUndefined();
-    expect(commands(f)).toEqual(["setup binding"]);
-  }
-});
-test("a ready local stack with a loaded saved library model costs only binding and library status checks", async () => {
-  const f = await stoppedLocalSetup("local");
-  Object.assign(f.binding, f.ready);
-  const targetPiModel =
-    "localmodels-library/localmodels-lib-qwen3-8-27b-ud-q4-k-m/Qwen3.8-27B-UD-Q4_K_M";
-  await writeFile(
-    path.join(f.home, "runtime/localmodels/state/model-source.json"),
-    JSON.stringify({
-      schema: "localmodels.model-source/v1",
-      mode: "local",
-      runtime: "pi",
-      runtime_model: targetPiModel,
-      model_label: "Qwen3.8 27B",
-      gateway_url: "http://127.0.0.1:18480",
-      environment: {},
-    }),
-    { mode: 0o600 },
-  );
-  const original = f.call.getMockImplementation()!;
-  f.call.mockImplementation(async (...a) => {
-    if (a[1][0] === "library" && a[1][1] === "status") {
-      return {
-        code: 0,
-        stdout: JSON.stringify({
-          schema: "localmodels.library-status/v1",
-          models: [
-            {
-              id: "qwen3.8-27b:UD-Q4_K_M",
-              state: "loaded",
-              pi_model: targetPiModel,
-            },
-          ],
-        }),
-        stderr: "",
-      };
-    }
-    return original(...a);
-  });
-  expect(
-    await restoreLocalModels(f.instance, f.options, { localmodels: f.call }),
-  ).toBeUndefined();
-  expect(commands(f)).toEqual(["setup binding", "library status"]);
-});
-test("reloads an unloaded library model after quit even when setup binding reports ready", async () => {
-  const f = await stoppedLocalSetup("local");
-  Object.assign(f.binding, f.ready);
-  const targetPiModel =
-    "localmodels-library/localmodels-lib-qwen3-8-27b-ud-q4-k-m/Qwen3.8-27B-UD-Q4_K_M";
-  await writeFile(
-    path.join(f.home, "runtime/localmodels/state/model-source.json"),
-    JSON.stringify({
-      schema: "localmodels.model-source/v1",
-      mode: "local",
-      runtime: "pi",
-      runtime_model: targetPiModel,
-      model_label: "Qwen3.8 27B",
-      gateway_url: "http://127.0.0.1:18480",
-      environment: {},
-    }),
-    { mode: 0o600 },
-  );
-  const original = f.call.getMockImplementation()!;
-  f.call.mockImplementation(async (...a) => {
-    if (a[1][0] === "library" && a[1][1] === "status") {
-      return {
-        code: 0,
-        stdout: JSON.stringify({
-          schema: "localmodels.library-status/v1",
-          models: [
-            {
-              id: "qwen3.6-35b-a3b:UD-IQ4_XS",
-              state: "idle",
-              pi_model: "localmodels-library/other/Qwen3.6",
-            },
-            {
-              id: "qwen3.8-27b:UD-Q4_K_M",
-              state: "idle",
-              pi_model: targetPiModel,
-            },
-          ],
-        }),
-        stderr: "",
-      };
-    }
-    if (a[1][0] === "library" && a[1][1] === "load") {
-      return { code: 0, stdout: "", stderr: "" };
-    }
-    if (a[1][0] === "source" && a[1][1] === "apply") {
-      return {
-        code: 0,
-        stdout: JSON.stringify({
-          schema: "localmodels.model-source-status/v1",
-          mode: "local",
-          runtime: "pi",
-          runtime_model: targetPiModel,
-        }),
-        stderr: "",
-      };
-    }
-    return original(...a);
-  });
-  expect(
-    await restoreLocalModels(f.instance, f.options, { localmodels: f.call }),
-  ).toBeUndefined();
-  expect(commands(f)).toEqual([
-    "setup binding",
-    "library status",
-    "library load",
-    "source apply",
-  ]);
-  expect(f.call.mock.calls[2]![1].slice(0, 3)).toEqual([
-    "library",
-    "load",
-    "qwen3.8-27b:UD-Q4_K_M",
-  ]);
-  expect(f.call.mock.calls[3]![1].slice(0, 8)).toEqual([
-    "source",
-    "apply",
-    "--mode",
-    "local",
-    "--runtime",
-    "pi",
-    "--model",
-    "qwen3.8-27b:UD-Q4_K_M",
-  ]);
-});
-test("isLocalRuntimeModel matches adopted localmodels/ and localmodels-library/ models while rejecting BYOK sentinels", () => {
-  expect(isLocalRuntimeModel("localmodels/localmodels-agent")).toBe(true);
-  expect(
-    isLocalRuntimeModel(
-      "localmodels-library/localmodels-lib-qwen3-8-27b/Qwen3.8-27B-UD-Q4_K_M",
-    ),
-  ).toBe(true);
-  expect(isLocalRuntimeModel("")).toBe(false);
-  expect(isLocalRuntimeModel("model")).toBe(false);
-  expect(isLocalRuntimeModel("localmodels-byok")).toBe(false);
-  expect(isLocalRuntimeModel("localmodels/localmodels-byok")).toBe(false);
-  expect(isLocalRuntimeModel("localmodels-library/localmodels-byok")).toBe(
+  expect(f.call.mock.calls.some(([, args]) => args[1] === "download")).toBe(
     false,
   );
 });
-test("reloads an unloaded adopted stack model (localmodels/localmodels-agent) when setup binding reports ready", async () => {
-  const f = await stoppedLocalSetup("local");
-  Object.assign(f.binding, f.ready);
-  const targetPiModel = "localmodels/localmodels-agent";
-  await writeFile(
-    path.join(f.home, "runtime/localmodels/state/model-source.json"),
-    JSON.stringify({
-      schema: "localmodels.model-source/v1",
-      mode: "local",
-      runtime: "pi",
-      runtime_model: targetPiModel,
-      model_label: "Qwen3.8 27B",
-      gateway_url: "http://127.0.0.1:18480",
-      environment: {},
-    }),
-    { mode: 0o600 },
-  );
-  const original = f.call.getMockImplementation()!;
-  f.call.mockImplementation(async (...a) => {
-    if (a[1][0] === "library" && a[1][1] === "status") {
-      return {
-        code: 0,
-        stdout: JSON.stringify({
-          schema: "localmodels.library-status/v1",
-          models: [
-            {
-              id: "qwen3.8-27b:UD-Q4_K_M",
-              state: "idle",
-              pi_model: targetPiModel,
-            },
-          ],
-        }),
-        stderr: "",
-      };
-    }
-    if (a[1][0] === "library" && a[1][1] === "load") {
-      return { code: 0, stdout: "", stderr: "" };
-    }
-    if (a[1][0] === "source" && a[1][1] === "apply") {
-      return {
-        code: 0,
-        stdout: JSON.stringify({
-          schema: "localmodels.model-source-status/v1",
-          mode: "local",
-          runtime: "pi",
-          runtime_model: targetPiModel,
-        }),
-        stderr: "",
-      };
-    }
-    return original(...a);
-  });
-  expect(
-    await restoreLocalModels(f.instance, f.options, { localmodels: f.call }),
-  ).toBeUndefined();
-  expect(commands(f)).toEqual([
-    "setup binding",
-    "library status",
-    "library load",
-    "source apply",
-  ]);
-  expect(f.call.mock.calls[2]![1].slice(0, 3)).toEqual([
-    "library",
-    "load",
-    "qwen3.8-27b:UD-Q4_K_M",
-  ]);
-  expect(f.call.mock.calls[3]![1].slice(0, 8)).toEqual([
-    "source",
-    "apply",
-    "--mode",
-    "local",
-    "--runtime",
-    "pi",
-    "--model",
-    "qwen3.8-27b:UD-Q4_K_M",
-  ]);
-});
-test("reloads an idle adopted stack model after stack up and falls back to generic source apply for non-adopted stacks", async () => {
-  // Adopted stack model still idle after stack up: reload and apply with --model.
-  const adopted = await stoppedLocalSetup("local");
-  const targetPiModel = "localmodels/localmodels-agent";
-  await writeFile(
-    path.join(adopted.home, "runtime/localmodels/state/model-source.json"),
-    JSON.stringify({
-      schema: "localmodels.model-source/v1",
-      mode: "local",
-      runtime: "pi",
-      runtime_model: targetPiModel,
-      model_label: "Qwen3.8 27B",
-      gateway_url: "http://127.0.0.1:18480",
-      environment: {},
-    }),
-    { mode: 0o600 },
-  );
-  const adoptedOriginal = adopted.call.getMockImplementation()!;
-  adopted.call.mockImplementation(async (...a) => {
-    if (a[1][0] === "library" && a[1][1] === "status") {
-      return {
-        code: 0,
-        stdout: JSON.stringify({
-          schema: "localmodels.library-status/v1",
-          models: [
-            {
-              id: "qwen3.8-27b:UD-Q4_K_M",
-              state: "idle",
-              pi_model: targetPiModel,
-            },
-          ],
-        }),
-        stderr: "",
-      };
-    }
-    if (a[1][0] === "library" && a[1][1] === "load") {
-      return { code: 0, stdout: "", stderr: "" };
-    }
-    return adoptedOriginal(...a);
-  });
-  expect(
-    await restoreLocalModels(adopted.instance, adopted.options, {
-      localmodels: adopted.call,
-    }),
-  ).toBeUndefined();
-  expect(commands(adopted)).toEqual([
-    "setup binding",
-    "setup review",
-    "setup binding",
-    "stack up",
-    "setup binding",
-    "library status",
-    "library load",
-    "source apply",
-  ]);
-  expect(adopted.call.mock.calls.at(-1)![1].slice(0, 8)).toEqual([
-    "source",
-    "apply",
-    "--mode",
-    "local",
-    "--runtime",
-    "pi",
-    "--model",
-    "qwen3.8-27b:UD-Q4_K_M",
-  ]);
 
-  // Non-adopted stack (no matching entry in library status): fall back to generic source apply.
-  const nonAdopted = await stoppedLocalSetup("local");
-  await writeFile(
-    path.join(nonAdopted.home, "runtime/localmodels/state/model-source.json"),
-    JSON.stringify({
-      schema: "localmodels.model-source/v1",
-      mode: "local",
-      runtime: "pi",
-      runtime_model: targetPiModel,
-      model_label: null,
-      gateway_url: "http://127.0.0.1:18480",
-      environment: {},
-    }),
-    { mode: 0o600 },
-  );
-  const nonAdoptedOriginal = nonAdopted.call.getMockImplementation()!;
-  nonAdopted.call.mockImplementation(async (...a) => {
-    if (a[1][0] === "library" && a[1][1] === "status") {
-      return {
-        code: 0,
-        stdout: JSON.stringify({
-          schema: "localmodels.library-status/v1",
-          models: [],
-        }),
-        stderr: "",
-      };
-    }
-    return nonAdoptedOriginal(...a);
-  });
-  expect(
-    await restoreLocalModels(nonAdopted.instance, nonAdopted.options, {
-      localmodels: nonAdopted.call,
-    }),
-  ).toBeUndefined();
-  expect(commands(nonAdopted)).toEqual([
-    "setup binding",
-    "setup review",
-    "setup binding",
-    "stack up",
-    "setup binding",
-    "library status",
-    "source apply",
-  ]);
-  expect(nonAdopted.call.mock.calls.at(-1)![1]).not.toContain("--model");
-});
-test("restores a switched-to-local model source even when initial setup choice was not local-models and no plan exists", async () => {
+test("downloads and loads the approved model with streaming byte progress, then skips re-download on repeat", async () => {
   const f = await fixture();
-  await writeSetupChoice(f.instance, "claude");
-  const state = path.join(f.home, "runtime/localmodels/state");
-  await mkdir(state, { recursive: true });
-  await writeFile(
-    path.join(state, "model-source.json"),
-    JSON.stringify({
-      schema: "localmodels.model-source/v1",
-      mode: "local",
-      runtime: "pi",
-      runtime_model:
-        "localmodels-library/localmodels-lib-qwen3-8-27b-ud-q4-k-m/Qwen3.8-27B-UD-Q4_K_M",
-      model_label: null,
-      gateway_url: null,
-      environment: {},
-    }),
-    { mode: 0o600 },
+  const events: unknown[] = [];
+  const first = await prepareLocalModels(
+    f.instance,
+    { ...f.options, onEvent: (e) => events.push(e) },
+    { localmodels: f.call },
   );
-  f.call.mockImplementation(async (...a) => {
-    if (a[1][0] === "library" && a[1][1] === "status") {
-      return {
-        code: 0,
-        stdout: JSON.stringify({
-          schema: "localmodels.library-status/v1",
-          models: [
-            {
-              id: "qwen3.8-27b:UD-Q4_K_M",
-              state: "idle",
-              pi_model:
-                "localmodels-library/localmodels-lib-qwen3-8-27b-ud-q4-k-m/Qwen3.8-27B-UD-Q4_K_M",
-            },
-          ],
-        }),
-        stderr: "",
-      };
-    }
-    return { code: 0, stdout: "{}", stderr: "" };
-  });
-  expect(
-    await restoreLocalModels(f.instance, f.options, { localmodels: f.call }),
-  ).toBeUndefined();
-  expect(commands(f)).toEqual([
-    "library status",
-    "library load",
-    "source apply",
-  ]);
-});
-test("reports library-model reload failure as a clean degraded outcome with no raw JSON", async () => {
-  const f = await stoppedLocalSetup("local");
-  Object.assign(f.binding, f.ready);
-  const targetPiModel =
-    "localmodels-library/localmodels-lib-qwen3-8-27b-ud-q4-k-m/Qwen3.8-27B-UD-Q4_K_M";
-  await writeFile(
-    path.join(f.home, "runtime/localmodels/state/model-source.json"),
-    JSON.stringify({
-      schema: "localmodels.model-source/v1",
-      mode: "local",
-      runtime: "pi",
-      runtime_model: targetPiModel,
-      model_label: "Qwen3.8 27B",
-      gateway_url: "http://127.0.0.1:18480",
-      environment: {},
-    }),
-    { mode: 0o600 },
-  );
-  const original = f.call.getMockImplementation()!;
-  f.call.mockImplementation(async (...a) => {
-    if (a[1][0] === "library" && a[1][1] === "status") {
-      return {
-        code: 0,
-        stdout: JSON.stringify({
-          schema: "localmodels.library-status/v1",
-          models: [
-            {
-              id: "qwen3.8-27b:UD-Q4_K_M",
-              state: "idle",
-              pi_model: targetPiModel,
-            },
-          ],
-        }),
-        stderr: "",
-      };
-    }
-    if (a[1][0] === "library" && a[1][1] === "load") {
-      // Emit final JSONL error without a trailing newline to prove buffer flush.
-      a[2]?.onOutput?.(
-        JSON.stringify({
-          event: "error",
-          code: "GATEWAY_REGISTRATION_FAILED",
-          detail: "Gateway did not answer.",
-        }),
-      );
-      return { code: 1, stdout: "", stderr: "" };
-    }
-    return original(...a);
-  });
-  const outcome = await restoreLocalModels(f.instance, f.options, {
-    localmodels: f.call,
-  });
-  expect(outcome).toMatchObject({
-    code: 1,
-    state: "failed",
-    message:
-      "Could not reload local model qwen3.8-27b:UD-Q4_K_M: Gateway did not answer.",
-    details: { code: "GATEWAY_REGISTRATION_FAILED" },
-  });
-  expect(localModelsDegradedFromOutcome(outcome!)).toEqual({
-    code: "GATEWAY_REGISTRATION_FAILED",
-    message:
-      "Could not reload local model qwen3.8-27b:UD-Q4_K_M: Gateway did not answer.",
-  });
-  expect(outcome?.message).not.toContain("..");
-  expect(outcome?.message).not.toContain("{");
-  expect(commands(f)).not.toContain("source apply");
-  // Uses idleTimeoutMs instead of a short hard wall-clock timeoutMs.
-  const loadCall = f.call.mock.calls.find(
-    ([, args]) => args[0] === "library" && args[1] === "load",
-  );
-  expect(loadCall?.[2]).toMatchObject({ idleTimeoutMs: 240_000 });
-  expect(loadCall?.[2]?.timeoutMs).toBeUndefined();
-});
-test("checks whether the saved library model itself is loaded even when a plan model is loaded, and holds lock across load and apply", async () => {
-  const f = await stoppedLocalSetup("local");
-  const targetPiModel =
-    "localmodels-library/localmodels-lib-qwen3-8-27b-ud-q4-k-m/Qwen3.8-27B-UD-Q4_K_M";
-  await writeFile(
-    path.join(f.home, "runtime/localmodels/state/model-source.json"),
-    JSON.stringify({
-      schema: "localmodels.model-source/v1",
-      mode: "local",
-      runtime: "pi",
-      runtime_model: targetPiModel,
-      model_label: "Qwen3.8 27B",
-      gateway_url: "http://127.0.0.1:18480",
-      environment: {},
-    }),
-    { mode: 0o600 },
-  );
-  const original = f.call.getMockImplementation()!;
-  let lockHeldDuringApply = false;
-  f.call.mockImplementation(async (...a) => {
-    if (a[1][0] === "library" && a[1][1] === "status") {
-      return {
-        code: 0,
-        stdout: JSON.stringify({
-          schema: "localmodels.library-status/v1",
-          models: [
-            {
-              id: "plan-model:Q4_K_M",
-              state: "loaded",
-              pi_model: "localmodels/plan-model",
-            },
-            {
-              id: "qwen3.8-27b:UD-Q4_K_M",
-              state: "idle",
-              pi_model: targetPiModel,
-            },
-          ],
-        }),
-        stderr: "",
-      };
-    }
-    if (a[1][0] === "library" && a[1][1] === "load") {
-      return { code: 0, stdout: "", stderr: "" };
-    }
-    if (a[1][0] === "source" && a[1][1] === "apply") {
-      try {
-        await withLocalModelsLock(f.home, async () => {});
-      } catch (err) {
-        if ((err as { code?: unknown }).code === INSTANCE_BUSY)
-          lockHeldDuringApply = true;
-      }
-      return { code: 0, stdout: "{}", stderr: "" };
-    }
-    return original(...a);
-  });
-  expect(
-    await restoreLocalModels(f.instance, f.options, { localmodels: f.call }),
-  ).toBeUndefined();
-  expect(commands(f)).toContain("library load");
-  expect(commands(f).at(-1)).toBe("source apply");
-  expect(lockHeldDuringApply).toBe(true);
-});
-test("handles postHeld lock timeout explicitly without falling through to source apply", async () => {
-  const f = await stoppedLocalSetup("local");
-  const targetPiModel =
-    "localmodels-library/localmodels-lib-qwen3-8-27b-ud-q4-k-m/Qwen3.8-27B-UD-Q4_K_M";
-  await writeFile(
-    path.join(f.home, "runtime/localmodels/state/model-source.json"),
-    JSON.stringify({
-      schema: "localmodels.model-source/v1",
-      mode: "local",
-      runtime: "pi",
-      runtime_model: targetPiModel,
-      model_label: "Qwen3.8 27B",
-      gateway_url: "http://127.0.0.1:18480",
-      environment: {},
-    }),
-    { mode: 0o600 },
-  );
-  let lockAttempts = 0;
-  const outcome = await restoreLocalModels(f.instance, f.options, {
-    localmodels: f.call,
-    lockWaitMs: 15,
-    lockRetryMs: 3,
-    withLock: (home, callback) => {
-      lockAttempts += 1;
-      if (lockAttempts >= 2) {
-        const busy = new Error("busy") as Error & { code: string };
-        busy.code = INSTANCE_BUSY;
-        return Promise.reject(busy);
-      }
-      return withLocalModelsLock(home, callback);
-    },
-  });
-  expect(outcome).toMatchObject({
-    code: 4,
-    state: "action_required",
-    details: { code: "LOCAL_MODELS_BUSY" },
-  });
-  expect(localModelsDegradedFromOutcome(outcome!)).toMatchObject({
-    code: "LOCAL_MODELS_BUSY",
-  });
-  expect(commands(f)).not.toContain("source apply");
-});
-test("treats loading models as active and does not fall back to idleModels[0] when saved runtimeModel is missing", async () => {
-  const f = await stoppedLocalSetup("local");
-  Object.assign(f.binding, f.ready);
-  const targetPiModel =
-    "localmodels-library/localmodels-lib-qwen3-8-27b-ud-q4-k-m/Qwen3.8-27B-UD-Q4_K_M";
-  await writeFile(
-    path.join(f.home, "runtime/localmodels/state/model-source.json"),
-    JSON.stringify({
-      schema: "localmodels.model-source/v1",
-      mode: "local",
-      runtime: "pi",
-      runtime_model: targetPiModel,
-      model_label: null,
-      gateway_url: null,
-      environment: {},
-    }),
-    { mode: 0o600 },
-  );
-  const original = f.call.getMockImplementation()!;
-  f.call.mockImplementation(async (...a) => {
-    if (a[1][0] === "library" && a[1][1] === "status") {
-      return {
-        code: 0,
-        stdout: JSON.stringify({
-          schema: "localmodels.library-status/v1",
-          models: [
-            { id: "qwen3.8-27b:UD-Q4_K_M", state: "loading" },
-            { id: "other:Q4_K_M", state: "idle" },
-          ],
-        }),
-        stderr: "",
-      };
-    }
-    return original(...a);
-  });
-  expect(
-    await restoreLocalModels(f.instance, f.options, { localmodels: f.call }),
-  ).toBeUndefined();
-  expect(commands(f)).toEqual(["setup binding", "library status"]);
-
-  // Saved runtimeModel that is not among idle models must not load idleModels[0].
-  await writeFile(
-    path.join(f.home, "runtime/localmodels/state/model-source.json"),
-    JSON.stringify({
-      schema: "localmodels.model-source/v1",
-      mode: "local",
-      runtime: "pi",
-      runtime_model: "localmodels-library/removed-model/Removed",
-      model_label: null,
-      gateway_url: null,
-      environment: {},
-    }),
-    { mode: 0o600 },
-  );
+  const planId = (first?.details as { localModelsPlan: LocalModelsPlanSummary })
+    .localModelsPlan.planId;
   f.call.mockClear();
-  f.call.mockImplementation(async (...a) => {
-    if (a[1][0] === "library" && a[1][1] === "status") {
-      return {
-        code: 0,
-        stdout: JSON.stringify({
-          schema: "localmodels.library-status/v1",
-          models: [
-            {
-              id: "other:Q4_K_M",
-              state: "idle",
-              pi_model: "localmodels-library/other/Other",
-            },
-          ],
-        }),
-        stderr: "",
-      };
-    }
-    return original(...a);
-  });
-  expect(
-    await restoreLocalModels(f.instance, f.options, { localmodels: f.call }),
-  ).toBeUndefined();
-  expect(commands(f)).toEqual(["setup binding", "library status"]);
-});
-test("unloads and reloads a failed saved local model when setup binding reports ready", async () => {
-  const f = await stoppedLocalSetup("local");
-  Object.assign(f.binding, f.ready);
-  const stackPiModel = "localmodels/localmodels-agent";
-  const modelId = "inkling-2-mini-q4-poly:UD-Q4_K_XL";
-  await writeFile(
-    path.join(f.home, "runtime/localmodels/state/model-source.json"),
-    JSON.stringify({
-      schema: "localmodels.model-source/v1",
-      mode: "local",
-      runtime: "pi",
-      runtime_model: stackPiModel,
-      model_label: "Inkling 2 Mini",
-      gateway_url: "http://127.0.0.1:47711",
-      environment: {},
-    }),
-    { mode: 0o600 },
-  );
-  const original = f.call.getMockImplementation()!;
-  f.call.mockImplementation(async (...a) => {
-    if (a[1][0] === "library" && a[1][1] === "status") {
-      return {
-        code: 0,
-        stdout: JSON.stringify({
-          schema: "localmodels.library-status/v1",
-          models: [
-            {
-              id: modelId,
-              state: "failed",
-              pi_model: stackPiModel,
-              error: {
-                code: "HEALTH_CHECK_FAILED",
-                detail: "the model server does not answer; load it again",
-              },
-            },
-          ],
-        }),
-        stderr: "",
-      };
-    }
-    if (a[1][0] === "library" && a[1][1] === "unload") {
-      return {
-        code: 0,
-        stdout: JSON.stringify({ event: "result", ok: true }),
-        stderr: "",
-      };
-    }
-    if (a[1][0] === "library" && a[1][1] === "load") {
-      return { code: 0, stdout: "", stderr: "" };
-    }
-    if (a[1][0] === "source" && a[1][1] === "apply") {
-      return {
-        code: 0,
-        stdout: JSON.stringify({
-          schema: "localmodels.model-source/v1",
-          mode: "local",
-          runtime: "pi",
-          runtime_model: stackPiModel,
-          model_label: "Inkling 2 Mini",
-          gateway_url: "http://127.0.0.1:47711",
-          environment: {},
-        }),
-        stderr: "",
-      };
-    }
-    return original(...a);
-  });
-  expect(
-    await restoreLocalModels(f.instance, f.options, { localmodels: f.call }),
-  ).toBeUndefined();
-  expect(commands(f)).toEqual([
-    "setup binding",
-    "library status",
-    "library unload",
-    "library load",
-    "source apply",
-  ]);
-  const unloadArgs = f.call.mock.calls.find(
-    ([, args]) => args[0] === "library" && args[1] === "unload",
-  )?.[1];
-  expect(unloadArgs?.[2]).toBe(modelId);
-  const loadArgs = f.call.mock.calls.find(
-    ([, args]) => args[0] === "library" && args[1] === "load",
-  )?.[1];
-  expect(loadArgs?.[2]).toBe(modelId);
-  const applyArgs = f.call.mock.calls.find(
-    ([, args]) => args[0] === "source" && args[1] === "apply",
-  )?.[1];
-  expect(applyArgs).toContain("--model");
-  expect(applyArgs).toContain(modelId);
-});
-test("surfaces a degraded outcome when recovering a failed saved local model fails or download stopped", async () => {
-  const f = await stoppedLocalSetup("local");
-  Object.assign(f.binding, f.ready);
-  const stackPiModel = "localmodels/localmodels-agent";
-  const modelId = "inkling-2-mini-q4-poly:UD-Q4_K_XL";
-  await writeFile(
-    path.join(f.home, "runtime/localmodels/state/model-source.json"),
-    JSON.stringify({
-      schema: "localmodels.model-source/v1",
-      mode: "local",
-      runtime: "pi",
-      runtime_model: stackPiModel,
-      model_label: "Inkling 2 Mini",
-      gateway_url: "http://127.0.0.1:47711",
-      environment: {},
-    }),
-    { mode: 0o600 },
-  );
-  const original = f.call.getMockImplementation()!;
-  f.call.mockImplementation(async (...a) => {
-    if (a[1][0] === "library" && a[1][1] === "status") {
-      return {
-        code: 0,
-        stdout: JSON.stringify({
-          schema: "localmodels.library-status/v1",
-          models: [
-            {
-              id: modelId,
-              state: "failed",
-              pi_model: stackPiModel,
-              error: {
-                code: "HEALTH_CHECK_FAILED",
-                detail: "the model server does not answer; load it again",
-              },
-            },
-          ],
-        }),
-        stderr: "",
-      };
-    }
-    if (a[1][0] === "library" && a[1][1] === "unload") {
-      return {
-        code: 0,
-        stdout: JSON.stringify({ event: "result", ok: true }),
-        stderr: "",
-      };
-    }
-    if (a[1][0] === "library" && a[1][1] === "load") {
-      return {
-        code: 1,
-        stdout: JSON.stringify({
-          event: "error",
-          ok: false,
-          code: "ENGINE_START_FAILED",
-          detail: "GPU driver reset",
-        }),
-        stderr: "",
-      };
-    }
-    return original(...a);
-  });
-  const loadFailed = await restoreLocalModels(f.instance, f.options, {
-    localmodels: f.call,
-  });
-  expect(loadFailed).toMatchObject({
-    code: 1,
-    state: "failed",
-    details: { code: "ENGINE_START_FAILED" },
-  });
-  expect(localModelsDegradedFromOutcome(loadFailed!)).toMatchObject({
-    code: "ENGINE_START_FAILED",
-  });
-  expect(commands(f)).toEqual([
-    "setup binding",
-    "library status",
-    "library unload",
-    "library load",
-  ]);
 
-  // A stopped download holds no model record to unload or load, but resume
-  // must still report localModelsDegraded instead of succeeding silently.
-  f.call.mockClear();
-  f.call.mockImplementation(async (...a) => {
-    if (a[1][0] === "library" && a[1][1] === "status") {
-      return {
-        code: 0,
-        stdout: JSON.stringify({
-          schema: "localmodels.library-status/v1",
-          models: [
-            {
-              id: modelId,
-              state: "failed",
-              pi_model: stackPiModel,
-              error: {
-                code: "NETWORK_UNAVAILABLE",
-                detail: "offline",
-              },
-            },
-          ],
-        }),
-        stderr: "",
-      };
-    }
-    return original(...a);
-  });
-  const stoppedDownload = await restoreLocalModels(f.instance, f.options, {
-    localmodels: f.call,
-  });
-  expect(stoppedDownload).toMatchObject({
-    code: 1,
-    state: "failed",
-    details: { code: "NETWORK_UNAVAILABLE" },
-  });
-  expect(localModelsDegradedFromOutcome(stoppedDownload!)).toMatchObject({
-    code: "NETWORK_UNAVAILABLE",
-  });
-  expect(commands(f)).toEqual(["setup binding", "library status"]);
-});
-test("lastJsonObject parses indent=1 multi-line JSON after JSONL progress lines", () => {
-  const stdout = [
-    '{"kind":"stage","stage":"download","state":"connecting"}',
-    '{"kind":"progress","unit":"bytes","completed":10,"total":20}',
-    JSON.stringify(
-      {
-        code: "MODEL_SOURCE_FAILED",
-        message: 'Failed with } and "{escaped}" in output.',
-        nested: { ok: false },
-      },
-      null,
-      1,
-    ),
-  ].join("\n");
-  expect(lastJsonObject(stdout)).toEqual({
-    code: "MODEL_SOURCE_FAILED",
-    message: 'Failed with } and "{escaped}" in output.',
-    nested: { ok: false },
-  });
-});
-test.each(["subscription", "byok"])(
-  "a model source switched to %s keeps the local stack stopped",
-  async (mode) => {
-    const f = await stoppedLocalSetup(mode);
-    expect(
-      await restoreLocalModels(f.instance, f.options, { localmodels: f.call }),
-    ).toBeUndefined();
-    expect(f.call).not.toHaveBeenCalled();
-  },
-);
-test("another setup choice never restores local models", async () => {
-  const f = await stoppedLocalSetup();
-  await writeSetupChoice(f.instance, "claude");
-  expect(
-    await restoreLocalModels(f.instance, f.options, { localmodels: f.call }),
-  ).toBeUndefined();
-  expect(f.call).not.toHaveBeenCalled();
-});
-test("a restore whose plan fails to apply reports why", async () => {
-  const f = await stoppedLocalSetup();
-  const original = f.call.getMockImplementation()!;
-  f.call.mockImplementation(async (...a) =>
-    a[1][0] === "stack" ? { code: 1, stdout: "", stderr: "" } : original(...a),
-  );
-  expect(
-    await restoreLocalModels(f.instance, f.options, { localmodels: f.call }),
-  ).toMatchObject({
-    state: "action_required",
-    details: {
-      code: "LOCAL_MODELS_RECOVERY_REQUIRED",
-      reasons: ["gateway-unavailable"],
-    },
-  });
-  expect(commands(f)).not.toContain("source apply");
-});
-test("a restore waits for a quit-time stop and checks the stack it left", async () => {
-  const f = await stoppedLocalSetup("local");
-  Object.assign(f.binding, f.ready);
-  let release!: () => void;
-  let acquired!: () => void;
-  const locked = new Promise<void>((resolve) => (acquired = resolve));
-  const stopping = withLocalModelsLock(
-    f.home,
-    () =>
-      new Promise<void>((resolve) => {
-        acquired();
-        release = () => {
-          // The stop takes the stack down before it lets go.
-          Object.assign(f.binding, {
-            ready: false,
-            pi: null,
-            reasons: [{ code: "gateway-unavailable" }],
-          });
-          resolve();
-        };
-      }),
-  );
-  await locked;
-  const restoring = restoreLocalModels(f.instance, f.options, {
-    localmodels: f.call,
-    lockRetryMs: 5,
-  });
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  expect(f.call).not.toHaveBeenCalled();
-  release();
-  await stopping;
-  expect(await restoring).toBeUndefined();
-  expect(commands(f)).toContain("stack up");
-  expect(commands(f).at(-1)).toBe("source apply");
-});
-test("a restore gives up when the stack stays locked", async () => {
-  const f = await stoppedLocalSetup("local");
-  let release!: () => void;
-  let acquired!: () => void;
-  const locked = new Promise<void>((resolve) => (acquired = resolve));
-  const held = withLocalModelsLock(
-    f.home,
-    () =>
-      new Promise<void>((resolve) => {
-        release = resolve;
-        acquired();
-      }),
-  );
-  await locked;
-  try {
-    expect(
-      await restoreLocalModels(f.instance, f.options, {
-        localmodels: f.call,
-        lockWaitMs: 30,
-        lockRetryMs: 5,
-      }),
-    ).toMatchObject({
-      state: "action_required",
-      details: { code: "LOCAL_MODELS_RECOVERY_REQUIRED" },
-    });
-    expect(f.call).not.toHaveBeenCalled();
-  } finally {
-    release();
-    await held;
-  }
-});
-// The Computer Daemon probes the lock for a moment after it starts.
-async function holdLocalModelsLock(home: string) {
-  await mkdir(path.join(home, "runtime/localmodels"), { recursive: true });
-  let release!: () => void;
-  let acquired!: () => void;
-  const locked = new Promise<void>((resolve) => (acquired = resolve));
-  const held = withLocalModelsLock(
-    home,
-    () =>
-      new Promise<void>((resolve) => {
-        release = resolve;
-        acquired();
-      }),
-  );
-  await locked;
-  return async () => {
-    release();
-    await held;
-  };
-}
-test("the lock file sits beside the localmodels state directory, where the Computer Daemon looks for it", () => {
-  const home = path.join(os.tmpdir(), "home");
-  expect(localModelsLockFile(home)).toBe(
-    path.join(
-      path.dirname(localmodelsStateDirectory(home)),
-      "operation.sqlite",
-    ),
-  );
-});
-test("the lock waits out a holder that lets go within its retry window", async () => {
-  const home = await mkdtemp(path.join(os.tmpdir(), "local-models-lock-"));
-  roots.push(home);
-  const release = await holdLocalModelsLock(home);
-  setTimeout(() => void release(), 50);
-  const callback = vi.fn(async () => "ran");
-  await expect(
-    withLocalModelsLock(home, callback, {
-      busyWindowMs: 2000,
-      busyRetryMs: 10,
-    }),
-  ).resolves.toBe("ran");
-  expect(callback).toHaveBeenCalledTimes(1);
-});
-test("the lock reports INSTANCE_BUSY after its retry window", async () => {
-  const home = await mkdtemp(path.join(os.tmpdir(), "local-models-lock-"));
-  roots.push(home);
-  const release = await holdLocalModelsLock(home);
-  try {
-    const callback = vi.fn(async () => "ran");
-    await expect(
-      withLocalModelsLock(home, callback, {
-        busyWindowMs: 50,
-        busyRetryMs: 10,
-      }),
-    ).rejects.toMatchObject({ code: "INSTANCE_BUSY" });
-    expect(callback).not.toHaveBeenCalled();
-  } finally {
-    await release();
-  }
-});
-test("a restored stack the model source refuses reports why", async () => {
-  const f = await stoppedLocalSetup();
-  const original = f.call.getMockImplementation()!;
-  f.call.mockImplementation(async (...a) =>
-    a[1][0] === "source"
-      ? {
-          code: 1,
-          stdout: JSON.stringify({ code: "GATEWAY_DOWN", message: "Down." }),
-          stderr: "",
-        }
-      : original(...a),
-  );
-  expect(
-    await restoreLocalModels(f.instance, f.options, { localmodels: f.call }),
-  ).toMatchObject({ state: "failed", details: { code: "GATEWAY_DOWN" } });
-});
-
-test("streams more than the process capture limit during an approved stack apply", async () => {
-  const f = await fixture();
-  await prepareLocalModels(f.instance, f.options, { localmodels: f.call });
-  const original = f.call.getMockImplementation()!;
-  f.call.mockImplementation(async (...args) => {
-    if (args[1][1] !== "apply") return original(...args);
-    const record =
-      JSON.stringify({
-        event: "progress",
-        component: "llm",
-        phase: "download",
-        done: 1,
-        total: 2,
-      }) + "\n";
-    const final =
-      JSON.stringify({
-        event: "progress",
-        component: "llm",
-        phase: "download",
-        done: 2,
-        total: 2,
-      }) + "\n";
-    return runProcess(
-      process.execPath,
-      [
-        "-e",
-        `process.stdout.write(${JSON.stringify(record)}.repeat(30000));process.stdout.write(${JSON.stringify(final)});`,
-      ],
-      args[2],
-    );
-  });
   expect(
     await prepareLocalModels(
-      f.instance,
-      { ...f.options, localModelsApproval: f.id },
-      { localmodels: f.call },
-    ),
-  ).toBeUndefined();
-  expect(f.options.onEvent.mock.calls.flat()).toContainEqual(
-    expect.objectContaining({
-      progress: {
-        completed: 2,
-        total: 2,
-        unit: "bytes",
-        partial: true,
-        subject: "model",
-      },
-    }),
-  );
-  expect(
-    f.call.mock.calls.find((call) => call[1][1] === "apply")?.[2]?.capture,
-  ).toBe(false);
-});
-
-test("creates the shared private model root before the main model executor can populate it", async () => {
-  const f = await fixture();
-  const invoke = vi.fn<typeof runLocalmodels>(async (home, args, options) => {
-    const root = path.join(f.home, "runtime/localmodels/models");
-    await expectPrivate(root, "directory");
-    return f.call(home, args, options);
-  });
-  await prepareLocalModels(f.instance, f.options, { localmodels: invoke });
-  expect(invoke).toHaveBeenCalled();
-});
-
-test("a new main-model plan reserves no decision model", async () => {
-  const f = await fixture();
-  await prepareLocalModels(f.instance, f.options, { localmodels: f.call });
-  const args = f.call.mock.calls.find((call) => call[1][1] === "plan")![1];
-  expect(
-    args.slice(args.indexOf("--decision"), args.indexOf("--decision") + 2),
-  ).toEqual(["--decision", "none"]);
-});
-
-test("explicit shared-GPU consent is persisted and bound into the saved main plan command", async () => {
-  const f = await fixture();
-  await prepareLocalModels(
-    f.instance,
-    { ...f.options, shareGpu: true },
-    { localmodels: f.call },
-  );
-  const args = f.call.mock.calls.find((call) => call[1][1] === "plan")![1];
-  expect(args).toContain("--share-gpu");
-  expect(
-    JSON.parse(
-      await readFile(path.join(f.instance.root, "gpu-sharing.json"), "utf8"),
-    ),
-  ).toBe(true);
-});
-
-test("changed resource consent cannot approve an earlier saved plan", async () => {
-  const f = await fixture();
-  await prepareLocalModels(
-    f.instance,
-    { ...f.options, shareGpu: true },
-    { localmodels: f.call },
-  );
-  f.call.mockClear();
-  const result = await prepareLocalModels(
-    f.instance,
-    { ...f.options, shareGpu: false, localModelsApproval: f.id },
-    { localmodels: f.call },
-  );
-  expect(result).toMatchObject({
-    state: "action_required",
-    details: { code: "LOCAL_MODELS_RECOVERY_REQUIRED" },
-  });
-  expect(
-    f.call.mock.calls.some(
-      ([, args]) =>
-        args[0] === "stack" && ["plan", "up", "apply"].includes(args[1]!),
-    ),
-  ).toBe(false);
-});
-
-test.each(["missing", "damaged", "different-plan"])(
-  "%s plan input binding cannot authorize apply",
-  async (state) => {
-    const f = await fixture();
-    await prepareLocalModels(f.instance, f.options, { localmodels: f.call });
-    const file = path.join(f.home, "runtime/localmodels/plan-inputs.json");
-    if (state === "missing") await rm(file);
-    else
-      await writeFile(
-        file,
-        state === "damaged"
-          ? "not-json"
-          : JSON.stringify({
-              planId: "c".repeat(64),
-              shareGpu: false,
-              decision: false,
-            }),
-      );
-    f.call.mockClear();
-    const result = await prepareLocalModels(
-      f.instance,
-      { ...f.options, localModelsApproval: f.id },
-      { localmodels: f.call },
-    );
-    expect(result).toMatchObject({
-      details: { code: "LOCAL_MODELS_RECOVERY_REQUIRED" },
-    });
-    expect(f.call.mock.calls.some(([, args]) => args[1] === "apply")).toBe(
-      false,
-    );
-  },
-);
-
-test("revocation requires a separate reviewed plan before any later apply", async () => {
-  const f = await fixture();
-  await prepareLocalModels(
-    f.instance,
-    { ...f.options, shareGpu: true },
-    { localmodels: f.call },
-  );
-  f.call.mockClear();
-  const result = await prepareLocalModels(
-    f.instance,
-    { ...f.options, shareGpu: false, localModelsReplan: true },
-    { localmodels: f.call },
-  );
-  expect(result).toMatchObject({
-    details: { code: "LOCAL_MODELS_APPROVAL_REQUIRED" },
-  });
-  const plan = f.call.mock.calls.find(([, args]) => args[1] === "plan")![1];
-  expect(plan).not.toContain("--share-gpu");
-  expect(f.call.mock.calls.some(([, args]) => args[1] === "apply")).toBe(false);
-  f.call.mockClear();
-  await prepareLocalModels(
-    f.instance,
-    { ...f.options, localModelsApproval: f.id },
-    { localmodels: f.call },
-  );
-  expect(f.call.mock.calls.some(([, args]) => args[1] === "apply")).toBe(true);
-});
-
-test.each([false, true])(
-  "revokes an existing queued controller before old-plan early return (failure=%s)",
-  async (failure) => {
-    const f = await fixture();
-    await prepareLocalModels(
-      f.instance,
-      { ...f.options, shareGpu: true },
-      { localmodels: f.call },
-    );
-    const control = path.join(f.home, "runtime/model-services");
-    const descriptor = {
-      schema: "localmodels.service-controller-binding/v1",
-      baseUrl: "http://127.0.0.1:18300",
-      keyFile: path.join(control, "control.key"),
-      bridgeRoot: path.join(control, "bridge"),
-    };
-    await writeFile(
-      path.join(f.instance.root, "model-services.json"),
-      JSON.stringify(descriptor),
-      { mode: 0o600 },
-    );
-    const original = f.call.getMockImplementation()!;
-    f.call.mockImplementation(async (...args) =>
-      args[1][0] === "foundations"
-        ? {
-            code: failure ? 1 : 0,
-            stdout: JSON.stringify(descriptor),
-            stderr: "private-provider-secret",
-          }
-        : original(...args),
-    );
-    f.call.mockClear();
-    const result = await prepareLocalModels(
       f.instance,
       {
         ...f.options,
-        shareGpu: false,
-        localModelsApproval: f.id,
+        localModelsApproval: planId,
+        onEvent: (e) => events.push(e),
       },
       { localmodels: f.call },
-    );
-    expect(f.call.mock.calls[0]![1].slice(0, 2)).toEqual([
-      "foundations",
-      "ensure",
-    ]);
-    const args = f.call.mock.calls[0]![1];
-    expect(args).not.toContain("--share-gpu");
-    expect(args).not.toContain("--component");
-    expect(args[args.indexOf("--main-plan") + 1]).toBe(
-      path.join(f.home, "runtime/localmodels/plan.json"),
-    );
-    expect(f.call.mock.calls[0]![2]).toMatchObject({ timeoutMs: 30_000 });
-    expect(result).toMatchObject({
-      details: {
-        code: failure
-          ? "GPU_SHARING_REVOCATION_FAILED"
-          : "LOCAL_MODELS_RECOVERY_REQUIRED",
-      },
-    });
-    expect(JSON.stringify(result)).not.toContain("private-provider-secret");
-    expect(f.call.mock.calls.some(([, args]) => args[1] === "apply")).toBe(
-      false,
-    );
-  },
-);
+    ),
+  ).toBeUndefined();
 
-test("first installation with sharing declined never starts a revocation controller", async () => {
-  const f = await fixture();
-  const result = await prepareLocalModels(
-    f.instance,
-    { ...f.options, shareGpu: false },
-    { localmodels: f.call },
-  );
-  expect(result).toMatchObject({
-    details: { code: "LOCAL_MODELS_APPROVAL_REQUIRED" },
-  });
-  expect(f.call.mock.calls[0]![1].slice(0, 2)).toEqual(["stack", "plan"]);
-  expect(f.call.mock.calls.some(([, args]) => args[0] === "foundations")).toBe(
-    false,
-  );
-});
-
-test.each([false, true])(
-  "reuses only a live verified binding without approving a saved plan (revoke=%s)",
-  async (revoke) => {
-    const f = await fixture();
-    await prepareLocalModels(
-      f.instance,
-      { ...f.options, shareGpu: true },
-      { localmodels: f.call },
-    );
-    await prepareLocalModels(
-      f.instance,
-      { ...f.options, localModelsApproval: f.id },
-      { localmodels: f.call },
-    );
-    if (!revoke)
-      await rm(path.join(f.home, "runtime/localmodels/plan-inputs.json"));
-    if (revoke) {
-      const control = path.join(f.home, "runtime/model-services");
-      const descriptor = {
-        schema: "localmodels.service-controller-binding/v1",
-        baseUrl: "http://127.0.0.1:18300",
-        keyFile: path.join(control, "control.key"),
-        bridgeRoot: path.join(control, "bridge"),
-      };
-      await writeFile(
-        path.join(f.instance.root, "model-services.json"),
-        JSON.stringify(descriptor),
-        { mode: 0o600 },
-      );
-      await writeFile(
-        path.join(f.instance.root, "foundation-selection.json"),
-        JSON.stringify(["embedding"]),
-        { mode: 0o600 },
-      );
-      const original = f.call.getMockImplementation()!;
-      f.call.mockImplementation(async (...args) =>
-        args[1][0] === "foundations"
-          ? { code: 0, stdout: JSON.stringify(descriptor), stderr: "" }
-          : original(...args),
-      );
-    }
-    f.call.mockClear();
-    expect(
-      await prepareLocalModels(
-        f.instance,
-        { ...f.options, ...(revoke ? { shareGpu: false } : {}) },
-        { localmodels: f.call },
-      ),
-    ).toBeUndefined();
-    expect(f.call.mock.calls.some(([, args]) => args[0] === "stack")).toBe(
-      false,
-    );
-    expect(
-      f.call.mock.calls.some(
-        ([, args]) => args[0] === "setup" && args[1] === "binding",
-      ),
-    ).toBe(true);
-    if (revoke)
-      expect(f.call.mock.calls[0]![1].slice(0, 2)).toEqual([
-        "foundations",
-        "ensure",
-      ]);
-    if (revoke)
-      expect(
-        JSON.parse(
-          await readFile(
-            path.join(f.home, "runtime/localmodels/plan-inputs.json"),
-            "utf8",
-          ),
-        ).shareGpu,
-      ).toBe(true);
-    else
-      await expect(
-        stat(path.join(f.home, "runtime/localmodels/plan-inputs.json")),
-      ).rejects.toThrow();
-  },
-);
-
-test("a stale stored binding with missing approval inputs cannot authorize deployment", async () => {
-  const f = await fixture();
-  await prepareLocalModels(f.instance, f.options, { localmodels: f.call });
-  await prepareLocalModels(
-    f.instance,
-    { ...f.options, localModelsApproval: f.id },
-    { localmodels: f.call },
-  );
-  await rm(path.join(f.home, "runtime/localmodels/plan-inputs.json"));
-  f.binding.ready = false;
-  f.call.mockClear();
-  const result = await prepareLocalModels(
-    f.instance,
-    { ...f.options, localModelsApproval: f.id },
-    { localmodels: f.call },
-  );
-  expect(result).toMatchObject({
-    details: { code: "LOCAL_MODELS_RECOVERY_REQUIRED" },
-  });
-  expect(f.call.mock.calls.some(([, args]) => args[0] === "stack")).toBe(false);
-});
-
-test("names what downloads and keeps the tool's counters", () => {
-  const progress = {
-    event: "progress",
-    component: "llm",
-    step: "download",
-    phase: "download",
-    done: 4,
-    total: 10,
-  };
-  // Today's tool counts one file at a time.
-  expect(stackProgress({ ...progress, bytes_per_second: 3 })).toEqual({
+  expect(f.call.mock.calls.map(([, args]) => args)).toEqual([
+    [
+      "library",
+      "status",
+      "--base-dir",
+      path.join(f.home, "runtime", "localmodels", "models"),
+      "--json",
+    ],
+    [
+      "library",
+      "download",
+      MODEL_ID,
+      "--base-dir",
+      path.join(f.home, "runtime", "localmodels", "models"),
+      "--jsonl",
+    ],
+  ]);
+  expect(events).toContainEqual({
     kind: "stage",
     stage: "runtime",
     state: "running",
     message: "Downloading the local model…",
     progress: {
-      completed: 4,
-      total: 10,
+      completed: 500,
+      total: 1000,
       unit: "bytes",
-      bytesPerSecond: 3,
-      partial: true,
       subject: "model",
+      bytesPerSecond: 250,
     },
   });
-  // Whole-component counters, once the tool sends them, replace the file's.
+
+  const persisted = JSON.parse(
+    await readFile(path.join(f.home, "runtime/localmodels/plan.json"), "utf8"),
+  ) as { approved: boolean };
+  expect(persisted.approved).toBe(true);
+
+  // Subsequent run sees the approved plan's model already loaded and returns immediately.
+  f.call.mockClear();
   expect(
-    stackProgress({ ...progress, component_done: 40, component_total: 100 })
-      ?.progress,
-  ).toEqual({ completed: 40, total: 100, unit: "bytes", subject: "model" });
-  expect(stackProgress({ ...progress, step: "engine" })?.message).toBe(
-    "Downloading the inference engine…",
-  );
-  // The engine's bytes say they are the engine's, for the page's line.
-  expect(
-    stackProgress({ ...progress, step: "engine" })?.progress?.subject,
-  ).toBe("engine");
-  expect(
-    stackProgress({ ...progress, component: "embedding", phase: "verify" })
-      ?.message,
-  ).toBe("Checking the embedding model…");
-  // A rate is bytes over elapsed time, so the tool may send a fraction.
-  expect(
-    stackProgress({ ...progress, bytes_per_second: 42123456.7 })?.progress
-      ?.bytesPerSecond,
-  ).toBe(42123457);
-  for (const rate of [-1, Number.NaN, Number.POSITIVE_INFINITY, "3"])
-    expect(
-      stackProgress({ ...progress, bytes_per_second: rate })?.progress,
-    ).not.toHaveProperty("bytesPerSecond");
-  for (const other of [
-    { ...progress, phase: "loading", done: null, total: null },
-    { ...progress, done: 11 },
-    { ...progress, event: "log" },
-  ])
-    expect(stackProgress(other)).toBeUndefined();
+    await prepareLocalModels(f.instance, f.options, { localmodels: f.call }),
+  ).toBeUndefined();
+  expect(f.call.mock.calls.map(([, args]) => args[1])).toEqual(["status"]);
 });
 
-test("extracts degraded local model details with valid reason codes only", () => {
+test("reloads an idle approved model instead of re-downloading", async () => {
+  const f = await fixture([
+    { id: MODEL_ID, state: "idle", recommended: true, fits_now: true },
+  ]);
+  const first = await prepareLocalModels(f.instance, f.options, {
+    localmodels: f.call,
+  });
+  const planId = (first?.details as { localModelsPlan: LocalModelsPlanSummary })
+    .localModelsPlan.planId;
+  f.call.mockClear();
+
+  expect(
+    await prepareLocalModels(
+      f.instance,
+      { ...f.options, localModelsApproval: planId },
+      { localmodels: f.call },
+    ),
+  ).toBeUndefined();
+  expect(f.call.mock.calls.map(([, args]) => args[1])).toEqual([
+    "status",
+    "load",
+  ]);
+});
+
+test("reports recovery required when download finishes idle with NO_ROOM_TO_LOAD", async () => {
+  const f = await fixture();
+  const first = await prepareLocalModels(f.instance, f.options, {
+    localmodels: f.call,
+  });
+  const planId = (first?.details as { localModelsPlan: LocalModelsPlanSummary })
+    .localModelsPlan.planId;
+  f.call.mockImplementation(async (_home, args, options) => {
+    if (args[1] === "status") {
+      return {
+        code: 0,
+        stdout: libraryStatusOutput([
+          { id: MODEL_ID, state: "absent", recommended: true, fits_now: true },
+        ]),
+        stderr: "",
+      };
+    }
+    const line = JSON.stringify({
+      schema: "localmodels.library-event/v1",
+      event: "result",
+      ok: true,
+      model: { id: MODEL_ID, state: "idle", note: "NO_ROOM_TO_LOAD" },
+    });
+    options?.onOutput?.(`${line}\n`);
+    return { code: 0, stdout: `${line}\n`, stderr: "" };
+  });
+
+  const outcome = await prepareLocalModels(
+    f.instance,
+    { ...f.options, localModelsApproval: planId },
+    { localmodels: f.call },
+  );
+  expect(outcome).toMatchObject({
+    code: 4,
+    details: {
+      code: "LOCAL_MODELS_RECOVERY_REQUIRED",
+      causeCode: "NO_ROOM_TO_LOAD",
+    },
+  });
+});
+
+test("refuses simultaneous replan and approval, and refuses approval without a saved plan", async () => {
+  const f = await fixture();
+  expect(
+    await prepareLocalModels(
+      f.instance,
+      {
+        ...f.options,
+        localModelsReplan: true,
+        localModelsApproval: "a".repeat(64),
+      },
+      { localmodels: f.call },
+    ),
+  ).toMatchObject({
+    code: 4,
+    details: { code: "LOCAL_MODELS_RECOVERY_REQUIRED" },
+  });
+  expect(
+    await prepareLocalModels(
+      f.instance,
+      { ...f.options, localModelsApproval: "a".repeat(64) },
+      { localmodels: f.call },
+    ),
+  ).toMatchObject({
+    code: 4,
+    details: { code: "LOCAL_MODELS_APPROVAL_REQUIRED" },
+  });
+  expect(f.call).not.toHaveBeenCalled();
+});
+
+test("reports STACK_PLAN_INVALID on corrupt saved plan until replanned", async () => {
+  const f = await fixture();
+  const root = path.join(f.home, "runtime/localmodels");
+  await privateDirectory(root);
+  await atomicPrivate(
+    path.join(root, "plan.json"),
+    JSON.stringify({
+      schema: "linger.local-model-plan/v1",
+      plan_id: "not-a-valid-sha256",
+    }),
+  );
+  expect(
+    await prepareLocalModels(f.instance, f.options, { localmodels: f.call }),
+  ).toMatchObject({
+    code: 4,
+    details: {
+      code: "LOCAL_MODELS_RECOVERY_REQUIRED",
+      causeCode: "STACK_PLAN_INVALID",
+    },
+  });
+
+  const replanned = await prepareLocalModels(
+    f.instance,
+    { ...f.options, localModelsReplan: true },
+    { localmodels: f.call },
+  );
+  expect(replanned).toMatchObject({
+    code: 4,
+    details: { code: "LOCAL_MODELS_APPROVAL_REQUIRED" },
+  });
+});
+
+test("migrates legacy localmodels.stack-plan/v1 seamlessly during upgrade without STACK_PLAN_INVALID", async () => {
+  const f = await fixture([
+    {
+      id: MODEL_ID,
+      state: "idle",
+      pi_model: "localmodels-lib-qwen3-6-35b-a3b/qwen3.6-35b-a3b",
+    },
+  ]);
+  const root = path.join(f.home, "runtime/localmodels");
+  await privateDirectory(root);
+  await atomicPrivate(
+    path.join(root, "plan.json"),
+    JSON.stringify({
+      schema: "localmodels.stack-plan/v1",
+      plan_id: "a".repeat(64),
+      llm: { model: { id: "qwen3.6-35b-a3b", quant: "UD-IQ4_XS" } },
+    }),
+  );
+
+  const outcome = await prepareLocalModels(f.instance, f.options, {
+    localmodels: f.call,
+  });
+  expect(outcome).toBeUndefined();
+  expect(f.call.mock.calls.map(([, args]) => args.slice(0, 3))).toEqual([
+    ["library", "status", "--base-dir"],
+    ["library", "load", MODEL_ID],
+  ]);
+
+  const migrated = JSON.parse(
+    await readFile(path.join(root, "plan.json"), "utf8"),
+  ) as { schema: string; model_id: string; approved: boolean };
+  expect(migrated).toMatchObject({
+    schema: "linger.local-model-plan/v1",
+    model_id: MODEL_ID,
+    approved: true,
+  });
+});
+
+test("returns LOCAL_MODELS_UNAVAILABLE when no catalog model fits", async () => {
+  const f = await fixture([
+    {
+      id: MODEL_ID,
+      state: "absent",
+      recommended: false,
+      fits_now: false,
+      availability: { downloadable: false },
+    },
+  ]);
+  expect(
+    await prepareLocalModels(f.instance, f.options, { localmodels: f.call }),
+  ).toMatchObject({
+    code: 4,
+    details: { code: "LOCAL_MODELS_UNAVAILABLE" },
+  });
+});
+
+test("localModelsEnvironment derives Pi env and revision from model-source.json only in local mode", async () => {
+  const f = await fixture();
+  const stateDir = localmodelsStateDirectory(f.home);
+  const piDir = path.join(stateDir, "pi-home", ".pi", "agent");
+  await privateDirectory(stateDir);
+  await privateDirectory(piDir);
+
+  expect(await localModelsEnvironment(f.instance)).toEqual({});
+
+  await atomicPrivate(
+    path.join(stateDir, "model-source.json"),
+    JSON.stringify({
+      schema: "localmodels.model-source/v1",
+      mode: "byok",
+      runtime: "pi",
+      runtime_model: "localmodels-byok/gpt-4o",
+      model_label: "gpt-4o",
+      gateway_url: null,
+      environment: { PI_CODING_AGENT_DIR: piDir },
+    }),
+  );
+  expect(await localModelsEnvironment(f.instance)).toEqual({});
+
+  await atomicPrivate(
+    path.join(stateDir, "model-source.json"),
+    JSON.stringify({
+      schema: "localmodels.model-source/v1",
+      mode: "local",
+      runtime: "pi",
+      runtime_model: PI_MODEL,
+      model_label: null,
+      gateway_url: null,
+      environment: { PI_CODING_AGENT_DIR: piDir },
+    }),
+  );
+  const bundled = path.join(f.home, "bundled-pi");
+  const env1 = await localModelsEnvironment(f.instance, {
+    resolveBundledPi: async () => ({
+      binDir: f.home,
+      executable: bundled,
+      version: "1.6.0",
+    }),
+  });
+  expect(env1).toMatchObject({
+    PI_CODING_AGENT_DIR: piDir,
+    LINGER_PI_PATH: bundled,
+  });
+  expect(env1.LINGER_LOCAL_MODELS_REVISION).toMatch(/^[a-f0-9]{64}$/);
+});
+
+test("restoreLocalModels reloads an idle saved local model and applies native local source via daemon", async () => {
+  const f = await fixture([
+    { id: MODEL_ID, pi_model: PI_MODEL, state: "idle" },
+  ]);
+  await writeSetupChoice(f.instance, "local-models");
+  const stateDir = localmodelsStateDirectory(f.home);
+  await privateDirectory(stateDir);
+  await atomicPrivate(
+    path.join(stateDir, "model-source.json"),
+    JSON.stringify({
+      schema: "localmodels.model-source/v1",
+      mode: "local",
+      runtime: "pi",
+      runtime_model: PI_MODEL,
+      model_label: null,
+      gateway_url: null,
+      environment: {
+        PI_CODING_AGENT_DIR: path.join(stateDir, "pi-home", ".pi", "agent"),
+      },
+    }),
+  );
+  const runDaemon = vi.fn(async () => ({
+    code: 0,
+    stdout: "{}",
+    stderr: "",
+  }));
+
+  expect(
+    await restoreLocalModels(f.instance, f.options, {
+      localmodels: f.call,
+      runDaemon,
+    }),
+  ).toBeUndefined();
+  expect(f.call.mock.calls.map(([, args]) => args)).toEqual([
+    [
+      "library",
+      "status",
+      "--base-dir",
+      path.join(f.home, "runtime", "localmodels", "models"),
+      "--json",
+    ],
+    [
+      "library",
+      "load",
+      MODEL_ID,
+      "--base-dir",
+      path.join(f.home, "runtime", "localmodels", "models"),
+      "--jsonl",
+    ],
+  ]);
+  expect(runDaemon).toHaveBeenCalledWith(
+    expect.arrayContaining([
+      "apply",
+      "--mode",
+      "local",
+      "--runtime",
+      "pi",
+      "--model",
+      MODEL_ID,
+    ]),
+    expect.anything(),
+  );
+});
+
+test("restoreLocalModels unloads a failed server record before reloading and skips stopped downloads", async () => {
+  const f = await fixture([
+    {
+      id: MODEL_ID,
+      pi_model: PI_MODEL,
+      state: "failed",
+      error: { code: "HEALTH_CHECK_FAILED", detail: "crashed" },
+    },
+  ]);
+  await writeSetupChoice(f.instance, "local-models");
+  const stateDir = localmodelsStateDirectory(f.home);
+  await privateDirectory(stateDir);
+  await atomicPrivate(
+    path.join(stateDir, "model-source.json"),
+    JSON.stringify({
+      schema: "localmodels.model-source/v1",
+      mode: "local",
+      runtime: "pi",
+      runtime_model: PI_MODEL,
+      model_label: null,
+      gateway_url: null,
+      environment: {},
+    }),
+  );
+  const runDaemon = vi.fn(async () => ({ code: 0, stdout: "{}", stderr: "" }));
+  expect(
+    await restoreLocalModels(f.instance, f.options, {
+      localmodels: f.call,
+      runDaemon,
+    }),
+  ).toBeUndefined();
+  expect(f.call.mock.calls.map(([, args]) => args[1])).toEqual([
+    "status",
+    "unload",
+    "load",
+  ]);
+
+  f.call.mockClear();
+  f.setModels([
+    {
+      id: MODEL_ID,
+      pi_model: PI_MODEL,
+      state: "failed",
+      error: { code: "NETWORK_UNAVAILABLE", detail: "offline" },
+    },
+  ]);
+  const stopped = await restoreLocalModels(f.instance, f.options, {
+    localmodels: f.call,
+    runDaemon,
+  });
+  expect(stopped).toMatchObject({
+    code: 1,
+    state: "failed",
+    details: { code: "NETWORK_UNAVAILABLE" },
+  });
+  expect(f.call.mock.calls.map(([, args]) => args[1])).toEqual(["status"]);
+});
+
+test("restoreLocalModels does nothing when the user switched to subscription or BYOK", async () => {
+  const f = await fixture([{ id: MODEL_ID, state: "idle" }]);
+  await writeSetupChoice(f.instance, "local-models");
+  const stateDir = localmodelsStateDirectory(f.home);
+  await privateDirectory(stateDir);
+  for (const mode of ["subscription", "byok"]) {
+    await atomicPrivate(
+      path.join(stateDir, "model-source.json"),
+      JSON.stringify({
+        schema: "localmodels.model-source/v1",
+        mode,
+        runtime: "pi",
+        runtime_model: "",
+        model_label: null,
+        gateway_url: null,
+        environment: {},
+      }),
+    );
+    expect(
+      await restoreLocalModels(f.instance, f.options, { localmodels: f.call }),
+    ).toBeUndefined();
+  }
+  expect(f.call).not.toHaveBeenCalled();
+});
+
+test("stackProgress maps library download, verify, load, and warm events and rejects invalid input", () => {
+  const base = {
+    schema: "localmodels.library-event/v1",
+    event: "progress",
+    model: MODEL_ID,
+    phase: "download",
+    done: 20,
+    total: 100,
+  };
+  expect(stackProgress({ ...base, bytes_per_second: 3 })).toEqual({
+    kind: "stage",
+    stage: "runtime",
+    state: "running",
+    message: "Downloading the local model…",
+    progress: {
+      completed: 20,
+      total: 100,
+      unit: "bytes",
+      subject: "model",
+      bytesPerSecond: 3,
+    },
+  });
+  expect(stackProgress({ ...base, step: "engine" })).toEqual({
+    kind: "stage",
+    stage: "runtime",
+    state: "running",
+    message: "Downloading the inference engine…",
+    progress: { completed: 20, total: 100, unit: "bytes", subject: "engine" },
+  });
+  expect(
+    stackProgress({ ...base, phase: "verify", bytes_per_second: 5 }),
+  ).toEqual({
+    kind: "stage",
+    stage: "runtime",
+    state: "running",
+    message: "Checking the local model…",
+    progress: { completed: 20, total: 100, unit: "bytes", subject: "model" },
+  });
+  expect(stackProgress({ ...base, phase: "load", done: 3, total: 7 })).toEqual({
+    kind: "stage",
+    stage: "runtime",
+    state: "running",
+    message: "Loading the local model…",
+  });
+  expect(stackProgress({ ...base, phase: "warm", done: 1, total: 2 })).toEqual({
+    kind: "stage",
+    stage: "runtime",
+    state: "running",
+    message: "Warming up the local model…",
+  });
+  expect(stackProgress({ ...base, done: 101 })).toBeUndefined();
+  expect(stackProgress({ event: "other" })).toBeUndefined();
+  expect(stackProgress(null)).toBeUndefined();
+});
+
+test("helpers classify local runtime models, lock paths, reason codes, and degraded summaries", async () => {
+  expect(isLocalRuntimeModel(PI_MODEL)).toBe(true);
+  expect(isLocalRuntimeModel("localmodels/agent")).toBe(true);
+  expect(isLocalRuntimeModel("localmodels-library/qwen")).toBe(true);
+  expect(isLocalRuntimeModel("localmodels-byok")).toBe(false);
+  expect(isLocalRuntimeModel("localmodels-byok/gpt-4o")).toBe(false);
+  expect(isLocalRuntimeModel("anthropic/claude-sonnet-4")).toBe(false);
+
+  expect(reasonCodeList(["plan-invalid", "BAD_CODE", 42])).toEqual([
+    "plan-invalid",
+  ]);
   expect(
     localModelsDegradedFromOutcome({
       code: 4,
       state: "action_required",
-      message: "The upstream tool could not verify the local stack binding.",
-      details: {
-        code: "LOCAL_MODELS_RECOVERY_REQUIRED",
-        reasons: ["binding-unavailable", "INVALID REASON", 123],
-      },
+      message: "Need recovery",
+      details: { code: "LOCAL_MODELS_BUSY", reasons: ["plan-invalid"] },
     }),
   ).toEqual({
-    code: "LOCAL_MODELS_RECOVERY_REQUIRED",
-    message: "The upstream tool could not verify the local stack binding.",
-    reasons: ["binding-unavailable"],
+    code: "LOCAL_MODELS_BUSY",
+    message: "Need recovery",
+    reasons: ["plan-invalid"],
   });
-  expect(
-    reasonCodeList(["binding-unavailable", "INVALID", 42, "plan-invalid"]),
-  ).toEqual(["binding-unavailable", "plan-invalid"]);
-  expect(
-    localModelsDegradedFromError(
-      new Error("Invalid upstream local model binding."),
-    ),
-  ).toEqual({
+  expect(localModelsDegradedFromError(new Error("boom"))).toEqual({
     code: "LOCAL_MODELS_RECOVERY_REQUIRED",
-    message: "Invalid upstream local model binding.",
+    message: "boom",
   });
+  expect(lastJsonObject('{"a":1}\n{"b":2}')).toEqual({ b: 2 });
+
+  const home = await mkdtemp(path.join(os.tmpdir(), "model-lock-"));
+  roots.push(home);
+  await mkdir(path.join(home, "runtime/localmodels"), { recursive: true });
+  expect(localModelsLockFile(home)).toContain("localmodels");
+  let release!: () => void;
+  let held!: () => void;
+  const ready = new Promise<void>((r) => (held = r));
+  const first = withLocalModelsLock(home, async () => {
+    held();
+    await new Promise<void>((r) => (release = r));
+  });
+  await ready;
+  await expect(
+    withLocalModelsLock(home, async () => {}, {
+      busyWindowMs: 20,
+      busyRetryMs: 5,
+    }),
+  ).rejects.toMatchObject({ code: INSTANCE_BUSY });
+  release();
+  await first;
+  await writeFile(path.join(home, "runtime/localmodels/marker"), "ok");
 });
+
+async function setupSourceMode(
+  mode: "local" | "subscription" | "byok",
+  extra: Record<string, unknown> = {},
+) {
+  const f = await fixture([]);
+  await writeSetupChoice(f.instance, "local-models");
+  const stateDir = localmodelsStateDirectory(f.home);
+  await privateDirectory(stateDir);
+  await atomicPrivate(
+    path.join(stateDir, "model-source.json"),
+    JSON.stringify({
+      schema: "localmodels.model-source/v1",
+      mode,
+      runtime: mode === "subscription" ? "claude" : "pi",
+      runtime_model: "",
+      model_label: null,
+      gateway_url: null,
+      environment: {},
+      ...extra,
+    }),
+  );
+  return f;
+}
+
+function commands(f: {
+  call: { mock: { calls: ReadonlyArray<[string, string[], ...unknown[]]> } };
+}): string[] {
+  return f.call.mock.calls.map(([, args]) => `${args[0]} ${args[1]}`);
+}
 
 test.each(["subscription", "byok"] as const)(
   "restores multiple previously loaded library models in %s mode without switching model-source.json",
   async (mode) => {
-    const f = await stoppedLocalSetup(mode);
+    const f = await setupSourceMode(mode);
     await writeResumeLocalModels(f.home, [
       "spark-x2.6-4b:Q4_K_M",
       "qwen3.8-27b:UD-Q4_K_M",
     ]);
     const restored: string[][] = [];
+    const runDaemon = vi.fn(async () => ({
+      code: 0,
+      stdout: "{}",
+      stderr: "",
+    }));
     f.call.mockImplementation(async (...a) => {
       if (a[1][0] === "library" && a[1][1] === "status") {
         return {
@@ -2639,15 +908,15 @@ test.each(["subscription", "byok"] as const)(
           ...f.options,
           onRestored: (models) => restored.push(models),
         },
-        { localmodels: f.call },
+        { localmodels: f.call, runDaemon },
       ),
     ).toBeUndefined();
-    // Never touches plan binding or overwrites model-source.json to local.
     expect(commands(f)).toEqual([
       "library status",
       "library load",
       "library load",
     ]);
+    expect(runDaemon).not.toHaveBeenCalled();
     expect(
       f.call.mock.calls
         .filter(([, args]) => args[0] === "library" && args[1] === "load")
@@ -2723,24 +992,13 @@ test("recovers crashed loaded models from on-disk library records after a reboot
 });
 
 test("restores multiple models in local mode, preserves savedRuntimeModel as primary, and ignores unrelated loading models", async () => {
-  const f = await stoppedLocalSetup("local");
-  Object.assign(f.binding, f.ready);
-  const primaryPiModel = "localmodels-library/model-b/Model-B";
-  await writeFile(
-    path.join(f.home, "runtime/localmodels/state/model-source.json"),
-    JSON.stringify({
-      schema: "localmodels.model-source/v1",
-      mode: "local",
-      runtime: "pi",
-      runtime_model: primaryPiModel,
-      model_label: "Model B",
-      gateway_url: "http://127.0.0.1:18480",
-      environment: {},
-    }),
-    { mode: 0o600 },
-  );
+  const primaryPiModel = "localmodels-lib-model-b-q8-0/Model-B";
+  const f = await setupSourceMode("local", {
+    runtime_model: primaryPiModel,
+    model_label: "Model B",
+  });
   await writeResumeLocalModels(f.home, ["model-a:Q4_K_M", "model-b:Q8_0"]);
-  const original = f.call.getMockImplementation()!;
+  const runDaemon = vi.fn(async () => ({ code: 0, stdout: "{}", stderr: "" }));
   f.call.mockImplementation(async (...a) => {
     if (a[1][0] === "library" && a[1][1] === "status") {
       return {
@@ -2751,7 +1009,7 @@ test("restores multiple models in local mode, preserves savedRuntimeModel as pri
             {
               id: "model-a:Q4_K_M",
               state: "idle",
-              pi_model: "localmodels-library/model-a/Model-A",
+              pi_model: "localmodels-lib-model-a-q4-k-m/Model-A",
             },
             {
               id: "model-b:Q8_0",
@@ -2767,93 +1025,52 @@ test("restores multiple models in local mode, preserves savedRuntimeModel as pri
     if (a[1][0] === "library" && a[1][1] === "load") {
       return { code: 0, stdout: "", stderr: "" };
     }
-    if (a[1][0] === "source" && a[1][1] === "apply") {
-      return { code: 0, stdout: "{}", stderr: "" };
-    }
-    return original(...a);
+    return { code: 0, stdout: "{}", stderr: "" };
   });
   const restored: string[][] = [];
   expect(
     await restoreLocalModels(
       f.instance,
       { ...f.options, onRestored: (models) => restored.push(models) },
-      { localmodels: f.call },
+      { localmodels: f.call, runDaemon },
     ),
   ).toBeUndefined();
   expect(commands(f)).toEqual([
-    "setup binding",
     "library status",
     "library load",
     "library load",
-    "source apply",
   ]);
-  const applyArgs = f.call.mock.calls.find(
-    ([, args]) => args[0] === "source" && args[1] === "apply",
-  )?.[1];
-  expect(applyArgs).toContain("--model");
-  expect(applyArgs).toContain("model-b:Q8_0");
+  expect(runDaemon).toHaveBeenCalledWith(
+    expect.arrayContaining([
+      "apply",
+      "--mode",
+      "local",
+      "--runtime",
+      "pi",
+      "--model",
+      "model-b:Q8_0",
+    ]),
+    expect.anything(),
+  );
   expect(restored).toEqual([["model-a:Q4_K_M", "model-b:Q8_0"]]);
   expect(await readResumeLocalModels(f.home)).toBeUndefined();
 });
 
-test("respects an explicit empty resume record from an intentional unload without blocking stack recovery", async () => {
-  // With a saved Quick Install plan stopped at quit, `stack up` still brings
-  // the stack and gateway back up, while `models: []` prevents reloading the
-  // intentionally unloaded library model.
-  const withPlan = await stoppedLocalSetup("local");
-  await writeFile(
-    path.join(withPlan.home, "runtime/localmodels/state/model-source.json"),
-    JSON.stringify({
-      schema: "localmodels.model-source/v1",
-      mode: "local",
-      runtime: "pi",
-      runtime_model: "localmodels-library/model-a/Model-A",
-      model_label: null,
-      gateway_url: "http://127.0.0.1:18480",
-      environment: {},
-    }),
-    { mode: 0o600 },
-  );
-  await writeResumeLocalModels(withPlan.home, []);
+test("respects an explicit empty resume record from an intentional unload", async () => {
+  const f = await setupSourceMode("local", {
+    runtime_model: "localmodels-lib-model-a-q4-k-m/Model-A",
+  });
+  await writeResumeLocalModels(f.home, []);
   expect(
-    await restoreLocalModels(withPlan.instance, withPlan.options, {
-      localmodels: withPlan.call,
+    await restoreLocalModels(f.instance, f.options, {
+      localmodels: f.call,
     }),
   ).toBeUndefined();
-  expect(commands(withPlan)).toContain("stack up");
-  expect(commands(withPlan)).not.toContain("library load");
-  expect(withPlan.call.mock.calls.at(-1)![1]).not.toContain("--model");
-
-  // Without a saved stack plan (library-only local mode), an explicit empty
-  // resume record avoids invoking localmodels altogether.
-  const withoutPlan = await fixture();
-  await writeSetupChoice(withoutPlan.instance, "claude");
-  const state = localmodelsStateDirectory(withoutPlan.home);
-  await mkdir(state, { recursive: true });
-  await writeFile(
-    path.join(state, "model-source.json"),
-    JSON.stringify({
-      schema: "localmodels.model-source/v1",
-      mode: "local",
-      runtime: "pi",
-      runtime_model: "localmodels-library/model-a/Model-A",
-      model_label: null,
-      gateway_url: "http://127.0.0.1:18480",
-      environment: {},
-    }),
-    { mode: 0o600 },
-  );
-  await writeResumeLocalModels(withoutPlan.home, []);
-  expect(
-    await restoreLocalModels(withoutPlan.instance, withoutPlan.options, {
-      localmodels: withoutPlan.call,
-    }),
-  ).toBeUndefined();
-  expect(withoutPlan.call).not.toHaveBeenCalled();
-  expect(await readResumeLocalModels(withoutPlan.home)).toEqual([]);
+  expect(f.call).not.toHaveBeenCalled();
+  expect(await readResumeLocalModels(f.home)).toEqual([]);
 });
 
-test("snapshots on-disk loaded library models in restoreByokSource before BYOK source apply unloads them", async () => {
+test("snapshots on-disk loaded library models in restoreByokSource during legacy BYOK migration", async () => {
   const f = await fixture();
   await writeSetupChoice(f.instance, "claude");
   const state = localmodelsStateDirectory(f.home);
@@ -2878,17 +1095,8 @@ test("snapshots on-disk loaded library models in restoreByokSource before BYOK s
     JSON.stringify({ id: "spark-x2.6-4b:Q4_K_M", state: "loaded" }),
     { mode: 0o644 },
   );
+  const runDaemon = vi.fn(async () => ({ code: 0, stdout: "{}", stderr: "" }));
   f.call.mockImplementation(async (...a) => {
-    if (a[1][0] === "source" && a[1][1] === "apply") {
-      // Simulate `localmodels source apply --mode byok` unloading loaded models
-      // and marking their on-disk library record idle.
-      await writeFile(
-        recordFile,
-        JSON.stringify({ id: "spark-x2.6-4b:Q4_K_M", state: "idle" }),
-        { mode: 0o644 },
-      );
-      return { code: 0, stdout: "{}", stderr: "" };
-    }
     if (a[1][0] === "library" && a[1][1] === "status") {
       return {
         code: 0,
@@ -2903,12 +1111,13 @@ test("snapshots on-disk loaded library models in restoreByokSource before BYOK s
   });
 
   const byokFailure = await restoreByokSource(f.home, f.options, {
-    localmodels: f.call,
-    fetch: async () => {
-      throw new Error("connection refused");
-    },
+    runDaemon,
   });
   expect(byokFailure).toBeUndefined();
+  expect(runDaemon).toHaveBeenCalledWith(
+    expect.arrayContaining(["apply", "--mode", "byok", "--runtime", "pi"]),
+    expect.anything(),
+  );
   expect(await readResumeLocalModels(f.home)).toEqual(["spark-x2.6-4b:Q4_K_M"]);
 
   const restored: string[][] = [];
@@ -2916,20 +1125,16 @@ test("snapshots on-disk loaded library models in restoreByokSource before BYOK s
     await restoreLocalModels(
       f.instance,
       { ...f.options, onRestored: (models) => restored.push(models) },
-      { localmodels: f.call },
+      { localmodels: f.call, runDaemon },
     ),
   ).toBeUndefined();
-  expect(commands(f)).toEqual([
-    "source apply",
-    "library status",
-    "library load",
-  ]);
+  expect(commands(f)).toEqual(["library status", "library load"]);
   expect(restored).toEqual([["spark-x2.6-4b:Q4_K_M"]]);
   expect(await readResumeLocalModels(f.home)).toBeUndefined();
 });
 
 test("continues restoring remaining models after a partial failure and preserves pending models on abort", async () => {
-  const f = await stoppedLocalSetup("subscription");
+  const f = await setupSourceMode("subscription");
   await writeResumeLocalModels(f.home, [
     "model-fail:Q4_K_M",
     "model-ok:Q4_K_M",
@@ -3011,4 +1216,269 @@ test("continues restoring remaining models after a partial failure and preserves
     ),
   ).rejects.toThrow();
   expect(await readResumeLocalModels(f.home)).toEqual(["model-2:Q4_K_M"]);
+});
+
+test("hasSavedLocalModelsPlan returns false on legacy or corrupt plan files", async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "linger-legacy-plan-"));
+  roots.push(home);
+  const lmDir = path.join(home, "runtime", "localmodels");
+  await privateDirectory(lmDir);
+  await atomicPrivate(
+    path.join(lmDir, "plan.json"),
+    JSON.stringify({
+      schema: "localmodels.stack-plan/v1",
+      plan_id: "a".repeat(64),
+    }),
+  );
+  expect(await hasSavedLocalModelsPlan(home)).toBe(false);
+});
+
+test("prepareLocalModels extracts structured note.code on idle download and persists approval while loading", async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "linger-note-code-"));
+  roots.push(home);
+  const instance = {
+    name: "default",
+    root: path.join(home, "instances", "default"),
+  } as Instance;
+  await privateDirectory(instance.root);
+  const events: unknown[] = [];
+  const baseStatus = {
+    schema: "localmodels.library-status/v1",
+    host: { gpus: [{ index: 0, name: "Test GPU" }] },
+    models: [
+      {
+        id: "qwen3-4b:Q4_K_M",
+        name: "Qwen3 4B",
+        state: "absent",
+        pi_model: "localmodels-lib-qwen3-4b/Qwen3-4B",
+        context_tokens: 32768,
+        download_bytes: 1000,
+        memory_bytes: 2000,
+        recommended: true,
+        fits_now: true,
+      },
+    ],
+  };
+  const planOutcome = await prepareLocalModels(
+    instance,
+    { signal: new AbortController().signal, onEvent: (e) => events.push(e) },
+    {
+      localmodels: vi.fn(async () => ({
+        code: 0,
+        stdout: JSON.stringify(baseStatus),
+        stderr: "",
+      })),
+    },
+  );
+  const planId = (
+    planOutcome?.details as { localModelsPlan?: LocalModelsPlanSummary }
+  )?.localModelsPlan?.planId;
+  expect(planId).toBeTruthy();
+
+  const idleNoteOutcome = await prepareLocalModels(
+    instance,
+    {
+      signal: new AbortController().signal,
+      localModelsApproval: planId,
+      onEvent: (e) => events.push(e),
+    },
+    {
+      localmodels: vi.fn(async (_h, args, opts) => {
+        if (args[1] === "status") {
+          return { code: 0, stdout: JSON.stringify(baseStatus), stderr: "" };
+        }
+        const line = JSON.stringify({
+          event: "result",
+          model: {
+            id: "qwen3-4b:Q4_K_M",
+            state: "idle",
+            note: { code: "NO_ROOM_TO_LOAD", detail: "not enough free memory" },
+          },
+        });
+        opts?.onOutput?.(`${line}\n`);
+        return {
+          code: 0,
+          stdout: "",
+          stderr: "",
+        };
+      }),
+    },
+  );
+  expect(idleNoteOutcome?.details).toMatchObject({
+    code: "LOCAL_MODELS_RECOVERY_REQUIRED",
+    causeCode: "NO_ROOM_TO_LOAD",
+  });
+
+  // Approving while the model is already loading persists approved: true.
+  const loadingStatus = {
+    ...baseStatus,
+    models: [{ ...baseStatus.models[0], state: "loading" }],
+  };
+  const loadingOutcome = await prepareLocalModels(
+    instance,
+    {
+      signal: new AbortController().signal,
+      localModelsApproval: planId,
+      onEvent: (e) => events.push(e),
+    },
+    {
+      localmodels: vi.fn(async () => ({
+        code: 0,
+        stdout: JSON.stringify(loadingStatus),
+        stderr: "",
+      })),
+    },
+  );
+  expect(loadingOutcome).toBeUndefined();
+  const savedPlan = JSON.parse(
+    await readFile(
+      path.join(home, "runtime", "localmodels", "plan.json"),
+      "utf8",
+    ),
+  ) as { approved?: boolean };
+  expect(savedPlan.approved).toBe(true);
+});
+
+test("restoreLocalModels matches legacy localmodels-library/ runtime_model and legacy stack-plan/v1", async () => {
+  const secondId = "gemma3-4b:Q4_K_M";
+  const secondPiModel = "localmodels-lib-gemma3-4b/Gemma-3-4B";
+  const f = await fixture([
+    { id: MODEL_ID, pi_model: PI_MODEL, state: "idle" },
+    { id: secondId, pi_model: secondPiModel, state: "idle" },
+  ]);
+  await writeSetupChoice(f.instance, "local-models");
+  const stateDir = localmodelsStateDirectory(f.home);
+  await privateDirectory(stateDir);
+  await atomicPrivate(
+    path.join(stateDir, "model-source.json"),
+    JSON.stringify({
+      schema: "localmodels.model-source/v1",
+      mode: "local",
+      runtime: "pi",
+      runtime_model: `localmodels-library/${secondPiModel}`,
+      model_label: null,
+      gateway_url: "http://127.0.0.1:18080",
+      environment: {},
+    }),
+  );
+  const runDaemon = vi.fn(async () => ({
+    code: 0,
+    stdout: "{}",
+    stderr: "",
+  }));
+
+  expect(
+    await restoreLocalModels(f.instance, f.options, {
+      localmodels: f.call,
+      runDaemon,
+    }),
+  ).toBeUndefined();
+  expect(f.call.mock.calls.map(([, args]) => args.slice(0, 3))).toEqual([
+    ["library", "status", "--base-dir"],
+    ["library", "load", secondId],
+  ]);
+  expect(runDaemon).toHaveBeenCalledWith(
+    expect.arrayContaining(["apply", "--mode", "local", "--model", secondId]),
+    expect.anything(),
+  );
+
+  // Also restore from a legacy localmodels.stack-plan/v1 when no resume file
+  // exists and model-source.json holds the old localmodels/localmodels-agent alias.
+  const fLegacyPlan = await fixture([
+    { id: MODEL_ID, pi_model: PI_MODEL, state: "idle" },
+    { id: secondId, pi_model: secondPiModel, state: "idle" },
+  ]);
+  await writeSetupChoice(fLegacyPlan.instance, "local-models");
+  const legacyRoot = path.join(fLegacyPlan.home, "runtime", "localmodels");
+  await privateDirectory(legacyRoot);
+  await atomicPrivate(
+    path.join(legacyRoot, "plan.json"),
+    JSON.stringify({
+      schema: "localmodels.stack-plan/v1",
+      plan_id: "b".repeat(64),
+      llm: { model: { id: "gemma3-4b", quant: "Q4_K_M" } },
+    }),
+  );
+  const legacyStateDir = localmodelsStateDirectory(fLegacyPlan.home);
+  await privateDirectory(legacyStateDir);
+  await atomicPrivate(
+    path.join(legacyStateDir, "model-source.json"),
+    JSON.stringify({
+      schema: "localmodels.model-source/v1",
+      mode: "local",
+      runtime: "pi",
+      runtime_model: "localmodels/localmodels-agent",
+      model_label: null,
+      gateway_url: "http://127.0.0.1:18080",
+      environment: {},
+    }),
+  );
+  const runDaemonLegacy = vi.fn(async () => ({
+    code: 0,
+    stdout: "{}",
+    stderr: "",
+  }));
+
+  expect(
+    await restoreLocalModels(fLegacyPlan.instance, fLegacyPlan.options, {
+      localmodels: fLegacyPlan.call,
+      runDaemon: runDaemonLegacy,
+    }),
+  ).toBeUndefined();
+  expect(
+    fLegacyPlan.call.mock.calls.map(([, args]) => args.slice(0, 3)),
+  ).toEqual([
+    ["library", "status", "--base-dir"],
+    ["library", "load", secondId],
+  ]);
+  expect(runDaemonLegacy).toHaveBeenCalledWith(
+    expect.arrayContaining(["apply", "--mode", "local", "--model", secondId]),
+    expect.anything(),
+  );
+});
+
+test("prepareLocalModels legacy plan adoption matches legacy localmodels-library/ runtime_model", async () => {
+  const secondId = "gemma3-4b:Q4_K_M";
+  const secondPiModel = "localmodels-lib-gemma3-4b/Gemma-3-4B";
+  const f = await fixture([
+    { id: MODEL_ID, pi_model: PI_MODEL, state: "idle" },
+    { id: secondId, pi_model: secondPiModel, state: "idle" },
+  ]);
+  const root = path.join(f.home, "runtime", "localmodels");
+  await privateDirectory(root);
+  await atomicPrivate(
+    path.join(root, "plan.json"),
+    JSON.stringify({
+      schema: "localmodels.stack-plan/v1",
+      plan_id: "c".repeat(64),
+    }),
+  );
+  const stateDir = localmodelsStateDirectory(f.home);
+  await privateDirectory(stateDir);
+  await atomicPrivate(
+    path.join(stateDir, "model-source.json"),
+    JSON.stringify({
+      schema: "localmodels.model-source/v1",
+      mode: "local",
+      runtime: "pi",
+      runtime_model: `localmodels-library/${secondPiModel}`,
+      model_label: null,
+      gateway_url: "http://127.0.0.1:18080",
+      environment: {},
+    }),
+  );
+
+  expect(
+    await prepareLocalModels(f.instance, f.options, {
+      localmodels: f.call,
+    }),
+  ).toBeUndefined();
+  expect(f.call.mock.calls.map(([, args]) => args.slice(0, 3))).toEqual([
+    ["library", "status", "--base-dir"],
+    ["library", "load", secondId],
+  ]);
+  const migrated = JSON.parse(
+    await readFile(path.join(root, "plan.json"), "utf8"),
+  ) as { model_id: string; approved: boolean };
+  expect(migrated).toMatchObject({ model_id: secondId, approved: true });
 });

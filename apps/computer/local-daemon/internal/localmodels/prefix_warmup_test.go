@@ -120,28 +120,20 @@ func TestPrefixWarmupSelectionStateAndDedup(t *testing.T) {
 	})
 }
 
-func TestPrefixWarmupRetriesUnreadyAndAfterEnsurePi(t *testing.T) {
+func TestPrefixWarmupRetriesUnreadyOnRefresh(t *testing.T) {
 	fake := newFakeTool(t)
 	mPoly := model("poly-one", "loaded")
 	mPoly["engine"] = "polystrata"
 	fake.write("status.json", status(mPoly))
 
-	waitGate := filepath.Join(fake.state, "harness-plan-wait")
-	if err := os.WriteFile(waitGate, []byte("1"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Remove(waitGate) })
-
 	var piReady atomic.Bool
 	var attempts atomic.Int32
-	harnessDir := filepath.Join(filepath.Dir(fake.state), "harness")
 
 	record := &recorder{}
 	library := New(Options{
 		Tool:             &fake.tool,
 		Environment:      map[string]string{"LOCALMODELS_FAKE_TOOL": "1", "PYTHONHOME": "/elsewhere", "PATH": os.Getenv("PATH")},
 		JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
-		HarnessDirectory: harnessDir,
 		Publish:          record.publish,
 		RuntimeChanged:   record.runtimeChanged,
 		ProgressInterval: time.Second,
@@ -157,21 +149,17 @@ func TestPrefixWarmupRetriesUnreadyAndAfterEnsurePi(t *testing.T) {
 
 	library.Refresh(context.Background())
 	waitFor(t, "initial unready warmup attempt", func() bool { return attempts.Load() >= 1 })
-	waitFor(t, "harness plan entered", func() bool {
-		_, err := os.Stat(filepath.Join(fake.state, "harness-plan-entered"))
-		return err == nil
-	})
 	// Still unready: another explicit Refresh retries.
 	library.Refresh(context.Background())
 	waitFor(t, "second unready retry on Refresh", func() bool { return attempts.Load() >= 2 })
 
-	// Once EnsurePi finishes, scheduleEnsurePi triggers Refresh and finishes warmup.
+	// Once ready, a subsequent Refresh finishes warmup and records it.
 	piReady.Store(true)
-	_ = os.Remove(waitGate)
-	waitFor(t, "automatic warmup retry after EnsurePi completes", func() bool {
+	library.Refresh(context.Background())
+	waitFor(t, "warmup completes on Refresh once ready", func() bool {
 		library.mu.Lock()
 		defer library.mu.Unlock()
-		return library.piExecutable != "" && library.prefixWarmed["poly-one"].ModelID == "poly-one"
+		return library.prefixWarmed["poly-one"].ModelID == "poly-one"
 	})
 	if attempts.Load() < 3 {
 		t.Fatalf("attempts = %d, want >= 3", attempts.Load())

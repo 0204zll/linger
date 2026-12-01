@@ -87,7 +87,11 @@ import {
   configureManagedCodex,
   managedRuntimeEnvironment,
 } from "./managed-codex.js";
-import { prepareRuntime, runtimeVersionFailure } from "./managed-runtimes.js";
+import {
+  prepareRuntime,
+  runtimeVersionFailure,
+  type RuntimeDescriptor,
+} from "./managed-runtimes.js";
 import {
   applyNativeSource,
   prepareByokNativeRuntime,
@@ -110,11 +114,13 @@ import {
   localModelsDegradedFromError,
   localModelsDegradedFromOutcome,
   prepareLocalModels,
+  readSavedLocalModelId,
   restoreByokSource,
   restoreLocalModels,
   type LocalModelsDegraded,
 } from "./local-models.js";
 import { clearResumeLocalModels } from "./localmodels-tool.js";
+import { resolveSourceDaemonExecutable } from "./daemon-executable.js";
 import { prepareSourceComputer } from "./source-computer.js";
 import { connectComputer, stopComputer } from "./computer.js";
 import { prepareLocalEnrollment } from "./local-enrollment.js";
@@ -1321,10 +1327,7 @@ async function runNativeSource(
     if (options.byok?.apiKey) secrets.push(options.byok.apiKey);
     if (options.setupChoice) validateSetupChoice(options.setupChoice);
     const choice = options.byok
-      ? (options.byok.runtime ??
-        (options.setupChoice && options.setupChoice !== "local-models"
-          ? options.setupChoice
-          : "claude"))
+      ? "pi"
       : (options.setupChoice ?? (await readSetupChoice(options)));
     if (!choice)
       return {
@@ -1539,19 +1542,64 @@ async function runNativeSource(
           message: `${degraded.message} (${degraded.code}) Linger is starting without local models; open the Models page to manage local models or switch to another AI runtime.\n`,
         });
       };
-      const restoreSavedLocalModel = async () => {
+      const initialDaemonExecutable = resolveSourceDaemonExecutable(current);
+      const isMissingDaemonOutcome = (
+        outcome: InstallOutcome | undefined,
+      ): boolean =>
+        (outcome?.details as { code?: string } | undefined)?.code ===
+        "MODEL_SOURCE_UNAVAILABLE";
+      let deferredSourceApply:
+        | ((daemonExecutable: string | undefined) => Promise<void>)
+        | undefined;
+      const callApplyNativeSource = (
+        mode: "local" | "subscription",
+        runtimeName: "claude" | "codex" | "pi",
+        applyOptions: Parameters<typeof applyNativeSource>[3],
+        daemonExecutable: string | undefined,
+      ) =>
+        daemonExecutable
+          ? applyNativeSource(home, mode, runtimeName, applyOptions, {
+              daemonExecutable,
+            })
+          : applyNativeSource(home, mode, runtimeName, applyOptions);
+      const callRestoreByokSource = (daemonExecutable: string | undefined) =>
+        daemonExecutable
+          ? restoreByokSource(
+              home,
+              { signal, onEvent: emit },
+              { daemonExecutable },
+            )
+          : restoreByokSource(home, { signal, onEvent: emit });
+      const restoreSavedLocalModel = async (
+        daemonExecutable = initialDaemonExecutable,
+      ) => {
         try {
           signal.throwIfAborted();
-          const restored = await restoreLocalModels(current, {
+          const restoreOptions = {
             signal,
             onEvent: emit,
-            onRestored: (models) => {
+            onRestored: (models: string[]) => {
               localModelsRestored = true;
               for (const id of models) restoredLocalModels.add(id);
             },
-          });
+          };
+          const restored = daemonExecutable
+            ? await restoreLocalModels(current, restoreOptions, {
+                daemonExecutable,
+              })
+            : await restoreLocalModels(current, restoreOptions);
           signal.throwIfAborted();
           if (restored) {
+            if (
+              !options.externalComputer &&
+              isMissingDaemonOutcome(restored) &&
+              daemonExecutable === initialDaemonExecutable
+            ) {
+              deferredSourceApply = async (installedDaemon) => {
+                await restoreSavedLocalModel(installedDaemon);
+              };
+              return;
+            }
             localModelsDegraded = localModelsDegradedFromOutcome(restored);
             logLocalModelsDegraded(localModelsDegraded);
           }
@@ -1574,49 +1622,66 @@ async function runNativeSource(
       const runtime = (async () => {
         try {
           if (restoredByok) {
-            runtimeOutcome = await prepareByokNativeRuntime(
-              restoredByok.runtime,
-              {
-                home,
-                signal,
-                onEvent: emit,
-                ...reuseOptions,
-                onDescriptor: (descriptor) =>
-                  options.onRuntimeDescriptors?.([descriptor]),
-              },
-            );
-            // A gateway that does not come back leaves the services usable,
-            // so start mounting it eagerly in the background without blocking
-            // migrations, then restore any previously loaded library models
-            // afterwards because `source apply --mode byok` unloads local models
-            // before mounting BYOK.
+            runtimeOutcome = await prepareByokNativeRuntime("pi", {
+              home,
+              signal,
+              onEvent: emit,
+              ...reuseOptions,
+              onDescriptor: (descriptor) =>
+                options.onRuntimeDescriptors?.([descriptor]),
+            });
+            // A failed BYOK reconciliation still leaves the services usable,
+            // so reconcile in the background without blocking migrations and
+            // restore any previously loaded library models afterwards.
             if (!runtimeOutcome) {
               startRuntimeRecovery(async () => {
-                byokGateway = await restoreByokSource(home, {
-                  signal,
-                  onEvent: emit,
-                });
+                byokGateway = await callRestoreByokSource(
+                  initialDaemonExecutable,
+                );
+                if (
+                  !options.externalComputer &&
+                  byokGateway?.code === "MODEL_SOURCE_UNAVAILABLE"
+                ) {
+                  byokGateway = undefined;
+                  deferredSourceApply = async (installedDaemon) => {
+                    byokGateway = await callRestoreByokSource(installedDaemon);
+                    signal.throwIfAborted();
+                    if (await hasPendingLibraryModelsToRestore(home))
+                      await restoreSavedLocalModel(installedDaemon);
+                  };
+                  return;
+                }
                 signal.throwIfAborted();
                 if (await hasPendingLibraryModelsToRestore(home))
                   await restoreSavedLocalModel();
               });
             }
           } else if (options.byok) {
-            const byokRuntime =
-              choice === "local-models"
-                ? (options.byok.runtime ?? "claude")
-                : choice;
-            runtimeOutcome = await prepareByokRuntime(
-              { ...options.byok, runtime: byokRuntime },
-              {
-                onDescriptor: (descriptor) =>
-                  options.onRuntimeDescriptors?.([descriptor]),
-                home,
-                signal,
-                onEvent: emit,
-                resolveEnv: lazyManagedRuntimeEnv,
-              },
-            );
+            const byokConfig = { ...options.byok, runtime: "pi" as const };
+            const byokOptions = {
+              onDescriptor: (descriptor: RuntimeDescriptor) =>
+                options.onRuntimeDescriptors?.([descriptor]),
+              home,
+              signal,
+              onEvent: emit,
+              resolveEnv: lazyManagedRuntimeEnv,
+            };
+            const runByokPrep = (daemonExecutable: string | undefined) =>
+              daemonExecutable
+                ? prepareByokRuntime(byokConfig, byokOptions, {
+                    daemonExecutable,
+                  })
+                : prepareByokRuntime(byokConfig, byokOptions);
+            runtimeOutcome = await runByokPrep(initialDaemonExecutable);
+            if (
+              !options.externalComputer &&
+              isMissingDaemonOutcome(runtimeOutcome)
+            ) {
+              runtimeOutcome = undefined;
+              deferredSourceApply = async (installedDaemon) => {
+                runtimeOutcome = await runByokPrep(installedDaemon);
+              };
+            }
           } else if (restoredSubscription) {
             // Keep the saved subscription source without re-running
             // `source apply --mode subscription` (which unloads loaded local
@@ -1652,92 +1717,117 @@ async function runNativeSource(
             const switchedAway =
               !explicitLocal && (saved?.mode ?? "local") !== "local";
             if (!switchedAway) {
-              const runLocalModelsPrep = async () => {
-                let prepared: InstallOutcome | undefined;
-                try {
-                  prepared = await prepareLocalModels(current, {
-                    shareGpu: options.shareGpu,
-                    signal,
-                    onEvent: emit,
-                    ...(options.localModel
-                      ? { localModel: options.localModel }
-                      : {}),
-                    ...(resumeLocalModels
-                      ? { lockWaitMs: LOCAL_MODELS_LOCK_WAIT_MS }
-                      : {}),
-                    localModelsApproval: options.localModelsApproval,
-                    localModelsReplan: options.localModelsReplan,
-                  });
-                  signal.throwIfAborted();
-                } catch (error) {
-                  if (!resumeLocalModels || signal.aborted) throw error;
-                  localModelsDegraded = localModelsDegradedFromError(error);
-                }
-                if (prepared && resumeLocalModels) {
-                  // Failing a resume for local models would lock the person out
-                  // of the workspace and the Models page that switches runtimes.
-                  localModelsDegraded =
-                    localModelsDegradedFromOutcome(prepared);
-                } else {
-                  runtimeOutcome = prepared;
-                }
-                if (localModelsDegraded) {
-                  logLocalModelsDegraded(localModelsDegraded);
-                }
-                // A person who chose local models just now makes them the
-                // source, replacing one an earlier setup left. A restart reads
-                // the choice from setup-choice.json and passes no approval, so a
-                // source the person switched since on the Models page stays.
-                if (
-                  !runtimeOutcome &&
-                  !localModelsDegraded &&
-                  (options.setupChoice === "local-models" ||
-                    options.localModelsApproval)
-                )
-                  runtimeOutcome = await applyNativeSource(
-                    home,
-                    "local",
-                    "pi",
-                    {
-                      signal,
-                      onEvent: emit,
-                    },
-                  );
-                else if (
-                  !runtimeOutcome &&
-                  !localModelsDegraded &&
-                  !options.localModelsReplan &&
-                  ((restoredLocal &&
-                    isLocalRuntimeModel(restoredLocal.runtimeModel)) ||
-                    (await hasPendingLibraryModelsToRestore(home)))
-                )
-                  await restoreSavedLocalModel();
-              };
-              // Degraded-tolerant resumes convert local-model failures into
-              // warnings rather than aborting migrations, so start them eagerly
-              // in the background without blocking migrations or service startup.
-              if (resumeLocalModels && !explicitLocal) {
-                startRuntimeRecovery(runLocalModelsPrep);
-              } else {
-                await runLocalModelsPrep();
-              }
-            }
-          } else if (restoredLocal) {
-            // Setup originally chose a subscription runtime, then the person
-            // switched to local mode on Settings -> Models. Preserve local mode
-            // and restore the saved local model instead of overwriting
-            // model-source.json back to subscription.
-            runtimeOutcome = await prepareByokNativeRuntime(
-              restoredLocal.runtime,
-              {
+              runtimeOutcome = await prepareByokNativeRuntime("pi", {
                 home,
                 signal,
                 onEvent: emit,
                 ...reuseOptions,
                 onDescriptor: (descriptor) =>
                   options.onRuntimeDescriptors?.([descriptor]),
-              },
-            );
+              });
+              if (!runtimeOutcome) {
+                const runLocalModelsPrep = async () => {
+                  let prepared: InstallOutcome | undefined;
+                  try {
+                    prepared = await prepareLocalModels(current, {
+                      shareGpu: options.shareGpu,
+                      signal,
+                      onEvent: emit,
+                      ...(options.localModel
+                        ? { localModel: options.localModel }
+                        : {}),
+                      ...(resumeLocalModels
+                        ? { lockWaitMs: LOCAL_MODELS_LOCK_WAIT_MS }
+                        : {}),
+                      localModelsApproval: options.localModelsApproval,
+                      localModelsReplan: options.localModelsReplan,
+                    });
+                    signal.throwIfAborted();
+                  } catch (error) {
+                    if (!resumeLocalModels || signal.aborted) throw error;
+                    localModelsDegraded = localModelsDegradedFromError(error);
+                  }
+                  if (prepared && resumeLocalModels) {
+                    // Failing a resume for local models would lock the person out
+                    // of the workspace and the Models page that switches runtimes.
+                    localModelsDegraded =
+                      localModelsDegradedFromOutcome(prepared);
+                  } else {
+                    runtimeOutcome = prepared;
+                  }
+                  if (localModelsDegraded) {
+                    logLocalModelsDegraded(localModelsDegraded);
+                  }
+                  // A person who chose local models just now makes them the
+                  // source, replacing one an earlier setup left. A restart reads
+                  // the choice from setup-choice.json and passes no approval, so a
+                  // source the person switched since on the Models page stays.
+                  if (
+                    !runtimeOutcome &&
+                    !localModelsDegraded &&
+                    (options.setupChoice === "local-models" ||
+                      options.localModelsApproval)
+                  ) {
+                    const localModelTarget =
+                      options.localModel ?? (await readSavedLocalModelId(home));
+                    const localApplyOptions = {
+                      signal,
+                      onEvent: emit,
+                      ...(localModelTarget ? { model: localModelTarget } : {}),
+                    };
+                    runtimeOutcome = await callApplyNativeSource(
+                      "local",
+                      "pi",
+                      localApplyOptions,
+                      initialDaemonExecutable,
+                    );
+                    if (
+                      !options.externalComputer &&
+                      isMissingDaemonOutcome(runtimeOutcome)
+                    ) {
+                      runtimeOutcome = undefined;
+                      deferredSourceApply = async (installedDaemon) => {
+                        runtimeOutcome = await callApplyNativeSource(
+                          "local",
+                          "pi",
+                          localApplyOptions,
+                          installedDaemon,
+                        );
+                      };
+                    }
+                  } else if (
+                    !runtimeOutcome &&
+                    !localModelsDegraded &&
+                    !options.localModelsReplan &&
+                    ((restoredLocal &&
+                      isLocalRuntimeModel(restoredLocal.runtimeModel)) ||
+                      (await hasPendingLibraryModelsToRestore(home)))
+                  )
+                    await restoreSavedLocalModel();
+                };
+                // Degraded-tolerant resumes convert local-model failures into
+                // warnings rather than aborting migrations, so start them eagerly
+                // in the background without blocking migrations or service startup.
+                if (resumeLocalModels && !explicitLocal) {
+                  startRuntimeRecovery(runLocalModelsPrep);
+                } else {
+                  await runLocalModelsPrep();
+                }
+              }
+            }
+          } else if (restoredLocal) {
+            // Setup originally chose a subscription runtime, then the person
+            // switched to local mode on Settings -> Models. Local models always
+            // run directly on Pi regardless of any legacy runtime recorded in
+            // pre-direct-Pi state.
+            runtimeOutcome = await prepareByokNativeRuntime("pi", {
+              home,
+              signal,
+              onEvent: emit,
+              ...reuseOptions,
+              onDescriptor: (descriptor) =>
+                options.onRuntimeDescriptors?.([descriptor]),
+            });
             if (!runtimeOutcome) {
               startRuntimeRecovery(async () => {
                 await restoreSavedLocalModel();
@@ -1758,21 +1848,51 @@ async function runNativeSource(
                 (runtimeOutcome.details as { code?: string } | undefined)
                   ?.code === "RUNTIME_AUTH_REQUIRED")
             ) {
-              if (options.setupChoice !== undefined) {
-                runtimeOutcome =
-                  (await applyNativeSource(home, "subscription", choice, {
+              const preparedRuntimeOutcome = runtimeOutcome;
+              const applySubscriptionSource = async (
+                daemonExecutable: string | undefined,
+              ) => {
+                const applied = await callApplyNativeSource(
+                  "subscription",
+                  choice,
+                  {
                     signal,
                     onEvent: emit,
-                  })) ?? runtimeOutcome;
+                  },
+                  daemonExecutable,
+                );
+                if (
+                  !options.externalComputer &&
+                  isMissingDaemonOutcome(applied) &&
+                  daemonExecutable === initialDaemonExecutable
+                ) {
+                  deferredSourceApply = async (installedDaemon) => {
+                    runtimeOutcome =
+                      (await callApplyNativeSource(
+                        "subscription",
+                        choice,
+                        {
+                          signal,
+                          onEvent: emit,
+                        },
+                        installedDaemon,
+                      )) ?? preparedRuntimeOutcome;
+                  };
+                  return preparedRuntimeOutcome;
+                }
+                return applied ?? preparedRuntimeOutcome;
+              };
+              if (options.setupChoice !== undefined) {
+                runtimeOutcome = await applySubscriptionSource(
+                  initialDaemonExecutable,
+                );
               } else {
                 const hasPendingLocal =
                   await hasPendingLibraryModelsToRestore(home);
                 if (!hasPendingLocal) {
-                  runtimeOutcome =
-                    (await applyNativeSource(home, "subscription", choice, {
-                      signal,
-                      onEvent: emit,
-                    })) ?? runtimeOutcome;
+                  runtimeOutcome = await applySubscriptionSource(
+                    initialDaemonExecutable,
+                  );
                 } else {
                   startRuntimeRecovery(async () => {
                     await restoreSavedLocalModel();
@@ -2651,19 +2771,11 @@ async function runNativeSource(
               // A restored BYOK or subscription source keeps its own gateway
               // choice whatever setup-choice.json recorded: a local-models
               // choice would require the local stack.
-              restoredByok
-                ? { runtime: restoredByok.runtime, modelSource: "byok" }
-                : options.byok
-                  ? {
-                      runtime:
-                        choice === "local-models"
-                          ? (options.byok.runtime ?? "claude")
-                          : choice,
-                      modelSource: "byok",
-                    }
-                  : restoredSubscription
-                    ? restoredSubscription.runtime
-                    : choice,
+              restoredByok || options.byok
+                ? { runtime: "pi", modelSource: "byok" }
+                : restoredSubscription
+                  ? restoredSubscription.runtime
+                  : choice,
               {
                 home,
                 signal,
@@ -2902,6 +3014,40 @@ async function runNativeSource(
           await prepareSourceComputer(current, signal, (value) =>
             output.write(value),
           );
+          if (deferredSourceApply) {
+            const installedDaemon = resolveSourceDaemonExecutable(current);
+            await deferredSourceApply(installedDaemon);
+            deferredSourceApply = undefined;
+            if (
+              runtimeOutcome &&
+              runtimeOutcome.code !== 0 &&
+              (runtimeOutcome.details as { code?: string } | undefined)
+                ?.code !== "RUNTIME_AUTH_REQUIRED"
+            ) {
+              const message = safe(runtimeOutcome.message);
+              if (
+                runtimeOutcome.state === "failed" ||
+                runtimeOutcome.state === "prerequisite_unavailable"
+              )
+                emit({
+                  kind: "stage",
+                  stage: "runtime",
+                  state: "failed",
+                  message,
+                });
+              await finalizeBackgroundVoice();
+              return {
+                ...runtimeOutcome,
+                message,
+                details: {
+                  ...(typeof runtimeOutcome.details === "object"
+                    ? runtimeOutcome.details
+                    : {}),
+                  stage: "runtime",
+                },
+              };
+            }
+          }
           const computer = await connectComputer(current, {
             signal,
             interactive: false,

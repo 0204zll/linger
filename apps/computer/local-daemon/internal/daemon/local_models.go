@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
@@ -21,6 +23,12 @@ const serviceFeatureLocalModels = "local_models"
 // serviceFeatureByokEndpoint in runner.welcome's service_features says the
 // Agent Service accepts a BYOK summary's path and endpoint.
 const serviceFeatureByokEndpoint = "byok_endpoint"
+
+// serviceFeatureDirectPiModelSource in runner.welcome's service_features says
+// the Agent Service accepts direct_pi on ModelSourceStatus. Older services
+// reject unknown properties on ModelSourceStatus, so the Daemon omits it when
+// absent.
+const serviceFeatureDirectPiModelSource = "direct_pi_model_source"
 
 // serviceFeatureLocalModelsDiagnostics in runner.welcome's service_features says
 // the Agent Service accepts extended local-models diagnostic reasons, refusal
@@ -211,6 +219,57 @@ func (d *Daemon) ensureLocalModel(ctx context.Context, runtimeType, model string
 		return "local_model_unavailable", err
 	}
 	return "model_unavailable", err
+}
+
+type localModelPiProfileProvider interface {
+	ManagedPiDirFor(piModel string) string
+}
+
+// managedPiDirForModel returns the managed Pi profile directory and normalized
+// selector when runtimeType is "pi" and model names a configured BYOK model
+// (`localmodels-byok/*`, owned by ModelSource even without the localmodels kit)
+// or a known local library model (`localmodels-lib-*`, owned by Library).
+func (d *Daemon) managedPiDirForModel(runtimeType, model string) (piDir, normalizedModel string) {
+	if runtimeType != "pi" || model == "" {
+		return "", model
+	}
+	normalized := localmodels.NormalizeLocalPiModel(model)
+	if localmodels.IsByokRuntimeModel(normalized) {
+		if profileProvider, ok := d.modelSource.(localModelPiProfileProvider); ok {
+			if piDir = profileProvider.ManagedPiDirFor(normalized); piDir != "" {
+				return piDir, normalized
+			}
+		}
+	}
+	if profileProvider, ok := d.localModels.(localModelPiProfileProvider); ok {
+		if piDir = profileProvider.ManagedPiDirFor(normalized); piDir != "" {
+			return piDir, normalized
+		}
+	}
+	return "", model
+}
+
+// applyLocalModelPiProfile ensures a Pi Run targeting a local library model
+// inherits the managed pi-home profile even when the Run was admitted before
+// EnsureLoaded materialized that provider into pi-home/.pi/agent/models.json,
+// and rewrites legacy Bifrost localmodels-library/ selectors to direct form.
+func (d *Daemon) applyLocalModelPiProfile(spec *provider.OperationSpec) {
+	if spec == nil || spec.Provider != "pi" || spec.Model == "" {
+		return
+	}
+	piDir, normalized := d.managedPiDirForModel(spec.Provider, spec.Model)
+	if normalized != "" && normalized != spec.Model {
+		spec.Model = normalized
+	}
+	if piDir == "" || spec.Environment["PI_CODING_AGENT_DIR"] == piDir {
+		return
+	}
+	env := maps.Clone(spec.Environment)
+	if env == nil {
+		env = make(map[string]string, 1)
+	}
+	env["PI_CODING_AGENT_DIR"] = piDir
+	spec.Environment = env
 }
 
 // refreshLocalModels reports the library on a newly welcomed connection.

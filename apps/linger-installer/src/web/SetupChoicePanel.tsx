@@ -145,7 +145,7 @@ export function SetupChoicePanel({
             })}
           <label
             className={`setup-option ${isByok ? "selected" : ""}`}
-            title="Bring Your Own Key — Connect your own OpenAI-compatible or Anthropic API endpoint, key, and model through Linger's local Bifrost gateway."
+            title="Bring Your Own Key — Connect your own OpenAI-compatible or Anthropic API endpoint, key, and model directly."
           >
             <input
               type="radio"
@@ -156,11 +156,7 @@ export function SetupChoicePanel({
             />
             <span>
               <strong>{"BYOK"}</strong>
-              <small>
-                {
-                  "Bring Your Own Key · Mounted on local Bifrost for all runtimes"
-                }
-              </small>
+              <small>{"Bring Your Own Key · Direct API connection"}</small>
             </span>
           </label>
         </div>

@@ -57,6 +57,7 @@ type piProcess struct {
 	sessionID, sessionDir, contextDir string
 	agentDir                          string
 	compactionSettings                piCompactionSettings
+	modelsDigest                      string
 	shape                             *piShape
 	lock                              *os.File
 	mcp                               piMCPWiring

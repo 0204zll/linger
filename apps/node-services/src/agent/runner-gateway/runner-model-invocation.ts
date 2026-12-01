@@ -8,7 +8,10 @@ import {
   parseAgentToDaemonEnvelope,
   RUNNER_GATEWAY_FRAME_LIMITS,
 } from "@linger/wire-contracts/runner-gateway/validator";
-import { LocalComputerOfflineError } from "./local-computer-management.js";
+import {
+  LocalComputerOfflineError,
+  normalizeLocalPiModel,
+} from "./local-computer-management.js";
 import type { ModelSignal } from "./adaptive-limit.js";
 import type { ModelEndpoint, ModelWork } from "./model-queue.js";
 import type {
@@ -335,8 +338,17 @@ export class RunnerModelInvocation {
       .getConnection(computerId)?.localModelsSnapshot;
     if (!snapshot?.available) return false;
     if (request.model) {
+      const normalized = normalizeLocalPiModel(request.model);
+      if (normalized === "localmodels/localmodels-agent") {
+        return (
+          snapshot.models.some((model) => Boolean(model.pi_model)) &&
+          !snapshot.models.some((model) => model.state === "loaded")
+        );
+      }
       const target = snapshot.models.find(
-        (model) => model.pi_model === request.model,
+        (model) =>
+          model.pi_model !== undefined &&
+          normalizeLocalPiModel(model.pi_model) === normalized,
       );
       return target !== undefined && target.state !== "loaded";
     }

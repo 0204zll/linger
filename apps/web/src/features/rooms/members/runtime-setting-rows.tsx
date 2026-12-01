@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
+import { normalizeLocalPiModel } from "@linger/service-kit/local-pi-model";
 
 import { Select } from "@/components/ui/select";
+import type { LocalModelsView } from "@/features/local-models/local-models-queries";
 import { useT } from "@/i18n/use-translation";
 
 import type { LocalComputer } from "./agent-move-target";
@@ -130,6 +132,33 @@ export function ChoiceLabel({
           {status}
         </span>
       ) : null}
+    </span>
+  );
+}
+
+/**
+ * Pi model IDs that are installed on the Computer and currently unloaded
+ * (standby); selecting one loads it on demand when the Agent runs.
+ */
+export function standbyPiModelIds(
+  localModels: LocalModelsView | undefined,
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  if (!localModels?.available) return ids;
+  for (const entry of localModels.models) {
+    if (entry.model.pi_model && entry.model.state === "idle") {
+      ids.add(normalizeLocalPiModel(entry.model.pi_model));
+    }
+  }
+  return ids;
+}
+
+/** Pill shown beside a downloaded, currently unloaded local model in Pi pickers. */
+export function ModelStandbyBadge() {
+  const t = useT();
+  return (
+    <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-muted/80 px-2 text-[11px] font-medium text-muted-foreground">
+      {t(agentRuntimeMessages.modelStandby)}
     </span>
   );
 }

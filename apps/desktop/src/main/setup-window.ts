@@ -286,8 +286,8 @@ export class SetupWindowModule implements Module {
         this.#windowShown = false;
       }
       this.#account?.hide();
-      // Idle background pre-staging and Bifrost pre-fetch stop when setup
-      // closes before Install is started.
+      // Idle background pre-staging stops when setup closes before Install is
+      // started.
       this.#ctx?.get<LocalServerModule>("LocalServer").cancelPrestage();
       // A report waiting on this page's consent would block other sends.
       const sender = this.#ctx?.get<DiagnosticsModule>("Diagnostics").sender;

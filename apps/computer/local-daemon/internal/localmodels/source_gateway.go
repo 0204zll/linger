@@ -2,127 +2,182 @@ package localmodels
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
 	"time"
 )
 
-// gatewayHealthTimeout bounds the loopback health check that runs before a
-// Runtime on the BYOK gateway starts; a gateway that is up answers at once.
+// gatewayHealthTimeout bounds loopback health checks against local inference
+// servers.
 const gatewayHealthTimeout = 2 * time.Second
 
-// GatewayMode names the managed gateway runtimeType reaches its model through,
-// "local" or "byok", read from the saved source; it is empty when runtimeType
-// reaches its own provider.
+// GatewayMode names the managed model source mode runtimeType reaches its
+// model through, "local" or "byok", read from the saved source; it is empty
+// when runtimeType reaches its vendor subscription directly. Only Pi uses a
+// Daemon-managed source.
 func (m *ModelSource) GatewayMode(runtimeType string) string {
-	if m.tool == nil || !m.tool.installed() {
+	if m.stateDir == "" || runtimeType != "pi" {
 		return ""
 	}
-	overlay := ReadOverlay(m.tool.StateDirectory)
+	overlay := ReadOverlay(m.stateDir)
 	if overlay == nil || (overlay.Mode != "local" && overlay.Mode != "byok") ||
-		!GatewayRuntime(overlay.Environment, m.tool.StateDirectory, runtimeType) {
+		!GatewayRuntime(overlay.Environment, m.stateDir, runtimeType) {
 		return ""
 	}
 	return overlay.Mode
 }
 
-// EnsureGateway brings back the Bifrost gateway of the saved BYOK source
-// before runtimeType runs on it. A source applied while its endpoint was
-// down, or a gateway a quit stopped, otherwise leaves every Run refused at
-// the gateway's port until the source is applied again. A gateway that
-// answers costs one loopback request; one that does not is mounted again
-// from the configuration localmodels saved, which probes the endpoint
-// first. It returns nil when runtimeType does not run on a BYOK gateway.
+// ReconcileOnStartup scrubs legacy Bifrost-era CODEX_HOME/CLAUDE_CONFIG_DIR
+// overrides and stale gateway URLs from model-source.json for both BYOK and
+// local modes, migrates Pi into the unified pi-home profile, and binds the
+// in-process path proxy when saved BYOK credentials use a non-standard custom
+// path. Returns true when model-source.json changed.
+func (m *ModelSource) ReconcileOnStartup(ctx context.Context) bool {
+	if m.stateDir == "" || m.oneShot {
+		return false
+	}
+	before := ReadOverlay(m.stateDir)
+	if err := m.EnsureGateway(ctx, "pi"); err != nil {
+		slog.Warn("model_source.startup_reconcile_failed", "error", err)
+	}
+	if before != nil && before.Mode == "local" && (before.NeedsCleanup || NormalizeLocalPiModel(before.RuntimeModel) != before.RuntimeModel) {
+		m.mu.Lock()
+		current := ReadOverlay(m.stateDir)
+		if current != nil && current.Mode == "local" {
+			normalizedModel := NormalizeLocalPiModel(current.RuntimeModel)
+			if current.NeedsCleanup || normalizedModel != current.RuntimeModel {
+				previousPaths := m.readExecutableRuntimePaths()
+				if err := WriteModelSourceState(m.stateDir, storedModelSourceFile{
+					Schema:       modelSourceSchema,
+					Mode:         "local",
+					Runtime:      "pi",
+					RuntimeModel: normalizedModel,
+					GatewayURL:   nil,
+					Environment:  map[string]string{"PI_CODING_AGENT_DIR": ManagedPiDir(m.stateDir)},
+					RuntimePaths: previousPaths,
+				}); err != nil {
+					slog.Warn("model_source.startup_local_cleanup_failed", "error", err)
+				}
+			}
+		}
+		m.mu.Unlock()
+	}
+	after := ReadOverlay(m.stateDir)
+	if before == nil || after == nil {
+		return before != after
+	}
+	return before.NeedsCleanup != after.NeedsCleanup ||
+		before.Runtime != after.Runtime ||
+		before.RuntimeModel != after.RuntimeModel ||
+		before.GatewayURL != after.GatewayURL ||
+		before.Environment["PI_CODING_AGENT_DIR"] != after.Environment["PI_CODING_AGENT_DIR"]
+}
+
+// EnsureGateway ensures the saved BYOK provider is materialized inside Pi's
+// unified managed profile and, when a custom non-standard endpoint path
+// requires the in-process loopback path-rewriting proxy, ensures that proxy is
+// running. It operates only on Pi and never affects external subscription
+// Runtimes (Codex, Claude, Antigravity).
 func (m *ModelSource) EnsureGateway(ctx context.Context, runtimeType string) error {
-	if m.tool == nil || !m.tool.installed() {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if m.stateDir == "" || m.oneShot || runtimeType != "pi" {
 		return nil
 	}
-	if _, healthURL := byokGateway(m.tool.StateDirectory, runtimeType); healthURL == "" || gatewayAnswers(ctx, healthURL) {
+	overlay := ReadOverlay(m.stateDir)
+	if overlay != nil && overlay.Mode == "subscription" {
 		return nil
 	}
-	waitedFrom := time.Now()
+	isByokMode := overlay != nil && overlay.Mode == "byok"
+	creds, err := LoadByokCredentials(m.stateDir)
+	if err != nil {
+		if !isByokMode {
+			slog.Warn("local_models.byok_secondary_sync_failed", "error", err)
+			return nil
+		}
+		return err
+	}
+	if creds == nil {
+		return nil
+	}
+	piBaseURL, piAPI, direct := DirectPiByokTarget(*creds)
+	expectedModel := byokPiProviderID + "/" + creds.ModelID
+	piDir := ManagedPiDir(m.stateDir)
+	if isByokMode {
+		if !overlay.NeedsCleanup && direct && overlay.Runtime == "pi" && overlay.GatewayURL == "" &&
+			overlay.RuntimeModel == expectedModel && overlay.Environment["PI_CODING_AGENT_DIR"] == piDir &&
+			managedPiMatchesByok(m.stateDir, *creds, piBaseURL, piAPI) {
+			return nil
+		}
+	} else if direct && managedPiMatchesByok(m.stateDir, *creds, piBaseURL, piAPI) {
+		return nil
+	}
+
 	if m.waiting != nil {
 		m.waiting()
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	// Another Run or an Apply may have mounted the gateway, or switched the
-	// source away from BYOK, while this one waited.
-	runtime, healthURL := byokGateway(m.tool.StateDirectory, runtimeType)
-	if healthURL == "" || gatewayAnswers(ctx, healthURL) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	overlay = ReadOverlay(m.stateDir)
+	if overlay != nil && overlay.Mode == "subscription" {
 		return nil
 	}
-	// A remount that finished while this Run waited failed just now; running
-	// it again would probe the endpoint once more for each waiting Run.
-	if m.remountedAt.After(waitedFrom) {
-		return m.remountErr
-	}
-	slog.Info("model_source.gateway_remount", "phase", "started", "runtime_type", runtimeType)
-	err := m.remount(ctx, runtime)
-	if ctx.Err() == nil {
-		m.remountedAt, m.remountErr = time.Now(), err
-	}
-	if err == nil {
-		slog.Info("model_source.gateway_remount", "phase", "succeeded", "runtime_type", runtimeType)
-	} else if sourceErr := (*ModelSourceError)(nil); errors.As(err, &sourceErr) {
-		args := []any{"phase", "failed", "runtime_type", runtimeType, "code", sourceErr.Code}
-		if detail := sanitizeModelSourceMessage(sourceErr.Message, "", ""); detail != "" {
-			args = append(args, "detail", detail)
-		}
-		slog.Warn("model_source.gateway_remount", args...)
-	}
-	return err
-}
-
-// remount mounts the saved BYOK source on Bifrost again. The caller holds mu.
-func (m *ModelSource) remount(ctx context.Context, runtime string) error {
-	previousPaths := m.readExecutableRuntimePaths()
-	runCtx, cancel := context.WithTimeout(ctx, m.applyTimeout)
-	defer cancel()
-	stdout, exitCode, err := m.runTool(runCtx, "source_remount", m.applyArgs("byok", runtime, "", false), nil)
+	isByokMode = overlay != nil && overlay.Mode == "byok"
+	creds, err = LoadByokCredentials(m.stateDir)
 	if err != nil {
-		if ctx.Err() != nil {
-			return errors.Join(ctx.Err(), err)
+		if !isByokMode {
+			slog.Warn("local_models.byok_secondary_sync_failed", "error", err)
+			return nil
 		}
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-			return &ModelSourceError{
-				Code:      "MODEL_SOURCE_TIMEOUT",
-				Message:   "Timed out starting the BYOK gateway on this Computer.",
-				Retryable: true,
-			}
-		}
-		return &ModelSourceError{
-			Code:      CodeToolFailed,
-			Message:   "The BYOK gateway could not be started on this Computer.",
-			Retryable: true,
-		}
+		return err
 	}
-	if exitCode != 0 {
-		if unsupported := unsupportedSourceCommand(exitCode, stdout); unsupported != nil {
-			return unsupported
-		}
-		return parseToolFailure(stdout, "BYOK_GATEWAY_FAILED", "The BYOK gateway could not be started on this Computer.", "")
+	if creds == nil {
+		return nil
 	}
-	// The tool rewrites model-source.json without the Runtime paths.
-	m.persistRuntimePaths(stdout, previousPaths)
-	return nil
-}
+	piBaseURL, piAPI, direct = DirectPiByokTarget(*creds)
+	expectedModel = byokPiProviderID + "/" + creds.ModelID
+	if isByokMode {
+		if !overlay.NeedsCleanup && direct && overlay.Runtime == "pi" && overlay.GatewayURL == "" &&
+			overlay.RuntimeModel == expectedModel && overlay.Environment["PI_CODING_AGENT_DIR"] == piDir &&
+			managedPiMatchesByok(m.stateDir, *creds, piBaseURL, piAPI) {
+			return nil
+		}
+		if !overlay.NeedsCleanup && !direct && m.byokProxy != nil && m.byokProxy.Matches(*creds) &&
+			overlay.Runtime == "pi" && overlay.GatewayURL == m.byokProxy.GatewayURL() &&
+			overlay.RuntimeModel == expectedModel && overlay.Environment["PI_CODING_AGENT_DIR"] == piDir &&
+			managedPiMatchesByok(m.stateDir, *creds, m.byokProxy.PiBaseURL(creds.Protocol), piAPI) {
+			return nil
+		}
+		previousPaths := m.readExecutableRuntimePaths()
+		_, err = m.materializeByokLocked(*creds, previousPaths)
+		return err
+	}
 
-// byokGateway returns the Runtime the saved BYOK source drives and its
-// gateway's health URL when runtimeType reaches its model through that
-// gateway, else an empty URL. Only a loopback gateway counts, so a tampered
-// state file cannot point the check at another host.
-func byokGateway(stateDir, runtimeType string) (runtime, healthURL string) {
-	overlay := ReadOverlay(stateDir)
-	if overlay == nil || overlay.Mode != "byok" || !GatewayRuntime(overlay.Environment, stateDir, runtimeType) {
-		return "", ""
+	// Local or uninitialized mode: keep the saved BYOK provider and any
+	// custom-path loopback proxy materialized inside Pi's unified models.json
+	// without overwriting model-source.json or settings.json's local default,
+	// and never fail local-model execution if secondary BYOK sync errors.
+	if direct && managedPiMatchesByok(m.stateDir, *creds, piBaseURL, piAPI) {
+		return nil
 	}
-	healthURL = loopbackHealthURL(overlay.GatewayURL, false)
-	if healthURL == "" {
-		return "", ""
+	if !direct && m.byokProxy != nil && m.byokProxy.Matches(*creds) &&
+		managedPiMatchesByok(m.stateDir, *creds, m.byokProxy.PiBaseURL(creds.Protocol), piAPI) {
+		return nil
 	}
-	return overlay.Runtime, healthURL
+	resolvedBaseURL, resolvedAPI, _, err := m.ensureByokTargetLocked(*creds)
+	if err != nil {
+		slog.Warn("local_models.byok_secondary_sync_failed", "error", err)
+		return nil
+	}
+	if _, _, err = SyncByokProviderOnly(m.stateDir, *creds, resolvedBaseURL, resolvedAPI); err != nil {
+		slog.Warn("local_models.byok_secondary_sync_failed", "error", err)
+	}
+	return nil
 }
 
 func gatewayAnswers(ctx context.Context, healthURL string) bool {

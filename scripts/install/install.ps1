@@ -1742,7 +1742,32 @@ function Resolve-ComputerLauncher([string]$Origin) {
 function Build-ComputerEnvOverrides([string]$BinDir) {
     $userHome = Get-UserHome
     $localBin = Join-Path $userHome '.local\bin'
-    $piAgentDir = Join-Path $userHome '.local\share\localmodels\tools\gateway-home\.pi\agent'
+    $piAgentDir = ''
+    if ($env:LINGER_PI_AGENT_DIR) {
+        $piAgentDir = $env:LINGER_PI_AGENT_DIR
+    } else {
+        $candidates = New-Object System.Collections.Generic.List[string]
+        if ($env:LOCALMODELS_STATE) {
+            $null = $candidates.Add((Join-Path $env:LOCALMODELS_STATE 'pi-home\.pi\agent'))
+        }
+        $null = $candidates.Add((Join-Path $userHome '.local\share\localmodels\state\pi-home\.pi\agent'))
+        $null = $candidates.Add((Join-Path $userHome '.linger\runtime\localmodels\state\pi-home\.pi\agent'))
+        $null = $candidates.Add((Join-Path $userHome '.local\share\localmodels\tools\gateway-home\.pi\agent'))
+        foreach ($candidate in $candidates) {
+            if (Test-Path -LiteralPath (Join-Path $candidate 'models.json') -PathType Leaf) {
+                $piAgentDir = $candidate
+                break
+            }
+        }
+        if (-not $piAgentDir) {
+            foreach ($candidate in $candidates) {
+                if (Test-Path -LiteralPath $candidate) {
+                    $piAgentDir = $candidate
+                    break
+                }
+            }
+        }
+    }
 
     $pathParts = New-Object System.Collections.Generic.List[string]
     if ($BinDir) { $null = $pathParts.Add($BinDir) }
@@ -1755,7 +1780,7 @@ function Build-ComputerEnvOverrides([string]$BinDir) {
     }
     if ($env:SystemRoot) { $overrides['SystemRoot'] = $env:SystemRoot }
     if ($env:PATHEXT) { $overrides['PATHEXT'] = $env:PATHEXT }
-    if (Test-Path -LiteralPath $piAgentDir) {
+    if ($piAgentDir -and (Test-Path -LiteralPath $piAgentDir)) {
         $overrides['PI_CODING_AGENT_DIR'] = $piAgentDir
     }
     return $overrides

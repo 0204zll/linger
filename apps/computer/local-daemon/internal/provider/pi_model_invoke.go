@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 
@@ -17,7 +18,16 @@ func invokePiModel(ctx context.Context, request ModelInvokeRequest, installed Mo
 			Reason:  "Pi background calls do not run file tools",
 		}
 	}
-	environment, err := localworkspace.PiSourceEnvironment(modelInvokeEnvironment(installed.Environment, scratch))
+	baseEnv := maps.Clone(installed.Environment)
+	if len(request.Environment) > 0 {
+		if baseEnv == nil {
+			baseEnv = make(map[string]string, len(request.Environment))
+		}
+		for key, value := range request.Environment {
+			baseEnv[key] = value
+		}
+	}
+	environment, err := localworkspace.PiSourceEnvironment(modelInvokeEnvironment(baseEnv, scratch))
 	if err != nil {
 		return ModelInvokeResult{Outcome: ModelInvokeRuntimeUnavailable, Reason: "Pi background profile is unavailable"}
 	}

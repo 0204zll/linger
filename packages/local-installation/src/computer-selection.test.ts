@@ -9,6 +9,8 @@ import { runLocalmodels } from "./localmodels-tool.js";
 vi.mock("./localmodels-tool.js", () => ({
   // This distribution ships no localmodels tool.
   pinnedToolSource: () => undefined,
+  localmodelsStateDirectory: (home: string) =>
+    path.join(home, "runtime", "localmodels", "state"),
   runLocalmodels: vi.fn(),
 }));
 vi.mock("./process.js", async (original) => {

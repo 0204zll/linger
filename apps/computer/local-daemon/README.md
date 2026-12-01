@@ -174,11 +174,15 @@ the active Codex custom provider's `base_url`, else Codex's `chatgpt.com` and
 them; Claude's `ANTHROPIC_BASE_URL`, else `api.anthropic.com`; for Pi, the base
 URL of the custom provider in `models.json` that its default model is on. The
 call is unavailable only when none of them, nor the proxy `HTTPS_PROXY`,
-`HTTP_PROXY` and `NO_PROXY` choose for each, accepts a TCP connection. A BYOK
-gateway, whose endpoint the tool probes when it mounts, and a Runtime whose
-endpoints are unknown, such as Pi on a built-in provider, need a route out of
-the machine, tested with UDP sockets connected to documentation addresses,
-which send nothing; local models need nothing. The check sends no data, waits
+`HTTP_PROXY` and `NO_PROXY` choose for each, accepts a TCP connection. For Pi,
+`modelNetworkUnavailable` branches on the requested model prefix first: a local
+library model (`localmodels-lib-*`, or legacy `localmodels/` /
+`localmodels-library/`) needs nothing, while a BYOK model (`localmodels-byok/*`)
+needs a route out of the machine. When the requested model is empty (or for
+another Runtime whose endpoints are unknown, such as Pi on a built-in provider),
+it falls back to the saved model source mode and tests for a route out of the
+machine with UDP sockets connected to documentation addresses, which send
+nothing. The check sends no data, waits
 at most 3 s per connection, and never runs for a call that completed or failed
 for another reason.
 
@@ -197,41 +201,29 @@ spends model quota and is not part of the default tests.
 
 ## Local models
 
-The Daemon runs the model library of the installer's `localmodels` tool for
-the Local models page. The Computer config's `local_models` section names the
-tool: `python`, `module_directory` (the sealed kit, used as `PYTHONPATH` and
-working directory), `state_directory` (`LOCALMODELS_STATE`) and
-`base_directory` (`--base-dir`). From `state_directory`, the Daemon derives
-sibling `tools` (`LOCALMODELS_TOOLS_DIR`), `bifrost`
-(`LOCALMODELS_BIFROST_DIR`), and `bifrost-addr` (`LOCALMODELS_BIFROST_ADDR`).
-The Daemon prefers the address in `<tools>/owned.json`. On start and apply
-calls, it checks port availability on loopback and local interfaces before
-choosing an unowned address. The default address is `127.0.0.1:18480`.
-Gateway registration failures can rotate the unowned address for the next
-attempt.
+The Daemon runs the stateless model library of the installer's `localmodels`
+tool for the Local models page. The Computer config's `local_models` section
+names the tool: `python`, `module_directory` (the sealed kit, used as
+`PYTHONPATH` and working directory), `state_directory` (`LOCALMODELS_STATE`)
+and `base_directory` (`--base-dir`). From `state_directory`, the Daemon derives
+sibling `tools` (`LOCALMODELS_TOOLS_DIR`).
 
-The Daemon clears inherited values for these `LOCALMODELS_*` variables before
-setting them on tool calls. When the installer recorded a shared tools
-directory in the sibling `tools-dir` file (a home whose plan was applied
-before per-home isolation), the Daemon uses that directory, the Bifrost
-directory and address its `owned.json` records, and its `gateway-home` Pi
-profile. Otherwise, if the home lacks a per-home Bifrost ownership
-record, the Daemon can locate a legacy gateway through the profile in
-`model-source.json` in local mode or localmodels' default tools directory
-(`~/.local/share/localmodels/tools`, under `USERPROFILE` on Windows).
-It checks the legacy ownership record, any local-mode gateway URL, and the
-Bifrost configuration for a provider registered by a loaded library model.
-While that verification succeeds, the tool uses the legacy gateway and
-local-mode Runtime discovery prefers its existing `gateway-home` Pi profile.
+The Daemon clears inherited `LOCALMODELS_STATE` and `LOCALMODELS_TOOLS_DIR`
+values before setting per-home isolated paths on tool calls. When the installer
+recorded a shared tools directory in the sibling `tools-dir` file (a home from
+before per-home isolation), the Daemon reuses that directory as
+`LOCALMODELS_TOOLS_DIR`. No Bifrost gateway or port allocation is used.
 
 `packages/local-installation` writes the `local_models` config for the CLI
 Computer. The Desktop app writes it for its own Computer. A Computer without
 this config, or whose interpreter is gone, reports `available: false` with
-`TOOL_NOT_INSTALLED`. `internal/localmodels` owns the tool calls; the Daemon
-only routes `execute` (kind `local_models`) to it and sends what it publishes.
-The Daemon executes the actions the Computer owner chose; it never picks a
-model. The only action it takes on its own is loading, before a Run, the
-downloaded model that Run's Agent names.
+`TOOL_NOT_INSTALLED` for the local-model library, while pure-Go model-source
+management (`byok` and `subscription`) remains available using
+`<state_directory>/model-source` by default. `internal/localmodels` owns the
+tool calls; the Daemon only routes `execute` (kind `local_models`) to it and
+sends what it publishes. The Daemon executes the actions the Computer owner
+chose; it never picks a model. The only action it takes on its own is loading,
+before a Run, the downloaded model that Run's Agent names.
 
 - Answer. Every action is answered `accepted` or `refused` with a
   `LocalModelActionRefusal`. `localmodels` checks every precondition before
@@ -259,13 +251,14 @@ downloaded model that Run's Agent names.
   `local_model_loading_status`, the Daemon emits a pre-`run.started`
   `status.changed` event (`status: "queued", stage: "loading_local_model"`)
   before blocking in `EnsureLoaded`. A model no row of the last readable snapshot
-  names (a BYOK or setup-stack model) costs no tool call and no wait; once
+  names (a BYOK or non-library model) costs no tool call and no wait; once
   the installer lock wait below has ended, neither does a model that
-  snapshot shows loaded while its loopback engine `/health` (and saved local
-  loopback gateway `/health`, when configured) still answers. Otherwise the Daemon reads the status once; a refreshed `loaded` row is trusted unless the saved local gateway does not answer. A downloaded model that is `idle` or `failed` is loaded with
-  `library load <model>` (resetting a `HEALTH_CHECK_FAILED` row or a dead-gateway
-  `loaded` row with `library unload <model>` first, as `Act` also does for
-  owner-initiated loads) and never `--unload`, so the Daemon does not evict
+  snapshot shows loaded while its loopback engine `/health` still answers.
+  Otherwise the Daemon reads the status once and trusts a refreshed `loaded`
+  row. A downloaded model that is `idle` or `failed` is loaded with
+  `library load <model>` (resetting a `HEALTH_CHECK_FAILED` row with
+  `library unload <model>` first, as `Act` also does for owner-initiated loads)
+  and never `--unload`, so the Daemon does not evict
   a model to make room: a load that does not fit is refused, and the Run
   fails with `local_model_unavailable` when the Agent Service's welcome names
   that service feature, else with `model_unavailable` for an older service;
@@ -331,7 +324,7 @@ downloaded model that Run's Agent names.
   a Daemon restart neither signals the job nor breaks its output. `cancel` is
   `library cancel <model>`; the Daemon never signals a job. Calls that print
   one document also write to files and a timeout kills only the tool process:
-  a call may start or restart the local model gateway, which must survive.
+  a call may start or restart a local model server, which must survive.
 - Restart. `localmodels` keeps job records on disk, so a restarted Daemon
   trusts `library status` and rereads it every 2 seconds while a download or
   load it did not start is running. A failed status read (including the first
@@ -433,9 +426,8 @@ downloaded model that Run's Agent names.
   Pi call that names no model leases every loaded library model, since Pi
   answers it with whichever one is loaded) and
   `lastUsedAt` (updated on lease release, load completion, and startup `Refresh`
-  of already loaded models), and unloads any idle loaded model (`ActionUnload`,
-  never `stack down`; localmodels stops Bifrost only once it serves nothing, and
-  the next load starts it again) after acquiring its per-model `ensure.turn`
+  of already loaded models), and unloads any idle loaded model (`ActionUnload`)
+  after acquiring its per-model `ensure.turn`
   non-blockingly so it never races an incoming JIT `EnsureLoaded`. Regardless of
   idle auto-unload, `provider.prepare` returns `not_eligible`
   immediately for standby Pi local models instead of spawning Pi, and
@@ -449,89 +441,87 @@ downloaded model that Run's Agent names.
   with that code; the model's next accepted job, or a row that moved on,
   drops them. They live in memory, so after a Daemon restart the row shows
   only its code.
-- Pi. The Daemon aligns `PI_CODING_AGENT_DIR` on `localmodels` tool calls with
-  the Pi profile Runtime discovery probes. When `<state>/model-source.json`
-  exists (`byok`, `subscription`, or `local`), it isolates tool calls through
-  the shared `localGatewayPiProfile` resolver (matching `OverlayEnvironment`
-  for `local` mode): passing an existing managed `gateway-home/.pi/agent`
-  profile (the verified legacy profile while models are loaded on that
-  gateway, then `ToolsDirectory(stateDir)`, `stateDir`, and an explicitly
-  configured legacy `gateway-home`), and omitting
-  `PI_CODING_AGENT_DIR` otherwise so `localmodels` registers models into this
-  home's `tools/gateway-home/.pi/agent` without colliding with `byok-home` or
-  personal `~/.pi/agent`. Without an applicable legacy profile or
-  `model-source.json`, tool calls follow `workspace.PiSourceEnvironment`
-  on the base environment (excluding any stale `byok-home`). When a model is
-  loaded on a Computer with Pi enabled and not yet installed, `internal/localmodels`
-  installs the pinned Pi runtime asynchronously in the background under
-  `HarnessRoot` (passing the bundled Node binary via `--node` when available,
-  matching the installer's 2 m status/plan and 20 m apply budgets, and backing
-  off from 30 s up to 5 m on failure while surfacing
-  `RUNTIME_DIAGNOSTIC_FAILED` after a failed attempt) before asking the Runtime
-  monitor for a full discovery, so TeamHub sees Pi become ready with the loaded
-  model. Each model's `pi_model` (`<provider>/<id>`, as an Agent's
-  `runtime_model` stores it) is passed through as `localmodels` reports it; the
-  endpoint keeps only the loaded engine's `base_url`.
+- Pi. Local models connect directly from Linger's bundled Pi runtime to each
+  loaded local model server's loopback URL (`http://127.0.0.1:<port>/v1`). On
+  every `library status` refresh, the Daemon materializes
+  `<state>/pi-home/.pi/agent/models.json` (`SyncLocalPiProfile` in
+  `pi_profile.go`) with one provider entry (`localmodels-lib-<slug>`) per
+  loaded model while preserving any configured `localmodels-byok` provider,
+  setting `headers: {"Connection": "close"}` and escaping any API key literal
+  (`$` -> `$$`, leading `!` -> `$!`) so Pi never interprets shell commands or
+  env vars. Each model's `pi_model`
+  (`localmodels-lib-<slug>/<model_id>`) is passed through as `localmodels`
+  reports it; the endpoint keeps only the loaded engine's `base_url`.
 
 ## Model source
 
-`internal/localmodels/source.go` runs `localmodels source status|check|models|apply`
-for `execute` commands of kind `model_source`, on their own goroutine so they
-never block Operation commands; `apply` is serialized, maps timeouts to
-`MODEL_SOURCE_TIMEOUT`, scrubs submitted BYOK API keys and recognizable
-credentials (`redact.Text`) from tool error messages before they leave the
-Computer, and logs structured refusal codes. Read-only `status`, `check`, and
-`models` calls use 40 s budgets inside the Runner Gateway's 45 s timeout, and
-`apply` fits inside a 165 s total budget under the Gateway's 180 s timeout
-(giving `source apply` up to 150 s while reserving 15 s for synchronous
-post-apply Runtime discovery, or up to 30 s when `source apply` finishes
-earlier). Output decoding scans sequential JSON documents so
-JSONL progress lines followed by pretty-printed JSON parse reliably. A BYOK key
-reaches the tool on stdin, never in argv or logs, together with the address as
-base URL, path and endpoint and the protocol the owner's client chose; `check`
-sends one request there and `models` lists base URL + path + `/models`. The BYOK
-summary carries `path` and `endpoint` only after a `runner.welcome` that names
-the `byok_endpoint` service feature. `localmodels` writes
-`<state>/model-source.json` without `runtime_paths`; on `source apply`, BYOK
-`remount`, and installer `applySource`, the caller merges valid executable
-non-harness paths from before the rewrite alongside any `runtime_paths` that
-`apply` reported, without pinning paths inside `<home>/runtime/harness`. The
-Daemon re-reads the file on every discovery tick to overlay the Runtimes'
-environment (`OverlayEnvironment`) and executable paths
-(`ResolveRuntimePathsWithBundled`, which keeps harness-managed Pi in
-`ManagedPaths` after user `PATH` and before bundled Pi), scanning
-`<home>/runtime/harness/bin/<runtime>` and the highest-version
-`<home>/runtime/harness/tools/<runtime>/<version>/<runtime>` on each read so
-managed Runtime updates take effect without rewriting `model-source.json`. It
-also drops any stale `byok-home` entry in `local` mode in favor of the managed
-`gateway-home` Pi profile, never falls back to cloud models in `local` mode
-(`agentRuntimeModel`), verifies that an explicit `local` model switch
-(`local_model_id` set) resolves to the requested library row's `pi_model`
-without falling back to another loaded model (logging redacted
-`model_source.target_mismatch` and refusing with `MODEL_SOURCE_FAILED` on
-mismatch, and logging redacted `model_source.command_succeeded` on successful
-`apply`), and under BYOK lists only the BYOK model in each Runtime's catalog.
-When that model offers reasoning efforts, its catalog offers `none`, adding it
-when missing, and defaults to it, so no reasoning effort reaches the endpoint
-until the owner picks a level.
+`internal/localmodels/{source.go, byok_probe.go, byok_proxy.go, pi_profile.go}`
+owns `model_source` commands (`status`, `test_byok`, `list_byok_models`,
+`apply`) and the stateless `linger-computer-daemon model-source` CLI directly
+in Go with zero Python and zero Bifrost on `subscription` and `byok` paths.
+Commands run on their own goroutine so they never block Operation commands;
+`apply` is serialized, maps timeouts to `MODEL_SOURCE_TIMEOUT`, scrubs
+submitted BYOK API keys and recognizable credentials (`redact.Text`) before
+errors leave the Computer, and logs structured refusal codes. Explicit `local`
+model switches (`local_model_id` set) verify the resolved model against the
+refreshed library snapshot without falling back to another loaded model
+(logging redacted `model_source.target_mismatch` and refusing with
+`MODEL_SOURCE_FAILED` on mismatch).
 
-Before a Run or model call on a Runtime whose profile is the BYOK source's,
-the Daemon checks the saved loopback gateway's `/health` (`EnsureGateway` in
-`source_gateway.go`), off the admission lock. A gateway that does not answer,
-because the endpoint was down when Linger started or a quit stopped it, is
-mounted again with `source apply --mode byok` from the configuration
-`localmodels` saved, serialized with `apply`; the kit probes the endpoint
-first. A failed mount fails the Run before its Runtime starts, with the
-public failure code of the tool's structured code: `BYOK_UNREACHABLE` and
-`NETWORK_UNAVAILABLE` become `network_error`, `BYOK_AUTH_FAILED`
-`authentication_required`; any other (including `BYOK_GATEWAY_FAILED`,
-`TOOL_FAILED`, and a remount deadline's `MODEL_SOURCE_TIMEOUT`) becomes
-`model_gateway_unavailable` when the Agent Service's welcome names that
-service feature, else `execution_failed` for an older service. Model calls
-answer `unavailable` for the two network codes, `auth_required` for
-`BYOK_AUTH_FAILED` and `runtime_unavailable` for any other, with the tool's
-code in the reason. Runs that waited for a remount that failed meanwhile share its
-error instead of probing the endpoint again.
+- **Subscription mode**: targets external official runtimes (`claude`, `codex`,
+  `antigravity`) directly with empty managed profile environment overrides.
+- **BYOK mode**: unified on Linger's bundled Pi (`runtime: "pi"`; legacy
+  `claude`/`codex` BYOK requests and persisted state normalize transparently to
+  `pi`). `byok_probe.go` validates URL/path/protocol/key, probes the configured
+  endpoint (`check`), lists `<baseUrl><path>/models` (`models`), and persists
+  `<state>/byok.json` via `privatefs`. Standard OpenAI Chat Completions,
+  OpenAI Responses, and Anthropic Messages (`/v1/messages`) endpoints wire
+  directly into the unified `<state>/pi-home/.pi/agent/models.json` alongside
+  any loaded local model providers (`localmodels-lib-*`) with zero proxy; only
+  non-standard custom BYOK endpoint paths start a lightweight in-process Go
+  loopback path-rewriter (`byok_proxy.go`, `127.0.0.1:0`, allowlisted paths,
+  streaming flush). Saving BYOK does not unload loaded local models, and
+  switching to local mode preserves the saved BYOK provider and any custom-path
+  proxy so BYOK and local models coexist inside Pi. On startup,
+  `ReconcileOnStartup` scrubs legacy Bifrost `CODEX_HOME`/`CLAUDE_CONFIG_DIR`
+  and gateway fields from `model-source.json` in both BYOK and local modes,
+  migrates Pi to `<state>/pi-home/.pi/agent`, and starts the custom-path proxy
+  if the saved BYOK endpoint requires path rewriting.
+- **Local mode**: unified on bundled Pi (`runtime: "pi"`), sharing
+  `<state>/pi-home/.pi/agent` synchronized directly from `localmodels
+library status`.
+
+The BYOK summary carries `path` and `endpoint` only after a `runner.welcome`
+that names the `byok_endpoint` service feature, and `ModelSourceStatus` sets
+`direct_pi: true` only after a `runner.welcome` that names
+`direct_pi_model_source` (so TeamHub and Web keep legacy Bifrost switching
+semantics for older Daemons while enabling Pi-scoped BYOK/local switching and
+cross-mode per-Agent assignment for direct-Pi Daemons). When `local_models` is
+absent from the Computer config (pure-BYOK installs without the kit), the Daemon
+prefers an absolute `LINGER_LOCALMODELS_STATE` before falling back to
+`<state_directory>/model-source`. The Daemon re-reads
+`<state>/model-source.json` on every discovery tick to overlay only
+`PI_CODING_AGENT_DIR` when active (`OverlayEnvironment` omits global
+`PI_CODING_AGENT_DIR` in `subscription` + `pi` mode so external Pi accounts stay
+unaffected while explicit `localmodels-lib-*` and `localmodels-byok/*`
+Operations inject `<state>/pi-home/.pi/agent` per Operation; it never injects
+`CODEX_HOME` or `CLAUDE_CONFIG_DIR` and always strips stale managed paths
+inherited from the base environment so external subscription Runtimes stay
+unaffected) and
+executable paths (`ResolveRuntimePathsWithBundled`, keeping bundled Pi ready
+without harness provisioning), never falls back to cloud models in `local`
+mode (`agentRuntimeModel`), keeps downloaded local models in Pi's catalog
+alongside any configured BYOK model (`byokRuntimeCatalogs` and `PiCatalog.Merge`,
+both scoped strictly to `pi`; whenever `localmodels-byok/*` appears in Pi's
+catalog, its display label is applied and its reasoning efforts offer and
+default to `none` so no reasoning effort reaches the endpoint until the owner
+picks a level), and never
+modifies `codex` or `claude` catalogs. Before a Pi Run or model call,
+`EnsureGateway` (`source_gateway.go`) verifies that any saved BYOK provider is
+materialized in Pi's unified profile (and ensures the in-process custom-path
+proxy is listening if that endpoint requires one), translating failures to
+`network_error`, `authentication_required`, or
+`model_gateway_unavailable` (`execution_failed` for older services).
 
 ## Codex models cache
 
@@ -1216,12 +1206,10 @@ set up, or DuckDuckGo without a key. On an API link, an endpoint and key set up
 in the Runtime's own configuration, provider-hosted search may not run, so the
 instructions name `teamhub web search`, `open` and `list` and tell the model to
 use them instead of its own web tools. A Runtime whose profile is a
-localmodels-managed gateway profile (local models or BYOK, see
+localmodels-managed profile (local models or BYOK on Pi, see
 `localmodels.GatewayRuntime`) is on an API link that cannot run provider-hosted
-search at all: Codex launches with `web_search="disabled"` after every user
-override, Claude's `--tools` leaves out `WebSearch` and `WebFetch`, and the
-instructions name only the `teamhub web` commands. Pi has no web tools of its
-own and always gets that `teamhub web` line. Without a TeamHub CLI for the
+search at all: Pi has no web tools of its own and always gets that `teamhub web`
+line. Without a TeamHub CLI for the
 Agent, only Claude's own tools are named. A parked Codex process launched with
 the other web setting is not reused.
 
@@ -1662,7 +1650,8 @@ process back when its fence still admits it.
 
 Before Runs start and on model library updates, the Daemon writes computed
 `compaction.modelOverrides` (`reserveTokens` and `keepRecentTokens`) into
-Linger-managed `gateway-home`/`byok-home` `<agentDir>/settings.json` under
+Linger-managed `pi-home` (and legacy `gateway-home`/`byok-home`)
+`<agentDir>/settings.json` under
 Pi's `<settingsPath>.lock` directory lock, coordinated with `ModelSource.Apply`
 via a shared `RWMutex` and without modifying personal `~/.pi/agent`. During
 idle compaction, `compactPi` compares the active model's snapshotted launch

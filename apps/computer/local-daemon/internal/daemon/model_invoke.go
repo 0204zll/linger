@@ -203,13 +203,19 @@ func (d *Daemon) runModelInvoke(ctx context.Context, stream transport.Stream, co
 func (d *Daemon) invokeModelWithLease(ctx context.Context, command protocol.Command, request modelInvokeRequest, entry *modelInvoke, releaseLocalModel func()) provider.ModelInvokeResult {
 	defer releaseLocalModel()
 	effort := d.normalizeModelInvokeEffort(command.RuntimeType, request.Model, request.ReasoningEffort)
+	piDir, model := d.managedPiDirForModel(command.RuntimeType, request.Model)
+	var envOverrides map[string]string
+	if piDir != "" {
+		envOverrides = map[string]string{"PI_CODING_AGENT_DIR": piDir}
+	}
 	result := d.modelInvoker.Invoke(ctx, provider.ModelInvokeRequest{
-		RuntimeType: command.RuntimeType, Model: request.Model, Mode: request.Mode, ReasoningEffort: effort,
+		RuntimeType: command.RuntimeType, Model: model, Mode: request.Mode, ReasoningEffort: effort,
 		Instructions: request.Instructions, Input: request.Input, OutputSchema: request.OutputSchema,
 		WorkspaceFiles: request.WorkspaceFiles, Timeout: time.Duration(request.TimeoutMS) * time.Millisecond,
 		SessionKey: request.SessionKey, MaxOutputChars: request.MaxOutputChars,
+		Environment: envOverrides,
 	})
-	return d.networkUnavailableModelInvoke(ctx, entry.id, command.RuntimeType, request.Model, result)
+	return d.networkUnavailableModelInvoke(ctx, entry.id, command.RuntimeType, model, result)
 }
 
 // localModelInvokeFailure answers a Pi model call whose library model could

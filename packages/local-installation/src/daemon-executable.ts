@@ -1,4 +1,4 @@
-import { realpathSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 
 export function isAbsoluteForPlatform(
@@ -62,4 +62,59 @@ export function resolveDaemonExecutable(
     if (resolved) return resolved;
   }
   return null;
+}
+
+/**
+ * Resolves `linger-computer-daemon` for a source installation: checks explicit
+ * `LINGER_COMPUTER_DAEMON` first, then this instance's active release bundle
+ * under `<instance.root>/computer/release` and sibling locations beside
+ * `instance.computerExecutable`, and finally falls back to `PATH`.
+ */
+export function resolveSourceDaemonExecutable(
+  instance: { root: string; computerExecutable?: string },
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  const explicitEnv = env.LINGER_COMPUTER_DAEMON?.trim();
+  if (explicitEnv) {
+    const resolved = isExecutableFile(explicitEnv, platform);
+    if (resolved) return resolved;
+  }
+  const binary =
+    platform === "win32"
+      ? "linger-computer-daemon.exe"
+      : "linger-computer-daemon";
+  const pathApi = platform === "win32" ? path.win32 : path;
+  const candidates: string[] = [];
+  const releaseDir = pathApi.join(instance.root, "computer", "release");
+  try {
+    const activeBundle = readFileSync(
+      pathApi.join(releaseDir, "active-bundle"),
+      "utf8",
+    ).trim();
+    if (
+      activeBundle &&
+      !activeBundle.includes("/") &&
+      !activeBundle.includes("\\") &&
+      activeBundle !== "." &&
+      activeBundle !== ".."
+    ) {
+      candidates.push(pathApi.join(releaseDir, activeBundle, "daemon", binary));
+    }
+  } catch {
+    // Active release bundle has not been installed yet.
+  }
+  const computerExe = instance.computerExecutable?.trim();
+  if (computerExe && isAbsoluteForPlatform(computerExe, platform)) {
+    const exeDir = pathApi.dirname(computerExe);
+    candidates.push(
+      pathApi.join(exeDir, "..", "daemon", binary),
+      pathApi.join(exeDir, binary),
+    );
+  }
+  for (const candidate of candidates) {
+    const resolved = isExecutableFile(candidate, platform);
+    if (resolved) return resolved;
+  }
+  return resolveDaemonExecutable(env, undefined, platform) ?? undefined;
 }

@@ -1,5 +1,6 @@
 import { constants } from "node:fs";
 import { access, stat } from "node:fs/promises";
+import { isIPv4 } from "node:net";
 import path from "node:path";
 import {
   isByokProtocol,
@@ -8,9 +9,14 @@ import {
 } from "@linger/service-kit/byok-endpoint";
 import { atomicPrivate, readPrivate } from "./instance.js";
 import {
+  runDaemonModelSource,
+  type DaemonModelSourceOptions,
+} from "./daemon-model-source.js";
+import {
+  ensureLocalmodelsTool,
   localmodelsBaseDirectory,
   localmodelsStateDirectory,
-  runLocalmodels,
+  type runLocalmodels,
 } from "./localmodels-tool.js";
 import {
   prepareRuntime,
@@ -69,9 +75,62 @@ interface StoredModelSource {
 const PRIVATE_HOST_IPV4 =
   /^(?:127\.\d{1,3}\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})$/;
 
+const BLOCKED_METADATA_HOSTS = new Set([
+  "metadata.google.internal",
+  "metadata.goog",
+  "instance-data.ec2.internal",
+]);
+
+function isDisallowedIpv4(host: string): boolean {
+  if (!isIPv4(host)) return false;
+  if (
+    host === "100.100.100.200" ||
+    host === "255.255.255.255" ||
+    host.startsWith("0.") ||
+    host.startsWith("169.254.")
+  ) {
+    return true;
+  }
+  const firstOctet = Number(host.split(".")[0]);
+  return Number.isInteger(firstOctet) && firstOctet >= 224 && firstOctet <= 239;
+}
+
+function classifyIpv6Host(host: string): "blocked" | "private" | "public" {
+  // WHATWG URL canonicalizes IPv4-mapped IPv6 addresses to `::ffff:xxxx:yyyy`.
+  const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
+  if (mappedHex) {
+    const hi = Number.parseInt(mappedHex[1]!, 16);
+    const lo = Number.parseInt(mappedHex[2]!, 16);
+    const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+    if (isDisallowedIpv4(ipv4)) return "blocked";
+    return PRIVATE_HOST_IPV4.test(ipv4) ? "private" : "public";
+  }
+  const mappedDotted = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(host);
+  if (mappedDotted) {
+    const ipv4 = mappedDotted[1]!;
+    if (isDisallowedIpv4(ipv4)) return "blocked";
+    return PRIVATE_HOST_IPV4.test(ipv4) ? "private" : "public";
+  }
+  if (
+    host === "::" ||
+    host === "fd00:ec2::254" ||
+    /^fe[89ab][0-9a-f]:/.test(host) ||
+    /^ff[0-9a-f]{2}:/.test(host)
+  ) {
+    return "blocked";
+  }
+  if (host === "::1" || /^f[cd][0-9a-f]{2}:/.test(host)) {
+    return "private";
+  }
+  return "public";
+}
+
 export function isAllowedByokUrl(raw: string): boolean {
   try {
-    const url = new URL(raw.trim());
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.includes("?") || trimmed.includes("#"))
+      return false;
+    const url = new URL(trimmed);
     if (
       (url.protocol !== "https:" && url.protocol !== "http:") ||
       !url.hostname ||
@@ -81,19 +140,20 @@ export function isAllowedByokUrl(raw: string): boolean {
       url.hash
     )
       return false;
-    const host = url.hostname.toLowerCase().replace(/^\[\s*|\s*\]$/g, "");
-    if (
-      host === "0.0.0.0" ||
-      host === "::" ||
-      host === "metadata.google.internal" ||
-      host.startsWith("169.254.") ||
-      host.startsWith("fe80:")
-    )
-      return false;
+    const host = url.hostname
+      .toLowerCase()
+      .replace(/^\[\s*|\s*\]$/g, "")
+      .replace(/\.+$/, "");
+    if (!host || BLOCKED_METADATA_HOSTS.has(host)) return false;
+    if (host.includes(":")) {
+      const cls = classifyIpv6Host(host);
+      if (cls === "blocked") return false;
+      return url.protocol === "https:" || cls === "private";
+    }
+    if (isDisallowedIpv4(host)) return false;
     if (url.protocol === "https:") return true;
     return (
       host === "localhost" ||
-      host === "::1" ||
       host.endsWith(".local") ||
       !host.includes(".") ||
       PRIVATE_HOST_IPV4.test(host)
@@ -297,18 +357,36 @@ function parseToolJson(stdout: string): Record<string, unknown> | undefined {
 
 /** Sends one request to the endpoint's address from this computer. */
 export async function checkByokEndpoint(
-  home: string,
+  _home: string,
   config: ByokConfiguration,
   signal: AbortSignal,
-  dependencies: { localmodels?: typeof runLocalmodels } = {},
+  dependencies: {
+    runDaemon?: typeof runDaemonModelSource;
+    daemonExecutable?: string;
+    env?: NodeJS.ProcessEnv;
+    platform?: NodeJS.Platform;
+  } = {},
 ): Promise<ByokCheckOutcome> {
   const validated = validateByokConfiguration(config);
   signal.throwIfAborted();
-  const result = await (dependencies.localmodels ?? runLocalmodels)(
-    home,
-    ["source", "check", "--config-stdin", "--json"],
-    { signal, timeoutMs: 45_000, input: byokStdin(validated) },
+  const input = byokStdin(validated);
+  const result = await (dependencies.runDaemon ?? runDaemonModelSource)(
+    ["check", "--config-stdin", "--json"],
+    {
+      signal,
+      timeoutMs: 45_000,
+      input,
+      daemonExecutable: dependencies.daemonExecutable,
+      env: dependencies.env,
+      platform: dependencies.platform,
+    },
   );
+  if (!result)
+    throw endpointFailure(
+      undefined,
+      "The Computer daemon is unavailable to verify the BYOK endpoint.",
+      "BYOK_CHECK_FAILED",
+    );
   const parsed = parseToolJson(result.stdout);
   if (
     result.code !== 0 ||
@@ -336,18 +414,36 @@ export async function checkByokEndpoint(
 
 /** Lists the models the endpoint serves at baseUrl + path + /models. */
 export async function listByokModels(
-  home: string,
+  _home: string,
   endpoint: ByokEndpoint,
   signal: AbortSignal,
-  dependencies: { localmodels?: typeof runLocalmodels } = {},
+  dependencies: {
+    runDaemon?: typeof runDaemonModelSource;
+    daemonExecutable?: string;
+    env?: NodeJS.ProcessEnv;
+    platform?: NodeJS.Platform;
+  } = {},
 ): Promise<ByokModelListing> {
   const validated = validateByokEndpoint(endpoint);
   signal.throwIfAborted();
-  const result = await (dependencies.localmodels ?? runLocalmodels)(
-    home,
-    ["source", "models", "--config-stdin", "--json"],
-    { signal, timeoutMs: 30_000, input: byokStdin(validated) },
+  const input = byokStdin(validated);
+  const result = await (dependencies.runDaemon ?? runDaemonModelSource)(
+    ["models", "--config-stdin", "--json"],
+    {
+      signal,
+      timeoutMs: 30_000,
+      input,
+      daemonExecutable: dependencies.daemonExecutable,
+      env: dependencies.env,
+      platform: dependencies.platform,
+    },
   );
+  if (!result)
+    throw endpointFailure(
+      undefined,
+      "The Computer daemon is unavailable to list BYOK models.",
+      "BYOK_MODELS_FAILED",
+    );
   const parsed = parseToolJson(result.stdout);
   if (
     result.code !== 0 ||
@@ -376,11 +472,8 @@ export async function listByokModels(
   return { url: parsed.url, models };
 }
 
-// The kit's longest silent span is a BYOK apply with Bifrost already
-// installed: the endpoint probe (up to about 35 s) and then Bifrost's health
-// wait (up to 180 s), with no output between them. A download may run longer
-// than any wall clock, so a source apply that still reports progress is never
-// cut off.
+// A local-model apply that reports progress is bounded only by silence so
+// large downloads or server startups are not cut off by a fixed wall clock.
 const SOURCE_APPLY_IDLE_TIMEOUT_MS = 240_000;
 
 function modelSourceStateFile(home: string): string {
@@ -526,11 +619,10 @@ async function persistAppliedRuntimePaths(
   await atomicPrivate(stateFile, `${JSON.stringify(doc, null, 2)}\n`);
 }
 
-// The installer switches the source through localmodels, as the Computer
-// does from Settings, so model-source.json has one primary writer. Because
-// localmodels omits runtime_paths when rewriting model-source.json, merge back
-// valid non-harness executables alongside any stdout or non-harness descriptor
-// paths and leave harness scanning to the Daemon's OverlayRuntimePaths.
+// The installer switches the source through `linger-computer-daemon model-source`,
+// so model-source.json has one authoritative writer with zero Python or Bifrost
+// on BYOK and subscription paths. Valid non-harness runtime_paths are merged
+// back alongside any stdout or non-harness descriptor paths.
 async function applySource(
   home: string,
   mode: "local" | "subscription" | "byok",
@@ -543,42 +635,72 @@ async function applySource(
     input?: string;
     onEvent?: (event: InstallerEvent) => void;
     descriptor?: RuntimeDescriptor;
+    env?: NodeJS.ProcessEnv;
   },
-  localmodels: typeof runLocalmodels,
+  dependencies: {
+    runDaemon?: typeof runDaemonModelSource;
+    daemonExecutable?: string;
+    platform?: NodeJS.Platform;
+  } = {},
 ) {
+  const effectiveRuntime: NativeRuntime = mode === "byok" ? "pi" : runtime;
+  const stateDir = localmodelsStateDirectory(home);
   const stateFile = modelSourceStateFile(home);
   const previousPaths = await readPreviousRuntimePaths(stateFile);
-  const result = await localmodels(
-    home,
-    [
-      "source",
-      "apply",
-      "--mode",
-      mode,
-      "--runtime",
-      runtime,
-      ...(options.model ? ["--model", options.model] : []),
-      "--base-dir",
-      localmodelsBaseDirectory(home),
-      "--harness-root",
-      harnessRootDirectory(home),
-      "--node",
-      process.execPath,
-      ...(options.input === undefined ? [] : ["--config-stdin"]),
-      "--json",
-    ],
-    {
+  const daemonOptions: DaemonModelSourceOptions = {
+    signal: options.signal,
+    ...(options.timeoutMs === undefined
+      ? {}
+      : { timeoutMs: options.timeoutMs }),
+    ...(options.idleTimeoutMs === undefined
+      ? {}
+      : { idleTimeoutMs: options.idleTimeoutMs }),
+    ...(options.input === undefined ? {} : { input: options.input }),
+    daemonExecutable: dependencies.daemonExecutable,
+    env: options.env,
+    platform: dependencies.platform,
+  };
+  const daemonArgs = [
+    "apply",
+    "--state-dir",
+    stateDir,
+    "--mode",
+    mode,
+    "--runtime",
+    effectiveRuntime,
+    ...(options.model ? ["--model", options.model] : []),
+    ...(options.input === undefined ? [] : ["--config-stdin"]),
+    "--json",
+  ];
+  if (mode === "local") {
+    const tool = await ensureLocalmodelsTool(home, {
       signal: options.signal,
-      ...(options.timeoutMs === undefined
-        ? {}
-        : { timeoutMs: options.timeoutMs }),
-      ...(options.idleTimeoutMs === undefined
-        ? {}
-        : { idleTimeoutMs: options.idleTimeoutMs }),
-      ...(options.onEvent ? { onEvent: options.onEvent } : {}),
-      ...(options.input === undefined ? {} : { input: options.input }),
-    },
+      onEvent: options.onEvent,
+    }).catch(() => undefined);
+    if (tool) {
+      daemonArgs.push(
+        "--python",
+        tool.python,
+        "--module-dir",
+        tool.moduleDir,
+        "--base-dir",
+        localmodelsBaseDirectory(home),
+      );
+    }
+  }
+  const daemonResult = await (dependencies.runDaemon ?? runDaemonModelSource)(
+    daemonArgs,
+    daemonOptions,
   );
+  const result = daemonResult ?? {
+    code: 1,
+    stdout: JSON.stringify({
+      code: "MODEL_SOURCE_UNAVAILABLE",
+      message:
+        "The Computer daemon is unavailable to configure the model source.",
+    }),
+    stderr: "",
+  };
   if (result.code === 0) {
     options.signal.throwIfAborted();
     await persistAppliedRuntimePaths(
@@ -691,6 +813,9 @@ export async function prepareByokRuntime(
   },
   dependencies: {
     localmodels?: typeof runLocalmodels;
+    runDaemon?: typeof runDaemonModelSource;
+    daemonExecutable?: string;
+    platform?: NodeJS.Platform;
     prepareNative?: typeof prepareRuntime;
     run?: RuntimeDependencies["run"];
     probeRuntimes?: RuntimeDependencies["probeRuntimes"];
@@ -698,7 +823,9 @@ export async function prepareByokRuntime(
   } = {},
 ): Promise<InstallOutcome> {
   const validated = validateByokConfiguration(config);
-  const runtime = validated.runtime ?? "claude";
+  // BYOK always runs on Linger's bundled Pi runtime; legacy caller selections
+  // are normalized transparently.
+  const runtime: NativeRuntime = "pi";
   let preparedDescriptor: RuntimeDescriptor | undefined;
   const nativeStartedAt = Date.now();
   const nativeFailure = await prepareByokNativeRuntime(
@@ -726,7 +853,7 @@ export async function prepareByokRuntime(
     kind: "stage",
     stage: "runtime",
     state: "running",
-    message: "Mounting BYOK endpoint on local Bifrost gateway…",
+    message: "Configuring direct BYOK profile for Pi…",
   });
   const startedAt = Date.now();
   // A log line, not a stage event: the job appends and persists every stage
@@ -735,7 +862,7 @@ export async function prepareByokRuntime(
     options.onEvent({
       kind: "log",
       stage: "runtime",
-      message: `Local BYOK model gateway is starting (${Math.floor((Date.now() - startedAt) / 1000)}s elapsed).\n`,
+      message: `Configuring BYOK endpoint (${Math.floor((Date.now() - startedAt) / 1000)}s elapsed).\n`,
     });
   }, 10_000);
   heartbeat.unref?.();
@@ -750,42 +877,47 @@ export async function prepareByokRuntime(
         idleTimeoutMs: SOURCE_APPLY_IDLE_TIMEOUT_MS,
         input: byokStdin(validated),
         onEvent: options.onEvent,
+        env: options.env,
         ...(preparedDescriptor ? { descriptor: preparedDescriptor } : {}),
       },
-      dependencies.localmodels ?? runLocalmodels,
+      {
+        runDaemon: dependencies.runDaemon,
+        daemonExecutable: dependencies.daemonExecutable,
+        platform: dependencies.platform,
+      },
     );
   } finally {
     clearInterval(heartbeat);
-    const gatewaySeconds = ((Date.now() - startedAt) / 1000).toFixed(1);
+    const configSeconds = ((Date.now() - startedAt) / 1000).toFixed(1);
     options.onEvent({
       kind: "log",
       stage: "runtime",
-      message: `BYOK preparation timings (s): runtime ${nativeSeconds}, gateway ${gatewaySeconds}.\n`,
+      message: `BYOK preparation timings (s): runtime ${nativeSeconds}, profile ${configSeconds}.\n`,
     });
   }
   if (result.code !== 0)
     return sourceApplyFailure(
       result.stdout,
-      "BYOK gateway configuration failed. Check the endpoint settings and retry.",
+      "BYOK configuration failed. Check the endpoint settings and retry.",
       "BYOK_GATEWAY_FAILED",
     );
   options.onEvent({
     kind: "stage",
     stage: "runtime",
     state: "succeeded",
-    message: "BYOK gateway and runtime profiles are ready.",
+    message: "BYOK endpoint and Pi profile are ready.",
   });
   return {
     code: 0,
     state: "ready",
-    message: "BYOK gateway and runtime profiles are ready.",
+    message: "BYOK endpoint and Pi profile are ready.",
   };
 }
 
 /**
  * Makes a local-model or subscription setup the Computer's model source, which
  * also ends a BYOK source left from an earlier setup. Returns a failed outcome
- * when localmodels refuses.
+ * when the apply fails.
  */
 export async function applyNativeSource(
   home: string,
@@ -795,8 +927,13 @@ export async function applyNativeSource(
     signal: AbortSignal;
     model?: string;
     onEvent?: (event: InstallerEvent) => void;
+    env?: NodeJS.ProcessEnv;
   },
-  dependencies: { localmodels?: typeof runLocalmodels } = {},
+  dependencies: {
+    runDaemon?: typeof runDaemonModelSource;
+    daemonExecutable?: string;
+    platform?: NodeJS.Platform;
+  } = {},
 ): Promise<InstallOutcome | undefined> {
   const result = await applySource(
     home,
@@ -807,8 +944,9 @@ export async function applyNativeSource(
       idleTimeoutMs: SOURCE_APPLY_IDLE_TIMEOUT_MS,
       ...(options.model ? { model: options.model } : {}),
       ...(options.onEvent ? { onEvent: options.onEvent } : {}),
+      ...(options.env ? { env: options.env } : {}),
     },
-    dependencies.localmodels ?? runLocalmodels,
+    dependencies,
   );
   return result.code === 0
     ? undefined
@@ -845,15 +983,11 @@ export async function readByokEnvironment(home: string): Promise<
       return undefined;
     const environment: Record<string, string> = {};
     if (parsed.environment && typeof parsed.environment === "object") {
-      for (const key of [
-        "CODEX_HOME",
-        "CLAUDE_CONFIG_DIR",
-        "PI_CODING_AGENT_DIR",
-      ]) {
-        const val = parsed.environment[key];
-        if (typeof val === "string" && path.isAbsolute(val))
-          environment[key] = val;
-      }
+      // Only Pi uses a Daemon-managed profile directory; never forward legacy
+      // Bifrost CODEX_HOME or CLAUDE_CONFIG_DIR entries from pre-upgrade state.
+      const val = parsed.environment.PI_CODING_AGENT_DIR;
+      if (typeof val === "string" && path.isAbsolute(val))
+        environment.PI_CODING_AGENT_DIR = val;
     }
     return {
       mode: parsed.mode,
@@ -890,72 +1024,93 @@ function loopbackGatewayUrl(raw: unknown): string | undefined {
   }
 }
 
-async function gatewayAnswers(
-  gatewayUrl: string,
-  signal: AbortSignal,
-  fetchImpl: typeof fetch,
-): Promise<boolean> {
-  try {
-    const response = await fetchImpl(`${gatewayUrl}/health`, {
-      signal: AbortSignal.any([signal, AbortSignal.timeout(2000)]),
-      redirect: "error",
-    });
-    return response.status === 200;
-  } catch {
-    return false;
-  }
+/**
+ * Unified managed Pi agent directory under `<home>/runtime/localmodels/state`
+ * shared by loaded local models and direct-Pi BYOK profiles.
+ */
+export function managedPiAgentDirectory(home: string): string {
+  return path.join(localmodelsStateDirectory(home), "pi-home", ".pi", "agent");
 }
 
-/** Why a saved BYOK source's gateway could not be mounted again. */
+/**
+ * Reports whether a saved BYOK source already targets Linger's unified
+ * direct-Pi profile. Standard BYOK endpoints clear `gateway_url`, while
+ * custom-path endpoints retain a loopback `gateway_url` alongside
+ * `PI_CODING_AGENT_DIR` pointing at `<state>/pi-home/.pi/agent` (legacy
+ * Bifrost BYOK pointed at `byok-home/.pi/agent` or `gateway-home/.pi/agent`).
+ */
+export function isDirectPiByokSource(
+  home: string,
+  source: {
+    runtime: NativeRuntime;
+    gatewayUrl: string | undefined;
+    environment?: Record<string, string>;
+  },
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (source.runtime !== "pi") return false;
+  if (!source.gatewayUrl) return true;
+  const configured = source.environment?.PI_CODING_AGENT_DIR;
+  if (!configured || !path.isAbsolute(configured)) return false;
+  const target = path.resolve(managedPiAgentDirectory(home));
+  const current = path.resolve(configured);
+  return platform === "win32"
+    ? current.toLowerCase() === target.toLowerCase()
+    : current === target;
+}
+
+/** Why a saved BYOK source could not be reconciled on resume. */
 export interface ByokGatewayFailure {
   code: string;
   message: string;
 }
 
 /**
- * Mounts a saved BYOK source on Bifrost again from the configuration
- * localmodels saved, so the key never passes through Node, unless its
- * loopback gateway already answers. The caller holds the local model lock,
- * so a quit-time stop cannot take the gateway down between the check and
- * the decision. Returns why it failed, without throwing, except for the
- * caller's abort.
+ * Reconciles a saved BYOK source on resume. Direct-Pi BYOK needs no separate
+ * gateway process, so a state already pointing directly at Pi returns
+ * immediately without spawning any process. Legacy Bifrost or non-Pi BYOK
+ * state is migrated once to direct Pi.
  */
 export async function mountSavedByokSource(
   home: string,
-  source: { runtime: NativeRuntime; gatewayUrl: string | undefined },
+  source: {
+    runtime: NativeRuntime;
+    gatewayUrl: string | undefined;
+    environment?: Record<string, string>;
+  },
   options: { signal: AbortSignal; onEvent: (event: InstallerEvent) => void },
   dependencies: {
-    localmodels?: typeof runLocalmodels;
-    fetch?: typeof fetch;
+    runDaemon?: typeof runDaemonModelSource;
+    daemonExecutable?: string;
+    platform?: NodeJS.Platform;
   } = {},
 ): Promise<ByokGatewayFailure | undefined> {
-  if (
-    source.gatewayUrl &&
-    (await gatewayAnswers(
-      source.gatewayUrl,
-      options.signal,
-      dependencies.fetch ?? fetch,
-    ))
-  )
-    return undefined;
   options.signal.throwIfAborted();
+  // Already migrated to direct-Pi BYOK: no Bifrost gateway to start.
+  // Custom-path BYOK endpoints still record a loopback gateway_url, so check
+  // PI_CODING_AGENT_DIR against the unified pi-home profile as well.
+  if (isDirectPiByokSource(home, source, dependencies.platform)) {
+    return undefined;
+  }
   options.onEvent({
     kind: "stage",
     stage: "runtime",
     state: "running",
-    message: "Mounting the saved BYOK endpoint on the local Bifrost gateway…",
+    message: "Migrating saved BYOK endpoint to direct Pi profile…",
   });
-  const fallback = "The BYOK gateway did not start.";
+  const fallback = "The saved BYOK profile could not be prepared.";
   let failure: InstallOutcome | undefined;
   try {
-    // The kit's apply probes the endpoint once (up to about 35 s) before
-    // Bifrost starts.
     const result = await applySource(
       home,
       "byok",
-      source.runtime,
+      "pi",
       { signal: options.signal, timeoutMs: 90_000, onEvent: options.onEvent },
-      dependencies.localmodels ?? runLocalmodels,
+      {
+        runDaemon: dependencies.runDaemon,
+        daemonExecutable: dependencies.daemonExecutable,
+        platform: dependencies.platform,
+      },
     );
     if (result.code !== 0)
       failure = sourceApplyFailure(
@@ -976,7 +1131,7 @@ export async function mountSavedByokSource(
       kind: "stage",
       stage: "runtime",
       state: "succeeded",
-      message: "BYOK gateway is ready.",
+      message: "BYOK profile is ready.",
     });
     return undefined;
   }

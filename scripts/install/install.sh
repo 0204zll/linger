@@ -899,7 +899,25 @@ prompt_custom_url() {
 
 resolve_computer_env() {
   local bin_dir="${LINGER_COMPUTER_BIN_DIR:-$HOME/.local/bin}"
-  local gateway_pi_dir="${LINGER_PI_AGENT_DIR:-$HOME/.local/share/localmodels/tools/gateway-home/.pi/agent}"
+  local gateway_pi_dir=""
+  if [[ -n "${LINGER_PI_AGENT_DIR:-}" ]]; then
+    gateway_pi_dir="$LINGER_PI_AGENT_DIR"
+  else
+    local candidate
+    for candidate in \
+      "${LOCALMODELS_STATE:+${LOCALMODELS_STATE}/pi-home/.pi/agent}" \
+      "$HOME/.local/share/localmodels/state/pi-home/.pi/agent" \
+      "$HOME/.linger/runtime/localmodels/state/pi-home/.pi/agent" \
+      "$HOME/.local/share/localmodels/tools/gateway-home/.pi/agent"; do
+      if [[ -n "$candidate" && -f "$candidate/models.json" ]]; then
+        gateway_pi_dir="$candidate"
+        break
+      fi
+    done
+    if [[ -z "$gateway_pi_dir" ]]; then
+      gateway_pi_dir="$HOME/.local/share/localmodels/state/pi-home/.pi/agent"
+    fi
+  fi
   local runtime_path="$bin_dir:$HOME/.local/bin:$PATH"
   COMPUTER_ENV=("PATH=$runtime_path")
   if [[ -f "$gateway_pi_dir/models.json" ]]; then

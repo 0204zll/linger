@@ -108,8 +108,10 @@ func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Co
 		waitSessionCompacts(ctx, compactions)
 		compactWaitMs = time.Since(waitStartedAt).Milliseconds()
 		joinProvider()
-		spec.ContextWindow = d.resolveLocalModelContextWindow(spec.Provider, spec.Model, spec.ContextWindow)
-		d.executor.SyncPiCompactionSettings(spec)
+		compactionSpec := spec
+		d.applyLocalModelPiProfile(&compactionSpec)
+		compactionSpec.ContextWindow = d.resolveLocalModelContextWindow(compactionSpec.Provider, compactionSpec.Model, compactionSpec.ContextWindow)
+		d.executor.SyncPiCompactionSettings(compactionSpec)
 		// Admission authority may have changed while MCP was preparing. Serialize
 		// the final check with local stop and Context/Registration publication.
 		// A provider prepare admitted meanwhile holds the Codex home claim, so
@@ -134,8 +136,15 @@ func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Co
 			var current provider.OperationSpec
 			current, err = d.operationResolver.Resolve(ctx, currentCommand, currentCommand.Payload)
 			if err == nil {
-				want, fingerprintErr := operationPreparationFingerprint(spec)
-				got, currentErr := operationPreparationFingerprint(bindOperationSpec(currentCommand, current))
+				// Apply local-model Pi profile normalization symmetrically on both
+				// sides so waking a standby local model never trips authority drift
+				// regardless of whether async runtime discovery finished first.
+				wantSpec := spec
+				d.applyLocalModelPiProfile(&wantSpec)
+				gotSpec := bindOperationSpec(currentCommand, current)
+				d.applyLocalModelPiProfile(&gotSpec)
+				want, fingerprintErr := operationPreparationFingerprint(wantSpec)
+				got, currentErr := operationPreparationFingerprint(gotSpec)
 				err = errors.Join(fingerprintErr, currentErr)
 				if err == nil && want != got {
 					err = errors.New("Operation authority changed while MCP preparation was pending")
@@ -150,6 +159,8 @@ func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Co
 			err = errors.New(cleanupUnconfirmedMessage)
 		}
 		if err == nil {
+			d.applyLocalModelPiProfile(&spec)
+			spec.ContextWindow = d.resolveLocalModelContextWindow(spec.Provider, spec.Model, spec.ContextWindow)
 			spec.MCPConfig = proxies.Config()
 			spec.TrustedLocalMCPTools = proxies.LocalToolNames()
 			spec.LocalEvidence = proxies.LocalEvidence

@@ -1640,7 +1640,7 @@ describe("setup page BYOK", () => {
       expect(run).toHaveBeenCalledWith({
         op: "local.signin.byok",
         byok: {
-          runtime: "claude",
+          runtime: "pi",
           baseUrl: "https://api.anthropic.com",
           path: "/v1",
           endpoint: "/messages",
