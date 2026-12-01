@@ -22,6 +22,7 @@ import "./message-markdown.css";
 import { Icon } from "@/components/ui/icon";
 import { commonMessages } from "@/i18n/common.messages";
 import { useT } from "@/i18n/use-translation";
+import { writeClipboardText } from "@/lib/clipboard";
 import { ActorAvatar } from "@/features/rooms/members/actor-avatar";
 
 import type {
@@ -666,27 +667,47 @@ function escapeRegularExpression(value: string) {
 /** A fenced code block with a copy button in its top-right corner. */
 function MarkdownCodeBlock({ children }: { children: ReactNode }) {
   const preRef = useRef<HTMLPreElement>(null);
+  const resetTimerRef = useRef<number | undefined>(undefined);
+  const mountedRef = useRef(true);
   const [copied, setCopied] = useState(false);
   const t = useT();
   const copyLabel = copied
     ? t(commonMessages.copied)
     : t(chatMessages.copyCode);
   useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 1500);
-    return () => clearTimeout(timer);
-  }, [copied]);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (resetTimerRef.current !== undefined) {
+        window.clearTimeout(resetTimerRef.current);
+      }
+    };
+  }, []);
+  const handleCopy = () => {
+    void writeClipboardText(preRef.current?.textContent ?? "")
+      .then(() => {
+        if (!mountedRef.current) return;
+        setCopied(true);
+        if (resetTimerRef.current !== undefined) {
+          window.clearTimeout(resetTimerRef.current);
+        }
+        resetTimerRef.current = window.setTimeout(() => {
+          resetTimerRef.current = undefined;
+          if (mountedRef.current) setCopied(false);
+        }, 1500);
+      })
+      .catch(() => {
+        if (mountedRef.current) setCopied(false);
+      });
+  };
   return (
     <div className="message-code-block">
       <pre ref={preRef}>{children}</pre>
       <button
         aria-label={copyLabel}
         className="message-code-copy"
-        onClick={() => {
-          void navigator.clipboard
-            ?.writeText(preRef.current?.textContent ?? "")
-            .then(() => setCopied(true));
-        }}
+        data-copied={copied ? "true" : undefined}
+        onClick={handleCopy}
         title={copyLabel}
         type="button"
       >

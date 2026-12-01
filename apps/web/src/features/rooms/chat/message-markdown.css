@@ -197,8 +197,13 @@
 }
 
 .message-code-block:hover .message-code-copy,
-.message-code-copy:focus-visible {
+.message-code-copy:focus-visible,
+.message-code-copy[data-copied="true"] {
   opacity: 1;
+}
+
+.message-code-copy[data-copied="true"] {
+  color: var(--app-ink);
 }
 
 .message-code-copy:hover {
