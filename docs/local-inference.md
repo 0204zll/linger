@@ -10,6 +10,9 @@ next. Your wiki, memory, sessions and files stay on your disk, and a remote
 model or the subscription you already pay for joins only when you ask. One
 install sets up a language model, and it stays quick even on a fanless laptop.
 
+Antigravity uses the provider configured in its own CLI through ACP.
+See [Antigravity setup](../apps/computer/README.md#antigravity).
+
 How agents, approvals and background work share a model is in
 [Model scheduling](model-scheduling.md).
 
@@ -72,9 +75,15 @@ from setup or **Settings › Models**. Background Pi calls run without tools or
 a saved Pi session. If Pi or its model is unavailable, they wait or fail with
 a Runtime error; they never switch to Codex or Claude Code.
 
+On Daemon 0.67.0 or later, an Antigravity placement uses its ready Antigravity
+Runtime for tool-free background calls. Agent Memory can also read Antigravity
+session history starting with that Daemon version. On older Daemons or when
+Antigravity is unavailable, background calls look for Claude Code and then
+Codex on the same Computer and use the first ready Runtime.
+
 A Codex or Claude Code placement can still use the other ready Runtime on
-that Computer. These calls use the chosen Runtime's default endpoint; if
-that endpoint is remote, it receives the input needed for the task.
+that Computer. A fallback uses the selected Runtime's default model. A remote
+model endpoint receives the input needed for the task.
 
 ## Planning
 
