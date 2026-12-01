@@ -454,11 +454,16 @@ describe("ComputerDaemonModule", () => {
       { computerId: "c", gatewayUrl: "wss://x", token: TOKEN },
       {
         directory: "C:\\Users\\me\\AppData\\Linger\\computer",
-        env: { ...env, LINGER_CLAUDE_PATH: "claude.exe" },
+        env: {
+          ...env,
+          LINGER_CLAUDE_PATH: "claude.exe",
+          LINGER_ANTIGRAVITY_PATH: "C:\\tools\\agy.exe",
+        },
         platformPath: path.win32,
       },
     );
     expect(config.runtime_paths).toEqual({
+      antigravity: "C:\\tools\\agy.exe",
       codex: "C:\\Users\\me\\.linger\\runtime\\codex\\codex.exe",
       pi: "\\\\server\\share\\pi.exe",
     });

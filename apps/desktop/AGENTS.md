@@ -1129,7 +1129,8 @@ building a package.
   one (`resources/computer/` when packaged, `dist/computer/` from source).
 - `LINGER_BRIDGE_STATE_DIR`: where an older version's bridge kept its state,
   for the one-time migration.
-- `LINGER_CODEX_PATH`, `LINGER_CLAUDE_PATH`, `LINGER_PI_PATH`: absolute
+- `LINGER_CODEX_PATH`, `LINGER_CLAUDE_PATH`, `LINGER_PI_PATH`, and
+  `LINGER_ANTIGRAVITY_PATH`: absolute
   runtime paths for the daemon config. Other `LINGER_*` and `ELECTRON_*`
   variables do not reach the daemon. The config's
   `runtimeEnvironment` (the local server's runtime: these paths plus

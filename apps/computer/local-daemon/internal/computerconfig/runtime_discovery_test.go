@@ -9,24 +9,26 @@ import (
 func TestRuntimeDiscoveryOptionsScrubsEnvAndResolvesPaths(t *testing.T) {
 	absCodex := filepath.Join(t.TempDir(), "codex")
 	absClaude := filepath.Join(t.TempDir(), "claude")
+	absAntigravity := filepath.Join(t.TempDir(), "agy")
 	options, err := RuntimeDiscoveryOptions(RuntimeDiscoveryRequest{
 		ConfiguredPaths: map[string]string{
 			"codex": absCodex,
 		},
 		Environment: map[string]string{
-			"HOME":                 "/Users/me",
-			"PATH":                 "/usr/bin:/bin",
-			"CODEX_HOME":           "/Users/me/.codex",
-			"CLAUDE_CONFIG_DIR":    "/Users/me/.claude",
-			"LINGER_CODEX_PATH":    filepath.Join(t.TempDir(), "env-codex"),
-			"LINGER_CLAUDE_PATH":   absClaude,
-			"LINGER_PI_PATH":       "relative/pi",
-			"LINGER_SECRET":        "secret",
-			"TEAMHUB_TOKEN":        "th-token",
-			"RUNNER_GATEWAY_TOKEN": "gw-token",
-			"SERVICE_TOKEN":        "svc-token",
+			"HOME":                    "/Users/me",
+			"PATH":                    "/usr/bin:/bin",
+			"CODEX_HOME":              "/Users/me/.codex",
+			"CLAUDE_CONFIG_DIR":       "/Users/me/.claude",
+			"LINGER_CODEX_PATH":       filepath.Join(t.TempDir(), "env-codex"),
+			"LINGER_CLAUDE_PATH":      absClaude,
+			"LINGER_PI_PATH":          "relative/pi",
+			"LINGER_ANTIGRAVITY_PATH": absAntigravity,
+			"LINGER_SECRET":           "secret",
+			"TEAMHUB_TOKEN":           "th-token",
+			"RUNNER_GATEWAY_TOKEN":    "gw-token",
+			"SERVICE_TOKEN":           "svc-token",
 		},
-		Runtimes:             []string{"codex", "claude", "pi"},
+		Runtimes:             []string{"codex", "claude", "pi", "antigravity"},
 		SkipModelCatalog:     true,
 		Timeout:              5 * time.Second,
 		RequireAbsolutePaths: true,
@@ -42,6 +44,9 @@ func TestRuntimeDiscoveryOptionsScrubsEnvAndResolvesPaths(t *testing.T) {
 	}
 	if _, exists := options.ConfiguredPaths["pi"]; exists {
 		t.Fatalf("relative LINGER_PI_PATH should be ignored, got %q", options.ConfiguredPaths["pi"])
+	}
+	if got := options.ConfiguredPaths["antigravity"]; got != absAntigravity {
+		t.Fatalf("antigravity path = %q, want env %q", got, absAntigravity)
 	}
 	if !options.SkipModelCatalog || options.Timeout != 5*time.Second {
 		t.Fatalf("unexpected discovery options: %+v", options)

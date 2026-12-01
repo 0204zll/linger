@@ -26,6 +26,7 @@ import { ChangelogClient } from "./changelog.js";
 import { CredentialStore } from "./computer-credential.js";
 import {
   ComputerDaemonModule,
+  RUNTIME_PATHS,
   protectWithDaemon,
   spawnDaemon,
 } from "./computer-daemon.js";
@@ -1131,11 +1132,7 @@ async function daemonEnv(
     if (value === undefined || /^(ELECTRON_|LINGER_)/i.test(name)) continue;
     env[name] = value;
   }
-  for (const name of [
-    "LINGER_CODEX_PATH",
-    "LINGER_CLAUDE_PATH",
-    "LINGER_PI_PATH",
-  ]) {
+  for (const name of Object.values(RUNTIME_PATHS)) {
     const value = process.env[name];
     if (value) env[name] = value;
   }

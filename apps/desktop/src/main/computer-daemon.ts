@@ -192,10 +192,11 @@ export const connectionState = (gatewayState: string): string => {
   }
 };
 
-const RUNTIME_PATHS = {
+export const RUNTIME_PATHS = {
   codex: "LINGER_CODEX_PATH",
   claude: "LINGER_CLAUDE_PATH",
   pi: "LINGER_PI_PATH",
+  antigravity: "LINGER_ANTIGRAVITY_PATH",
 } as const;
 
 // The daemon's environment: the app's, with the runtime the local server's

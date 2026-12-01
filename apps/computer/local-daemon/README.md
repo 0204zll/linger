@@ -142,6 +142,11 @@ JSON object on stdout carrying per-runtime `type`, `status`, `installed`,
 `authenticated`, redacted `version`, `required_version`, `executable`, and
 optional `error`.
 
+If `agy` is installed outside `PATH`, set `LINGER_ANTIGRAVITY_PATH` to its
+absolute path before running `linger-computer runtime check antigravity` or
+`linger-computer-daemon probe-runtimes --runtime antigravity`. An explicit
+`--antigravity-path` takes precedence.
+
 ## One-shot model calls
 
 The Daemon accepts `execute` (kind `model_invoke`). `internal/daemon/model_invoke.go`

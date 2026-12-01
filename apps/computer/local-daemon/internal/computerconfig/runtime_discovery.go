@@ -22,6 +22,8 @@ func SelectedRuntimePath(environment map[string]string, runtimeType string) stri
 		return environment["LINGER_CLAUDE_PATH"]
 	case "pi":
 		return environment["LINGER_PI_PATH"]
+	case "antigravity":
+		return environment["LINGER_ANTIGRAVITY_PATH"]
 	default:
 		return ""
 	}
