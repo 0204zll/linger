@@ -384,22 +384,35 @@ describe("Settings › Phones", () => {
   });
 
   it("falls back to a manual copy input when clipboard writeText is denied", async () => {
+    const previousClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      "clipboard",
+    );
     const writeText = vi.fn(() => Promise.reject(new Error("denied")));
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
+      writable: true,
       value: { writeText },
     });
-    const runtime = renderPage(() => []);
-    runtime.server.on("POST", "/v0/me/phone-pairings", () => pairingCode());
-    const dialog = await openPairing();
-    const copyBtn = await within(dialog).findByRole("button", {
-      name: "Copy pairing link",
-    });
-    fireEvent.click(copyBtn);
-    const fallback = await within(dialog).findByRole("textbox", {
-      name: "Copy pairing link",
-    });
-    expect(fallback).toHaveValue("linger://pair?d=eyJ2IjoxfQ");
+    try {
+      const runtime = renderPage(() => []);
+      runtime.server.on("POST", "/v0/me/phone-pairings", () => pairingCode());
+      const dialog = await openPairing();
+      const copyBtn = await within(dialog).findByRole("button", {
+        name: "Copy pairing link",
+      });
+      fireEvent.click(copyBtn);
+      const fallback = await within(dialog).findByRole("textbox", {
+        name: "Copy pairing link",
+      });
+      expect(fallback).toHaveValue("linger://pair?d=eyJ2IjoxfQ");
+    } finally {
+      if (previousClipboard) {
+        Object.defineProperty(navigator, "clipboard", previousClipboard);
+      } else {
+        delete (navigator as { clipboard?: unknown }).clipboard;
+      }
+    }
   });
 
   it("falls back to coming soon when /v0/me/phones answers MOBILE_NOT_AVAILABLE", async () => {
