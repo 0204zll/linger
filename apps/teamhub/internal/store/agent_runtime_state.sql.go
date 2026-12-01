@@ -3896,6 +3896,23 @@ func (q *Queries) NextAgentLocalRunSteerOrdinal(ctx context.Context, runID strin
 	return column_1, err
 }
 
+const nextClaimableAgentLocalRunID = `-- name: NextClaimableAgentLocalRunID :one
+SELECT run.run_id
+FROM agent_local_runs run
+WHERE run.context_key=$1::text AND run.status='queued'
+  AND agent_document_run_claimable(run.run_id,run.context_key)
+ORDER BY agent_local_run_serves_chat(run.run_id) DESC,created_at,run_id
+LIMIT 1
+`
+
+// Read-only counterpart to LockNextQueuedAgentLocalRun for work-state previews.
+func (q *Queries) NextClaimableAgentLocalRunID(ctx context.Context, contextKey string) (string, error) {
+	row := q.db.QueryRow(ctx, nextClaimableAgentLocalRunID, contextKey)
+	var run_id string
+	err := row.Scan(&run_id)
+	return run_id, err
+}
+
 const observeAgentRuntimeLocalComputer = `-- name: ObserveAgentRuntimeLocalComputer :one
 UPDATE runtime_local_computers
 SET display_name=$1::text,

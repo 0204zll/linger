@@ -81,6 +81,8 @@ type probeFingerprint struct {
 	EngineLabel           string `json:"engine_label"`
 	Pool                  string `json:"pool"`
 	ContextTokens         uint64 `json:"context_tokens"`
+	EffectiveSlots        uint64 `json:"effective_slots,omitempty"`
+	KvCacheQuant          string `json:"kv_cache_quant,omitempty"`
 	ConfiguredConcurrency uint64 `json:"configured_concurrency"`
 	ToolVersion           string `json:"tool_version"`
 	ProbeVersion          uint64 `json:"probe_version,omitempty"`
@@ -91,12 +93,20 @@ func probeFingerprintFor(toolVersion string, model wire.LocalModel) probeFingerp
 	if model.Concurrency != nil {
 		configured = *model.Concurrency
 	}
+	var slots uint64
+	var kvCacheQuant string
+	if model.State == "loaded" && model.EffectivePosture != nil {
+		slots = model.EffectivePosture.Slots
+		kvCacheQuant = model.EffectivePosture.KvCacheQuant
+	}
 	return probeFingerprint{
 		ModelID:               model.ID,
 		Engine:                model.Engine,
 		EngineLabel:           model.EngineLabel,
 		Pool:                  model.Pool,
-		ContextTokens:         model.ContextTokens,
+		ContextTokens:         effectiveContextTokens(model),
+		EffectiveSlots:        slots,
+		KvCacheQuant:          kvCacheQuant,
 		ConfiguredConcurrency: configured,
 		ToolVersion:           toolVersion,
 		ProbeVersion:          concurrencyProbeVersion,

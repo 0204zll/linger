@@ -3,6 +3,8 @@ import type {
   CapabilityLocalModelsRefused,
   DaemonToAgentEnvelope,
   LocalModelActionRefusal,
+  LocalModelError,
+  LocalModelErrorCode,
   LocalModelsSnapshot,
   RunnerLocalModels as RunnerLocalModelsFrame,
 } from "@linger/wire-contracts/runner-gateway/types";
@@ -17,6 +19,7 @@ import {
   LocalComputerCapabilityError,
   LocalComputerNotFoundError,
   LocalComputerOfflineError,
+  LocalModelUnavailableError,
 } from "./local-computer-management.js";
 import { isServingConnection } from "./runner-connections.js";
 import type {
@@ -81,6 +84,44 @@ interface ActionWaiter {
 // the action is unconfirmed, not refused: the Computer may still run it, and
 // its snapshots show the outcome.
 const MAX_ACTION_ACK_WAIT_MS = 30_000;
+const UNCONFIRMED_LOAD_GRACE_MS = 90_000;
+const UNCONFIRMED_RESET_UNLOAD_GRACE_MS = 4 * 60_000;
+
+const STOPPED_DOWNLOAD_ERROR_CODES = new Set<LocalModelErrorCode>([
+  "DOWNLOAD_FAILED",
+  "NETWORK_UNAVAILABLE",
+  "DISK_INSUFFICIENT",
+]);
+
+const isStoppedDownloadError = (
+  code: LocalModelErrorCode | undefined,
+): boolean => code !== undefined && STOPPED_DOWNLOAD_ERROR_CODES.has(code);
+
+const localModelErrorSignature = (
+  error: LocalModelError | undefined,
+): string =>
+  error === undefined
+    ? ""
+    : JSON.stringify([
+        error.code,
+        error.cause ?? null,
+        error.path ?? null,
+        error.detail ?? null,
+        error.pool ?? null,
+        error.need_bytes ?? null,
+        error.free_bytes ?? null,
+        error.shortfall_bytes ?? null,
+        error.can_force ?? null,
+      ]);
+
+const notifyLoading = (onLoading: (() => void) | undefined): void => {
+  if (!onLoading) return;
+  try {
+    onLoading();
+  } catch {
+    // Loading status notification must not alter model load semantics.
+  }
+};
 
 /**
  * Relays a Computer's model library to TeamHub and its actions to the
@@ -88,8 +129,55 @@ const MAX_ACTION_ACK_WAIT_MS = 30_000;
  * snapshot; this keeps only the newest one per Computer in flight, so TeamHub
  * receives one Computer's snapshots one at a time and never an older one last.
  */
+export const DEFAULT_LOCAL_MODEL_LOAD_WAIT_MS = 10 * 60_000;
+
+export interface EnsureLocalModelLoadedOptions {
+  readonly computerId: string;
+  readonly piModel: string;
+  readonly signal: AbortSignal;
+  readonly waitTimeoutMs?: number;
+  readonly onLoading?: () => void;
+}
+
+interface PendingLoadEntry {
+  readonly connection: ConnectedRunner;
+  readonly promise: Promise<boolean>;
+}
+
+interface SnapshotWaiter {
+  readonly connection: ConnectedRunner;
+  readonly resolve: () => void;
+  readonly reject: (error: unknown) => void;
+}
+
+const raceAbortSignal = async <T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+): Promise<T> => {
+  signal.throwIfAborted();
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+};
+
 export class RunnerLocalModels {
   readonly #waiters = new Map<string, ActionWaiter>();
+  readonly #snapshotWaiters = new Set<SnapshotWaiter>();
+  readonly #pendingLoads = new Map<string, PendingLoadEntry>();
+  readonly #disconnectedConnections = new WeakSet<ConnectedRunner>();
 
   readonly #snapshotRelay: RunnerSnapshotRelay<LocalModelsSnapshot>;
 
@@ -129,6 +217,7 @@ export class RunnerLocalModels {
       computerId: connection.runnerId,
       runtimeType: "pi",
     });
+    this.#notifySnapshotWaiters(connection);
     this.#snapshotRelay.enqueue(connection.runnerId, frame.local_models);
   }
 
@@ -256,12 +345,314 @@ export class RunnerLocalModels {
     waiter.resolve(envelope);
   }
 
+  /**
+   * Ensures a library-managed Pi model is loaded before prompt tier selection.
+   * Returns true only when this call initiated or waited for a load/transition.
+   */
+  async ensureLoaded(options: EnsureLocalModelLoadedOptions): Promise<boolean> {
+    options.signal.throwIfAborted();
+    const connection = this.owners
+      .connections()
+      .getConnection(options.computerId);
+    if (!isServingConnection(connection)) {
+      return false;
+    }
+    const snapshot = connection.localModelsSnapshot;
+    if (connection.localModelsRevision === 0 || !snapshot?.available) {
+      return false;
+    }
+    const target = snapshot.models.find(
+      (model) => model.pi_model === options.piModel,
+    );
+    if (!target) {
+      return false;
+    }
+    if (target.state === "loaded") {
+      return false;
+    }
+    if (
+      target.state === "absent" ||
+      target.state === "downloading" ||
+      (target.state === "failed" && isStoppedDownloadError(target.error?.code))
+    ) {
+      throw new LocalModelUnavailableError(
+        "pi",
+        "Local model is not downloaded on this Computer",
+      );
+    }
+
+    const waitTimeoutMs =
+      options.waitTimeoutMs ?? DEFAULT_LOCAL_MODEL_LOAD_WAIT_MS;
+    const key = `${options.computerId}\0${connection.connectionEpoch}\0${target.id}`;
+    const existing = this.#pendingLoads.get(key);
+    if (existing && existing.connection === connection) {
+      notifyLoading(options.onLoading);
+      return raceAbortSignal(existing.promise, options.signal);
+    }
+
+    notifyLoading(options.onLoading);
+    const initialFailedSignature =
+      target.state === "failed"
+        ? localModelErrorSignature(target.error)
+        : undefined;
+    const needsResetUnloadBeforeLoad =
+      target.state === "failed" && target.error?.code === "HEALTH_CHECK_FAILED";
+    const loadPromise = this.#loadAndAwaitSnapshot(
+      connection,
+      target.id,
+      target.state === "loading",
+      waitTimeoutMs,
+      initialFailedSignature,
+      needsResetUnloadBeforeLoad,
+    ).finally(() => {
+      if (this.#pendingLoads.get(key)?.promise === loadPromise) {
+        this.#pendingLoads.delete(key);
+      }
+    });
+    loadPromise.catch(() => {});
+    this.#pendingLoads.set(key, { connection, promise: loadPromise });
+    return raceAbortSignal(loadPromise, options.signal);
+  }
+
+  #assertCurrentServingConnection(connection: ConnectedRunner): void {
+    if (
+      this.#disconnectedConnections.has(connection) ||
+      !isServingConnection(connection) ||
+      this.owners.connections().getConnection(connection.runnerId) !==
+        connection
+    ) {
+      throw new LocalComputerOfflineError();
+    }
+  }
+
+  async #loadAndAwaitSnapshot(
+    connection: ConnectedRunner,
+    modelId: string,
+    initiallyLoading: boolean,
+    waitTimeoutMs: number,
+    initialFailedSignature: string | undefined,
+    needsResetUnloadBeforeLoad: boolean,
+  ): Promise<boolean> {
+    const deadlineMs = Date.now() + Math.max(1, waitTimeoutMs);
+    const startRevision = connection.localModelsRevision;
+    let sawLoading = initiallyLoading;
+    let leftInitialFailed = initialFailedSignature === undefined;
+    let ackTimedOut = false;
+    let unconfirmedDeadlineMs: number | undefined;
+
+    if (!initiallyLoading) {
+      const [ownerEntry] = connection.tenantOwners;
+      if (!ownerEntry) {
+        throw new LocalComputerNotFoundError();
+      }
+      const [tenantId, ownerActorId] = ownerEntry;
+      const ackTimeoutMs = Math.min(
+        MAX_ACTION_ACK_WAIT_MS,
+        Math.max(1_000, waitTimeoutMs),
+      );
+      try {
+        const ack = await this.act({
+          tenantId,
+          ownerActorId,
+          computerId: connection.runnerId,
+          action: "load",
+          modelId,
+          expiresAt: new Date(Date.now() + ackTimeoutMs).toISOString(),
+        });
+        this.#assertCurrentServingConnection(connection);
+        if (ack.outcome === "refused") {
+          const current = connection.localModelsSnapshot?.models.find(
+            (model) => model.id === modelId,
+          );
+          if (current?.state === "loaded") {
+            return true;
+          }
+          if (current?.state === "loading") {
+            sawLoading = true;
+            leftInitialFailed = true;
+          } else {
+            throw new LocalModelUnavailableError(
+              "pi",
+              ack.refusal.detail
+                ? `Local model load refused (${ack.refusal.code}): ${ack.refusal.detail}`
+                : `Local model load refused (${ack.refusal.code})`,
+            );
+          }
+        }
+      } catch (error) {
+        this.#assertCurrentServingConnection(connection);
+        if (error instanceof LocalModelsActionTimeoutError) {
+          ackTimedOut = true;
+          const current = connection.localModelsSnapshot?.models.find(
+            (model) => model.id === modelId,
+          );
+          if (current?.state === "loaded") {
+            return true;
+          }
+          if (current?.state === "loading") {
+            sawLoading = true;
+            leftInitialFailed = true;
+          } else if (
+            needsResetUnloadBeforeLoad &&
+            current?.state === "failed"
+          ) {
+            unconfirmedDeadlineMs = Math.min(
+              deadlineMs,
+              Date.now() + UNCONFIRMED_RESET_UNLOAD_GRACE_MS,
+            );
+          } else {
+            unconfirmedDeadlineMs = Math.min(
+              deadlineMs,
+              Date.now() + UNCONFIRMED_LOAD_GRACE_MS,
+            );
+          }
+        } else {
+          throw error;
+        }
+      }
+      this.#assertCurrentServingConnection(connection);
+    }
+
+    for (;;) {
+      this.#assertCurrentServingConnection(connection);
+      const snapshot = connection.localModelsSnapshot;
+      const revision = connection.localModelsRevision;
+      if (snapshot?.available) {
+        const current = snapshot.models.find((model) => model.id === modelId);
+        if (!current) {
+          throw new LocalModelUnavailableError(
+            "pi",
+            "Local model is no longer available on this Computer",
+          );
+        }
+        if (current.state === "loaded") {
+          return true;
+        }
+        if (current.state === "loading") {
+          sawLoading = true;
+          leftInitialFailed = true;
+          unconfirmedDeadlineMs = undefined;
+        } else if (
+          current.state === "failed" &&
+          (sawLoading ||
+            leftInitialFailed ||
+            (revision > startRevision &&
+              localModelErrorSignature(current.error) !==
+                initialFailedSignature))
+        ) {
+          throw new LocalModelUnavailableError(
+            "pi",
+            current.error?.code
+              ? `Local model load failed (${current.error.code})`
+              : "Local model failed to load",
+          );
+        } else if (
+          current.state === "absent" ||
+          current.state === "downloading"
+        ) {
+          throw new LocalModelUnavailableError(
+            "pi",
+            "Local model is not downloaded on this Computer",
+          );
+        } else if (current.state === "idle") {
+          leftInitialFailed = true;
+          if (sawLoading) {
+            throw new LocalModelUnavailableError(
+              "pi",
+              current.error?.code
+                ? `Local model load failed (${current.error.code})`
+                : "Local model returned to standby before loading completed",
+            );
+          }
+          if (ackTimedOut && needsResetUnloadBeforeLoad) {
+            unconfirmedDeadlineMs = Math.min(
+              unconfirmedDeadlineMs ?? deadlineMs,
+              deadlineMs,
+              Date.now() + UNCONFIRMED_LOAD_GRACE_MS,
+            );
+          }
+        }
+      }
+
+      const activeDeadlineMs =
+        sawLoading || unconfirmedDeadlineMs === undefined
+          ? deadlineMs
+          : Math.min(deadlineMs, unconfirmedDeadlineMs);
+      const timeoutMessage =
+        !sawLoading && unconfirmedDeadlineMs !== undefined
+          ? "Local model load request timed out"
+          : "Timed out waiting for local model to load";
+      const remainingMs = activeDeadlineMs - Date.now();
+      if (remainingMs <= 0) {
+        throw new LocalModelUnavailableError("pi", timeoutMessage);
+      }
+      await this.#waitForSnapshotUpdate(
+        connection,
+        remainingMs,
+        timeoutMessage,
+      );
+    }
+  }
+
+  #waitForSnapshotUpdate(
+    connection: ConnectedRunner,
+    timeoutMs: number,
+    timeoutMessage: string,
+  ): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const waiter: SnapshotWaiter = {
+        connection,
+        resolve: () => {
+          cleanup();
+          resolve();
+        },
+        reject: (error) => {
+          cleanup();
+          reject(error);
+        },
+      };
+      const timer = setTimeout(() => {
+        waiter.reject(new LocalModelUnavailableError("pi", timeoutMessage));
+      }, timeoutMs);
+      timer.unref();
+      const cleanup = () => {
+        clearTimeout(timer);
+        this.#snapshotWaiters.delete(waiter);
+      };
+      this.#snapshotWaiters.add(waiter);
+      try {
+        this.#assertCurrentServingConnection(connection);
+      } catch (error) {
+        waiter.reject(error);
+      }
+    });
+  }
+
+  #notifySnapshotWaiters(connection: ConnectedRunner): void {
+    for (const waiter of [...this.#snapshotWaiters]) {
+      if (waiter.connection === connection) {
+        waiter.resolve();
+      }
+    }
+  }
+
   /** Fails every action still waiting on this connection. */
   disconnected(connection: ConnectedRunner): void {
+    this.#disconnectedConnections.add(connection);
+    for (const [key, pending] of this.#pendingLoads) {
+      if (pending.connection === connection) {
+        this.#pendingLoads.delete(key);
+      }
+    }
     for (const [commandId, waiter] of this.#waiters) {
       if (waiter.connection !== connection) continue;
       this.#waiters.delete(commandId);
       waiter.reject(new LocalComputerOfflineError());
+    }
+    for (const waiter of [...this.#snapshotWaiters]) {
+      if (waiter.connection === connection) {
+        waiter.reject(new LocalComputerOfflineError());
+      }
     }
   }
 }

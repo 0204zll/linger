@@ -1,6 +1,9 @@
 import { testComputerRelease } from "../test-support/runner-gateway.js";
 import { describe, expect, it, vi } from "vitest";
-import type { RunnerHello } from "@linger/wire-contracts/runner-gateway/types";
+import type {
+  LocalModelsSnapshot,
+  RunnerHello,
+} from "@linger/wire-contracts/runner-gateway/types";
 import {
   DEFAULT_LOCAL_RUNTIME_MODELS,
   findRuntimeModel,
@@ -1558,5 +1561,98 @@ describe("RunnerGateway", () => {
     expect(catalog.codex[0]?.allowedReasoningEffort?.[0]).toBe("tier_00");
     expect(catalog.codex[0]?.allowedReasoningEffort?.[31]).toBe("tier_31");
     expect(catalog.codex[0]?.defaultReasoningEffort).toBe("tier_00");
+  });
+
+  it("overlays Pi local model context windows from live runner.local_models snapshots", () => {
+    const makeSnapshot = (
+      state: "idle" | "loaded",
+      effectiveTokens?: number,
+    ): LocalModelsSnapshot => ({
+      available: true,
+      observed_at: "2026-07-29T00:00:00.000Z",
+      pools: [],
+      models: [
+        {
+          id: "qwen3-4b:Q4_K_M",
+          pi_model: "localmodels-library/qwen3-4b",
+          name: "Qwen3 4B",
+          description: "",
+          quant: "Q4_K_M",
+          context_tokens: 131_072,
+          vision: false,
+          download_bytes: 4_000,
+          memory_bytes: 5_000,
+          fit: "gpu",
+          recommended: false,
+          availability: { downloadable: true },
+          state,
+          ...(effectiveTokens !== undefined
+            ? {
+                effective_posture: {
+                  context_tokens: effectiveTokens,
+                  slots: 1,
+                },
+              }
+            : {}),
+        },
+      ],
+    });
+
+    const helloWithPi = (piWindow: number): RunnerHello => ({
+      ...hello(),
+      runtime_diagnostics: runtimeDiagnostics({ ready: ["codex", "pi"] }).map(
+        (entry) => {
+          if (entry.type === "pi") {
+            return {
+              ...entry,
+              models: [
+                {
+                  id: "localmodels-library/qwen3-4b",
+                  label: "Qwen3 4B",
+                  allowed_reasoning_effort: [],
+                  context_window: piWindow,
+                },
+              ],
+            };
+          }
+          if (entry.type === "codex") {
+            return {
+              ...entry,
+              models: [
+                {
+                  id: "codex-default",
+                  label: "Codex default",
+                  allowed_reasoning_effort: [],
+                  context_window: 128_000,
+                },
+              ],
+            };
+          }
+          return entry;
+        },
+      ) as unknown as RunnerHello["runtime_diagnostics"],
+    });
+
+    const loadedDegraded = runtimeModelCatalogForComputer(
+      helloWithPi(131_072),
+      DEFAULT_LOCAL_RUNTIME_MODELS,
+      makeSnapshot("loaded", 16_384),
+    );
+    expect(loadedDegraded.pi[0]?.contextWindow).toBe(16_384);
+    expect(loadedDegraded.codex[0]?.contextWindow).toBe(128_000);
+
+    const idleRestored = runtimeModelCatalogForComputer(
+      helloWithPi(16_384),
+      DEFAULT_LOCAL_RUNTIME_MODELS,
+      makeSnapshot("idle"),
+    );
+    expect(idleRestored.pi[0]?.contextWindow).toBe(131_072);
+
+    const loadedWithoutPosture = runtimeModelCatalogForComputer(
+      helloWithPi(65_536),
+      DEFAULT_LOCAL_RUNTIME_MODELS,
+      makeSnapshot("loaded"),
+    );
+    expect(loadedWithoutPosture.pi[0]?.contextWindow).toBe(65_536);
   });
 });

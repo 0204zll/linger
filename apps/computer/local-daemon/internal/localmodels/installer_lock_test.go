@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"testing"
 	"time"
+
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
 // holdInstallerLock takes the lock the way the installer does and returns
@@ -379,6 +381,121 @@ func TestStartSettlingFastPathAndPostBusyRefresh(t *testing.T) {
 		}
 		if load := callsWithPrefix(fake, "load "); len(load) != 1 {
 			t.Fatalf("loads = %v, want 1", load)
+		}
+	})
+}
+
+func TestActLoadWaitsForInstallerLockAndJoinsOrRefreshes(t *testing.T) {
+	t.Run("waits while lock held and joins installer-loaded or loading model", func(t *testing.T) {
+		for _, postState := range []string{"loaded", "loading"} {
+			t.Run(postState, func(t *testing.T) {
+				fake := newFakeTool(t)
+				fake.write("status.json", status(model(testModel, "idle")))
+				release := holdInstallerLock(t, installerLockPath(&fake.tool))
+				library := newEnsureLibrary(t, fake, 0)
+				quickLockRetry(library)
+				probes := busyProbes(library)
+				library.Refresh(context.Background())
+
+				type actResult struct {
+					refusal  *wire.LocalModelActionRefusal
+					answered bool
+				}
+				done := make(chan actResult, 1)
+				go func() {
+					refusal, answered := library.Act(context.Background(), Action{Name: ActionLoad, Model: testModel}, soon())
+					done <- actResult{refusal, answered}
+				}()
+
+				drainAndAwait(t, probes)
+				select {
+				case got := <-done:
+					t.Fatalf("Act returned before lock released: %+v", got)
+				default:
+				}
+
+				fake.write("status.json", status(model(testModel, postState)))
+				release()
+
+				select {
+				case got := <-done:
+					if !got.answered || got.refusal != nil {
+						t.Fatalf("Act returned answered=%v refusal=%+v, want accepted", got.answered, got.refusal)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("Act did not finish after lock released")
+				}
+				if load := callsWithPrefix(fake, "load "); len(load) != 0 {
+					t.Fatalf("started duplicate load after installer %s: %v", postState, load)
+				}
+			})
+		}
+	})
+
+	t.Run("waits while lock held and loads when model stays idle", func(t *testing.T) {
+		fake := newFakeTool(t)
+		fake.write("status.json", status(model(testModel, "loaded")))
+		release := holdInstallerLock(t, installerLockPath(&fake.tool))
+		fake.script("load", fakeScript{
+			Lines:       []fakeLine{{Line: progressLine(testModel, "load", 0, 2)}, {Line: resultLine(testModel)}},
+			StatusAfter: statusJSON(model(testModel, "loaded")),
+		})
+		library := newEnsureLibrary(t, fake, 0)
+		quickLockRetry(library)
+		probes := busyProbes(library)
+		library.Refresh(context.Background())
+
+		type actResult struct {
+			refusal  *wire.LocalModelActionRefusal
+			answered bool
+		}
+		done := make(chan actResult, 1)
+		go func() {
+			refusal, answered := library.Act(context.Background(), Action{Name: ActionLoad, Model: testModel}, soon())
+			done <- actResult{refusal, answered}
+		}()
+
+		drainAndAwait(t, probes)
+		fake.write("status.json", status(model(testModel, "idle")))
+		statusReads := len(callsWithPrefix(fake, "status "))
+		release()
+
+		select {
+		case got := <-done:
+			if !got.answered || got.refusal != nil {
+				t.Fatalf("Act returned answered=%v refusal=%+v, want accepted", got.answered, got.refusal)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("Act did not finish after lock released")
+		}
+		if len(callsWithPrefix(fake, "status ")) <= statusReads {
+			t.Fatal("expected status refresh after busy lock settled")
+		}
+		if load := callsWithPrefix(fake, "load "); len(load) != 1 {
+			t.Fatalf("loads = %v, want 1", load)
+		}
+	})
+
+	t.Run("settled busy lock without post-settle refresh joins loaded model", func(t *testing.T) {
+		fake := newFakeTool(t)
+		fake.write("status.json", status(model(testModel, "idle")))
+		release := holdInstallerLock(t, installerLockPath(&fake.tool))
+		library := newEnsureLibrary(t, fake, 0)
+		quickLockRetry(library)
+		probes := busyProbes(library)
+		library.Refresh(context.Background())
+		library.StartSettling()
+		drainAndAwait(t, probes)
+		fake.write("status.json", status(model(testModel, "loaded")))
+		release()
+		waitFor(t, "settled after busy lock release", library.settled)
+
+		refusal, answered := library.Act(context.Background(), Action{Name: ActionLoad, Model: testModel}, soon())
+		if !answered || refusal != nil {
+			t.Fatalf("Act returned answered=%v refusal=%+v, want accepted", answered, refusal)
+		}
+		if load := callsWithPrefix(fake, "load "); len(load) != 0 {
+			t.Fatalf("started duplicate load after busy lock settled: %v", load)
 		}
 	})
 }

@@ -1051,6 +1051,19 @@ components:
       properties:
         context_key:
           $ref: "#/components/schemas/AgentRuntimeContextKey"
+    AgentRuntimeQueuedRunPreview:
+      type: object
+      additionalProperties: false
+      required: [run_id, initial_source_ids]
+      properties:
+        run_id:
+          type: string
+          minLength: 1
+        initial_source_ids:
+          type: array
+          maxItems: 1024
+          items:
+            type: string
     AgentRuntimeWorkState:
       type: object
       additionalProperties: false
@@ -1060,6 +1073,9 @@ components:
           type: boolean
         has_pending_work:
           type: boolean
+        next_queued_run:
+          $ref: "#/components/schemas/AgentRuntimeQueuedRunPreview"
+          description: Next claimable queued Run of this Context, when any.
         message_steers:
           type: array
           maxItems: 1024

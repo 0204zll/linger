@@ -57,6 +57,7 @@ import { type RunnerGatewayPrincipal } from "./runner-gateway-principal.js";
 import { RunnerLocalCapabilities } from "./runner-local-capabilities.js";
 import {
   RunnerLocalModels,
+  type EnsureLocalModelLoadedOptions,
   type LocalModelActionAck,
   type LocalModelActionCommand,
 } from "./runner-local-models.js";
@@ -383,6 +384,12 @@ export class RunnerGateway
     command: LocalModelActionCommand,
   ): Promise<LocalModelActionAck> {
     return this.#localModels.act(command);
+  }
+
+  async ensureLocalModelLoaded(
+    options: EnsureLocalModelLoadedOptions,
+  ): Promise<boolean> {
+    return this.#localModels.ensureLoaded(options);
   }
 
   async actOnLocalSpeech(

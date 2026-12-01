@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import {
   LocalComputerModelError,
   LocalComputerOfflineError,
+  LocalModelUnavailableError,
 } from "../../../src/agent/runner-gateway/local-computer-management.js";
 import { RunnerOperationError } from "../../../src/agent/runner-gateway/runner-operation.js";
 import {
@@ -26,6 +27,7 @@ import {
   type ActivatedContextRuntime,
   type ContextRuntimeActivationRequest,
   type ContextRuntimeActivator,
+  type ContextRuntimePreflightRequest,
 } from "../../../src/agent/executor/activation.js";
 import type { ExecutionContextRef } from "../../../src/agent/executor/context-ref.js";
 import { createInMemoryExecutionContextStore } from "../test-support/in-memory-execution-context-store.js";
@@ -48,6 +50,11 @@ import type {
   ContextRuntimeStateFactory,
   RuntimeHistoryInspectionRequest,
 } from "../../../src/agent/executor/context-executor.js";
+import type {
+  RuntimeStatusPublisher,
+  RuntimeStatusSession,
+  RuntimeStatusUpdate,
+} from "../../../src/agent/executor/runtime-status.js";
 import type {
   AgentInput,
   AgentProvider,
@@ -1969,7 +1976,12 @@ const deferred = <T>(): Deferred<T> => {
 };
 
 interface PreflightHarnessOptions {
-  readonly preflight?: (signal: AbortSignal) => Promise<void>;
+  readonly preflight?: (
+    signal: AbortSignal,
+    request: ContextRuntimePreflightRequest<TestRuntime>,
+  ) => Promise<void>;
+  readonly statusPublisher?: RuntimeStatusPublisher;
+  readonly executionEpoch?: string;
 }
 
 const createPreflightHarness = async (
@@ -1982,10 +1994,12 @@ const createPreflightHarness = async (
   temporaryDirectories.push(root);
   const activations: ContextRuntimeActivationRequest<TestRuntime>[] = [];
   const preflights: AbortSignal[] = [];
+  const preflightRequests: ContextRuntimePreflightRequest<TestRuntime>[] = [];
   const activator: ContextRuntimeActivator<TestRuntime> = {
     async preflight(request) {
       preflights.push(request.signal);
-      await options.preflight?.(request.signal);
+      preflightRequests.push(request);
+      await options.preflight?.(request.signal, request);
     },
     async activate(request) {
       activations.push(request);
@@ -2011,11 +2025,21 @@ const createPreflightHarness = async (
   let state: ContextRuntimeState | undefined;
   const handle = createExecutorHandle<TestRuntime>({
     activator,
-    stateFactory: async (input) =>
-      (state = new ContextRuntimeState({
+    ...(options.statusPublisher
+      ? { statusPublisher: options.statusPublisher }
+      : {}),
+    stateFactory: async (input) => {
+      state = new ContextRuntimeState({
         databasePath: path.join(root, "runtime.sqlite"),
         ref: input.ref,
-      })),
+      });
+      if (options.executionEpoch) {
+        Object.assign(state, {
+          executionEpoch: () => options.executionEpoch,
+        });
+      }
+      return state;
+    },
   });
   const createOptions: StandaloneExecutorOptions<TestRuntime> = {
     ref: metaRef,
@@ -2034,6 +2058,7 @@ const createPreflightHarness = async (
     createOptions,
     activations,
     preflights,
+    preflightRequests,
     state: () => state!,
   };
 };
@@ -2123,6 +2148,323 @@ describe("ContextExecutor preflight before activation", () => {
     await harness.executor.submitTrustedTurn([message("offered", "again")]);
     await harness.executor.start();
     await eventually(() => expect(provider.inputs).toHaveLength(1));
+    await harness.executor.stop();
+  });
+
+  it.each(["room_presence", "room_preparation", "restore"] as const)(
+    "keeps wakeLocalModel unset during background %s activation",
+    async (reason) => {
+      const harness = await createPreflightHarness(new RecordingProvider());
+      await harness.create(harness.createOptions);
+
+      await harness.executor.requestActive(reason, false);
+
+      expect(harness.preflightRequests).toHaveLength(1);
+      expect(harness.preflightRequests[0]?.wakeLocalModel).toBeUndefined();
+      expect(harness.activations[0]?.wakeLocalModel).toBeUndefined();
+      await harness.executor.stop();
+    },
+  );
+
+  it("sets wakeLocalModel=true for foreground queued_input activation", async () => {
+    const harness = await createPreflightHarness(new RecordingProvider());
+    await harness.create(harness.createOptions);
+
+    await harness.executor.requestActive("queued_input");
+
+    expect(harness.preflightRequests).toHaveLength(1);
+    expect(harness.preflightRequests[0]?.wakeLocalModel).toBe(true);
+    expect(harness.activations[0]?.wakeLocalModel).toBe(true);
+    await harness.executor.stop();
+  });
+
+  it("fails queued Runs with local_model_unavailable when preflight cannot load a local model", async () => {
+    const provider = new RecordingProvider();
+    const harness = await createPreflightHarness(provider, {
+      preflight: async () => {
+        throw new LocalModelUnavailableError("pi", "insufficient memory");
+      },
+    });
+    await harness.create(harness.createOptions);
+    const { runId } = await harness.executor.submitTrustedTurn([
+      message("oom", "hello"),
+    ]);
+
+    await expect(harness.executor.start()).rejects.toBeInstanceOf(
+      LocalModelUnavailableError,
+    );
+    expect(harness.activations).toHaveLength(0);
+    expect(harness.state().getLocalRun(runId)).toMatchObject({
+      status: "failed",
+      terminal: {
+        type: "failed",
+        failure: {
+          code: "local_model_unavailable",
+          runtime_type: "pi",
+          detail: "insufficient memory",
+        },
+      },
+    });
+    await harness.executor.stop();
+  });
+
+  it("recycles with wakeLocalModel=true when prepareNextRun detects an instruction tier change", async () => {
+    let tierChanged = false;
+    const harness = await createLifecycleHarness({
+      providers: [new RecordingProvider(), new RecordingProvider()],
+      initialThreadId: "thread-tier-recycle",
+      prepareNextRun: async (index) => index > 0 || !tierChanged,
+    });
+    await harness.create(harness.createOptions);
+    await harness.executor.submitTrustedTurn([message("first-turn", "first")]);
+    await harness.executor.start();
+    await eventually(() => expect(harness.activations).toHaveLength(1));
+
+    tierChanged = true;
+    await harness.executor.submitTrustedTurn([
+      message("second-turn", "second"),
+    ]);
+    await eventually(() => expect(harness.activations).toHaveLength(2));
+    expect(harness.activations[1]?.wakeLocalModel).toBe(true);
+    await harness.executor.stop();
+  });
+
+  it("opens Room loading_local_model status during preflight, reuses it on run start, and reverts when offline", async () => {
+    const preflightGate = deferred<void>();
+    const openCalls: Parameters<RuntimeStatusPublisher["open"]>[0][] = [];
+    const published: RuntimeStatusUpdate[][] = [];
+    let offline = false;
+    const publisher: RuntimeStatusPublisher = {
+      open: vi.fn(async (input) => {
+        openCalls.push(input);
+        const session: RuntimeStatusSession = {
+          publish: async (updates) => {
+            published.push([...updates]);
+          },
+          markReady: async () => {
+            published.push([{ type: "status.changed", status: "working" }]);
+          },
+        };
+        return session;
+      }),
+      close: async () => undefined,
+    };
+    const provider = new RecordingProvider();
+    const harness = await createPreflightHarness(provider, {
+      statusPublisher: publisher,
+      executionEpoch: "agent-epoch-1",
+      preflight: async (_signal, request) => {
+        request.onLoadingLocalModel?.();
+        await preflightGate.promise;
+        if (offline) throw new LocalComputerOfflineError();
+      },
+    });
+    await harness.create(harness.createOptions);
+    const { runId } = await harness.executor.submitTrustedTurn([
+      { ...message("cold-load", "hello"), sourceInboxIds: ["room:room-1"] },
+    ]);
+
+    const starting = harness.executor.start();
+    await eventually(() => expect(openCalls).toHaveLength(1));
+    expect(openCalls[0]).toEqual({
+      executionId: runId,
+      ref: metaRef,
+      epoch: "agent-epoch-1",
+      sourceInboxIds: ["room:room-1"],
+      initialStatus: {
+        type: "status.changed",
+        status: "queued",
+        stage: "loading_local_model",
+      },
+    });
+
+    preflightGate.resolve();
+    await starting;
+    await eventually(() => expect(provider.inputs).toHaveLength(1));
+    // RunLoop must reuse the pre-opened session instead of calling open() again.
+    expect(openCalls).toHaveLength(1);
+    await eventually(() =>
+      expect(published.flat()).toContainEqual({
+        type: "status.changed",
+        status: "working",
+      }),
+    );
+    await harness.executor.stop();
+
+    // If preflight goes offline after emitting loading_local_model, revert the queued status.
+    const offlineGate = deferred<void>();
+    const offlineOpenCalls: Parameters<RuntimeStatusPublisher["open"]>[0][] =
+      [];
+    const offlinePublished: RuntimeStatusUpdate[][] = [];
+    offline = true;
+    const offlineHarness = await createPreflightHarness(
+      new RecordingProvider(),
+      {
+        statusPublisher: {
+          open: vi.fn(async (input) => {
+            offlineOpenCalls.push(input);
+            return {
+              publish: async (updates: readonly RuntimeStatusUpdate[]) => {
+                offlinePublished.push([...updates]);
+              },
+            };
+          }),
+          close: async () => undefined,
+        },
+        executionEpoch: "agent-epoch-2",
+        preflight: async (_signal, request) => {
+          request.onLoadingLocalModel?.();
+          await offlineGate.promise;
+          if (offline) throw new LocalComputerOfflineError();
+        },
+      },
+    );
+    await offlineHarness.create(offlineHarness.createOptions);
+    const offlineTurn = await offlineHarness.executor.submitTrustedTurn([
+      { ...message("offline-load", "hello"), sourceInboxIds: ["room:room-1"] },
+    ]);
+    const failingStart = offlineHarness.executor.start();
+    await eventually(() => expect(offlineOpenCalls).toHaveLength(1));
+    expect(offlineOpenCalls[0]?.executionId).toBe(offlineTurn.runId);
+    offlineGate.resolve();
+    await expect(failingStart).rejects.toBeInstanceOf(
+      LocalComputerOfflineError,
+    );
+    expect(offlinePublished).toEqual([
+      [{ type: "status.changed", status: "queued" }],
+    ]);
+    await offlineHarness.executor.stop();
+  });
+
+  it("reuses preflight-opened loading_local_model status when failing queued Runs with local_model_unavailable", async () => {
+    const openCalls: Parameters<RuntimeStatusPublisher["open"]>[0][] = [];
+    const harness = await createPreflightHarness(new RecordingProvider(), {
+      statusPublisher: {
+        open: vi.fn(async (input) => {
+          openCalls.push(input);
+          return { publish: async () => undefined };
+        }),
+        close: async () => undefined,
+      },
+      executionEpoch: "agent-epoch-1",
+      preflight: async (_signal, request) => {
+        request.onLoadingLocalModel?.();
+        throw new LocalModelUnavailableError("pi", "no room");
+      },
+    });
+    await harness.create(harness.createOptions);
+    const { runId } = await harness.executor.submitTrustedTurn([
+      { ...message("fail-load", "hello"), sourceInboxIds: ["room:room-1"] },
+    ]);
+
+    await expect(harness.executor.start()).rejects.toBeInstanceOf(
+      LocalModelUnavailableError,
+    );
+    expect(openCalls).toHaveLength(1);
+    expect(openCalls[0]?.executionId).toBe(runId);
+    expect(openCalls[0]?.initialStatus).toEqual({
+      type: "status.changed",
+      status: "queued",
+      stage: "loading_local_model",
+    });
+    await harness.executor.stop();
+  });
+
+  it("does not block RunLoop startup on a deferred preflight loading_local_model open and orders working after open", async () => {
+    const openGate = deferred<void>();
+    const events: string[] = [];
+    const publisher: RuntimeStatusPublisher = {
+      open: vi.fn(async (input) => {
+        events.push(
+          `open:start:${input.initialStatus?.stage ?? input.initialStatus?.status}`,
+        );
+        await openGate.promise;
+        events.push("open:resolved");
+        return {
+          publish: async (updates: readonly RuntimeStatusUpdate[]) => {
+            for (const update of updates) {
+              if (update.type === "status.changed") {
+                events.push(`publish:${update.status}:${update.stage ?? ""}`);
+              }
+            }
+          },
+          markReady: async () => {
+            events.push("markReady:working");
+          },
+        };
+      }),
+      close: async () => undefined,
+    };
+    const provider = new RecordingProvider();
+    const harness = await createPreflightHarness(provider, {
+      statusPublisher: publisher,
+      executionEpoch: "agent-epoch-1",
+      preflight: async (_signal, request) => {
+        request.onLoadingLocalModel?.();
+        await eventually(() =>
+          expect(events).toContain("open:start:loading_local_model"),
+        );
+      },
+    });
+    await harness.create(harness.createOptions);
+    await harness.executor.submitTrustedTurn([
+      {
+        ...message("non-blocking-open", "hello"),
+        sourceInboxIds: ["room:room-1"],
+      },
+    ]);
+
+    await harness.executor.start();
+    await eventually(() => expect(provider.inputs).toHaveLength(1));
+    expect(events).not.toContain("open:resolved");
+    expect(events).not.toContain("markReady:working");
+
+    openGate.resolve();
+    await eventually(() => expect(events).toContain("markReady:working"));
+    expect(events.indexOf("open:resolved")).toBeLessThan(
+      events.indexOf("markReady:working"),
+    );
+    await harness.executor.stop();
+  });
+
+  it("skips late peekQueuedRun loading_local_model open after activation settles", async () => {
+    const peekGate = deferred<{
+      readonly runId: string;
+      readonly sourceInboxIds: readonly string[];
+    } | null>();
+    const openCalls: Parameters<RuntimeStatusPublisher["open"]>[0][] = [];
+    const publisher: RuntimeStatusPublisher = {
+      open: vi.fn(async (input) => {
+        openCalls.push(input);
+        return { publish: async () => undefined };
+      }),
+      close: async () => undefined,
+    };
+    const provider = new RecordingProvider();
+    const harness = await createPreflightHarness(provider, {
+      statusPublisher: publisher,
+      executionEpoch: "agent-epoch-1",
+      preflight: async (_signal, request) => {
+        request.onLoadingLocalModel?.();
+      },
+    });
+    await harness.create(harness.createOptions);
+    Object.assign(harness.state(), {
+      peekQueuedRun: () => peekGate.promise,
+    });
+    const { runId } = await harness.executor.submitTrustedTurn([
+      { ...message("late-peek", "hello"), sourceInboxIds: ["room:room-1"] },
+    ]);
+    const capturedRunId = runId;
+
+    await harness.executor.start();
+    await eventually(() => expect(provider.inputs).toHaveLength(1));
+    peekGate.resolve({ runId: capturedRunId, sourceInboxIds: ["room:room-1"] });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(openCalls.map((call) => call.initialStatus?.stage)).not.toContain(
+      "loading_local_model",
+    );
     await harness.executor.stop();
   });
 });

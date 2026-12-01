@@ -19,7 +19,12 @@ import {
   type ContextViewManifest,
   type ContextViewSnapshotInput,
 } from "../../../src/agent/runner-gateway/context-view-content.js";
-import type { LocalRuntimeModelDefinition } from "../../../src/agent/runner-gateway/local-computer-management.js";
+import {
+  LocalComputerOfflineError,
+  LocalModelUnavailableError,
+  LocalRuntimeAdmissionUnavailableError,
+  type LocalRuntimeModelDefinition,
+} from "../../../src/agent/runner-gateway/local-computer-management.js";
 import type {
   RunnerOperation,
   RunnerOperationTarget,
@@ -592,5 +597,214 @@ describe("Local Context Runtime backend", () => {
         resources: { skills: [skill] },
       } as unknown as ContextRuntimeBackendRequest<LocalRuntimeSettings>),
     ).rejects.toThrow("has no package manifest");
+  });
+
+  it("wakes standby Pi local models in preflight only when wakeLocalModel is set", async () => {
+    let contextWindow = 131_072;
+    const ensureLocalModelLoaded = vi.fn(async () => {
+      contextWindow = 16_384;
+      return true;
+    });
+    const requireLocalPlacement = vi.fn(() => ({
+      id: "localmodels-library/qwen3-4b",
+      runtimeModel: "localmodels-library/qwen3-4b",
+      label: "Qwen3 4B",
+      contextWindow,
+    }));
+    const backend = createLocalContextRuntimeBackend({
+      gateway: {
+        requireLocalPlacement,
+        ensureLocalModelLoaded,
+        ensureReadyLocalAgentRunner: async () => 1,
+        startOperation: async () =>
+          completedOperation({
+            type: "run",
+            final_response: "done",
+            session: { threadId: "thread-1" },
+          }),
+      },
+      contextViewContent: viewContent(FIRST).content,
+      mcpRelay: { register: vi.fn(() => []), rebind: vi.fn(), revoke: vi.fn() },
+      teamhubFiles: {} as never,
+    });
+    const piRuntime: LocalRuntimeSettings = {
+      type: "local",
+      placement: {
+        ...requestFixture().runtime.placement,
+        computerId: "computer-1",
+        runtimeType: "pi",
+      },
+      model: "localmodels-library/qwen3-4b",
+    };
+
+    const background = await backend.preflight?.({
+      ref: { kind: "meta", agentId: "agent-1", roomId: "room-1" },
+      runtime: piRuntime,
+      signal: new AbortController().signal,
+    });
+    expect(background).toEqual({ instructionTier: "compact" });
+    expect(ensureLocalModelLoaded).not.toHaveBeenCalled();
+    expect(requireLocalPlacement).toHaveBeenCalledOnce();
+
+    const foreground = await backend.preflight?.({
+      ref: { kind: "meta", agentId: "agent-1", roomId: "room-1" },
+      runtime: piRuntime,
+      signal: new AbortController().signal,
+      wakeLocalModel: true,
+    });
+    expect(ensureLocalModelLoaded).toHaveBeenCalledOnce();
+    expect(requireLocalPlacement).toHaveBeenCalledTimes(3);
+    expect(foreground).toEqual({ instructionTier: "minimal" });
+  });
+
+  it("resolveInstructionTier detects tier shifts, returns undefined when offline, and rethrows load failures", async () => {
+    type PlacementOutcome =
+      | { kind: "window"; window: number }
+      | { kind: "error"; error: unknown };
+    let placementOutcome: PlacementOutcome = {
+      kind: "window",
+      window: 131_072,
+    };
+    let loadOutcome: "noop" | "loaded_16k" | "unavailable" = "noop";
+    const backend = createLocalContextRuntimeBackend({
+      gateway: {
+        requireLocalPlacement: () => {
+          if (placementOutcome.kind === "error") {
+            throw placementOutcome.error;
+          }
+          return {
+            id: "localmodels-library/qwen3-4b",
+            runtimeModel: "localmodels-library/qwen3-4b",
+            label: "Qwen3 4B",
+            contextWindow: placementOutcome.window,
+          };
+        },
+        ensureLocalModelLoaded: async () => {
+          if (loadOutcome === "unavailable") {
+            throw new LocalModelUnavailableError("pi", "no room");
+          }
+          if (loadOutcome === "loaded_16k") {
+            placementOutcome = { kind: "window", window: 16_384 };
+            return true;
+          }
+          return false;
+        },
+        ensureReadyLocalAgentRunner: async () => 1,
+        startOperation: async () =>
+          completedOperation({
+            type: "run",
+            final_response: "done",
+            session: { threadId: "thread-1" },
+          }),
+      },
+      contextViewContent: viewContent(FIRST).content,
+      mcpRelay: { register: vi.fn(() => []), rebind: vi.fn(), revoke: vi.fn() },
+      teamhubFiles: {} as never,
+    });
+    const baseReq = requestFixture();
+    const activation = await backend.activate({
+      ...baseReq,
+      runtime: {
+        type: "local",
+        placement: {
+          ...baseReq.runtime.placement,
+          computerId: "computer-1",
+          runtimeType: "pi",
+        },
+        model: "localmodels-library/qwen3-4b",
+      },
+    });
+    try {
+      const signal = new AbortController().signal;
+      expect(await activation.resolveInstructionTier?.(signal)).toBe("compact");
+
+      loadOutcome = "loaded_16k";
+      expect(await activation.resolveInstructionTier?.(signal)).toBe("minimal");
+
+      loadOutcome = "noop";
+      placementOutcome = {
+        kind: "error",
+        error: new LocalComputerOfflineError(),
+      };
+      expect(await activation.resolveInstructionTier?.(signal)).toBeUndefined();
+
+      placementOutcome = {
+        kind: "error",
+        error: new LocalRuntimeAdmissionUnavailableError(),
+      };
+      expect(await activation.resolveInstructionTier?.(signal)).toBeUndefined();
+
+      placementOutcome = { kind: "window", window: 131_072 };
+      loadOutcome = "unavailable";
+      await expect(
+        activation.resolveInstructionTier?.(signal),
+      ).rejects.toBeInstanceOf(LocalModelUnavailableError);
+    } finally {
+      await activation.deactivate();
+    }
+  });
+
+  it("forwards onLoadingLocalModel from preflight and resolveInstructionTier to ensureLocalModelLoaded", async () => {
+    const ensureLocalModelLoaded = vi.fn(
+      async (options: { readonly onLoading?: () => void }) => {
+        options.onLoading?.();
+        return false;
+      },
+    );
+    const backend = createLocalContextRuntimeBackend({
+      gateway: {
+        requireLocalPlacement: () => ({
+          id: "localmodels-library/qwen3-4b",
+          runtimeModel: "localmodels-library/qwen3-4b",
+          label: "Qwen3 4B",
+          contextWindow: 131_072,
+        }),
+        ensureLocalModelLoaded,
+        ensureReadyLocalAgentRunner: async () => 1,
+        startOperation: async () =>
+          completedOperation({
+            type: "run",
+            final_response: "done",
+            session: { threadId: "thread-1" },
+          }),
+      },
+      contextViewContent: viewContent(FIRST).content,
+      mcpRelay: { register: vi.fn(() => []), rebind: vi.fn(), revoke: vi.fn() },
+      teamhubFiles: {} as never,
+    });
+    const baseReq = requestFixture();
+    const piRuntime: LocalRuntimeSettings = {
+      type: "local",
+      placement: {
+        ...baseReq.runtime.placement,
+        computerId: "computer-1",
+        runtimeType: "pi",
+      },
+      model: "localmodels-library/qwen3-4b",
+    };
+
+    const preflightLoading = vi.fn();
+    await backend.preflight?.({
+      ref: baseReq.ref,
+      runtime: piRuntime,
+      signal: new AbortController().signal,
+      wakeLocalModel: true,
+      onLoadingLocalModel: preflightLoading,
+    });
+    expect(preflightLoading).toHaveBeenCalledOnce();
+
+    const activation = await backend.activate({
+      ...baseReq,
+      runtime: piRuntime,
+    });
+    try {
+      const nextRunLoading = vi.fn();
+      await activation.resolveInstructionTier?.(new AbortController().signal, {
+        onLoadingLocalModel: nextRunLoading,
+      });
+      expect(nextRunLoading).toHaveBeenCalledOnce();
+    } finally {
+      await activation.deactivate();
+    }
   });
 });

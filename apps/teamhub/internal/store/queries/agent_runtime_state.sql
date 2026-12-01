@@ -830,6 +830,15 @@ ORDER BY agent_local_run_serves_chat(run.run_id) DESC,created_at,run_id
 LIMIT 1
 FOR UPDATE;
 
+-- name: NextClaimableAgentLocalRunID :one
+-- Read-only counterpart to LockNextQueuedAgentLocalRun for work-state previews.
+SELECT run.run_id
+FROM agent_local_runs run
+WHERE run.context_key=sqlc.arg(context_key)::text AND run.status='queued'
+  AND agent_document_run_claimable(run.run_id,run.context_key)
+ORDER BY agent_local_run_serves_chat(run.run_id) DESC,created_at,run_id
+LIMIT 1;
+
 -- name: LockAgentLocalRunConfiguration :one
 SELECT registration.status
 FROM agent_registrations registration

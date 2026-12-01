@@ -2282,3 +2282,57 @@ func TestAgentRuntimeListRecentlyUsedContextsReadsRecentRunsWithoutClaiming(t *t
 		t.Fatalf("terminal Context listed: %+v", rows)
 	}
 }
+
+func TestAgentRuntimeStatusOpensQueuedRunAndPeeksNextClaimableRun(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env := newRuntimeStateTestEnv(t)
+	const roomID = "room_queued_status"
+	const messageID = "message_queued_status"
+	insertRuntimeStatusAuthorityFixture(t, env.pool, roomID, messageID)
+	env = useRuntimeRoomContext(t, env, roomID)
+
+	input := runtimeInput("queued-status-input", "trusted_turn", "room:"+roomID, "wait for local model")
+	input.SourceMessageID = messageID
+	submitted, err := env.service.SubmitTrustedTurn(t.Context(), agentruntimestate.SubmitTrustedTurnInput{
+		ContextKey: env.contextKey, Epoch: env.epoch,
+		Inputs: []agentruntimestate.RuntimeInput{input},
+	})
+	if err != nil {
+		t.Fatalf("submit queued Run: %v", err)
+	}
+
+	preview, err := env.service.NextClaimableRun(t.Context(), env.contextKey)
+	if err != nil || preview == nil || preview.RunID != submitted.RunID || len(preview.InitialSourceIDs) != 1 || preview.InitialSourceIDs[0] != "room:"+roomID {
+		t.Fatalf("NextClaimableRun = (%+v, %v), want %s with room:%s", preview, err, submitted.RunID, roomID)
+	}
+
+	opened, err := env.service.OpenRuntimeStatus(t.Context(), agentruntimestate.OpenStatusInput{
+		ContextKey: env.contextKey, Epoch: env.epoch,
+		LocalRunID: submitted.RunID, InitialSourceIDs: []string{"room:" + roomID},
+	})
+	if err != nil || !opened.Opened || opened.RoomID != roomID {
+		t.Fatalf("open queued Runtime status = (%+v, %v), want opened in %s", opened, err, roomID)
+	}
+	loadingPayload, err := json.Marshal(map[string]any{
+		"type":   "status.changed",
+		"status": "queued",
+		"stage":  "loading_local_model",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	offered, err := env.service.OfferRuntimePresentationEvents(t.Context(), agentruntimestate.OfferPresentationEventsInput{
+		LocalRunID: submitted.RunID,
+		Events:     []agentruntimestate.OfferedPresentationEvent{{CommandID: "queued-loading-local-model", Event: loadingPayload}},
+	})
+	if err != nil || !offered.Accepted {
+		t.Fatalf("offer queued loading_local_model = (%+v, %v), want accepted", offered, err)
+	}
+
+	if _, err := env.service.OpenRuntimeStatus(t.Context(), agentruntimestate.OpenStatusInput{
+		ContextKey: env.contextKey, Epoch: "epoch-stale",
+		LocalRunID: submitted.RunID, InitialSourceIDs: []string{"room:" + roomID},
+	}); !errors.Is(err, agentruntimestate.ErrFenced) {
+		t.Fatalf("open queued status under stale epoch err = %v, want ErrFenced", err)
+	}
+}

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   isLocalComputerOfflineError,
   LocalComputerModelError,
+  LocalModelUnavailableError,
 } from "../runner-gateway/local-computer-management.js";
 import { LOCAL_COMPUTER_IDLE_TIMEOUT_MS } from "../runner-gateway/local-computer-management.js";
 import {
@@ -68,7 +69,10 @@ import {
   type CompactSessionOptions,
   type CompactSessionResult,
 } from "./run-loop.js";
-import type { RuntimeStatusPublisher } from "./runtime-status.js";
+import type {
+  RuntimeStatusPublisher,
+  RuntimeStatusSession,
+} from "./runtime-status.js";
 import type {
   ActorId,
   AgentDefinition,
@@ -141,6 +145,12 @@ const SESSION_COMPACTION_TIMEOUT_MS = 10 * 60_000;
  * the whole instance; state that outlives an instance stays in the registry
  * behind {@link ExecutorHost}.
  */
+const FOREGROUND_WAKE_ACTIVATION_REASONS = new Set([
+  "queued_input",
+  "trusted_turn",
+  "preparation_input_recovery",
+]);
+
 export class ContextExecutor<TRuntimeSettings> {
   readonly ref: Readonly<ExecutionContextRef>;
   readonly key: string;
@@ -730,7 +740,9 @@ export class ContextExecutor<TRuntimeSettings> {
         ),
       });
       try {
-        await this.start();
+        await this.start({
+          wakeLocalModel: FOREGROUND_WAKE_ACTIVATION_REASONS.has(reason),
+        });
         this.#status = "active";
         this.#idleSuspendFailure = null;
         this.#automaticActivationFailure = null;
@@ -1212,7 +1224,7 @@ export class ContextExecutor<TRuntimeSettings> {
   // Runtime
 
   /** Activates the Runtime, or resumes its persisted session. */
-  async start(): Promise<void> {
+  async start(options?: { readonly wakeLocalModel?: boolean }): Promise<void> {
     this.#assertNotStopped();
     this.#requireState();
     this.#desiredRuntimeState = "active";
@@ -1232,7 +1244,7 @@ export class ContextExecutor<TRuntimeSettings> {
         (await this.#requireState().getRuntimeSession()) === null
           ? "start"
           : "resume";
-      await this.#beginActivation(mode);
+      await this.#beginActivation(mode, options);
       return;
     }
   }
@@ -1645,7 +1657,10 @@ export class ContextExecutor<TRuntimeSettings> {
     return status;
   }
 
-  #beginActivation(mode: "start" | "resume"): Promise<void> {
+  #beginActivation(
+    mode: "start" | "resume",
+    options?: { readonly wakeLocalModel?: boolean },
+  ): Promise<void> {
     if (this.#activationCleanupFailure)
       return Promise.reject(this.#activationCleanupFailure);
     if (this.#activationPromise) return this.#activationPromise;
@@ -1653,7 +1668,11 @@ export class ContextExecutor<TRuntimeSettings> {
       return Promise.reject(new ActivationCancelledError());
     const abortController = new AbortController();
     this.#activationAbortController = abortController;
-    const task = this.#activate(mode, abortController.signal).finally(() => {
+    const task = this.#activate(
+      mode,
+      abortController.signal,
+      Boolean(options?.wakeLocalModel),
+    ).finally(() => {
       if (this.#activationPromise === task) this.#activationPromise = null;
       if (this.#activationAbortController === abortController) {
         this.#activationAbortController = null;
@@ -1668,10 +1687,14 @@ export class ContextExecutor<TRuntimeSettings> {
   async #activate(
     mode: "start" | "resume",
     signal: AbortSignal,
+    explicitWakeLocalModel = false,
   ): Promise<void> {
     const state = this.#requireState();
     const agent = this.#runtimeAgent!;
     const features = this.features;
+    const wakeLocalModel =
+      this.#preparation === null &&
+      (explicitWakeLocalModel || state.hasPendingWork());
     const previousSession =
       mode === "resume" ? await requirePersistedSession(state) : undefined;
     const startedAt = Date.now();
@@ -1682,6 +1705,70 @@ export class ContextExecutor<TRuntimeSettings> {
     });
     let activated: ActivatedContextRuntime | null = null;
     let initialSessionCheckpointed = false;
+    const preOpenedStatus: {
+      opening: {
+        readonly runId: string;
+        readonly promise: Promise<RuntimeStatusSession | null>;
+      } | null;
+      promise: Promise<void> | null;
+    } = { opening: null, promise: null };
+    let loadingNotified = false;
+    let activationSettled = false;
+    let handedOffStatusToRunLoop = false;
+    const statusPublisher = this.#services.statusPublisher;
+    const activationEpoch = state.executionEpoch?.();
+    const onLoadingLocalModel =
+      wakeLocalModel &&
+      statusPublisher &&
+      activationEpoch &&
+      this.ref.kind !== "document"
+        ? () => {
+            if (loadingNotified || activationSettled) return;
+            loadingNotified = true;
+            preOpenedStatus.promise = (async () => {
+              try {
+                const queued = await state.peekQueuedRun?.();
+                if (
+                  !queued ||
+                  activationSettled ||
+                  signal.aborted ||
+                  this.#stopped
+                ) {
+                  return;
+                }
+                const promise = statusPublisher
+                  .open({
+                    executionId: queued.runId,
+                    ref: this.ref,
+                    epoch: activationEpoch,
+                    sourceInboxIds: queued.sourceInboxIds,
+                    initialStatus: {
+                      type: "status.changed",
+                      status: "queued",
+                      stage: "loading_local_model",
+                    },
+                  })
+                  .catch((error: unknown) => {
+                    this.#log("warn", "runtime_status.open_failed", {
+                      activationId,
+                      error,
+                    });
+                    return null;
+                  });
+                preOpenedStatus.opening = {
+                  runId: queued.runId,
+                  promise,
+                };
+                await promise;
+              } catch (error) {
+                this.#log("warn", "runtime_status.open_failed", {
+                  activationId,
+                  error,
+                });
+              }
+            })();
+          }
+        : undefined;
     try {
       // Preflight may wait for a Local Computer to reconnect.
       await this.#services.activator.preflight?.({
@@ -1689,6 +1776,8 @@ export class ContextExecutor<TRuntimeSettings> {
         runtime: this.runtime,
         signal,
         activationId,
+        ...(wakeLocalModel ? { wakeLocalModel: true } : {}),
+        ...(onLoadingLocalModel ? { onLoadingLocalModel } : {}),
       });
       if (signal.aborted || this.#stopped) throw new ActivationCancelledError();
       const executionEpoch = state.executionEpoch?.();
@@ -1713,6 +1802,8 @@ export class ContextExecutor<TRuntimeSettings> {
           instructedAgent(features, this.#ghost.agent, this.record, facts)
             .developerInstructions,
         activationId,
+        ...(wakeLocalModel ? { wakeLocalModel: true } : {}),
+        ...(onLoadingLocalModel ? { onLoadingLocalModel } : {}),
         mode,
         ...(previousSession ? { previousSession } : {}),
         acceptedInputSinceMs: () =>
@@ -1755,6 +1846,8 @@ export class ContextExecutor<TRuntimeSettings> {
       ) {
         await state.clearRuntimeSession();
       }
+      activationSettled = true;
+      if (signal.aborted || this.#stopped) throw new ActivationCancelledError();
       // A retried Run keeps the resources its first attempt started with.
       let retainedExecutionRunId: string | undefined;
       const archivedPreviousSession =
@@ -1774,7 +1867,10 @@ export class ContextExecutor<TRuntimeSettings> {
           : {}),
         ...(activeRuntime.prepareNextRun
           ? {
-              prepareNextRun: async (nextSignal: AbortSignal) => {
+              prepareNextRun: async (
+                nextSignal: AbortSignal,
+                nextOptions?: { readonly onLoadingLocalModel?: () => void },
+              ) => {
                 // The terminal callback clears the common case locally; only
                 // a retry needs to recheck that its Run is still unsettled.
                 const run = retainedExecutionRunId
@@ -1786,7 +1882,9 @@ export class ContextExecutor<TRuntimeSettings> {
                 )
                   return true;
                 retainedExecutionRunId = undefined;
-                if (await activeRuntime.prepareNextRun!(nextSignal))
+                if (
+                  await activeRuntime.prepareNextRun!(nextSignal, nextOptions)
+                )
                   return true;
                 this.#replaceChangedRuntime(activeRuntime);
                 return false;
@@ -1810,6 +1908,14 @@ export class ContextExecutor<TRuntimeSettings> {
           : {}),
         ...(this.#services.statusPublisher
           ? { runtimeStatusPublisher: this.#services.statusPublisher }
+          : {}),
+        ...(preOpenedStatus.opening
+          ? {
+              preOpenedStatusSession: {
+                runId: preOpenedStatus.opening.runId,
+                session: preOpenedStatus.opening.promise,
+              },
+            }
           : {}),
         state,
         onActiveRunContextChanged: (context) =>
@@ -1873,6 +1979,7 @@ export class ContextExecutor<TRuntimeSettings> {
         throw new Error("Context Runtime was fenced during activation");
       }
       this.#activationFinishedAtMs = Date.now();
+      handedOffStatusToRunLoop = true;
       execution.start({ workStateAlreadyFresh: true });
       // Steers listed by the activation read wait for this execution.
       this.#takeUpMessageSteers();
@@ -1885,6 +1992,16 @@ export class ContextExecutor<TRuntimeSettings> {
         durationMs,
       });
     } catch (error) {
+      const modelFailure =
+        (error instanceof LocalComputerModelError ||
+          error instanceof LocalModelUnavailableError) &&
+        !signal.aborted &&
+        !this.#stopped
+          ? error.failure
+          : null;
+      if (!modelFailure) {
+        activationSettled = true;
+      }
       if (error instanceof ContextRuntimeCleanupError)
         this.#activationCleanupFailure = error;
       if (activated) {
@@ -1921,12 +2038,21 @@ export class ContextExecutor<TRuntimeSettings> {
           ...(quiet || ownsFailureAlert ? {} : { alertAggregated: true }),
         },
       );
-      if (
-        error instanceof LocalComputerModelError &&
-        !signal.aborted &&
-        !this.#stopped
-      ) {
-        await this.#failQueuedRuns(error.failure, activationId);
+      if (preOpenedStatus.promise) await preOpenedStatus.promise;
+      const preOpenedSession = preOpenedStatus.opening
+        ? await preOpenedStatus.opening.promise
+        : null;
+      const preOpenedRunId = preOpenedSession
+        ? preOpenedStatus.opening?.runId
+        : undefined;
+      if (modelFailure) {
+        await this.#failQueuedRuns(modelFailure, activationId, preOpenedRunId);
+      } else if (preOpenedSession && !handedOffStatusToRunLoop) {
+        await Promise.resolve(
+          preOpenedSession.publish([
+            { type: "status.changed", status: "queued" },
+          ]),
+        ).catch(() => undefined);
       }
       throw signal.aborted &&
         !(error instanceof ActivationCancelledError) &&
@@ -1945,6 +2071,7 @@ export class ContextExecutor<TRuntimeSettings> {
   async #failQueuedRuns(
     failure: RuntimeExecutionFailure,
     activationId: string,
+    preOpenedStatusRunId?: string,
   ): Promise<void> {
     const state = this.#requireState();
     const epoch = state.executionEpoch?.();
@@ -1958,7 +2085,11 @@ export class ContextExecutor<TRuntimeSettings> {
         const claimed = await state.claimLocalRun();
         if (!claimed) return;
         // Opening the Run status lets TeamHub show the terminal in the Room.
-        if (this.#services.statusPublisher && epoch) {
+        if (
+          this.#services.statusPublisher &&
+          epoch &&
+          claimed.runId !== preOpenedStatusRunId
+        ) {
           await this.#services.statusPublisher
             .open({
               executionId: claimed.runId,
@@ -2059,7 +2190,7 @@ export class ContextExecutor<TRuntimeSettings> {
     ) {
       return;
     }
-    const recovery = this.#recoverRuntime(runtime)
+    const recovery = this.#recoverRuntime(runtime, { wakeLocalModel: true })
       .catch((error: unknown) => {
         this.#log("error", "runtime.recovery.failed", { error });
       })
@@ -2072,7 +2203,10 @@ export class ContextExecutor<TRuntimeSettings> {
     this.#runtimeRecoveryPromise = recovery;
   }
 
-  async #recoverRuntime(runtime: ActivatedContextRuntime): Promise<void> {
+  async #recoverRuntime(
+    runtime: ActivatedContextRuntime,
+    options?: { readonly wakeLocalModel?: boolean },
+  ): Promise<void> {
     const startedAt = Date.now();
     const preparationExecution = this.#execution;
     let cleanupFailure: unknown;
@@ -2098,7 +2232,7 @@ export class ContextExecutor<TRuntimeSettings> {
     const maxAttempts = 2;
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       try {
-        await this.#beginActivation(mode);
+        await this.#beginActivation(mode, options);
         this.#log("info", "runtime.recovery.completed", {
           attempt,
           durationMs: Date.now() - startedAt,

@@ -325,6 +325,10 @@ class FakeRuntimeState implements ContextRuntimeStatePort {
     return this.#state.cancelTrustedTurn(messages);
   }
 
+  peekQueuedRun() {
+    return this.#state.peekQueuedRun();
+  }
+
   claimLocalRun() {
     return this.#state.claimLocalRun();
   }

@@ -287,6 +287,37 @@ take precedence.
   `wake_local_model: true` and receive extra cold-load wait grace
   (`MODEL_INVOKE_LOCAL_LOAD_GRACE_MS`) when targeting an unloaded local Pi
   model.
+- For local Pi Run selection and prompt sizing:
+  `runtimeModelCatalogForComputer()` overlays `runner.local_models`
+  `effective_posture.context_tokens` when `state === "loaded"` and restores
+  nominal `context_tokens` when a model returns to standby. Foreground
+  Context activations (`queued_input`, `trusted_turn`,
+  `preparation_input_recovery`, pending-work recovery, and `prepareNextRun`)
+  call `RunnerGateway.ensureLocalModelLoaded()` (`DEFAULT_LOCAL_MODEL_LOAD_WAIT_MS`,
+  10 minutes matching Daemon `defaultEnsureLoadTimeout`) before resolving
+  `instructionTier` so standby local Pi models load and report their real
+  posture before prompts are rendered (raising `LocalModelUnavailableError` /
+  `local_model_unavailable` if loading fails), while background, presence, and
+  empty restore activations skip model wake. `ensureLocalModelLoaded()` retries
+  downloaded `"failed"` rows (failing fast only on `absent`, `downloading`, and
+  stopped-download error codes `DOWNLOAD_FAILED`, `NETWORK_UNAVAILABLE`,
+  `DISK_INSUFFICIENT`), ignores unchanged pre-retry `"failed"` rows from
+  unrelated snapshot revisions, grants a bounded reset-unload grace window
+  (`UNCONFIRMED_RESET_UNLOAD_GRACE_MS`) after ack timeout when recovering
+  `HEALTH_CHECK_FAILED` (and the full 10-minute budget once `"loading"` starts)
+  while keeping `UNCONFIRMED_LOAD_GRACE_MS` for normal loads, continues awaiting snapshot transitions after
+  `LocalModelsActionTimeoutError`, and scopes `#pendingLoads` and waiters to the
+  active `connectionEpoch`. When `preflight` or `prepareNextRun` blocks on an
+  unloaded model, `ContextExecutor` and `RunLoop` peek the next queued Run and
+  open its Room status early with `status: "queued", stage: "loading_local_model"`
+  off the activation handoff and `claimLocalRun` critical path (reverting to
+  plain `"queued"` if activation aborts, goes offline, or recycles before
+  claiming, while dropping stale `next_queued_run` previews on overlapping wakes),
+  and `RunLoop` reuses that status session and serializes pre-start status
+  before transitioning to `working`.
+  `ActivatedContextRuntime.prepareNextRun()` re-checks `instructionTier` across
+  `meta`, `alter_ego`, and `document` Contexts and recycles the Runtime if the
+  active tier shifts.
 - `previous_session` on `operation.start` goes only to Computer 0.63.0 or later
   (`FIRST_PREVIOUS_SESSION_COMPUTER_VERSION`), because older Computers reject
   unknown envelope fields and close the connection. On `session_not_found` or

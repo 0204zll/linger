@@ -386,3 +386,41 @@ func TestPrefixWarmupDoesNotSpinAfterErrorUntilReload(t *testing.T) {
 		t.Fatalf("calls = %d, want 1 after error dedup", calls.Load())
 	}
 }
+
+func TestPrefixWarmupUsesEffectivePostureContextTokens(t *testing.T) {
+	fake := newFakeTool(t)
+	mPoly := model("poly-posture", "loaded")
+	mPoly["engine"] = "polystrata"
+	mPoly["concurrency"] = 1
+	mPoly["context_tokens"] = 131072
+	mPoly["effective_posture"] = map[string]any{
+		"context_tokens": 16384,
+		"slots":          1,
+	}
+	fake.write("status.json", status(mPoly))
+
+	gotTarget := make(chan PrefixWarmupTarget, 1)
+	record := &recorder{}
+	library := New(Options{
+		Tool:             &fake.tool,
+		Environment:      map[string]string{"LOCALMODELS_FAKE_TOOL": "1", "PYTHONHOME": "/elsewhere", "PATH": os.Getenv("PATH")},
+		JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
+		Publish:          record.publish,
+		ProgressInterval: time.Second,
+		WarmupPrefix: func(_ context.Context, target PrefixWarmupTarget) (bool, error) {
+			gotTarget <- target
+			return true, nil
+		},
+	})
+	t.Cleanup(library.Close)
+
+	library.Refresh(context.Background())
+	select {
+	case target := <-gotTarget:
+		if target.ContextTokens != 16384 {
+			t.Fatalf("target.ContextTokens = %d, want 16384", target.ContextTokens)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for prefix warmup target")
+	}
+}

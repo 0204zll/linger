@@ -1157,6 +1157,294 @@ describe("RunLoop", () => {
     harness.state.close();
   });
 
+  it("opens loading_local_model status during prepareNextRun and transitions to working on run start", async () => {
+    const openCalls: Parameters<RuntimeStatusPublisher["open"]>[0][] = [];
+    const published: RuntimeStatusUpdate[][] = [];
+    const publisher: RuntimeStatusPublisher = {
+      open: vi.fn(async (input) => {
+        openCalls.push(input);
+        return {
+          publish: async (events: readonly RuntimeStatusUpdate[]) => {
+            published.push([...events]);
+          },
+        };
+      }),
+      close: async () => undefined,
+    };
+    const state = new ContextRuntimeState({
+      databasePath: ":memory:",
+      ref: { kind: "meta", agentId: "agent-1", roomId: "room-1" },
+    });
+    Object.assign(state, { executionEpoch: () => "agent-epoch-1" });
+    const provider = new FakeProvider();
+    const prepareGate = deferred<boolean>();
+    const execution = new RunLoop({
+      executionContextRef: {
+        kind: "meta",
+        agentId: "agent-1",
+        roomId: "room-1",
+      },
+      logger: {
+        ...createAgentLogger({ component: "local-run-test" }),
+        log: vi.fn(),
+      },
+      provider,
+      runtimeName: "pi",
+      runtimeSession: { threadId: "thread-1" },
+      runtimeStatusPublisher: publisher,
+      state,
+      prepareInput: (value) => value,
+      onRunEvent: () => [],
+      prepareNextRun: async (_signal, options) => {
+        options?.onLoadingLocalModel?.();
+        return prepareGate.promise;
+      },
+    });
+
+    const runId = enqueue(state, message("wake next run", "room:room-1"));
+    const run = new FakeRun([]);
+    provider.runs.push(run);
+    execution.start();
+
+    await vi.waitFor(() => expect(openCalls).toHaveLength(1));
+    expect(openCalls[0]).toMatchObject({
+      executionId: runId,
+      epoch: "agent-epoch-1",
+      sourceInboxIds: ["room:room-1"],
+      initialStatus: {
+        type: "status.changed",
+        status: "queued",
+        stage: "loading_local_model",
+      },
+    });
+    expect(provider.starts).toHaveLength(0);
+
+    prepareGate.resolve(true);
+    await vi.waitFor(() => expect(provider.starts).toHaveLength(1));
+    await vi.waitFor(() =>
+      expect(published.flat()).toContainEqual({
+        type: "status.changed",
+        status: "working",
+      }),
+    );
+    expect(openCalls).toHaveLength(1);
+
+    run.complete("done");
+    await execution.drain({ cancelActive: false });
+    state.close();
+  });
+
+  it("reverts loading_local_model status to queued when prepareNextRun triggers runtime recycle", async () => {
+    const openCalls: Parameters<RuntimeStatusPublisher["open"]>[0][] = [];
+    const published: RuntimeStatusUpdate[][] = [];
+    const publisher: RuntimeStatusPublisher = {
+      open: vi.fn(async (input) => {
+        openCalls.push(input);
+        return {
+          publish: async (events: readonly RuntimeStatusUpdate[]) => {
+            published.push([...events]);
+          },
+        };
+      }),
+      close: async () => undefined,
+    };
+    const state = new ContextRuntimeState({
+      databasePath: ":memory:",
+      ref: { kind: "meta", agentId: "agent-1", roomId: "room-1" },
+    });
+    Object.assign(state, { executionEpoch: () => "agent-epoch-1" });
+    const provider = new FakeProvider();
+    const prepareGate = deferred<boolean>();
+    const execution = new RunLoop({
+      executionContextRef: {
+        kind: "meta",
+        agentId: "agent-1",
+        roomId: "room-1",
+      },
+      logger: {
+        ...createAgentLogger({ component: "local-run-test" }),
+        log: vi.fn(),
+      },
+      provider,
+      runtimeName: "pi",
+      runtimeSession: { threadId: "thread-1" },
+      runtimeStatusPublisher: publisher,
+      state,
+      prepareInput: (value) => value,
+      onRunEvent: () => [],
+      prepareNextRun: async (_signal, options) => {
+        options?.onLoadingLocalModel?.();
+        return prepareGate.promise;
+      },
+    });
+
+    const runId = enqueue(
+      state,
+      message("recycle on tier change", "room:room-1"),
+    );
+    execution.start();
+
+    await vi.waitFor(() => expect(openCalls).toHaveLength(1));
+    expect(openCalls[0]?.executionId).toBe(runId);
+
+    prepareGate.resolve(false);
+    await execution.drain({ cancelActive: false });
+    expect(provider.starts).toHaveLength(0);
+    expect(published).toEqual([[{ type: "status.changed", status: "queued" }]]);
+    state.close();
+  });
+
+  it("does not block claimLocalRun or startRun on a deferred loading_local_model open and orders working after open", async () => {
+    const openGate = deferred<void>();
+    const events: string[] = [];
+    const publisher: RuntimeStatusPublisher = {
+      open: vi.fn(async (input) => {
+        events.push(
+          `open:start:${input.initialStatus?.stage ?? input.initialStatus?.status}`,
+        );
+        await openGate.promise;
+        events.push("open:resolved");
+        return {
+          publish: async (updates: readonly RuntimeStatusUpdate[]) => {
+            for (const update of updates) {
+              if (update.type === "status.changed") {
+                events.push(`publish:${update.status}:${update.stage ?? ""}`);
+              }
+            }
+          },
+          markReady: async () => {
+            events.push("markReady:working");
+          },
+        };
+      }),
+      close: async () => undefined,
+    };
+    const state = new ContextRuntimeState({
+      databasePath: ":memory:",
+      ref: { kind: "meta", agentId: "agent-1", roomId: "room-1" },
+    });
+    Object.assign(state, { executionEpoch: () => "agent-epoch-1" });
+    const origClaim = state.claimLocalRun.bind(state);
+    state.claimLocalRun = () => {
+      events.push("claimLocalRun");
+      return origClaim();
+    };
+    const provider = new FakeProvider();
+    const prepareGate = deferred<boolean>();
+    const execution = new RunLoop({
+      executionContextRef: {
+        kind: "meta",
+        agentId: "agent-1",
+        roomId: "room-1",
+      },
+      logger: {
+        ...createAgentLogger({ component: "local-run-test" }),
+        log: vi.fn(),
+      },
+      provider,
+      runtimeName: "pi",
+      runtimeSession: { threadId: "thread-1" },
+      runtimeStatusPublisher: publisher,
+      state,
+      prepareInput: (value) => value,
+      onRunEvent: () => [],
+      prepareNextRun: async (_signal, options) => {
+        options?.onLoadingLocalModel?.();
+        return prepareGate.promise;
+      },
+    });
+
+    enqueue(state, message("non-blocking open", "room:room-1"));
+    const run = new FakeRun([]);
+    provider.runs.push(run);
+    execution.start();
+
+    await vi.waitFor(() =>
+      expect(events).toContain("open:start:loading_local_model"),
+    );
+    prepareGate.resolve(true);
+    await vi.waitFor(() => expect(provider.starts).toHaveLength(1));
+    expect(events).toContain("claimLocalRun");
+    expect(events).not.toContain("open:resolved");
+    expect(events).not.toContain("markReady:working");
+
+    openGate.resolve();
+    await vi.waitFor(() => expect(events).toContain("markReady:working"));
+    expect(events.indexOf("claimLocalRun")).toBeLessThan(
+      events.indexOf("open:resolved"),
+    );
+    expect(events.indexOf("open:resolved")).toBeLessThan(
+      events.indexOf("markReady:working"),
+    );
+
+    run.complete("done");
+    await execution.drain({ cancelActive: false });
+    state.close();
+  });
+
+  it("ignores a late peekQueuedRun result after prepareNextRun has settled", async () => {
+    const peekGate = deferred<{
+      readonly runId: string;
+      readonly sourceInboxIds: readonly string[];
+    } | null>();
+    const openCalls: Parameters<RuntimeStatusPublisher["open"]>[0][] = [];
+    const publisher: RuntimeStatusPublisher = {
+      open: vi.fn(async (input) => {
+        openCalls.push(input);
+        return { publish: async () => undefined };
+      }),
+      close: async () => undefined,
+    };
+    const state = new ContextRuntimeState({
+      databasePath: ":memory:",
+      ref: { kind: "meta", agentId: "agent-1", roomId: "room-1" },
+    });
+    Object.assign(state, {
+      executionEpoch: () => "agent-epoch-1",
+      peekQueuedRun: () => peekGate.promise,
+    });
+    const provider = new FakeProvider();
+    const execution = new RunLoop({
+      executionContextRef: {
+        kind: "meta",
+        agentId: "agent-1",
+        roomId: "room-1",
+      },
+      logger: {
+        ...createAgentLogger({ component: "local-run-test" }),
+        log: vi.fn(),
+      },
+      provider,
+      runtimeName: "pi",
+      runtimeSession: { threadId: "thread-1" },
+      runtimeStatusPublisher: publisher,
+      state,
+      prepareInput: (value) => value,
+      onRunEvent: () => [],
+      prepareNextRun: async (_signal, options) => {
+        options?.onLoadingLocalModel?.();
+        return true;
+      },
+    });
+
+    const runId = enqueue(state, message("late peek", "room:room-1"));
+    const run = new FakeRun([]);
+    provider.runs.push(run);
+    execution.start();
+
+    await vi.waitFor(() => expect(provider.starts).toHaveLength(1));
+    peekGate.resolve({ runId, sourceInboxIds: ["room:room-1"] });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(openCalls.map((call) => call.initialStatus?.stage)).not.toContain(
+      "loading_local_model",
+    );
+
+    run.complete("done");
+    await execution.drain({ cancelActive: false });
+    state.close();
+  });
+
   it("retries failed early status open upon provider_ready even without pre-start status updates", async () => {
     const openCalls: Parameters<RuntimeStatusPublisher["open"]>[0][] = [];
     const published: RuntimeStatusUpdate[][] = [];

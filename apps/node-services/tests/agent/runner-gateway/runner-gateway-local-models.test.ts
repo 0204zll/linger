@@ -13,10 +13,14 @@ import {
   LocalComputerCapabilityError,
   LocalComputerNotFoundError,
   LocalComputerOfflineError,
+  LocalModelUnavailableError,
 } from "../../../src/agent/runner-gateway/local-computer-management.js";
 import { type RunnerGatewayConnection } from "../../../src/agent/runner-gateway/runner-gateway.js";
 import { TeamHubRuntimeStateError } from "../../../src/agent/executor/teamhub-runtime-state-client.js";
-import { LocalModelsActionTimeoutError } from "../../../src/agent/runner-gateway/runner-local-models.js";
+import {
+  DEFAULT_LOCAL_MODEL_LOAD_WAIT_MS,
+  LocalModelsActionTimeoutError,
+} from "../../../src/agent/runner-gateway/runner-local-models.js";
 import {
   createTestLocalComputerRegistry,
   type TestLocalComputerRegistry,
@@ -97,11 +101,12 @@ const connect = async (
   registry?: TestLocalComputerRegistry,
   daemonVersion = "dev",
   localSpeech = true,
+  heartbeatIntervalMs = 60_000,
 ) => {
   const computerRegistry = registry ?? createTestLocalComputerRegistry();
   computerRegistry.enroll({ ...target });
   const gateway = createTestRunnerGateway({
-    heartbeatIntervalMs: 60_000,
+    heartbeatIntervalMs,
     computerRegistry,
     localSpeech,
   });
@@ -1355,5 +1360,709 @@ describe("runner.local_models concurrency probing and ModelQueue wiring", () => 
         expiresAt: new Date(Date.now() + 30_000).toISOString(),
       }),
     ).rejects.toBeInstanceOf(LocalComputerCapabilityError);
+  });
+
+  it("ensureLocalModelLoaded wakes standby Pi models once and exposes degraded effective_posture", async () => {
+    const piModel = "localmodels-library/qwen3-4b";
+    const computerRegistry = createTestLocalComputerRegistry();
+    computerRegistry.enroll({ ...target });
+    const gateway = createTestRunnerGateway({
+      heartbeatIntervalMs: 60_000,
+      computerRegistry,
+    });
+    const sent: AgentToDaemonEnvelope[] = [];
+    const connection = await gateway.acceptConnection(
+      {
+        runnerId: target.computerId,
+        credentialGeneration: 0,
+        tenantOwners: [
+          { tenantId: target.tenantId, ownerActorId: target.ownerActorId },
+        ],
+      },
+      {
+        type: "runner.hello",
+        platform: "linux",
+        protocol_version: "2",
+        daemon_version: "dev",
+        ...currentRunnerIdentity(),
+        capabilities: [...CURRENT_RUNNER_CAPABILITIES],
+        runner_id: target.computerId,
+        display_name: "Studio",
+        connection_nonce: "nonce-ensure-load",
+        sent_at: new Date().toISOString(),
+        runtimes: ["pi"],
+        runtime_diagnostics: runtimeDiagnostics({ ready: ["pi"] }).map(
+          (entry) =>
+            entry.type === "pi"
+              ? {
+                  ...entry,
+                  models: [
+                    {
+                      id: piModel,
+                      label: "Qwen3 4B",
+                      allowed_reasoning_effort: [],
+                      context_window: 131_072,
+                    },
+                  ],
+                }
+              : entry,
+        ) as unknown as RuntimeDiagnostics,
+        workspace_grants: [
+          {
+            grant_id: "grant-owner",
+            tenant_id: target.tenantId,
+            label: "Linger managed workspace",
+            mode: "workspace-write",
+            scope: "owner",
+          },
+        ],
+        agent_runners: [],
+        active_operations: [],
+      },
+      {
+        send: vi.fn(async (envelope: AgentToDaemonEnvelope) => {
+          sent.push(envelope);
+        }),
+        close: vi.fn(),
+      },
+    );
+    connections.push(connection);
+
+    const piPlacement = {
+      type: "local" as const,
+      computerId: target.computerId,
+      runtimeType: "pi" as const,
+      tenantId: target.tenantId,
+      ownerActorId: target.ownerActorId,
+      workspaceGrantId: "grant-owner",
+      assignmentRevision: 1,
+    };
+
+    const pushSnapshot = (
+      revision: number,
+      state: "idle" | "loading" | "loaded",
+      effectiveContextTokens?: number,
+    ) =>
+      connection.receive({
+        type: "runner.local_models",
+        protocol_version: "2",
+        runner_id: target.computerId,
+        sent_at: new Date().toISOString(),
+        revision,
+        local_models: {
+          ...snapshot("0.70.0"),
+          models: [
+            {
+              ...snapshot("0.70.0").models[0]!,
+              pi_model: piModel,
+              context_tokens: 131_072,
+              state,
+              ...(effectiveContextTokens !== undefined
+                ? {
+                    effective_posture: {
+                      context_tokens: effectiveContextTokens,
+                      slots: 1,
+                    },
+                  }
+                : {}),
+            },
+          ],
+        },
+      });
+
+    await pushSnapshot(1, "idle");
+    expect(
+      gateway.requireLocalPlacement(piPlacement, piModel).contextWindow,
+    ).toBe(131_072);
+
+    const ac = new AbortController();
+    const firstWait = gateway.ensureLocalModelLoaded({
+      computerId: target.computerId,
+      piModel,
+      signal: ac.signal,
+    });
+    const secondWait = gateway.ensureLocalModelLoaded({
+      computerId: target.computerId,
+      piModel,
+      signal: ac.signal,
+    });
+
+    await vi.waitFor(() =>
+      expect(sent.filter(isLocalModelsCommand)).toHaveLength(1),
+    );
+    const loadCmd = sent.find(isLocalModelsCommand)!;
+    expect(loadCmd.action).toBe("load");
+    expect(loadCmd.model_id).toBe("qwen3-4b:Q4_K_M");
+
+    await connection.receive(
+      parseDaemonToAgentEnvelope({
+        ...identityOf(loadCmd),
+        type: "executed",
+        kind: "local_models",
+        outcome: "accepted",
+        action: "load",
+        model_id: "qwen3-4b:Q4_K_M",
+      }),
+    );
+    await pushSnapshot(2, "loading");
+    await pushSnapshot(3, "loaded", 16_384);
+
+    await expect(Promise.all([firstWait, secondWait])).resolves.toEqual([
+      true,
+      true,
+    ]);
+    expect(sent.filter(isLocalModelsCommand)).toHaveLength(1);
+    expect(
+      gateway.requireLocalPlacement(piPlacement, piModel).contextWindow,
+    ).toBe(16_384);
+
+    await expect(
+      gateway.ensureLocalModelLoaded({
+        computerId: target.computerId,
+        piModel,
+        signal: ac.signal,
+      }),
+    ).resolves.toBe(false);
+    expect(sent.filter(isLocalModelsCommand)).toHaveLength(1);
+  });
+
+  it("ensureLocalModelLoaded rejects absent, stopped-download, timed-out, and offline loads cleanly", async () => {
+    expect(DEFAULT_LOCAL_MODEL_LOAD_WAIT_MS).toBe(10 * 60_000);
+    const { gateway, connection, command, sent } = await connect();
+    const piModel = "localmodels-library/qwen3-4b";
+    const pushState = (
+      revision: number,
+      state: "absent" | "downloading" | "failed" | "idle" | "loading",
+      errorCode?:
+        | "DOWNLOAD_FAILED"
+        | "NETWORK_UNAVAILABLE"
+        | "DISK_INSUFFICIENT",
+    ) =>
+      connection.receive({
+        type: "runner.local_models",
+        protocol_version: "2",
+        runner_id: target.computerId,
+        sent_at: new Date().toISOString(),
+        revision,
+        local_models: {
+          ...snapshot("0.70.0"),
+          models: [
+            {
+              ...snapshot("0.70.0").models[0]!,
+              pi_model: piModel,
+              state,
+              ...(errorCode ? { error: { code: errorCode } } : {}),
+            },
+          ],
+        },
+      });
+
+    const onLoading = vi.fn();
+    await pushState(1, "absent");
+    await expect(
+      gateway.ensureLocalModelLoaded({
+        computerId: target.computerId,
+        piModel,
+        signal: new AbortController().signal,
+        onLoading,
+      }),
+    ).rejects.toBeInstanceOf(LocalModelUnavailableError);
+
+    await pushState(2, "downloading");
+    await expect(
+      gateway.ensureLocalModelLoaded({
+        computerId: target.computerId,
+        piModel,
+        signal: new AbortController().signal,
+        onLoading,
+      }),
+    ).rejects.toBeInstanceOf(LocalModelUnavailableError);
+
+    for (const [index, code] of (
+      ["DOWNLOAD_FAILED", "NETWORK_UNAVAILABLE", "DISK_INSUFFICIENT"] as const
+    ).entries()) {
+      await pushState(3 + index, "failed", code);
+      await expect(
+        gateway.ensureLocalModelLoaded({
+          computerId: target.computerId,
+          piModel,
+          signal: new AbortController().signal,
+          onLoading,
+        }),
+      ).rejects.toBeInstanceOf(LocalModelUnavailableError);
+    }
+    expect(onLoading).not.toHaveBeenCalled();
+    expect(sent.filter(isLocalModelsCommand)).toHaveLength(0);
+
+    await pushState(6, "idle");
+    const refusedPromise = gateway.ensureLocalModelLoaded({
+      computerId: target.computerId,
+      piModel,
+      signal: new AbortController().signal,
+      onLoading,
+    });
+    expect(onLoading).toHaveBeenCalledOnce();
+    const refusedCmd = await command();
+    await connection.receive(
+      parseDaemonToAgentEnvelope({
+        ...identityOf(refusedCmd),
+        type: "executed",
+        kind: "local_models",
+        outcome: "refused",
+        action: "load",
+        model_id: "qwen3-4b:Q4_K_M",
+        refusal: { code: "LOAD_NO_ROOM", detail: "not enough free memory" },
+      }),
+    );
+    await expect(refusedPromise).rejects.toMatchObject({
+      name: "LocalModelUnavailableError",
+      failure: { code: "local_model_unavailable", runtime_type: "pi" },
+    });
+
+    await pushState(7, "loading");
+    await expect(
+      gateway.ensureLocalModelLoaded({
+        computerId: target.computerId,
+        piModel,
+        signal: new AbortController().signal,
+        waitTimeoutMs: 20,
+      }),
+    ).rejects.toBeInstanceOf(LocalModelUnavailableError);
+
+    const disconnectWait = gateway.ensureLocalModelLoaded({
+      computerId: target.computerId,
+      piModel,
+      signal: new AbortController().signal,
+      waitTimeoutMs: 5_000,
+    });
+    connection.disconnect();
+    await expect(disconnectWait).rejects.toBeInstanceOf(
+      LocalComputerOfflineError,
+    );
+  });
+
+  it("ensureLocalModelLoaded retries downloaded failed models and settles on newer revisions", async () => {
+    const { gateway, connection, command } = await connect();
+    const piModel = "localmodels-library/qwen3-4b";
+    const pushState = (
+      revision: number,
+      state: "idle" | "loading" | "loaded" | "failed",
+      errorCode?:
+        | "LOAD_NO_ROOM"
+        | "MEMORY_INSUFFICIENT"
+        | "HEALTH_CHECK_FAILED"
+        | "OUT_OF_MEMORY",
+    ) =>
+      connection.receive({
+        type: "runner.local_models",
+        protocol_version: "2",
+        runner_id: target.computerId,
+        sent_at: new Date().toISOString(),
+        revision,
+        local_models: {
+          ...snapshot("0.70.0"),
+          models: [
+            {
+              ...snapshot("0.70.0").models[0]!,
+              pi_model: piModel,
+              context_tokens: 131_072,
+              state,
+              ...(errorCode ? { error: { code: errorCode } } : {}),
+              ...(state === "loaded"
+                ? {
+                    effective_posture: {
+                      context_tokens: 16_384,
+                      slots: 1,
+                    },
+                  }
+                : {}),
+            },
+          ],
+        },
+      });
+
+    // Retry LOAD_NO_ROOM: ignore stale failed snapshot at startRevision until newer revisions arrive.
+    await pushState(1, "failed", "LOAD_NO_ROOM");
+    const onLoading = vi.fn();
+    const retryLoaded = gateway.ensureLocalModelLoaded({
+      computerId: target.computerId,
+      piModel,
+      signal: new AbortController().signal,
+      onLoading,
+    });
+    expect(onLoading).toHaveBeenCalledOnce();
+    const cmd1 = await command();
+    await connection.receive(
+      parseDaemonToAgentEnvelope({
+        ...identityOf(cmd1),
+        type: "executed",
+        kind: "local_models",
+        outcome: "accepted",
+        action: "load",
+        model_id: "qwen3-4b:Q4_K_M",
+      }),
+    );
+    await Promise.resolve();
+    await pushState(2, "loading");
+    await pushState(3, "loaded");
+    await expect(retryLoaded).resolves.toBe(true);
+
+    // Retry HEALTH_CHECK_FAILED: unload resets to idle before loading starts.
+    await pushState(4, "failed", "HEALTH_CHECK_FAILED");
+    const healthRetry = gateway.ensureLocalModelLoaded({
+      computerId: target.computerId,
+      piModel,
+      signal: new AbortController().signal,
+    });
+    const cmd2 = await command();
+    await connection.receive(
+      parseDaemonToAgentEnvelope({
+        ...identityOf(cmd2),
+        type: "executed",
+        kind: "local_models",
+        outcome: "accepted",
+        action: "load",
+        model_id: "qwen3-4b:Q4_K_M",
+      }),
+    );
+    await pushState(5, "idle");
+    await pushState(6, "loading");
+    await pushState(7, "loaded");
+    await expect(healthRetry).resolves.toBe(true);
+
+    // Fail once a newer revision reports failed after loading started.
+    await pushState(8, "failed", "MEMORY_INSUFFICIENT");
+    const retryFailed = gateway.ensureLocalModelLoaded({
+      computerId: target.computerId,
+      piModel,
+      signal: new AbortController().signal,
+    });
+    const cmd3 = await command();
+    await connection.receive(
+      parseDaemonToAgentEnvelope({
+        ...identityOf(cmd3),
+        type: "executed",
+        kind: "local_models",
+        outcome: "accepted",
+        action: "load",
+        model_id: "qwen3-4b:Q4_K_M",
+      }),
+    );
+    await pushState(9, "loading");
+    await pushState(10, "failed", "OUT_OF_MEMORY");
+    await expect(retryFailed).rejects.toMatchObject({
+      name: "LocalModelUnavailableError",
+      message: expect.stringContaining("OUT_OF_MEMORY"),
+    });
+
+    // Fail if a newer revision reports failed directly without an intermediate loading snapshot.
+    await pushState(11, "failed", "LOAD_NO_ROOM");
+    const directFailed = gateway.ensureLocalModelLoaded({
+      computerId: target.computerId,
+      piModel,
+      signal: new AbortController().signal,
+    });
+    const cmd4 = await command();
+    await connection.receive(
+      parseDaemonToAgentEnvelope({
+        ...identityOf(cmd4),
+        type: "executed",
+        kind: "local_models",
+        outcome: "accepted",
+        action: "load",
+        model_id: "qwen3-4b:Q4_K_M",
+      }),
+    );
+    await pushState(12, "failed", "MEMORY_INSUFFICIENT");
+    await expect(directFailed).rejects.toMatchObject({
+      name: "LocalModelUnavailableError",
+      message: expect.stringContaining("MEMORY_INSUFFICIENT"),
+    });
+
+    // Unrelated snapshot revision bumps carrying the same unchanged failed row
+    // before loading starts must not prematurely abort the retry.
+    await pushState(13, "failed", "LOAD_NO_ROOM");
+    const unrelatedBumpRetry = gateway.ensureLocalModelLoaded({
+      computerId: target.computerId,
+      piModel,
+      signal: new AbortController().signal,
+    });
+    const cmd5 = await command();
+    await pushState(14, "failed", "LOAD_NO_ROOM");
+    await connection.receive(
+      parseDaemonToAgentEnvelope({
+        ...identityOf(cmd5),
+        type: "executed",
+        kind: "local_models",
+        outcome: "accepted",
+        action: "load",
+        model_id: "qwen3-4b:Q4_K_M",
+      }),
+    );
+    await pushState(15, "failed", "LOAD_NO_ROOM");
+    await pushState(16, "loading");
+    await pushState(17, "loaded");
+    await expect(unrelatedBumpRetry).resolves.toBe(true);
+  });
+
+  it("ensureLocalModelLoaded rejects on disconnect race and clears pending loads on reconnect", async () => {
+    const first = await connect();
+    const piModel = "localmodels-library/qwen3-4b";
+    const pushState = (
+      conn: RunnerGatewayConnection,
+      revision: number,
+      state: "idle" | "loading" | "loaded",
+    ) =>
+      conn.receive({
+        type: "runner.local_models",
+        protocol_version: "2",
+        runner_id: target.computerId,
+        sent_at: new Date().toISOString(),
+        revision,
+        local_models: {
+          ...snapshot("0.70.0"),
+          models: [
+            {
+              ...snapshot("0.70.0").models[0]!,
+              pi_model: piModel,
+              state,
+            },
+          ],
+        },
+      });
+
+    await pushState(first.connection, 1, "idle");
+    const firstWait = first.gateway.ensureLocalModelLoaded({
+      computerId: target.computerId,
+      piModel,
+      signal: new AbortController().signal,
+      waitTimeoutMs: 10_000,
+    });
+    const firstCmd = await first.command();
+    await first.connection.receive(
+      parseDaemonToAgentEnvelope({
+        ...identityOf(firstCmd),
+        type: "executed",
+        kind: "local_models",
+        outcome: "accepted",
+        action: "load",
+        model_id: "qwen3-4b:Q4_K_M",
+      }),
+    );
+    // Wake snapshot waiters with loading, then disconnect immediately before the next wait registers.
+    await pushState(first.connection, 2, "loading");
+    first.connection.disconnect();
+    await expect(firstWait).rejects.toBeInstanceOf(LocalComputerOfflineError);
+
+    // Reconnect on the same gateway with a new connectionEpoch; must not reuse dead pendingLoads.
+    const sent2: AgentToDaemonEnvelope[] = [];
+    const secondConnection = await first.gateway.acceptConnection(
+      {
+        runnerId: target.computerId,
+        credentialGeneration: 0,
+        tenantOwners: [
+          { tenantId: target.tenantId, ownerActorId: target.ownerActorId },
+        ],
+      },
+      {
+        type: "runner.hello",
+        platform: "linux",
+        protocol_version: "2",
+        daemon_version: "dev",
+        ...currentRunnerIdentity(),
+        capabilities: [...CURRENT_RUNNER_CAPABILITIES],
+        runner_id: target.computerId,
+        display_name: "Studio",
+        connection_nonce: "nonce-2",
+        sent_at: new Date().toISOString(),
+        runtimes: ["pi"],
+        runtime_diagnostics: runtimeDiagnostics({ ready: ["pi"] }),
+        workspace_grants: [],
+        agent_runners: [],
+        active_operations: [],
+      },
+      {
+        send: vi.fn(async (envelope: AgentToDaemonEnvelope) => {
+          sent2.push(envelope);
+        }),
+        close: vi.fn(),
+      },
+    );
+    connections.push(secondConnection);
+    await pushState(secondConnection, 1, "idle");
+
+    const secondWait = first.gateway.ensureLocalModelLoaded({
+      computerId: target.computerId,
+      piModel,
+      signal: new AbortController().signal,
+    });
+    await vi.waitFor(() =>
+      expect(sent2.filter(isLocalModelsCommand)).toHaveLength(1),
+    );
+    const secondCmd = sent2.find(isLocalModelsCommand)!;
+    await secondConnection.receive(
+      parseDaemonToAgentEnvelope({
+        ...identityOf(secondCmd),
+        type: "executed",
+        kind: "local_models",
+        outcome: "accepted",
+        action: "load",
+        model_id: "qwen3-4b:Q4_K_M",
+      }),
+    );
+    await pushState(secondConnection, 2, "loaded");
+    await expect(secondWait).resolves.toBe(true);
+  });
+
+  it("ensureLocalModelLoaded awaits snapshots after action ack timeout and allows 10m loads", async () => {
+    vi.useFakeTimers();
+    try {
+      const { gateway, connection, sent } = await connect(
+        undefined,
+        "dev",
+        true,
+        1_000_000,
+      );
+      const piModel = "localmodels-library/qwen3-4b";
+      const pushState = (
+        revision: number,
+        state: "idle" | "loading" | "loaded",
+      ) =>
+        connection.receive({
+          type: "runner.local_models",
+          protocol_version: "2",
+          runner_id: target.computerId,
+          sent_at: new Date().toISOString(),
+          revision,
+          local_models: {
+            ...snapshot("0.70.0"),
+            models: [
+              {
+                ...snapshot("0.70.0").models[0]!,
+                pi_model: piModel,
+                state,
+              },
+            ],
+          },
+        });
+
+      await pushState(1, "idle");
+      const slowLoad = gateway.ensureLocalModelLoaded({
+        computerId: target.computerId,
+        piModel,
+        signal: new AbortController().signal,
+      });
+      await vi.waitFor(() =>
+        expect(sent.filter(isLocalModelsCommand)).toHaveLength(1),
+      );
+      // Action ack times out at 30s (e.g. reset unload during startLoad), must keep waiting for snapshots.
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await pushState(2, "loading");
+      // Load + concurrency probe exceeds 120s but finishes within 10m.
+      await vi.advanceTimersByTimeAsync(180_000);
+      await pushState(3, "loaded");
+      await expect(slowLoad).resolves.toBe(true);
+
+      // If no loading/loaded snapshot arrives within the unconfirmed grace window, fail cleanly.
+      await pushState(4, "idle");
+      const lostLoad = gateway.ensureLocalModelLoaded({
+        computerId: target.computerId,
+        piModel,
+        signal: new AbortController().signal,
+      });
+      const lostRejection = expect(lostLoad).rejects.toMatchObject({
+        name: "LocalModelUnavailableError",
+        message: "Local model load request timed out",
+      });
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(90_000);
+      await lostRejection;
+
+      // Slow reset unload from HEALTH_CHECK_FAILED must survive past the 2-minute
+      // normal unconfirmed timeout and succeed when loading starts before the
+      // reset-unload grace expires.
+      const pushHealthFailed = (revision: number) =>
+        connection.receive({
+          type: "runner.local_models",
+          protocol_version: "2",
+          runner_id: target.computerId,
+          sent_at: new Date().toISOString(),
+          revision,
+          local_models: {
+            ...snapshot("0.70.0"),
+            models: [
+              {
+                ...snapshot("0.70.0").models[0]!,
+                pi_model: piModel,
+                state: "failed",
+                error: { code: "HEALTH_CHECK_FAILED" },
+              },
+            ],
+          },
+        });
+      await pushHealthFailed(5);
+      const slowResetLoad = gateway.ensureLocalModelLoaded({
+        computerId: target.computerId,
+        piModel,
+        signal: new AbortController().signal,
+      });
+      await vi.waitFor(() =>
+        expect(sent.filter(isLocalModelsCommand)).toHaveLength(3),
+      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(180_000);
+      await pushHealthFailed(6);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await pushState(7, "loading");
+      await vi.advanceTimersByTimeAsync(90_000);
+      await pushState(8, "loaded");
+      await expect(slowResetLoad).resolves.toBe(true);
+
+      // Once slow reset unload reaches idle after ack timeout without starting
+      // loading, fail cleanly after the unconfirmed grace window.
+      await pushHealthFailed(9);
+      const stalledAfterReset = gateway.ensureLocalModelLoaded({
+        computerId: target.computerId,
+        piModel,
+        signal: new AbortController().signal,
+      });
+      const stalledRejection = expect(stalledAfterReset).rejects.toMatchObject({
+        name: "LocalModelUnavailableError",
+        message: "Local model load request timed out",
+      });
+      await vi.waitFor(() =>
+        expect(sent.filter(isLocalModelsCommand)).toHaveLength(4),
+      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(150_000);
+      await pushState(10, "idle");
+      await vi.advanceTimersByTimeAsync(90_000);
+      await stalledRejection;
+
+      // If slow reset unload itself fails or never leaves failed (HEALTH_CHECK_FAILED),
+      // fail cleanly at the bounded reset-unload grace instead of waiting 10 minutes.
+      await pushHealthFailed(11);
+      const stalledHealthReset = gateway.ensureLocalModelLoaded({
+        computerId: target.computerId,
+        piModel,
+        signal: new AbortController().signal,
+      });
+      const stalledHealthRejection = expect(
+        stalledHealthReset,
+      ).rejects.toMatchObject({
+        name: "LocalModelUnavailableError",
+        message: "Local model load request timed out",
+      });
+      await vi.waitFor(() =>
+        expect(sent.filter(isLocalModelsCommand)).toHaveLength(5),
+      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      await pushHealthFailed(12);
+      await vi.advanceTimersByTimeAsync(4 * 60_000);
+      await stalledHealthRejection;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -128,8 +128,10 @@ func (c *PiCatalog) Merge(diagnostics []provider.RuntimeDiagnostic, source *Over
 				if cw := effectiveContextWindow(row); cw > 0 {
 					entry.ContextWindow = cw
 				}
-			} else if row.State == "loaded" && row.EffectivePosture != nil && row.EffectivePosture.ContextTokens > 0 {
-				if cw := effectiveContextWindow(row); cw > 0 {
+			} else if cw := loadedEffectiveContextWindow(row); cw > 0 {
+				entry.ContextWindow = cw
+			} else if row.State != "loaded" && row.ContextTokens > 0 {
+				if cw := clampContextWindowTokens(row.ContextTokens); cw > 0 {
 					entry.ContextWindow = cw
 				}
 			}
@@ -217,6 +219,13 @@ func clampContextWindowTokens(tokens uint64) int {
 		return 0
 	}
 	return int(min(tokens, uint64(provider.MaxRuntimeModelContextWindow)))
+}
+
+func effectiveContextTokens(row wire.LocalModel) uint64 {
+	if row.State == "loaded" && row.EffectivePosture != nil && row.EffectivePosture.ContextTokens > 0 {
+		return row.EffectivePosture.ContextTokens
+	}
+	return row.ContextTokens
 }
 
 func loadedEffectiveContextWindow(row wire.LocalModel) int {

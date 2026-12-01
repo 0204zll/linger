@@ -2371,9 +2371,15 @@ export interface components {
     ClearAgentRuntimeSessionResult: {
       cleared: boolean;
     };
+    AgentRuntimeQueuedRunPreview: {
+      run_id: string;
+      initial_source_ids: string[];
+    };
     AgentRuntimeWorkState: {
       has_queued_runs: boolean;
       has_pending_work: boolean;
+      /** @description Next claimable queued Run of this Context, when any. */
+      next_queued_run?: components["schemas"]["AgentRuntimeQueuedRunPreview"];
       /** @description Present on the work-state read. Steers a Message transaction queued for this Context that the Agent Service has not settled, in input order: a targeted Message for the running Run that reads its Inbox, or a native question's answer assigned to the Run that asked it. */
       message_steers?: components["schemas"]["StoredAgentRuntimeInput"][];
     };

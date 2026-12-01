@@ -184,6 +184,7 @@ export class RunnerOperationPreparation {
       ? runtimeModelCatalogForComputer(
           connection.hello,
           this.context.runtimeModels,
+          connection.localModelsSnapshot,
         )
       : this.context.runtimeModels;
   }

@@ -300,6 +300,12 @@ type CheckpointSessionInput struct {
 	Checkpoint RuntimeSessionCheckpoint `json:"checkpoint"`
 }
 
+// QueuedRunPreview identifies the next claimable queued Run and its initial source inbox IDs.
+type QueuedRunPreview struct {
+	RunID            string
+	InitialSourceIDs []string
+}
+
 type OpenStatusInput struct {
 	ContextKey       string   `json:"context_key"`
 	Epoch            string   `json:"epoch"`

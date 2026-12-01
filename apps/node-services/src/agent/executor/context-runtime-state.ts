@@ -97,6 +97,11 @@ export interface LocalRun {
   terminal?: LocalRunTerminal;
 }
 
+export interface QueuedLocalRunPreview {
+  readonly runId: string;
+  readonly sourceInboxIds: readonly string[];
+}
+
 export interface ContextRuntimeStatePort {
   /** The Agent Service epoch a Runner execution checkpoint names. */
   executionEpoch?(): string;
@@ -113,6 +118,7 @@ export interface ContextRuntimeStatePort {
     readonly runId: string;
     readonly status: RunCancellationStatus;
   }>;
+  peekQueuedRun?(): RuntimeStateAwaitable<QueuedLocalRunPreview | null>;
   claimLocalRun(): RuntimeStateAwaitable<ClaimedLocalRun | null>;
   requeueLocalRun(runId: string): RuntimeStateAwaitable<void>;
   /**
@@ -380,6 +386,9 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
   // work-state read that started before the bump may predate that commit.
   #queuedWorkMark = 0;
   readonly #acceptedAt = new Map<string, number>();
+  readonly #locallyQueuedRuns = new Map<string, readonly string[]>();
+  #nextQueuedRun: QueuedLocalRunPreview | null = null;
+  #externalQueuedPending = false;
   #closed = false;
   readonly #terminalRecoveryStop = new AbortController();
 
@@ -469,6 +478,10 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
     });
     if (result.created) {
       this.#recordAcceptedRun(result.run_id);
+      this.#locallyQueuedRuns.set(
+        result.run_id,
+        collectSourceInboxIds(messages),
+      );
       // A freshly created Run is authoritative queued work. A repeated
       // submission adds no new information: the original commit or the last
       // refresh already set the truthful local pending state.
@@ -495,8 +508,10 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
       epoch: this.#epoch,
       run_id: submitted.run_id,
     });
-    if (result.status === "canceled" || result.status === "already_terminal")
+    if (result.status === "canceled" || result.status === "already_terminal") {
       this.#acceptedAt.delete(submitted.run_id);
+      this.#locallyQueuedRuns.delete(submitted.run_id);
+    }
     await this.#refreshWorkState();
     return { runId: submitted.run_id, status: result.status };
   }
@@ -505,8 +520,26 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
     return this.#epoch;
   }
 
+  async peekQueuedRun(): Promise<QueuedLocalRunPreview | null> {
+    this.#assertOpen();
+    if (this.#nextQueuedRun) return this.#nextQueuedRun;
+    if (this.#locallyQueuedRuns.size === 1 && !this.#externalQueuedPending) {
+      const [entry] = this.#locallyQueuedRuns;
+      if (entry) return { runId: entry[0], sourceInboxIds: entry[1] };
+    }
+    await this.#refreshWorkState();
+    if (this.#nextQueuedRun) return this.#nextQueuedRun;
+    const [entry] = this.#locallyQueuedRuns;
+    return entry &&
+      this.#locallyQueuedRuns.size === 1 &&
+      !this.#externalQueuedPending
+      ? { runId: entry[0], sourceInboxIds: entry[1] }
+      : null;
+  }
+
   async claimLocalRun(): Promise<ClaimedLocalRun | null> {
     this.#assertOpen();
+    this.#nextQueuedRun = null;
     const revisionAdvanced = this.#trackOwnRevisionAdvance?.();
     const result = await this.#client.claimRun({
       context_key: this.#contextKey,
@@ -518,6 +551,7 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
       return null;
     }
     revisionAdvanced?.();
+    this.#locallyQueuedRuns.delete(result.run.run_id);
     // The claim response is the durable handoff. Finish/requeue refresh latest
     // work, and racing notifications retain their own refresh request.
     this.#hasQueuedRuns = false;
@@ -628,6 +662,7 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
           this.#pendingResources = undefined;
         }
         this.#acceptedAt.delete(runId);
+        this.#locallyQueuedRuns.delete(runId);
         // TeamHub keeps a cancellation it wrote for a reason and returns it.
         upstreamCanceled =
           result.run.status === "canceled" && terminal.type !== "canceled";
@@ -708,6 +743,7 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
     if (run.status !== "canceled" || run.terminal?.type !== "canceled")
       return null;
     this.#acceptedAt.delete(runId);
+    this.#locallyQueuedRuns.delete(runId);
     if (context.terminal_reason) return { type: "canceled" };
     // TeamHub records why it canceled a Run (Task archive or completion,
     // membership revocation, Context deletion). The executor's own cancellation
@@ -724,8 +760,11 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
       epoch: this.#epoch,
       run_id: runId,
     });
-    if (result.status === "canceled" || result.status === "already_terminal")
+    if (result.status === "canceled" || result.status === "already_terminal") {
       this.#acceptedAt.delete(runId);
+      this.#locallyQueuedRuns.delete(runId);
+      if (this.#nextQueuedRun?.runId === runId) this.#nextQueuedRun = null;
+    }
     await this.#refreshWorkState();
     return result.status;
   }
@@ -743,8 +782,11 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
       result.status === "succeeded" ||
       result.status === "failed" ||
       result.status === "canceled"
-    )
+    ) {
       this.#acceptedAt.delete(runId);
+      this.#locallyQueuedRuns.delete(runId);
+      if (this.#nextQueuedRun?.runId === runId) this.#nextQueuedRun = null;
+    }
     const terminal = result.terminal as LocalRunTerminal | undefined;
     return {
       runId: result.run_id,
@@ -772,7 +814,7 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
 
   async enqueueSteer(
     groupId: string,
-    _messages: NonEmptyReadonlyArray<Message>,
+    messages: NonEmptyReadonlyArray<Message>,
   ): Promise<string> {
     this.#assertOpen();
     const result = await this.#client.enqueueSteer({
@@ -781,6 +823,7 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
       group_id: groupId,
     });
     this.#recordAcceptedRun(result.run_id);
+    this.#locallyQueuedRuns.set(result.run_id, collectSourceInboxIds(messages));
     await this.#refreshWorkState();
     return result.run_id;
   }
@@ -925,6 +968,9 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
   async close(): Promise<void> {
     this.#closed = true;
     this.#acceptedAt.clear();
+    this.#locallyQueuedRuns.clear();
+    this.#nextQueuedRun = null;
+    this.#externalQueuedPending = false;
     this.#terminalRecoveryStop.abort();
   }
 
@@ -998,6 +1044,19 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
     const queuedMeanwhile = mark !== this.#queuedWorkMark;
     this.#hasQueuedRuns = state.has_queued_runs || queuedMeanwhile;
     this.#hasPendingWork = state.has_pending_work || queuedMeanwhile;
+    if (!this.#hasQueuedRuns) {
+      this.#locallyQueuedRuns.clear();
+    }
+    this.#nextQueuedRun =
+      !queuedMeanwhile && state.next_queued_run
+        ? {
+            runId: state.next_queued_run.run_id,
+            sourceInboxIds: state.next_queued_run.initial_source_ids,
+          }
+        : null;
+    if (!queuedMeanwhile) {
+      this.#externalQueuedPending = false;
+    }
     const steers = (state.message_steers ?? []).flatMap((input) =>
       input.steer_group_id
         ? [
@@ -1032,6 +1091,8 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
    * so the execution loop claims without reading work state first.
    */
   noteQueuedRun(): void {
+    this.#nextQueuedRun = null;
+    this.#externalQueuedPending = true;
     this.#recordQueuedWork();
   }
 
@@ -1045,6 +1106,12 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
     if (this.#closed) throw new Error("TeamHub Runtime state is closed");
   }
 }
+
+const collectSourceInboxIds = (
+  messages: readonly Message[],
+): readonly string[] => [
+  ...new Set(messages.flatMap((message) => message.sourceInboxIds ?? [])),
+];
 
 const toRuntimeInput = (
   message: Message,

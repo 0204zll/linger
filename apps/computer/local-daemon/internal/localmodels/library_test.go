@@ -1071,3 +1071,101 @@ func TestLibrarySetHarnessDirectoryTriggersEnsurePiWhenModelAlreadyLoaded(t *tes
 		})
 	})
 }
+
+func TestLibraryEmitsRuntimeChangedWhenEffectiveContextTokensChange(t *testing.T) {
+	fake := newFakeTool(t)
+	first := model(testModel, "loaded")
+	first["context_tokens"] = 131072
+	first["effective_posture"] = map[string]any{"context_tokens": 131072, "slots": 1}
+	fake.write("status.json", status(first))
+
+	record := &recorder{}
+	library := New(Options{
+		Tool:             &fake.tool,
+		Environment:      map[string]string{"LOCALMODELS_FAKE_TOOL": "1", "PATH": os.Getenv("PATH")},
+		JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
+		Publish:          record.publish,
+		RuntimeChanged:   record.runtimeChanged,
+		ProgressInterval: time.Hour,
+	})
+	t.Cleanup(library.Close)
+
+	library.Refresh(t.Context())
+	record.mu.Lock()
+	initialChanges := record.runtimeChanges
+	record.mu.Unlock()
+	if initialChanges != 0 {
+		t.Fatalf("initial runtimeChanges = %d, want 0", initialChanges)
+	}
+
+	degraded := model(testModel, "loaded")
+	degraded["context_tokens"] = 131072
+	degraded["effective_posture"] = map[string]any{"context_tokens": 16384, "slots": 1}
+	fake.write("status.json", status(degraded))
+	library.Refresh(t.Context())
+
+	record.mu.Lock()
+	afterChanges := record.runtimeChanges
+	record.mu.Unlock()
+	if afterChanges != 1 {
+		t.Fatalf("runtimeChanges after posture change = %d, want 1", afterChanges)
+	}
+}
+
+func TestLoadPhaseStartedPublishesImmediatelyDespiteProgressThrottle(t *testing.T) {
+	fake := newFakeTool(t)
+	fake.write("status.json", status(model(testModel, "idle")))
+	record := &recorder{}
+	library := New(Options{
+		Tool:             &fake.tool,
+		Environment:      map[string]string{"LOCALMODELS_FAKE_TOOL": "1", "PATH": os.Getenv("PATH")},
+		JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
+		Publish:          record.publish,
+		RuntimeChanged:   record.runtimeChanged,
+		ProgressInterval: 10 * time.Second,
+	})
+	t.Cleanup(library.Close)
+	library.Refresh(t.Context())
+
+	// Seed a recent progress publish within ProgressInterval so any throttled
+	// publish would be delayed until after the fast failure below finishes.
+	library.publishMu.Lock()
+	library.mu.Lock()
+	library.publishProgressLocked()
+	library.mu.Unlock()
+	library.publishMu.Unlock()
+
+	failed := model(testModel, "failed")
+	failed["error"] = map[string]any{"code": "OUT_OF_MEMORY"}
+	fake.script("load", fakeScript{
+		Lines: []fakeLine{
+			{Line: progressLine(testModel, "load", 0, 2)},
+			{Line: errorLine(testModel, "OUT_OF_MEMORY", ""), DelayMS: 20},
+		},
+		Exit:        1,
+		StatusAfter: statusJSON(failed),
+	})
+
+	if refusal, answered := library.Act(t.Context(), Action{Name: ActionLoad, Model: testModel}, soon()); !answered || refusal != nil {
+		t.Fatalf("Act returned answered=%v refusal=%+v, want accepted", answered, refusal)
+	}
+
+	waitFor(t, "both loading and post-exit failed snapshots published", func() bool {
+		record.mu.Lock()
+		defer record.mu.Unlock()
+		sawLoading := false
+		sawFailedAfterLoading := false
+		for _, snap := range record.snapshots {
+			row := modelState(snap, testModel)
+			if row == nil {
+				continue
+			}
+			if row.State == "loading" {
+				sawLoading = true
+			} else if sawLoading && row.State == "failed" {
+				sawFailedAfterLoading = true
+			}
+		}
+		return sawLoading && sawFailedAfterLoading
+	})
+}

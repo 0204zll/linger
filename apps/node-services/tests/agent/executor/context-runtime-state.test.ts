@@ -1580,6 +1580,146 @@ describe("TeamHub Context Runtime state", () => {
     );
     await state.close();
   });
+
+  it("peeks the next queued Local Run from work state, local turns, and external run.queued wakes", async () => {
+    let workState: Awaited<
+      ReturnType<TeamHubRuntimeStateClient["getWorkState"]>
+    > = {
+      has_pending_work: true,
+      has_queued_runs: true,
+      next_queued_run: {
+        run_id: "local-run-restored",
+        initial_source_ids: ["room:room-1"],
+      },
+    };
+    const getWorkState = vi.fn(async () => workState);
+    const client = createTeamHubRuntimeStateClientFake({
+      getContext: async () => context("active"),
+      getWorkState,
+      getSession: async () => ({ available: false }),
+      submitTrustedTurn: async () => ({
+        run_id: "local-run-local",
+        created: true,
+      }),
+      claimRun: async () => ({ claimed: false }),
+    });
+    const state = await createTeamHubContextRuntimeState({
+      client,
+      ref: { kind: "meta", agentId: "agent-reviewer", roomId: "room-1" },
+      configurationRevision: "1",
+      providerKind: "codex",
+    });
+
+    await expect(state.peekQueuedRun?.()).resolves.toEqual({
+      runId: "local-run-restored",
+      sourceInboxIds: ["room:room-1"],
+    });
+    expect(getWorkState).toHaveBeenCalledTimes(1);
+
+    // Clearing via empty claim clears nextQueuedRun; local submit uses fast path without extra read.
+    workState = { has_pending_work: false, has_queued_runs: false };
+    await state.claimLocalRun();
+    expect(getWorkState).toHaveBeenCalledTimes(2);
+    await state.enqueueTrustedTurn([
+      { ...message("m-local"), sourceInboxIds: ["room:room-1"] },
+    ]);
+    await expect(state.peekQueuedRun?.()).resolves.toEqual({
+      runId: "local-run-local",
+      sourceInboxIds: ["room:room-1"],
+    });
+    expect(getWorkState).toHaveBeenCalledTimes(2);
+
+    // External run.queued wake refreshes from TeamHub to pick the priority-ordered queued Run.
+    workState = {
+      has_pending_work: true,
+      has_queued_runs: true,
+      next_queued_run: {
+        run_id: "local-run-chat",
+        initial_source_ids: ["thread:thread-1"],
+      },
+    };
+    state.noteQueuedRun?.();
+    await expect(state.peekQueuedRun?.()).resolves.toEqual({
+      runId: "local-run-chat",
+      sourceInboxIds: ["thread:thread-1"],
+    });
+    expect(getWorkState).toHaveBeenCalledTimes(3);
+
+    // Discard a stale next_queued_run preview when noteQueuedRun races an in-flight refresh.
+    type WorkState = typeof workState;
+    let resolveInFlightRead!: (value: WorkState) => void;
+    const inFlightRead = new Promise<WorkState>((resolve) => {
+      resolveInFlightRead = resolve;
+    });
+    let releaseDeferredRead = false;
+    client.getWorkState = async () => {
+      void getWorkState();
+      if (!releaseDeferredRead) {
+        releaseDeferredRead = true;
+        return inFlightRead;
+      }
+      return workState;
+    };
+    const refreshPromise = state.refreshWorkState?.();
+    state.noteQueuedRun?.();
+    workState = {
+      has_pending_work: true,
+      has_queued_runs: true,
+      next_queued_run: {
+        run_id: "local-run-meta-high-priority",
+        initial_source_ids: ["room:room-1"],
+      },
+    };
+    resolveInFlightRead({
+      has_pending_work: true,
+      has_queued_runs: true,
+      next_queued_run: {
+        run_id: "local-run-stale-task",
+        initial_source_ids: ["thread:thread-stale"],
+      },
+    });
+    await refreshPromise;
+    await expect(state.peekQueuedRun?.()).resolves.toEqual({
+      runId: "local-run-meta-high-priority",
+      sourceInboxIds: ["room:room-1"],
+    });
+    expect(getWorkState).toHaveBeenCalledTimes(5);
+    await state.close();
+
+    // Cold wake on a suspended/idle Context: #hasQueuedRuns starts false locally
+    // before noteQueuedRun runs, yet peekQueuedRun still refreshes from TeamHub.
+    let coldWakeWorkState: WorkState = {
+      has_pending_work: false,
+      has_queued_runs: false,
+    };
+    const coldWakeGetWorkState = vi.fn(async () => coldWakeWorkState);
+    const coldWakeClient = createTeamHubRuntimeStateClientFake({
+      getContext: async () => context("active"),
+      getWorkState: coldWakeGetWorkState,
+      getSession: async () => ({ available: false }),
+    });
+    const coldWakeState = await createTeamHubContextRuntimeState({
+      client: coldWakeClient,
+      ref: { kind: "meta", agentId: "agent-reviewer", roomId: "room-1" },
+      configurationRevision: "1",
+      providerKind: "pi",
+    });
+    expect(coldWakeGetWorkState).toHaveBeenCalledTimes(1);
+    coldWakeWorkState = {
+      has_pending_work: true,
+      has_queued_runs: true,
+      next_queued_run: {
+        run_id: "local-run-cold-wake",
+        initial_source_ids: ["room:room-1"],
+      },
+    };
+    await expect(coldWakeState.peekQueuedRun?.()).resolves.toEqual({
+      runId: "local-run-cold-wake",
+      sourceInboxIds: ["room:room-1"],
+    });
+    expect(coldWakeGetWorkState).toHaveBeenCalledTimes(2);
+    await coldWakeState.close();
+  });
 });
 
 const context = (targetResidency: "active" | "suspended"): RuntimeContext => ({

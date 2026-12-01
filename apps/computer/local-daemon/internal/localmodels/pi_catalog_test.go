@@ -776,3 +776,36 @@ func TestLibrarySkipsPiSettingsSyncWhileSourceApplying(t *testing.T) {
 		t.Fatalf("source_apply calls after read lock released = %d, want 2", got)
 	}
 }
+
+func TestPiCatalogRestoresNominalWindowWhenLoadedDegradedModelBecomesIdle(t *testing.T) {
+	fake := newFakeTool(t)
+	degraded := model(testModel, "loaded")
+	degraded["context_tokens"] = 131072
+	degraded["effective_posture"] = map[string]any{
+		"context_tokens": 16384,
+		"slots":          1,
+	}
+	fake.write("status.json", status(degraded))
+
+	fix := catalogLibrary(t, fake)
+	listed := provider.RuntimeModel{
+		ID:                     testPiModel,
+		Label:                  "Qwen3 4B",
+		AllowedReasoningEffort: []string{},
+		ContextWindow:          131072,
+	}
+	mergedLoaded := fix.MergePiCatalog(piDiagnostic("ready", listed), nil)
+	if got := mergedLoaded[1].Models[0].ContextWindow; got != 16384 {
+		t.Fatalf("merged loaded context window = %d, want 16384", got)
+	}
+
+	idle := model(testModel, "idle")
+	idle["context_tokens"] = 131072
+	fake.write("status.json", status(idle))
+	fix.library.Refresh(context.Background())
+
+	mergedIdle := fix.MergePiCatalog(piDiagnostic("ready"), nil)
+	if got := mergedIdle[1].Models[0].ContextWindow; got != 131072 {
+		t.Fatalf("merged idle context window = %d, want 131072", got)
+	}
+}

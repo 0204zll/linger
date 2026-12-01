@@ -661,12 +661,13 @@ func (l *Library) restoreCauses(snapshot *wire.LocalModelsSnapshot) {
 	}
 }
 
-// loadedKey names the loaded models; a change means Pi's model list changed.
+// loadedKey names the loaded models and their effective context windows; a
+// change means Pi's model list or effective posture changed.
 func loadedKey(snapshot wire.LocalModelsSnapshot) string {
 	var loaded []string
 	for _, model := range snapshot.Models {
 		if model.State == "loaded" {
-			loaded = append(loaded, model.ID)
+			loaded = append(loaded, fmt.Sprintf("%s:%d", model.ID, effectiveContextTokens(model)))
 		}
 	}
 	sort.Strings(loaded)
@@ -709,7 +710,7 @@ func (l *Library) Act(ctx context.Context, action Action, deadline time.Time) (r
 			return &wire.LocalModelActionRefusal{Code: snapshot.Reason.Code, Detail: snapshot.Reason.Detail}, true
 		}
 		return nil, true
-	case ActionDownload, ActionLoad:
+	case ActionDownload:
 		l.mu.Lock()
 		known := l.current != nil
 		l.mu.Unlock()
@@ -717,10 +718,9 @@ func (l *Library) Act(ctx context.Context, action Action, deadline time.Time) (r
 			// Progress lines update the last snapshot; read one first.
 			l.Refresh(ctx)
 		}
-		if action.Name == ActionLoad && l.needsUnloadBeforeLoad(ctx, action.Model) {
-			return l.unloadAndStartJob(ctx, action, deadline)
-		}
 		return l.startJob(ctx, action, deadline)
+	case ActionLoad:
+		return l.startLoad(ctx, action, deadline)
 	case ActionUnload, ActionRemove, ActionCancel:
 		return l.runAction(ctx, action, deadline)
 	}
@@ -837,10 +837,12 @@ func (p *pendingAnswer) await(ctx context.Context, deadline time.Time) (*wire.Lo
 	}
 }
 
-// unloadAndStartJob resets a stale loaded or health-check-failed model to idle
-// before starting action, answering from either an unload refusal or the load's
-// first event before deadline.
-func (l *Library) unloadAndStartJob(ctx context.Context, action Action, deadline time.Time) (*wire.LocalModelActionRefusal, bool) {
+// startLoad waits for the installer's local-models lock if still settling,
+// refreshes an untrusted pre-lock snapshot (joining an installer load when the
+// lock was busy and the load is not forced), resets a stale loaded or
+// health-check-failed model to idle if needed, and starts the load job before
+// deadline.
+func (l *Library) startLoad(ctx context.Context, action Action, deadline time.Time) (*wire.LocalModelActionRefusal, bool) {
 	if !l.track(1) {
 		refusal := closedRefusal
 		return &refusal, true
@@ -848,25 +850,76 @@ func (l *Library) unloadAndStartJob(ctx context.Context, action Action, deadline
 	answer := newPendingAnswer()
 	go func() {
 		defer l.wg.Done()
-		unloadCtx, cancel := context.WithTimeout(l.ctx, l.actionTimeout)
-		stdout, exitCode, err := l.runOnce(unloadCtx, Action{Name: ActionUnload, Model: action.Model})
-		cancel()
-		refusal := documentRefusal(stdout, exitCode, err)
-		slog.Info("local_models.action_finished", "action", ActionUnload, "model", action.Model,
-			"exit_code", exitCode, "refused", refusal != nil, "reason", "reset_before_load")
-		if refusal != nil {
-			answer.give(refusal)
-			if answer.missed() {
-				l.Refresh(l.ctx)
+		settledBefore := l.settled()
+		if !settledBefore {
+			if err := l.awaitSettled(l.ctx); err != nil {
+				refusal := closedRefusal
+				answer.give(&refusal)
+				return
 			}
-			return
+		}
+		l.mu.Lock()
+		known := l.current != nil
+		settleWaited := l.settleWaited
+		snapshotTrusted := !settleWaited || l.postSettleSnapshot
+		l.mu.Unlock()
+		if !known || !snapshotTrusted {
+			l.Refresh(l.ctx)
+			if l.ctx.Err() != nil {
+				refusal := closedRefusal
+				answer.give(&refusal)
+				return
+			}
+		}
+		hadBusySettle := !snapshotTrusted || (!settledBefore && settleWaited)
+		if hadBusySettle && !action.Force && len(action.UnloadFirst) == 0 {
+			l.mu.Lock()
+			row := l.rowLocked(func(model wire.LocalModel) bool { return model.ID == action.Model })
+			unloading := row != nil && l.isUnloadingLocked(row.ID)
+			var copied wire.LocalModel
+			if row != nil {
+				copied = *row
+			}
+			l.mu.Unlock()
+			if row != nil {
+				if !unloading && copied.State == "loaded" && l.cachedLoadedHealthy(l.ctx, copied) && l.touchActivityIfNotUnloading(copied.ID) {
+					answer.give(nil)
+					return
+				}
+				if copied.State == "loading" {
+					answer.give(nil)
+					return
+				}
+			}
 		}
 		if l.ctx.Err() != nil {
 			refusal := closedRefusal
 			answer.give(&refusal)
 			return
 		}
-		l.launchJob(action, answer, true)
+		refreshOnRefusal := false
+		if l.needsUnloadBeforeLoad(l.ctx, action.Model) {
+			unloadCtx, cancel := context.WithTimeout(l.ctx, l.actionTimeout)
+			stdout, exitCode, err := l.runOnce(unloadCtx, Action{Name: ActionUnload, Model: action.Model})
+			cancel()
+			refusal := documentRefusal(stdout, exitCode, err)
+			slog.Info("local_models.action_finished", "action", ActionUnload, "model", action.Model,
+				"exit_code", exitCode, "refused", refusal != nil, "reason", "reset_before_load")
+			if refusal != nil {
+				answer.give(refusal)
+				if answer.missed() {
+					l.Refresh(l.ctx)
+				}
+				return
+			}
+			if l.ctx.Err() != nil {
+				refusal := closedRefusal
+				answer.give(&refusal)
+				return
+			}
+			refreshOnRefusal = true
+		}
+		l.launchJob(action, answer, refreshOnRefusal)
 	}()
 	return answer.await(ctx, deadline)
 }
@@ -1138,7 +1191,7 @@ func (l *Library) phaseStarted(event libraryEvent) {
 	}
 	if !snapshot.Available {
 		l.refreshMu.Unlock()
-		l.progress(event)
+		l.applyProgressEvent(event, event.Phase == "load")
 		l.reconcile(snapshot)
 		return
 	}
@@ -1154,7 +1207,11 @@ func (l *Library) phaseStarted(event libraryEvent) {
 		l.postSettleSnapshot = true
 	}
 	l.signalLocked()
-	l.publishThrottledLocked()
+	if event.Phase == "load" {
+		l.publishProgressLocked()
+	} else {
+		l.publishThrottledLocked()
+	}
 	l.mu.Unlock()
 	l.publishMu.Unlock()
 	l.refreshMu.Unlock()
@@ -1168,6 +1225,10 @@ func (l *Library) phaseStarted(event libraryEvent) {
 // it, at most once per progress interval; the last line of a burst is
 // published when the interval ends.
 func (l *Library) progress(event libraryEvent) {
+	l.applyProgressEvent(event, false)
+}
+
+func (l *Library) applyProgressEvent(event libraryEvent, immediate bool) {
 	l.publishMu.Lock()
 	defer l.publishMu.Unlock()
 	l.mu.Lock()
@@ -1176,6 +1237,10 @@ func (l *Library) progress(event libraryEvent) {
 		return
 	}
 	l.signalLocked()
+	if immediate {
+		l.publishProgressLocked()
+		return
+	}
 	l.publishThrottledLocked()
 }
 

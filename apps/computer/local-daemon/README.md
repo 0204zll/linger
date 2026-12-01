@@ -290,16 +290,17 @@ downloaded model that Run's Agent names.
   at Daemon startup (`StartSettling`, or before the first Run decision for a
   library model if not yet finished), the Daemon takes and at once releases
   that lock (`BEGIN EXCLUSIVE` with no busy wait, then `ROLLBACK`), retrying
-  every second while it is busy, for at most 3 minutes. `EnsureLoaded`
-  forces a fresh status read after settling only when the probe found the
-  lock busy and no status read started after settling has committed yet; when the lock was
-  already idle and the cached loaded model passes health checks, it takes
-  the fast path without invoking `library status`. A Run that arrives during
-  a restore therefore waits for it, and the restore's load then shows as
-  `loading`, which the Run waits on instead of starting another. A missing
-  lock file, or one that is not a regular file of the current user, is not
-  waited for. A restore that takes the lock only after the probe is not
-  ordered; its load still shows as `loading` once it starts.
+  every second while it is busy, for at most 3 minutes. Both `EnsureLoaded`
+  and `Act` for `ActionLoad` wait for settling, force a fresh status read after
+  settling when the probe found the lock busy and no post-settle status read has
+  committed yet, and join an already-loaded or in-progress `loading` model
+  started under the lock instead of launching a duplicate load (while
+  `EnsureLoaded` takes the fast path without invoking `library status` when the
+  lock was already idle and the cached loaded model passes health checks). A Run
+  or preflight load that arrives during a restore therefore waits for it and
+  joins its load. A missing lock file, or one that is not a regular file of the
+  current user, is not waited for. A restore that takes the lock only after the
+  probe is not ordered; its load still shows as `loading` once it starts.
 - Pi catalog. localmodels registers a model with Pi only while it is
   loaded, so after a quit Pi lists none of them, and with no model at all
   Pi asks for a sign-in. When Pi runs on the managed local models source
@@ -374,7 +375,8 @@ downloaded model that Run's Agent names.
   `concurrency > 1`, the Daemon runs a one-time loopback concurrency probe
   (persisting only measured results atomically in `concurrency-probes.json`
   under the local models cache directory, keyed by model ID, engine, engine
-  label, pool, context tokens, configured concurrency, tool version, and probe
+  label, pool, effective context tokens, effective slots and KV-cache
+  quantization when loaded, configured concurrency, tool version, and probe
   version; looking up deploy auth bearer tokens and endpoint model names in
   `<LOCALMODELS_STATE>/library/models/*.json` + `<deploy_dir>/api-key`). While
   probing runs, the row is overlaid as `state: "loading"` with
@@ -394,7 +396,7 @@ downloaded model that Run's Agent names.
   enabled, and runs one-shot `--no-session` Pi turns with `LINGER_PI_STRATA_PIN`
   to prefill and pin RAM-resident KV prefixes (`linger-meta` and
   `linger-alter-ego`, selecting minimal, compact, or full instructions from the
-  model's context window; roughly 0.5 GiB of host RAM per pinned prefix on typical
+  model's effective `effective_posture.context_tokens` when loaded; roughly 0.5 GiB of host RAM per pinned prefix on typical
   4B-9B models). Warm-up leaves the model's snapshot `state` as `loaded`, skips
   non-PolyStrata engines, defers cleanly when runtime prerequisites
   (`contentURL` or Pi installation) are not ready yet, and marks completed, HTTP
@@ -406,7 +408,12 @@ downloaded model that Run's Agent names.
   `pool`, `need_bytes`, `free_bytes`, `shortfall_bytes`, `can_force` on
   `LocalModelError` and `shortfall_bytes`, `can_force` on
   `LocalModelActionRefusal`) is sanitized forward-compatibly and sent only when
-  `runner.welcome`'s `service_features` names `local_models_admission_v2`; it
+  `runner.welcome`'s `service_features` names `local_models_admission_v2`. When
+  `state` is `"loaded"` with a positive `effective_posture.context_tokens`,
+  `PiCatalog.Merge()`, `loadedKey` change detection, PolyStrata prefix warm-up,
+  concurrency probe fingerprinting, and resident Pi `piShape` recycling (`context_window`)
+  track that effective posture window and restore nominal `context_tokens` once
+  the model leaves `"loaded"`. It
   is stripped otherwise. `load` commands may carry `force: true` (passed to
   `localmodels library load --force`).
   The snapshot is sent after

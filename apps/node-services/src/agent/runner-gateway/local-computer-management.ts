@@ -18,6 +18,8 @@ import type {
   ByokModelList,
   ByokTestResult,
   ComputerPermissionStatus,
+  LocalModel,
+  LocalModelsSnapshot,
   ModelSourceStatus,
 } from "@linger/wire-contracts/runner-gateway/types";
 
@@ -405,6 +407,28 @@ export class LocalComputerModelError extends LocalComputerPlacementError {
   }
 }
 
+/**
+ * The Computer could not load the Agent's local model (for example, not enough
+ * free memory, not downloaded, or load timed out).
+ */
+export class LocalModelUnavailableError extends LocalComputerPlacementError {
+  readonly failure: RuntimeExecutionFailure;
+
+  constructor(
+    runtimeType: LocalRuntimeType,
+    message = "Local Computer model could not be loaded",
+  ) {
+    super(message);
+    this.name = "LocalModelUnavailableError";
+    const detail = formatRuntimeFailureDetail(message);
+    this.failure = {
+      code: "local_model_unavailable",
+      runtime_type: runtimeType,
+      ...(detail ? { detail } : {}),
+    };
+  }
+}
+
 export class LocalRuntimeAuthenticationRequiredError extends LocalComputerPlacementError {
   readonly code = "RUNTIME_AUTHENTICATION_REQUIRED";
 
@@ -637,10 +661,54 @@ function claudeSubscriptionWindow(id: string): number {
   return id.endsWith("[1m]") ? 1_000_000 : 200_000;
 }
 
+const positiveContextWindow = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 1
+    ? value
+    : undefined;
+
+const resolveModelContextWindow = (
+  runtimeType: LocalRuntimeType,
+  model: {
+    readonly id: string;
+    readonly context_window?: number;
+    readonly link?: string;
+  },
+  localModel: LocalModel | undefined,
+): number | undefined => {
+  if (runtimeType === "pi" && localModel) {
+    if (localModel.state === "loaded") {
+      const effective = positiveContextWindow(
+        localModel.effective_posture?.context_tokens,
+      );
+      if (effective !== undefined) return effective;
+      if (model.context_window !== undefined) return model.context_window;
+      return positiveContextWindow(localModel.context_tokens);
+    }
+    const nominal = positiveContextWindow(localModel.context_tokens);
+    if (nominal !== undefined) return nominal;
+  }
+  if (model.context_window !== undefined) {
+    return model.context_window;
+  }
+  if (runtimeType === "claude" && model.link === "subscription") {
+    return claudeSubscriptionWindow(model.id);
+  }
+  return undefined;
+};
+
 export const runtimeModelCatalogForComputer = (
   hello: RunnerHello,
   fallback: LocalRuntimeModelCatalog,
+  localModelsSnapshot?: LocalModelsSnapshot,
 ): LocalRuntimeModelCatalog => {
+  const localModelsByPiId = new Map<string, LocalModel>();
+  if (localModelsSnapshot?.available) {
+    for (const row of localModelsSnapshot.models) {
+      if (row.pi_model) {
+        localModelsByPiId.set(row.pi_model, row);
+      }
+    }
+  }
   const catalog = {} as Record<
     LocalRuntimeType,
     readonly LocalRuntimeModelDefinition[]
@@ -672,17 +740,18 @@ export const runtimeModelCatalogForComputer = (
         allowedReasoningEffort,
         model.default_reasoning_effort,
       );
+      const contextWindow = resolveModelContextWindow(
+        runtimeType,
+        model,
+        runtimeType === "pi" ? localModelsByPiId.get(model.id) : undefined,
+      );
       return {
         id: model.id,
         label: model.label,
         ...(legacyDefaultIds.has(model.id) ? {} : { runtimeModel: model.id }),
         allowedReasoningEffort,
         ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
-        ...(model.context_window !== undefined
-          ? { contextWindow: model.context_window }
-          : runtimeType === "claude" && model.link === "subscription"
-            ? { contextWindow: claudeSubscriptionWindow(model.id) }
-            : {}),
+        ...(contextWindow !== undefined ? { contextWindow } : {}),
         ...(model.is_default ? { isDefault: true } : {}),
         ...(model.link ? { link: model.link } : {}),
       };

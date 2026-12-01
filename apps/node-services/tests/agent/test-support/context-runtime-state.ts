@@ -123,6 +123,35 @@ export class TestContextRuntimeState implements ContextRuntimeStatePort {
     const runId = this.enqueueTrustedTurn(messages);
     return { runId, status: this.cancelLocalRun(runId) };
   }
+  peekQueuedRun() {
+    if ([...this.state.runs.values()].some((r) => r.status === "running"))
+      return null;
+    const queued = [...this.state.runs.values()].filter(
+      (r) => r.status === "queued",
+    );
+    const run =
+      (this.#ref.kind === "meta"
+        ? queued.find(
+            (r) =>
+              runKind(
+                this.#ref,
+                r.initialMessageIds.map(
+                  (id) => this.state.inputs.get(id)!.message,
+                ),
+              ) === "chat",
+          )
+        : undefined) ?? queued[0];
+    if (!run) return null;
+    const messages = run.initialMessageIds.map(
+      (id) => this.state.inputs.get(id)!.message,
+    );
+    return {
+      runId: run.runId,
+      sourceInboxIds: [
+        ...new Set(messages.flatMap((m) => m.sourceInboxIds ?? [])),
+      ],
+    };
+  }
   claimLocalRun() {
     if ([...this.state.runs.values()].some((r) => r.status === "running"))
       return null;

@@ -1330,3 +1330,60 @@ func TestLibraryCapsConcurrencyOnEightGiBDiscreteGPU(t *testing.T) {
 		}
 	})
 }
+
+func TestProbeFingerprintTracksEffectivePosture(t *testing.T) {
+	idle := wire.LocalModel{
+		ID:            testModel,
+		Engine:        "llamacpp",
+		EngineLabel:   "llama.cpp",
+		Pool:          "gpu",
+		State:         "idle",
+		ContextTokens: 131072,
+		EffectivePosture: &wire.LocalModelPosture{
+			ContextTokens: 16384,
+			Slots:         2,
+			KvCacheQuant:  "q8_0",
+		},
+	}
+	idleFP := probeFingerprintFor("1.0.0", idle)
+	if idleFP.ContextTokens != 131072 || idleFP.EffectiveSlots != 0 || idleFP.KvCacheQuant != "" {
+		t.Fatalf("idle fingerprint leaked effective posture: %+v", idleFP)
+	}
+
+	loadedBase := idle
+	loadedBase.State = "loaded"
+	baseFP := probeFingerprintFor("1.0.0", loadedBase)
+	if baseFP.ContextTokens != 16384 || baseFP.EffectiveSlots != 2 || baseFP.KvCacheQuant != "q8_0" {
+		t.Fatalf("loaded base fingerprint = %+v", baseFP)
+	}
+
+	loadedLargerWindow := loadedBase
+	loadedLargerWindow.EffectivePosture = &wire.LocalModelPosture{
+		ContextTokens: 32768,
+		Slots:         2,
+		KvCacheQuant:  "q8_0",
+	}
+	if fp := probeFingerprintFor("1.0.0", loadedLargerWindow); fp == baseFP {
+		t.Fatalf("expected different fingerprint when effective context_tokens changed")
+	}
+
+	loadedMoreSlots := loadedBase
+	loadedMoreSlots.EffectivePosture = &wire.LocalModelPosture{
+		ContextTokens: 16384,
+		Slots:         4,
+		KvCacheQuant:  "q8_0",
+	}
+	if fp := probeFingerprintFor("1.0.0", loadedMoreSlots); fp == baseFP {
+		t.Fatalf("expected different fingerprint when effective slots changed")
+	}
+
+	loadedDiffQuant := loadedBase
+	loadedDiffQuant.EffectivePosture = &wire.LocalModelPosture{
+		ContextTokens: 16384,
+		Slots:         2,
+		KvCacheQuant:  "q4_0",
+	}
+	if fp := probeFingerprintFor("1.0.0", loadedDiffQuant); fp == baseFP {
+		t.Fatalf("expected different fingerprint when kv_cache_quant changed")
+	}
+}

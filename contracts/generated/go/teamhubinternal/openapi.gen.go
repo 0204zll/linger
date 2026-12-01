@@ -3103,6 +3103,12 @@ type AgentRuntimePlanUpdatedEvent struct {
 // AgentRuntimePositiveInt64 defines model for AgentRuntimePositiveInt64.
 type AgentRuntimePositiveInt64 = string
 
+// AgentRuntimeQueuedRunPreview defines model for AgentRuntimeQueuedRunPreview.
+type AgentRuntimeQueuedRunPreview struct {
+	InitialSourceIds []string `json:"initial_source_ids"`
+	RunId            string   `json:"run_id"`
+}
+
 // AgentRuntimeResourceSnapshot defines model for AgentRuntimeResourceSnapshot.
 type AgentRuntimeResourceSnapshot struct {
 	McpServers []struct {
@@ -3239,7 +3245,8 @@ type AgentRuntimeWorkState struct {
 	HasQueuedRuns  bool `json:"has_queued_runs"`
 
 	// MessageSteers Present on the work-state read. Steers a Message transaction queued for this Context that the Agent Service has not settled, in input order: a targeted Message for the running Run that reads its Inbox, or a native question's answer assigned to the Run that asked it.
-	MessageSteers *[]StoredAgentRuntimeInput `json:"message_steers,omitempty"`
+	MessageSteers *[]StoredAgentRuntimeInput    `json:"message_steers,omitempty"`
+	NextQueuedRun *AgentRuntimeQueuedRunPreview `json:"next_queued_run,omitempty"`
 }
 
 // AgentRuntimeWorkingStatusChangedEvent defines model for AgentRuntimeWorkingStatusChangedEvent.

@@ -1968,6 +1968,73 @@ describe("Skills of Contexts resolved by TeamHub", () => {
       }
     },
   );
+
+  it.each(sessionContexts)(
+    "rechecks backend instructionTier before the next $name Run",
+    async ({ ref }) => {
+      const provider = fakeProvider([]);
+      let nextTier: "compact" | "minimal" | undefined = "compact";
+      const activator = createContextRuntimeActivator<{ type: string }>({
+        features: testFeatures(),
+        viewSessions: createContextViewSessions(),
+        contextHost: {
+          prepareRuntimeView: async () => viewPlan(ref),
+          async releaseRuntimeView() {},
+        },
+        resolveBackend: () => ({
+          async preflight() {
+            return { instructionTier: "compact" };
+          },
+          async activate() {
+            return fakeBackendActivation(provider, {
+              resolveInstructionTier: async () => nextTier,
+            });
+          },
+        }),
+        agentResourcesResolver: {
+          resolve: async () => ({
+            effectiveSha256: "a".repeat(64),
+            skills: [],
+            connectedApps: true,
+            connectedAppKeys: [],
+            connectableAppKeys: [],
+          }),
+        },
+        mcpContextResolver: { resolve: async () => mcpResolution() },
+        logger: silentLogger(),
+      });
+
+      const active = await activator.activate({
+        ref,
+        tenantId: "tenant-test",
+        actorId: "actor-test",
+        mode: "start",
+        agent: { name: "Test Agent", instructions: "base" },
+        runtime: { type: "local" },
+        resources: ghostResources(),
+        checkpointRuntimeSession: vi.fn(),
+        wakeLocalModel: true,
+      });
+      try {
+        expect(active.prepareNextRun).toBeDefined();
+        expect(
+          await active.prepareNextRun?.(new AbortController().signal),
+        ).toBe(true);
+
+        nextTier = undefined;
+        expect(
+          await active.prepareNextRun?.(new AbortController().signal),
+        ).toBe(true);
+
+        nextTier = "minimal";
+        expect(
+          await active.prepareNextRun?.(new AbortController().signal),
+        ).toBe(false);
+      } finally {
+        await active.deactivate();
+      }
+    },
+  );
 });
 
 const eventingViewSessions = (events: string[]): ContextViewSessions => {

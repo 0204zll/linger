@@ -1,5 +1,9 @@
 import type { AgentLogger } from "../observability/agent-log.js";
 import {
+  LocalComputerModelError,
+  LocalModelUnavailableError,
+} from "../runner-gateway/local-computer-management.js";
+import {
   formatRuntimeFailureDetail,
   type PreviousRuntimeSession,
   type RunEvent,
@@ -301,6 +305,7 @@ interface LocalRunExecution {
   run: AgentRun | null;
   runtimeStatus: RuntimeStatusSession | null;
   runtimeStatusOpening: Promise<RuntimeStatusSession | null> | null;
+  preStartStatusPublish: Promise<void> | null;
   preStartStatusActive: boolean;
   runtimeStatusEvents: Promise<void> | null;
   removeAbortListener: (() => void) | undefined;
@@ -325,7 +330,10 @@ export class RunLoop {
   readonly #provider: AgentProvider;
   readonly #runtimeType: RuntimeExecutionFailure["runtime_type"] | undefined;
   readonly #runtimeSession: RuntimeSession;
-  readonly #prepareNextRun?: (signal: AbortSignal) => Promise<boolean>;
+  readonly #prepareNextRun?: (
+    signal: AbortSignal,
+    options?: { readonly onLoadingLocalModel?: () => void },
+  ) => Promise<boolean>;
   readonly #beforeStartRun?: (runId: string) => Promise<void>;
   readonly #runtimeStatusPublisher: RuntimeStatusPublisher | undefined;
   readonly #state: ContextRuntimeStatePort;
@@ -378,6 +386,11 @@ export class RunLoop {
     string,
     Promise<RuntimeStatusSession | null>
   >();
+  readonly #preStartStatusRunIds = new Set<string>();
+  readonly #pendingPreStartStatusSessions = new Map<
+    string,
+    Promise<RuntimeStatusSession | null>
+  >();
   #terminalRecoveryStop = new AbortController();
   #capacityWait = new AbortController();
   #retiredPreparationFailure: { readonly error: unknown } | undefined;
@@ -393,9 +406,18 @@ export class RunLoop {
     readonly runtimeSession: RuntimeSession;
     readonly newSession?: boolean;
     readonly previousSession?: PreviousRuntimeSession;
-    readonly prepareNextRun?: (signal: AbortSignal) => Promise<boolean>;
+    readonly prepareNextRun?: (
+      signal: AbortSignal,
+      options?: { readonly onLoadingLocalModel?: () => void },
+    ) => Promise<boolean>;
     readonly beforeStartRun?: (runId: string) => Promise<void>;
     readonly runtimeStatusPublisher?: RuntimeStatusPublisher;
+    readonly preOpenedStatusSession?: {
+      readonly runId: string;
+      readonly session:
+        | RuntimeStatusSession
+        | Promise<RuntimeStatusSession | null>;
+    };
     readonly state: ContextRuntimeStatePort;
     readonly onActiveRunContextChanged?: (
       context: ToolRunContext | null,
@@ -458,6 +480,28 @@ export class RunLoop {
     this.#prepareNextRun = options.prepareNextRun;
     this.#beforeStartRun = options.beforeStartRun;
     this.#runtimeStatusPublisher = options.runtimeStatusPublisher;
+    if (options.preOpenedStatusSession) {
+      const { runId, session } = options.preOpenedStatusSession;
+      const opening: Promise<RuntimeStatusSession | null> = Promise.resolve(
+        session,
+      )
+        .catch(() => null)
+        .then((resolved) => {
+          if (!resolved) {
+            if (this.#openedRuntimeStatusSessions.get(runId) === opening) {
+              this.#openedRuntimeStatusSessions.delete(runId);
+            }
+            if (this.#pendingPreStartStatusSessions.get(runId) === opening) {
+              this.#pendingPreStartStatusSessions.delete(runId);
+            }
+            this.#preStartStatusRunIds.delete(runId);
+          }
+          return resolved;
+        });
+      this.#openedRuntimeStatusSessions.set(runId, opening);
+      this.#preStartStatusRunIds.add(runId);
+      this.#pendingPreStartStatusSessions.set(runId, opening);
+    }
     this.#state = options.state;
     this.#prepareInput = options.prepareInput;
     this.#onRunEvent = options.onRunEvent;
@@ -815,139 +859,243 @@ export class RunLoop {
   }
 
   async #runLoop(): Promise<void> {
-    while (!this.#drainRequested) {
-      if (this.#workStateRefreshRequested) {
-        this.#workStateRefreshRequested = false;
-        if (this.#state.refreshWorkState) {
+    try {
+      while (!this.#drainRequested) {
+        if (this.#workStateRefreshRequested) {
+          this.#workStateRefreshRequested = false;
+          if (this.#state.refreshWorkState) {
+            try {
+              await this.#state.refreshWorkState();
+            } catch (error) {
+              if (!isRetryableLoopFailure(error)) throw error;
+              throw new LocalRunLoopRetryableError(error);
+            }
+            this.#onWorkStateRefreshed?.();
+          }
+          if (this.#drainRequested) return;
+        }
+        if (!this.#state.hasQueuedRuns()) {
+          // A notification arriving during refresh must not be consumed by an older snapshot.
+          if (this.#workStateRefreshRequested) continue;
+          return;
+        }
+        // Session compaction owns the native session; it restarts the loop.
+        if (this.#maintenance) return;
+        let releaseCapacity: (() => void) | undefined;
+        try {
+          if (
+            !this.#retiredPreparationFailure &&
+            this.#provider.acquireRunCapacity
+          ) {
+            releaseCapacity = await this.#provider.acquireRunCapacity(
+              this.#capacityWait.signal,
+            );
+          }
+        } catch (error) {
+          if (
+            this.#drainRequested ||
+            this.#capacityWait.signal.aborted ||
+            !this.#state.hasQueuedRuns()
+          )
+            return;
+          if (!isRetryableLoopFailure(error)) throw error;
+          throw new LocalRunLoopRetryableError(error);
+        }
+        try {
+          if (this.#drainRequested) return;
+          let preparationFailure = this.#retiredPreparationFailure;
+          let prepareSettled = false;
+          let prepareLoadingNotified = false;
+          const onLoadingLocalModel = () => {
+            if (
+              prepareSettled ||
+              prepareLoadingNotified ||
+              !this.#runtimeStatusPublisher ||
+              !this.#executionContextRef ||
+              this.#executionContextRef.kind === "document"
+            ) {
+              return;
+            }
+            const epoch = this.#state.executionEpoch?.();
+            if (!epoch) return;
+            prepareLoadingNotified = true;
+            void (async () => {
+              const queued = await this.#state.peekQueuedRun?.();
+              if (
+                !queued ||
+                prepareSettled ||
+                this.#drainRequested ||
+                this.#capacityWait.signal.aborted ||
+                this.#openedRuntimeStatusSessions.has(queued.runId)
+              ) {
+                return;
+              }
+              const opening = this.#openRuntimeStatus(
+                queued.runId,
+                { sourceInboxIds: queued.sourceInboxIds },
+                epoch,
+                {
+                  initialStatus: {
+                    type: "status.changed",
+                    status: "queued",
+                    stage: "loading_local_model",
+                  },
+                },
+              );
+              this.#preStartStatusRunIds.add(queued.runId);
+              this.#pendingPreStartStatusSessions.set(queued.runId, opening);
+              const session = await opening;
+              if (!session) {
+                this.#preStartStatusRunIds.delete(queued.runId);
+                if (
+                  this.#pendingPreStartStatusSessions.get(queued.runId) ===
+                  opening
+                ) {
+                  this.#pendingPreStartStatusSessions.delete(queued.runId);
+                }
+              }
+            })().catch(() => undefined);
+          };
           try {
-            await this.#state.refreshWorkState();
+            if (
+              !preparationFailure &&
+              this.#prepareNextRun &&
+              !(await this.#prepareNextRun(this.#capacityWait.signal, {
+                onLoadingLocalModel,
+              }))
+            ) {
+              prepareSettled = true;
+              if (this.#pendingPreStartStatusSessions.size > 0) {
+                await this.#revertPendingPreStartStatus();
+              }
+              this.requestDrain({ cancelActive: false });
+              return;
+            }
+          } catch (error) {
+            prepareSettled = true;
+            if (this.#drainRequested || this.#capacityWait.signal.aborted) {
+              if (this.#pendingPreStartStatusSessions.size > 0) {
+                await this.#revertPendingPreStartStatus();
+              }
+              return;
+            }
+            // Report failed configuration preparation on the durable Run, so it is
+            // visible and retryable instead of leaving an unexplained queued input.
+            preparationFailure = { error };
+          } finally {
+            prepareSettled = true;
+          }
+          if (this.#drainRequested) return;
+          let intent: ActiveRunIntent | null = null;
+          let claimed: Awaited<
+            ReturnType<ContextRuntimeStatePort["claimLocalRun"]>
+          >;
+          const claimStartedAt = performance.now();
+          try {
+            claimed = await this.#commit(async () => {
+              const next = await this.#state.claimLocalRun();
+              if (next) {
+                intent = this.#createRunIntent(
+                  next.runId,
+                  provenanceOf(next.messages).sourceInboxIds,
+                  new RunPriority(
+                    runPriorities[
+                      runKind(this.#executionContextRef, next.messages)
+                    ],
+                  ),
+                );
+                this.#activeRunIntent = intent;
+              }
+              return next;
+            });
           } catch (error) {
             if (!isRetryableLoopFailure(error)) throw error;
             throw new LocalRunLoopRetryableError(error);
           }
-          this.#onWorkStateRefreshed?.();
-        }
-        if (this.#drainRequested) return;
-      }
-      if (!this.#state.hasQueuedRuns()) {
-        // A notification arriving during refresh must not be consumed by an older snapshot.
-        if (this.#workStateRefreshRequested) continue;
-        return;
-      }
-      // Session compaction owns the native session; it restarts the loop.
-      if (this.#maintenance) return;
-      let releaseCapacity: (() => void) | undefined;
-      try {
-        if (
-          !this.#retiredPreparationFailure &&
-          this.#provider.acquireRunCapacity
-        ) {
-          releaseCapacity = await this.#provider.acquireRunCapacity(
-            this.#capacityWait.signal,
-          );
-        }
-      } catch (error) {
-        if (
-          this.#drainRequested ||
-          this.#capacityWait.signal.aborted ||
-          !this.#state.hasQueuedRuns()
-        )
-          return;
-        if (!isRetryableLoopFailure(error)) throw error;
-        throw new LocalRunLoopRetryableError(error);
-      }
-      try {
-        if (this.#drainRequested) return;
-        let preparationFailure = this.#retiredPreparationFailure;
-        try {
-          if (
-            !preparationFailure &&
-            this.#prepareNextRun &&
-            !(await this.#prepareNextRun(this.#capacityWait.signal))
-          ) {
-            this.requestDrain({ cancelActive: false });
-            return;
+          const claimMs = Math.round(performance.now() - claimStartedAt);
+          if (!claimed) return;
+          this.#pendingPreStartStatusSessions.delete(claimed.runId);
+          if (this.#pendingPreStartStatusSessions.size > 0) {
+            void this.#revertPendingPreStartStatus(claimed.runId);
           }
-        } catch (error) {
-          if (this.#drainRequested || this.#capacityWait.signal.aborted) return;
-          // Report failed configuration preparation on the durable Run, so it is
-          // visible and retryable instead of leaving an unexplained queued input.
-          preparationFailure = { error };
-        }
-        if (this.#drainRequested) return;
-        let intent: ActiveRunIntent | null = null;
-        let claimed: Awaited<
-          ReturnType<ContextRuntimeStatePort["claimLocalRun"]>
-        >;
-        const claimStartedAt = performance.now();
-        try {
-          claimed = await this.#commit(async () => {
-            const next = await this.#state.claimLocalRun();
-            if (next) {
-              intent = this.#createRunIntent(
-                next.runId,
-                provenanceOf(next.messages).sourceInboxIds,
-                new RunPriority(
-                  runPriorities[
-                    runKind(this.#executionContextRef, next.messages)
-                  ],
-                ),
-              );
-              this.#activeRunIntent = intent;
-            }
-            return next;
-          });
-        } catch (error) {
-          if (!isRetryableLoopFailure(error)) throw error;
-          throw new LocalRunLoopRetryableError(error);
-        }
-        const claimMs = Math.round(performance.now() - claimStartedAt);
-        if (!claimed) return;
-        if (!intent)
-          throw new Error("Claimed Local Run has no execution intent");
-        if (this.#retiredPreparationFailure) this.#drainRequested = true;
-        const executionIntent = intent as ActiveRunIntent;
-        try {
-          this.#onRunClaimed?.(claimed.runId, claimed.messages);
-        } catch (error) {
-          this.#logger.log("warn", "local_run.claim_observer_failed", {
-            runId: claimed.runId,
-            error,
-          });
-        }
-        this.#activeOperations += 1;
-        this.#notifyActivityChanged();
-        const recoveryAbortError = this.#recoveryAbortErrors.get(claimed.runId);
-        if (recoveryAbortError !== undefined) {
-          this.#recoveryAbortErrors.delete(claimed.runId);
-          preparationFailure = { error: recoveryAbortError };
-        }
-        try {
-          await this.#execute(
-            claimed.runId,
-            claimed.attemptCount,
-            claimed.messages,
-            executionIntent,
-            claimed.cancellationRequested,
-            preparationFailure,
-            claimed.acceptedAtMonotonicMs,
-            claimed.inputReceivedAtMs,
-            claimMs,
-            claimed.continuesContext,
-            claimed.recentMessages,
-            claimed.profileUpdate,
-          );
-        } catch (error) {
-          this.#executionFailure = { error };
-          executionIntent.rejectFinished(error);
-          throw error;
-        } finally {
-          this.#activeOperations -= 1;
+          if (!intent)
+            throw new Error("Claimed Local Run has no execution intent");
+          if (this.#retiredPreparationFailure) this.#drainRequested = true;
+          const executionIntent = intent as ActiveRunIntent;
+          try {
+            this.#onRunClaimed?.(claimed.runId, claimed.messages);
+          } catch (error) {
+            this.#logger.log("warn", "local_run.claim_observer_failed", {
+              runId: claimed.runId,
+              error,
+            });
+          }
+          this.#activeOperations += 1;
           this.#notifyActivityChanged();
+          const recoveryAbortError = this.#recoveryAbortErrors.get(
+            claimed.runId,
+          );
+          if (recoveryAbortError !== undefined) {
+            this.#recoveryAbortErrors.delete(claimed.runId);
+            preparationFailure = { error: recoveryAbortError };
+          }
+          try {
+            await this.#execute(
+              claimed.runId,
+              claimed.attemptCount,
+              claimed.messages,
+              executionIntent,
+              claimed.cancellationRequested,
+              preparationFailure,
+              claimed.acceptedAtMonotonicMs,
+              claimed.inputReceivedAtMs,
+              claimMs,
+              claimed.continuesContext,
+              claimed.recentMessages,
+              claimed.profileUpdate,
+            );
+          } catch (error) {
+            this.#executionFailure = { error };
+            executionIntent.rejectFinished(error);
+            throw error;
+          } finally {
+            this.#activeOperations -= 1;
+            this.#notifyActivityChanged();
+          }
+        } finally {
+          releaseCapacity?.();
         }
-      } finally {
-        releaseCapacity?.();
       }
+    } finally {
+      if (this.#pendingPreStartStatusSessions.size > 0) {
+        await this.#revertPendingPreStartStatus();
+      }
+    }
+  }
+
+  async #revertPendingPreStartStatus(excludeRunId?: string): Promise<void> {
+    const pending = [...this.#pendingPreStartStatusSessions].filter(
+      ([runId]) => runId !== excludeRunId,
+    );
+    for (const [runId, opening] of pending) {
+      this.#pendingPreStartStatusSessions.delete(runId);
+      this.#preStartStatusRunIds.delete(runId);
+      if (this.#openedRuntimeStatusSessions.get(runId) === opening) {
+        this.#openedRuntimeStatusSessions.delete(runId);
+      }
+    }
+    for (const [runId, opening] of pending) {
+      const session = await opening.catch(() => null);
+      if (
+        !session ||
+        this.#openedRuntimeStatusSessions.has(runId) ||
+        this.#activeExecution?.runId === runId
+      ) {
+        continue;
+      }
+      await Promise.resolve(
+        session.publish([{ type: "status.changed", status: "queued" }]),
+      ).catch(() => undefined);
     }
   }
 
@@ -1027,7 +1175,8 @@ export class RunLoop {
       run: null,
       runtimeStatus: null,
       runtimeStatusOpening: null,
-      preStartStatusActive: false,
+      preStartStatusPublish: null,
+      preStartStatusActive: this.#preStartStatusRunIds.has(runId),
       runtimeStatusEvents: null,
       removeAbortListener: undefined,
       upstreamCanceled: false,
@@ -1043,6 +1192,7 @@ export class RunLoop {
     } finally {
       if (!this.#unstartedRequeues.has(runId)) {
         this.#openedRuntimeStatusSessions.delete(runId);
+        this.#preStartStatusRunIds.delete(runId);
       }
       intent.resolveProviderReady(null);
       intent.resolveActivation(null);
@@ -1204,7 +1354,13 @@ export class RunLoop {
 
     execution.runtimeStatus ??= await openStatusPromise;
     execution.runtimeStatusOpening = null;
-    const hadPreStartStatus = execution.preStartStatusActive;
+    if (execution.preStartStatusPublish) {
+      await execution.preStartStatusPublish;
+      execution.preStartStatusPublish = null;
+    }
+    const hadPreStartStatus =
+      execution.preStartStatusActive || this.#preStartStatusRunIds.has(runId);
+    this.#preStartStatusRunIds.delete(runId);
     execution.preStartStatusActive = false;
     if (execution.runtimeStatus === null) {
       execution.runtimeStatus = await this.#openRuntimeStatus(
@@ -1859,44 +2015,50 @@ export class RunLoop {
     );
   }
 
-  async #publishPreStartStatus(
+  #publishPreStartStatus(
     execution: LocalRunExecution,
     event: Extract<RunEvent, { readonly type: "status.changed" }>,
   ): Promise<void> {
+    if (execution.run !== null) return Promise.resolve();
     execution.preStartStatusActive = true;
-    try {
-      if (execution.runtimeStatus) {
-        await execution.runtimeStatus.publish([event]);
-        return;
-      }
-      if (execution.runtimeStatusOpening) {
-        const session = await execution.runtimeStatusOpening;
-        if (session) {
-          execution.runtimeStatus ??= session;
-          await session.publish([event]);
+    const prior = execution.preStartStatusPublish ?? Promise.resolve();
+    const publishTask = prior.then(async () => {
+      try {
+        if (execution.runtimeStatus) {
+          await execution.runtimeStatus.publish([event]);
+          return;
         }
-        return;
+        if (execution.runtimeStatusOpening) {
+          const session = await execution.runtimeStatusOpening;
+          if (session) {
+            execution.runtimeStatus ??= session;
+            await session.publish([event]);
+          }
+          return;
+        }
+        const opening = this.#openRuntimeStatus(
+          execution.runId,
+          execution.provenance,
+          execution.runContext.executionEpoch,
+          { initialStatus: event },
+        );
+        execution.runtimeStatusOpening = opening;
+        execution.runtimeStatus = await opening;
+      } catch (error) {
+        this.#logger.log("warn", "runtime_status.event_offer_failed", {
+          runId: execution.runId,
+          eventTypes: [event.type],
+          error,
+        });
       }
-      const opening = this.#openRuntimeStatus(
-        execution.runId,
-        execution.provenance,
-        execution.runContext.executionEpoch,
-        { initialStatus: event },
-      );
-      execution.runtimeStatusOpening = opening;
-      execution.runtimeStatus = await opening;
-    } catch (error) {
-      this.#logger.log("warn", "runtime_status.event_offer_failed", {
-        runId: execution.runId,
-        eventTypes: [event.type],
-        error,
-      });
-    }
+    });
+    execution.preStartStatusPublish = publishTask;
+    return publishTask;
   }
 
-  async #openRuntimeStatus(
+  #openRuntimeStatus(
     runId: string,
-    provenance: Omit<ToolRunContext, "runId">,
+    provenance: { readonly sourceInboxIds: readonly string[] },
     epoch: ProviderRunContext["executionEpoch"],
     options?: {
       readonly initialStatus?: Extract<
@@ -1906,7 +2068,7 @@ export class RunLoop {
     },
   ): Promise<RuntimeStatusSession | null> {
     if (!this.#runtimeStatusPublisher || !this.#executionContextRef || !epoch) {
-      return null;
+      return Promise.resolve(null);
     }
     const existing = this.#openedRuntimeStatusSessions.get(runId);
     if (existing) {
@@ -2442,6 +2604,12 @@ const classifiedRunFailure = (
   runtimeType: RuntimeExecutionFailure["runtime_type"],
 ): RuntimeExecutionFailure => {
   if (error instanceof RuntimeExecutionError) {
+    return error.failure;
+  }
+  if (
+    error instanceof LocalComputerModelError ||
+    error instanceof LocalModelUnavailableError
+  ) {
     return error.failure;
   }
   if (error instanceof ProviderRunInterruptedError) {
