@@ -124,8 +124,8 @@ describe("Soniox streaming", () => {
     ).toMatchObject({
       enable_endpoint_detection: true,
       endpoint_latency_adjustment_level: 0,
-      endpoint_sensitivity: -0.4,
-      max_endpoint_delay_ms: 3_000,
+      endpoint_sensitivity: 0,
+      max_endpoint_delay_ms: 1_800,
     });
     expect(
       sonioxRealtimeSessionConfig({

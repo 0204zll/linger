@@ -14,7 +14,10 @@ import { openVoicePip, resetVoicePipForTest } from "./voice-pip";
 import { voiceWindowAction } from "./voice-ui-bridge";
 
 const startedAt = "2026-10-02T03:00:00.000Z";
-const message = (
+const roomItems = vi.hoisted(() => ({
+  current: [] as Array<ReturnType<typeof createRoomMessage>>,
+}));
+const createRoomMessage = (
   id: string,
   createdAt: string,
   author: object,
@@ -31,6 +34,7 @@ const message = (
   segments: [],
   tenant_id: "tenant-northstar",
 });
+const message = createRoomMessage;
 const me = { display_name: "Jenny", id: "actor-me", kind: "human" };
 const codex = { display_name: "Codex", id: "agent-codex", kind: "agent" };
 
@@ -40,11 +44,7 @@ vi.mock("../../room-queries", async (importOriginal) => ({
     getNextPageParam: () => undefined,
     initialPageParam: undefined,
     queryFn: async () => ({
-      items: [
-        message("old", "2026-10-02T02:00:00.000Z", me, "Before voice"),
-        message("q1", "2026-10-02T03:01:00.000Z", me, "What is next?"),
-        message("a1", "2026-10-02T03:01:05.000Z", codex, "Ship the fix."),
-      ],
+      items: roomItems.current,
     }),
     queryKey: ["mini-window-test", "messages"],
   }),
@@ -68,6 +68,11 @@ vi.mock("./voice-mode-session", () => ({
 }));
 
 beforeEach(() => {
+  roomItems.current = [
+    message("old", "2026-10-02T02:00:00.000Z", me, "Before voice"),
+    message("q1", "2026-10-02T03:01:00.000Z", me, "What is next?"),
+    message("a1", "2026-10-02T03:01:05.000Z", codex, "Ship the fix."),
+  ];
   voice.exit.mockReset();
   voice.level = 0;
   voice.session = {
@@ -167,6 +172,73 @@ describe("Voice Mode mini window", () => {
     expect(within(log).getByText("Working…")).toBeInTheDocument();
     expect(within(log).getByText("and the tests")).toBeInTheDocument();
     expect(within(log).queryByText("Before voice")).toBeNull();
+  });
+
+  it("keeps an in-flight dictation turn visible while its server commit is pending", async () => {
+    voice.session!.state = {
+      ...voice.session!.state,
+      text: "",
+      heardText: "",
+      sendingText: "Just finished saying this",
+      speakingText: "",
+      sending: true,
+    };
+    renderWindow();
+    const log = await screen.findByRole("log", {
+      name: "Voice Mode conversation",
+    });
+    expect(
+      within(log).getByText("Just finished saying this"),
+    ).toBeInTheDocument();
+  });
+
+  it("reconciles in-flight dictation turns by committed message ID across repeated text, prefixes, and interleaved replies", async () => {
+    // Same utterance spoken twice in a row: q1 is already in history while the
+    // second "What is next?" is still sending (no committed ID yet) -> 2 bubbles.
+    roomItems.current = [
+      message("q1", "2026-10-02T03:01:00.000Z", me, "What is next?"),
+    ];
+    voice.session!.state = {
+      ...voice.session!.state,
+      text: "",
+      heardText: "",
+      sendingText: "What is next?",
+      sendingMessageId: undefined,
+      speakingText: "",
+      sending: true,
+    };
+    const firstView = renderWindow();
+    const firstLog = await screen.findByRole("log", {
+      name: "Voice Mode conversation",
+    });
+    await within(firstLog).findAllByText("What is next?");
+    expect(within(firstLog).getAllByText("What is next?")).toHaveLength(2);
+    firstView.unmount();
+
+    // Once q2 lands with a composer prefix and an interleaved Agent reply
+    // arrives after it, matching by sendingMessageId clears the placeholder.
+    roomItems.current = [
+      message("q1", "2026-10-02T03:01:00.000Z", me, "What is next?"),
+      message("q2", "2026-10-02T03:01:04.000Z", me, "@Codex\nWhat is next?"),
+      message("a2", "2026-10-02T03:01:05.000Z", codex, "On it."),
+    ];
+    voice.session!.state = {
+      ...voice.session!.state,
+      text: "",
+      heardText: "",
+      sendingText: "What is next?",
+      sendingMessageId: "q2",
+      speakingText: "",
+      sending: true,
+    };
+    renderWindow();
+    const secondLog = await screen.findByRole("log", {
+      name: "Voice Mode conversation",
+    });
+    expect(await within(secondLog).findByText("On it.")).toBeInTheDocument();
+    // Only q1 has the bare "What is next?" text; the duplicate placeholder is gone.
+    expect(within(secondLog).getAllByText("What is next?")).toHaveLength(1);
+    expect(within(secondLog).getByText(/@Codex/)).toBeInTheDocument();
   });
 
   it("shows the live reply and turns its sound off apart from the microphone", async () => {

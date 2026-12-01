@@ -40,10 +40,13 @@ export interface VoiceModeSessionTarget {
  * its marker; anything else is an ordinary Message that wakes the Agent.
  * `onQueued` runs as soon as the turn shows in the Room's outbox, before the
  * server accepts it, so the words it replaces can go in the same moment.
+ * `onCommitted` reports the authoritative Message ID once it is appended to
+ * the Room message query.
  */
 export type VoiceModeTurnSend = (
   voiceLiveTurn?: TeamHubVoiceLiveTurnMarker,
   onQueued?: () => void,
+  onCommitted?: (messageId: string) => void,
 ) => Promise<void>;
 
 /** What a mounted Room composer offers the session for its own turns. */

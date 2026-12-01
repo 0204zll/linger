@@ -49,6 +49,9 @@ describe("VoiceLiveDraftRow", () => {
     expect(row.querySelector(".room-message-bubble")).toHaveClass(
       "voice-live-fade-in",
     );
+    expect(
+      row.querySelector(".room-message-bubble .message-markdown"),
+    ).not.toBeNull();
     view.rerender(
       <VoiceLiveDraftRow
         draft={{ ...draft, text: "Hello, can you hear me?" }}

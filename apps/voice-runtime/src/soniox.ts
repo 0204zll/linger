@@ -93,14 +93,14 @@ export function sonioxRealtimeSessionConfig(config: {
       ? { enable_speaker_diarization: true }
       : {
           enable_endpoint_detection: true,
-          // Dictation leans on Soniox's semantic endpoint: the default latency
-          // profile, a sensitivity that tolerates thinking pauses, and the
-          // widest hard cap, so the model (not a timer) decides a thought ended.
+          // Dictation leans on Soniox's semantic endpoint with balanced
+          // sensitivity and a tighter hard ceiling so completed utterances
+          // commit promptly without cutting short thinking pauses.
           ...(config.dictation
             ? {
                 endpoint_latency_adjustment_level: 0,
-                endpoint_sensitivity: -0.4,
-                max_endpoint_delay_ms: 3_000,
+                endpoint_sensitivity: 0,
+                max_endpoint_delay_ms: 1_800,
               }
             : {}),
         }),

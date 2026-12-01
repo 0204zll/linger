@@ -149,6 +149,7 @@ describe("Voice Mode turn delivery", () => {
   it("shows a live turn's words until the outbox shows it, not until the server accepts it", async () => {
     let receive!: (event: VoiceModeEvent) => void;
     let queue!: () => void;
+    let commit!: (messageId: string) => void;
     let accept!: () => void;
     const controller = new VoiceModeController({
       open: async (next) => {
@@ -158,9 +159,10 @@ describe("Voice Mode turn delivery", () => {
       send: vi.fn(),
       prepareSend: () =>
         Object.assign(
-          (onQueued?: () => void) =>
+          (onQueued?: () => void, onCommitted?: (messageId: string) => void) =>
             new Promise<void>((resolve) => {
               queue = () => onQueued?.();
+              commit = (messageId) => onCommitted?.(messageId);
               accept = resolve;
             }),
           { keepsText: true },
@@ -173,15 +175,40 @@ describe("Voice Mode turn delivery", () => {
     // and nothing is being sent yet.
     expect(controller.getState().text).toBe("Hello");
     expect(controller.getState().sending).toBe(false);
+    expect(controller.getState().sendingText).toBeUndefined();
+    expect(controller.getState().sendingMessageId).toBeUndefined();
     queue();
     expect(controller.getState().sending).toBe(true);
+    expect(controller.getState().sendingText).toBe("Hello");
+    expect(controller.getState().sendingMessageId).toBeUndefined();
     // The outbox shows the turn now, so the words leave in the same moment
     // rather than showing twice until the server answers.
     expect(controller.getState().text).toBe("");
+    commit("msg-1");
+    expect(controller.getState().sendingMessageId).toBe("msg-1");
     accept();
     await controller.whenDeliverySettles();
     expect(controller.getState().text).toBe("");
     expect(controller.getState().sending).toBe(false);
+    expect(controller.getState().sendingText).toBeUndefined();
+    expect(controller.getState().sendingMessageId).toBeUndefined();
+  });
+
+  it("joins supplementary-plane ideographs and kana without inserting spaces", async () => {
+    const f = setup();
+    await f.controller.start();
+    f.receive({
+      kind: "speech",
+      id: "ext1",
+      text: "\u{20000}",
+      endOffsetMs: 100,
+    });
+    f.receive({ kind: "partial", text: "a", endOffsetMs: 200 });
+    expect(f.controller.getState().text).toBe("\u{20000}a");
+
+    f.receive({ kind: "speech", id: "ext2", text: "Linger", endOffsetMs: 300 });
+    f.receive({ kind: "partial", text: "\u3067\u3059", endOffsetMs: 400 });
+    expect(f.controller.getState().text).toBe("\u{20000}Linger\u3067\u3059");
   });
   it.each(["success", "failure"] as const)(
     "keeps an in-flight send out of the exit draft until its %s settles",
@@ -284,7 +311,7 @@ describe("Voice Mode turn delivery", () => {
       endOffsetMs: 200,
     });
     expect(f.controller.getState().text).toBe(
-      "first line\nnext line in progress",
+      "first line next line in progress",
     );
     f.receive({
       kind: "turn",
@@ -294,6 +321,25 @@ describe("Voice Mode turn delivery", () => {
     });
     await tick();
     expect(f.controller.getState().text).toBe("next line in progress");
+  });
+
+  it("joins intra-turn CJK speech phrases and partials without inserting line breaks", async () => {
+    const f = setup();
+    await f.controller.start();
+    f.receive({
+      kind: "speech",
+      id: "seg1",
+      text: "\u4eca\u5929\u5929\u6c14",
+      endOffsetMs: 400,
+    });
+    f.receive({
+      kind: "partial",
+      text: "\u771f\u4e0d\u9519",
+      endOffsetMs: 800,
+    });
+    expect(f.controller.getState().text).toBe(
+      "\u4eca\u5929\u5929\u6c14\u771f\u4e0d\u9519",
+    );
   });
 
   it("manual Send asks Runtime to flush instead of treating partial text as final", async () => {

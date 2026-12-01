@@ -318,6 +318,66 @@ describe("LocalASRProvider", () => {
     expect(end.endOffsetMs).toBeLessThan(4_000 + 1_400);
   });
 
+  it("dispatches an overdue partial right after a queued final settles instead of waiting another full interval", async () => {
+    let releaseFinal!: () => void;
+    const finalStarted = new Promise<void>((resolve) => {
+      releaseFinal = resolve;
+    });
+    let allowFinalResolve!: () => void;
+    let blockFirstFinal = true;
+    const partialStarts: number[] = [];
+    const provider = new LocalASRProvider({
+      mode: "chat_dictation",
+      segmentCloseMs: 400,
+      turnEndMs: 2_000,
+      partialIntervalMs: 700,
+      createVad: async () => new ScriptedVad(),
+      transcribe: async (input) => {
+        if (!input.partial) {
+          if (blockFirstFinal) {
+            blockFirstFinal = false;
+            releaseFinal();
+            await new Promise<void>((resolve) => {
+              allowFinalResolve = resolve;
+            });
+            return { text: "first phrase" };
+          }
+          return { text: "second phrase" };
+        }
+        partialStarts.push((input.wav.length - 44) / 2 / 16);
+        return { text: "second phrase partial" };
+      },
+    });
+
+    const stream = await provider.open(new AbortController().signal);
+    const events: ASREvent[] = [];
+    const reading = (async () => {
+      for await (const event of stream.events()) events.push(event);
+    })();
+
+    // First phrase closes at 400 ms pause (before 700 ms) and holds pendingFinals > 0.
+    await sendChunked(stream, makePcm(200, 8_000));
+    await sendChunked(stream, makePcm(450, 0));
+    await finalStarted;
+
+    // Second phrase speaks past the 700 ms partial interval while the first final is still decoding.
+    await sendChunked(stream, makePcm(800, 8_000));
+    expect(partialStarts).toEqual([]);
+
+    // Once the final settles, the next short chunk dispatches the overdue partial immediately.
+    allowFinalResolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await sendChunked(stream, makePcm(100, 8_000));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(partialStarts).toHaveLength(1);
+
+    await stream.finish();
+    await reading;
+    await stream.close();
+  });
+
   it("never moves coverage back while a final is still decoding", async () => {
     let releaseFinal!: () => void;
     const finalDecoded = new Promise<void>((resolve) => {
@@ -929,5 +989,143 @@ describe("LocalASRProvider", () => {
     expect(
       voiceTrackFailureCode(new Error("wrapped", { cause: refusedV4 })),
     ).toBe("network_refused");
+  });
+
+  it("does not launch a partial during trailing silence on a short utterance", async () => {
+    const calls: Array<{ partial: boolean; bytes: number }> = [];
+    let workerBusy = false;
+    const provider = new LocalASRProvider({
+      mode: "chat_dictation",
+      createVad: async () => new RmsSpeechActivityDetector(),
+      transcribe: async (input) => {
+        // Simulate a single-worker backend that rejects concurrent overlap.
+        expect(workerBusy).toBe(false);
+        workerBusy = true;
+        calls.push({ partial: input.partial, bytes: input.wav.byteLength });
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        workerBusy = false;
+        return { text: input.partial ? "partial" : "yes" };
+      },
+    });
+
+    const stream = await provider.open(new AbortController().signal);
+    const events: ASREvent[] = [];
+    const draining = (async () => {
+      for await (const event of stream.events()) events.push(event);
+    })();
+
+    // 240 ms short reply followed by 1200 ms trailing silence: crosses the
+    // 450 ms first-partial threshold during silence, then closes at ~640 ms.
+    await sendChunked(stream, makePcm(240, 8_000));
+    await sendChunked(stream, makePcm(1_200, 0));
+    await stream.finish();
+    await draining;
+    await stream.close();
+
+    expect(calls.filter((call) => call.partial)).toHaveLength(0);
+    expect(calls.filter((call) => !call.partial)).toHaveLength(1);
+    expect(events.find((event) => event.kind === "final")?.text).toBe("yes");
+    expect(events.some((event) => event.kind === "utterance_end")).toBe(true);
+  });
+
+  it("fires the first partial early during continuous speech and resumes immediately after a brief pause", async () => {
+    const partialSnapshotsMs: number[] = [];
+    const provider = new LocalASRProvider({
+      mode: "chat_dictation",
+      createVad: async () => new RmsSpeechActivityDetector(),
+      transcribe: async (input) => {
+        if (input.partial) {
+          const samples = (input.wav.byteLength - 44) / 2;
+          partialSnapshotsMs.push(Math.round((samples / 16_000) * 1_000));
+        }
+        return { text: input.partial ? "live words" : "final words" };
+      },
+    });
+
+    const stream = await provider.open(new AbortController().signal);
+    const draining = (async () => {
+      for await (const _event of stream.events()) {
+        // drain
+      }
+    })();
+
+    // Continuous speech triggers the first partial around 450 ms (< 700 ms).
+    await sendChunked(stream, makePcm(550, 8_000));
+    expect(partialSnapshotsMs).toHaveLength(1);
+    await sendChunked(stream, makePcm(1_200, 0));
+
+    // Second utterance: 240 ms speech + 280 ms brief pause (crosses 450 ms while
+    // silent, below 400 ms segment close) -> no partial during the pause, then
+    // dispatches immediately once speech resumes.
+    const countBeforeSecond = partialSnapshotsMs.length;
+    await sendChunked(stream, makePcm(240, 8_000));
+    await sendChunked(stream, makePcm(280, 0));
+    expect(partialSnapshotsMs.length).toBe(countBeforeSecond);
+
+    await sendChunked(stream, makePcm(64, 8_000));
+    expect(partialSnapshotsMs.length).toBe(countBeforeSecond + 1);
+
+    await stream.finish();
+    await draining;
+    await stream.close();
+  });
+
+  it("skips partial decodes while a final decode is queued and resumes once backlog drains", async () => {
+    let releaseFirstFinal!: () => void;
+    const firstFinalStarted = new Promise<void>((resolve) => {
+      releaseFirstFinal = resolve;
+    });
+    let unblockFinal!: () => void;
+    const finalGate = new Promise<void>((resolve) => {
+      unblockFinal = resolve;
+    });
+    let finalCount = 0;
+    let partialCount = 0;
+
+    const provider = new LocalASRProvider({
+      mode: "hardware_control",
+      partialIntervalMs: 300,
+      segmentCloseMs: 400,
+      createVad: async () => new RmsSpeechActivityDetector(),
+      transcribe: async (input) => {
+        if (input.partial) {
+          partialCount += 1;
+          return { text: `partial ${partialCount}` };
+        }
+        finalCount += 1;
+        if (finalCount === 1) {
+          releaseFirstFinal();
+          await finalGate;
+        }
+        return { text: `final ${finalCount}` };
+      },
+    });
+
+    const stream = await provider.open(new AbortController().signal);
+    const events: ASREvent[] = [];
+    const draining = (async () => {
+      for await (const event of stream.events()) events.push(event);
+    })();
+
+    // First utterance + silence closes segment 1 and queues final #1.
+    await sendChunked(stream, makePcm(250, 8_000));
+    await sendChunked(stream, makePcm(450, 0));
+    await firstFinalStarted;
+    const partialsBeforeBacklog = partialCount;
+
+    // While final #1 is still running, feed 1s of new speech: partials must be skipped.
+    await sendChunked(stream, makePcm(1_000, 8_000));
+    expect(partialCount).toBe(partialsBeforeBacklog);
+
+    // Unblock final #1 and let it settle; subsequent speech resumes partials.
+    unblockFinal();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await sendChunked(stream, makePcm(400, 8_000));
+    expect(partialCount).toBeGreaterThan(partialsBeforeBacklog);
+
+    await stream.finish();
+    await draining;
+    expect(events.filter((e) => e.kind === "final").length).toBe(2);
+    await stream.close();
   });
 });

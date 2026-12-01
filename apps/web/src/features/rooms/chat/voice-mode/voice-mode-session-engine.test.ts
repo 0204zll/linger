@@ -224,4 +224,69 @@ describe("Voice Mode session engine live mode", () => {
     expect(session()?.microphoneSilent).toBe(false);
     engine.dispose();
   });
+
+  it("keeps a dictation turn visible until queued and tracks its committed message ID", async () => {
+    let session: VoiceModeSession | undefined;
+    let queueTurn!: () => void;
+    let commitTurn!: (messageId: string) => void;
+    let finishTurn!: () => void;
+    const bindings = new Map();
+    bindings.set(target.roomId, {
+      onChange: vi.fn(),
+      prepareSend:
+        () =>
+        (
+          _voiceLiveTurn?: unknown,
+          onQueued?: () => void,
+          onCommitted?: (messageId: string) => void,
+        ) =>
+          new Promise<void>((resolve) => {
+            queueTurn = () => onQueued?.();
+            commitTurn = (messageId) => onCommitted?.(messageId);
+            finishTurn = resolve;
+          }),
+    });
+    const engine = createVoiceModeSessionEngine({
+      bindings,
+      deps: () => ({
+        hardware: null,
+        queryClient: undefined,
+        runtime: {
+          client: {},
+          composition: { kind: "plain" },
+        } as unknown as TeamHubRuntime,
+      }),
+      publish: (next) => {
+        session = next;
+      },
+      publishLevel: vi.fn(),
+    });
+    engine.start(target, prefix, { dictation: true, live: false });
+    await vi.waitFor(() => expect(session?.state.status).toBe("listening"));
+
+    dictation.opened!.receive({
+      kind: "turn",
+      id: "dt_1",
+      text: "Check the schedule",
+      endOffsetMs: 1_000,
+    });
+    await vi.waitFor(() => expect(queueTurn).toBeDefined());
+    expect(session?.state.text).toBe("Check the schedule");
+    expect(session?.state.sendingText).toBeUndefined();
+    expect(session?.state.sendingMessageId).toBeUndefined();
+
+    queueTurn();
+    expect(session?.state.text).toBe("");
+    expect(session?.state.sendingText).toBe("Check the schedule");
+    expect(session?.state.sendingMessageId).toBeUndefined();
+
+    commitTurn("msg-42");
+    expect(session?.state.sendingText).toBe("Check the schedule");
+    expect(session?.state.sendingMessageId).toBe("msg-42");
+
+    finishTurn();
+    await vi.waitFor(() => expect(session?.state.sendingText).toBeUndefined());
+    expect(session?.state.sendingMessageId).toBeUndefined();
+    engine.dispose();
+  });
 });

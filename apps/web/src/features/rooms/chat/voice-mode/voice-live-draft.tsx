@@ -11,6 +11,8 @@ import { FadingText } from "./fading-text";
 export interface VoiceLiveDraft {
   actor: TeamHubActorRef;
   error?: string;
+  /** Epoch ms when this draft first appeared, for conversation-time grouping. */
+  startedAt?: number;
   statusLabel: string;
   text: string;
 }
@@ -190,10 +192,14 @@ export function VoiceLiveDraftRow({
         {draft.text ? (
           // Words arrive as in the voice window: the bubble fades in, then
           // each new phrase fades in whole while earlier words stay put.
-          <div className="room-message-bubble voice-live-fade-in text-sm leading-5 text-app-body">
-            <p className="whitespace-pre-wrap break-words">
-              <FadingText text={draft.text} />
-            </p>
+          // Match MessageMarkdown typography so committing into PendingMessageRow
+          // keeps the same line wrapping and height.
+          <div className="room-message-bubble voice-live-fade-in">
+            <div className="message-markdown">
+              <p className="whitespace-pre-wrap">
+                <FadingText text={draft.text} />
+              </p>
+            </div>
           </div>
         ) : null}
         {draft.error ? (

@@ -13,6 +13,7 @@ const SAMPLE_RATE = 16_000;
 const SAMPLES_PER_MS = SAMPLE_RATE / 1_000;
 const QUIET_FRAME_SAMPLES = 50 * SAMPLES_PER_MS; // 50 ms = 800 samples
 const DEFAULT_PRE_ROLL_MS = 300;
+const DEFAULT_FIRST_PARTIAL_MS = 450;
 const DEFAULT_PARTIAL_INTERVAL_MS = 700;
 const LONG_SEGMENT_PARTIAL_THRESHOLD_MS = 10_000;
 const LONG_SEGMENT_PARTIAL_INTERVAL_MS = 1_200;
@@ -24,7 +25,7 @@ const DEFAULT_PROGRESS_INTERVAL_MS = 500;
 // in the middle of a sentence, without sending half a sentence as a turn.
 const DEFAULT_SEGMENT_CLOSE_MS = 400;
 /** The pause that ends a local dictation turn when none is configured. */
-const DEFAULT_LOCAL_TURN_END_MS = 1_200;
+const DEFAULT_LOCAL_TURN_END_MS = 900;
 // A segment needs this much detected speech to be decoded: a lone window of a
 // cough or a click is not worth a decode, and Whisper turns such audio into
 // invented text.
@@ -339,6 +340,7 @@ class LocalASRStream implements ASRStream {
   private partialFailures = 0;
   private partialInFlight?: Promise<void>;
   private partialController?: AbortController;
+  private pendingFinals = 0;
 
   private maxFinalEndMs = 0;
   private lastProgressMs = -1;
@@ -499,6 +501,7 @@ class LocalASRStream implements ASRStream {
     if (this.closed) return;
     this.closed = true;
     this.abortPartial();
+    this.pendingFinals = 0;
     this.callerSignal.removeEventListener("abort", this.onCallerAbort);
     this.controller.abort();
     this.vad.close();
@@ -548,7 +551,17 @@ class LocalASRStream implements ASRStream {
           },
         ];
         this.trailingSilenceSamples = 0;
-        this.lastPartialSample = windowEndSample;
+        // Let the first partial of a new segment fire sooner than steady-state
+        // updates so captions appear promptly when the user starts speaking.
+        this.lastPartialSample =
+          this.options.partialIntervalMs === undefined
+            ? windowEndSample -
+              Math.max(
+                0,
+                this.partialIntervalSamples -
+                  DEFAULT_FIRST_PARTIAL_MS * SAMPLES_PER_MS,
+              )
+            : windowEndSample;
         this.lastPartialEndMs = undefined;
         this.clearPreRoll();
         return;
@@ -634,13 +647,18 @@ class LocalASRStream implements ASRStream {
       return;
     }
 
+    // Only dispatch partials while new speech is arriving so trailing silence
+    // before segment close never triggers a wasted partial that blocks the
+    // final decode on a single-worker backend. Keeping lastPartialSample
+    // unadvanced lets an overdue partial fire immediately if speech resumes.
     if (
+      speech &&
       this.segmentSpeechSamples >= MINIMUM_SPEECH_SAMPLES &&
       windowEndSample - this.lastPartialSample >=
-        this.effectivePartialIntervalSamples()
+        this.effectivePartialIntervalSamples() &&
+      this.schedulePartial(windowEndSample)
     ) {
       this.lastPartialSample = windowEndSample;
-      this.schedulePartial(windowEndSample);
     }
   }
 
@@ -681,9 +699,18 @@ class LocalASRStream implements ASRStream {
     this.partialController = undefined;
   }
 
-  private schedulePartial(snapshotEndSample: number): void {
-    // At most one partial decode in flight; drop stale ticks instead of queueing.
-    if (this.partialInFlight || this.closed || this.finishing) return;
+  private schedulePartial(snapshotEndSample: number): boolean {
+    // At most one partial decode in flight; skip ticks while final decodes are
+    // queued so live captions never starve final transcription on a single-worker
+    // local speech sidecar, without advancing lastPartialSample so a partial
+    // dispatches immediately once the final settles.
+    if (
+      this.partialInFlight ||
+      this.pendingFinals > 0 ||
+      this.closed ||
+      this.finishing
+    )
+      return false;
     const activeSegmentId = this.segmentId;
     const segStartSample = this.segmentStartSample;
     const segStartMs = samplesToMs(segStartSample);
@@ -751,6 +778,7 @@ class LocalASRStream implements ASRStream {
         }
       }
     })();
+    return true;
   }
 
   private closeActiveSegment(
@@ -829,18 +857,24 @@ class LocalASRStream implements ASRStream {
     }
 
     const wav = decode ? encodePcm16Wav(pcm) : undefined;
+    if (wav) this.pendingFinals += 1;
     void this.enqueueSerial(async () => {
-      const result = wav
-        ? await this.transcribeFn({
-            wav,
-            modelId: this.options.modelId,
-            language: this.options.language,
-            useGpu: this.options.useGpu,
-            keepLoadedSeconds: this.options.keepLoadedSeconds,
-            partial: false,
-            signal: this.controller.signal,
-          })
-        : { text: "" };
+      let result: LocalASRTranscribeOutput;
+      try {
+        result = wav
+          ? await this.transcribeFn({
+              wav,
+              modelId: this.options.modelId,
+              language: this.options.language,
+              useGpu: this.options.useGpu,
+              keepLoadedSeconds: this.options.keepLoadedSeconds,
+              partial: false,
+              signal: this.controller.signal,
+            })
+          : { text: "" };
+      } finally {
+        if (wav) this.pendingFinals = Math.max(0, this.pendingFinals - 1);
+      }
       if (this.closed) return;
       const text = result.text.trim();
       const rawStartMs = samplesToMs(segStartSample);

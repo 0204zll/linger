@@ -5,6 +5,7 @@ import {
   isMicrophoneRefused,
 } from "@/features/rooms/voice-control/microphone-devices";
 import { recordingMessages } from "@/features/rooms/voice-control/recording.messages";
+import { spokenSeparator } from "./spoken-text";
 import { voiceSessionMessages as m } from "./voice-session.messages";
 
 export type VoiceModeEvent =
@@ -18,6 +19,10 @@ export interface VoiceModeState {
   text: string;
   /** Finished turns still waiting to be sent. */
   heardText?: string;
+  /** The turn already handed to the outbox while its server commit is in flight. */
+  sendingText?: string;
+  /** The committed Message ID once the in-flight turn lands in the Room query. */
+  sendingMessageId?: string;
   /** What the Human is saying now. */
   speakingText?: string;
   sending: boolean;
@@ -40,12 +45,17 @@ export interface VoiceModeMicrophone {
 }
 
 /**
- * `keepsText` marks a send that first waits before the turn reaches the
- * outbox (live Voice Mode waits for its verdict), so the words stay shown
- * until the send says, through its callback, that the outbox shows them.
+ * `keepsText` marks a send whose words stay shown until `onQueued` reports
+ * that the outbox shows them (preventing an empty-frame gap). Live turns wait
+ * for their reply before sending starts; dictation sets `sendingImmediately`
+ * so the sending state shows right away while still keeping the draft text.
  */
-type TurnSend = ((onQueued?: () => void) => Promise<void>) & {
+type TurnSend = ((
+  onQueued?: () => void,
+  onCommitted?: (messageId: string) => void,
+) => Promise<void>) & {
   keepsText?: boolean;
+  sendingImmediately?: boolean;
 };
 interface Turn {
   id: string;
@@ -53,6 +63,8 @@ interface Turn {
   send?: TurnSend;
   /** The outbox shows this turn now, so its words are no longer shown here. */
   queued?: boolean;
+  /** Server Message ID once committed, so overlays reconcile by identity. */
+  committedMessageId?: string;
 }
 
 /**
@@ -130,13 +142,11 @@ export class VoiceModeController {
     const generation = ++this.generation;
     this.automatic = true;
     this.finalizedThrough = -1;
-    this.carriedText = [
+    this.carriedText = joinSpoken([
       this.carriedText,
       ...[...this.speech.values()].map((part) => part.text),
       this.partial.text,
-    ]
-      .filter(Boolean)
-      .join("\n");
+    ]);
     this.speech.clear();
     this.partial = { text: "", endOffsetMs: -1 };
     this.microphone = undefined;
@@ -281,9 +291,7 @@ export class VoiceModeController {
         if (event.text.trim()) {
           const turn: Turn = {
             id: event.id,
-            text: [this.carriedText, event.text.trim()]
-              .filter(Boolean)
-              .join("\n"),
+            text: joinSpoken([this.carriedText, event.text.trim()]),
           };
           // Freeze explicit reference context at acceptance, not when a slow
           // previous message finally releases the sending queue.
@@ -345,13 +353,21 @@ export class VoiceModeController {
     // A later turn cannot overtake an unresolved Chat/outbox command. Limit
     // each pump to the queue budget so continuous input cannot grow a chain.
     const turn = this.queue[0]!;
+    delete turn.queued;
+    delete turn.committedMessageId;
     this.inFlightId = turn.id;
     this.publish({});
     await (turn.send
-      ? turn.send(() => {
-          turn.queued = true;
-          this.publish({});
-        })
+      ? turn.send(
+          () => {
+            turn.queued = true;
+            this.publish({});
+          },
+          (messageId) => {
+            turn.committedMessageId = messageId;
+            this.publish({});
+          },
+        )
       : this.options.send(turn));
     this.queue.shift();
     this.inFlightId = undefined;
@@ -414,20 +430,33 @@ export class VoiceModeController {
     // A live turn waiting for its reply to end is not being sent yet: it
     // shows as heard words, and sending starts once the outbox has it.
     const inFlight = this.queue.find((turn) => turn.id === this.inFlightId);
-    const waiting = Boolean(inFlight?.send?.keepsText && !inFlight.queued);
-    const speakingText = [
+    const keepingInFlight = Boolean(
+      inFlight?.send?.keepsText && !inFlight.queued,
+    );
+    const waiting = Boolean(
+      keepingInFlight && !inFlight?.send?.sendingImmediately,
+    );
+    const sendingText =
+      inFlight && !keepingInFlight
+        ? inFlight.text.trim() || undefined
+        : undefined;
+    const sendingMessageId =
+      inFlight && !keepingInFlight ? inFlight.committedMessageId : undefined;
+    // Join intra-turn phrases the same way the Runtime commits a turn, so
+    // brief breaths do not add temporary line breaks that collapse on send.
+    const speakingText = joinSpoken([
       this.carriedText,
       ...[...this.speech.values()].map((part) => part.text),
       this.partial.text,
-    ]
-      .filter(Boolean)
-      .join("\n");
+    ]);
     this.state = {
       ...this.state,
       ...update,
       sending: this.delivering && !waiting,
       text: [heardText, speakingText].filter(Boolean).join("\n"),
       heardText,
+      sendingText,
+      sendingMessageId,
       speakingText,
       canRetry:
         this.deliveryFailed &&
@@ -436,6 +465,18 @@ export class VoiceModeController {
     };
     for (const listener of this.listeners) listener(this.state);
   }
+}
+
+function joinSpoken(parts: readonly string[]) {
+  let result = "";
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    result += result
+      ? `${spokenSeparator(result, trimmed)}${trimmed}`
+      : trimmed;
+  }
+  return result;
 }
 
 function isRecoverableVoiceError(error: unknown) {

@@ -136,6 +136,7 @@ export function useComposerVoiceTurn({
     return async (
       voiceLiveTurn?: TeamHubVoiceLiveTurnMarker,
       onQueued?: () => void,
+      onCommitted?: (messageId: string) => void,
     ) => {
       try {
         // Inside the try so a rejected turn releases its claimed materials.
@@ -159,7 +160,9 @@ export function useComposerVoiceTurn({
         await authorizeVoiceMaterials(materials);
         // The outbox shows the turn synchronously; the live words it replaces
         // leave in that same render instead of after the server's answer.
-        const sending = onSend(snapshot);
+        const sending = onSend(
+          onCommitted ? { ...snapshot, onCommitted } : snapshot,
+        );
         onQueued?.();
         await sending;
       } catch (error) {

@@ -90,9 +90,11 @@ describe("sendVoiceTurnToRoom", () => {
     const { client, server } = messageClient(createMessage);
     const queryClient = new QueryClient();
     const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const onCommitted = vi.fn();
     await sendVoiceTurnToRoom({
       composition: roomMessageSender(client),
       eventId: "turn-9",
+      onCommitted,
       prefix,
       queryClient,
       target,
@@ -100,6 +102,7 @@ describe("sendVoiceTurnToRoom", () => {
     });
 
     expect(createMessage).toHaveBeenCalledOnce();
+    expect(onCommitted).toHaveBeenCalledExactlyOnceWith("message-1");
     expect(invalidate).toHaveBeenCalledWith({
       queryKey: tenantRoomActivityQueryKey(target.tenantId),
     });

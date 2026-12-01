@@ -109,13 +109,14 @@ export function runVoiceModeSession({
     if (prepared) return prepared;
     // Like the composer's, the first send fixes the turn's one key.
     let first: { voiceLiveTurn?: Parameters<VoiceModeTurnSend>[0] } | undefined;
-    return (voiceLiveTurn, onQueued) => {
+    return (voiceLiveTurn, onQueued, onCommitted) => {
       first ??= { voiceLiveTurn };
       // Without a composer here no live words are shown in this Room.
       onQueued?.();
       return sendVoiceTurnToRoom({
         composition: roomMessageSender(runtime.client),
         eventId,
+        onCommitted,
         prefix,
         queryClient,
         target,
@@ -130,7 +131,16 @@ export function runVoiceModeSession({
   const prepare = (text: string, eventId: string) => {
     if (arbiter) return arbiter.prepareTurn(eventId, text);
     const send = prepareMessage(text, eventId);
-    return () => send();
+    // Keep the live draft visible until the outbox shows this turn synchronously,
+    // avoiding an empty-frame collapse before PendingMessageRow mounts.
+    return Object.assign(
+      (onQueued?: () => void, onCommitted?: (messageId: string) => void) =>
+        send(undefined, onQueued, onCommitted),
+      {
+        keepsText: true,
+        sendingImmediately: true,
+      },
+    );
   };
   /** Turns already heard keep their arbiter; new turns are dictation. */
   const fallBack = () => {

@@ -145,6 +145,8 @@ export interface MessageComposition {
   files: File[];
   mentions: TeamHubActorRef[];
   skillReferences?: TeamHubMessageSkillReference[];
+  /** Runs once the server message is appended to the Room message query. */
+  onCommitted?: (messageId: string) => void;
 }
 
 export interface MessageComposerDraft {

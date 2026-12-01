@@ -295,6 +295,16 @@ export function MessageTimeline({
   const streamingLiveReplies = voiceLiveReplies.filter(
     (reply) => reply.pending,
   );
+  const draftStartsConversation = Boolean(
+    voiceLiveDraft &&
+    pendingMessages.length === 0 &&
+    settledPendingLiveReplies.length === 0 &&
+    voiceLiveDraft.startedAt !== undefined &&
+    timeStartsConversation(
+      voiceLiveDraft.startedAt,
+      candidateMessages.at(-1)?.created_at,
+    ),
+  );
   const avatarContext = useMemo(
     () => ({
       statuses: new Map(
@@ -477,13 +487,31 @@ export function MessageTimeline({
               );
             })}
             {voiceLiveDraft ? (
-              <VoiceLiveDraftRow
-                draft={voiceLiveDraft}
-                startsGroup={
-                  settledPendingLiveReplies.length > 0 ||
-                  (pendingMessages.length === 0 && startsOwnGroup)
-                }
-              />
+              <>
+                {draftStartsConversation &&
+                voiceLiveDraft.startedAt !== undefined ? (
+                  <div className="room-conversation-time text-center text-xs text-app-subtle">
+                    <time
+                      dateTime={new Date(
+                        voiceLiveDraft.startedAt,
+                      ).toISOString()}
+                    >
+                      {formatMessageTime(
+                        new Date(voiceLiveDraft.startedAt).toISOString(),
+                        translation,
+                      )}
+                    </time>
+                  </div>
+                ) : null}
+                <VoiceLiveDraftRow
+                  draft={voiceLiveDraft}
+                  startsGroup={
+                    draftStartsConversation ||
+                    settledPendingLiveReplies.length > 0 ||
+                    (pendingMessages.length === 0 && startsOwnGroup)
+                  }
+                />
+              </>
             ) : null}
             {streamingLiveReplies.map((reply, index) => {
               const previous = candidateMessages.at(-1);

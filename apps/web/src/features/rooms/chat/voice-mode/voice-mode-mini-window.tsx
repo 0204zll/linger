@@ -185,14 +185,29 @@ function MiniWindow({
   // still working; their words arrive as Messages.
   const replying = runStatuses.items.filter(isRunWorking);
   // Words already said come before the reply to them; words being said now
-  // come after it.
+  // come after it. Keep an in-flight dictation turn visible here until the
+  // Room's message query reflects it so the window does not shrink mid-send.
+  const sending = session.entered
+    ? (session.state.sendingText ?? "").trim()
+    : "";
+  const sendingMessageId = session.entered
+    ? session.state.sendingMessageId
+    : undefined;
   const heard = session.entered
     ? (session.state.heardText ?? session.state.text).trim()
     : "";
   const saying = session.entered
     ? (session.state.speakingText ?? "").trim()
     : "";
-  const live = [heard, saying].filter(Boolean).join("\n");
+  // Reconcile the in-flight placeholder by committed message ID rather than
+  // body text so repeated identical utterances stay distinct and prefixed or
+  // interleaved messages still clear the placeholder the moment they land.
+  const pendingSent =
+    sending &&
+    !(sendingMessageId && turns.some((turn) => turn.id === sendingMessageId))
+      ? sending
+      : "";
+  const live = [pendingSent, heard, saying].filter(Boolean).join("\n");
   // Live Voice Mode shows the call as it was said, so a reply saved late or
   // an Agent answer arriving between turns never reorders it.
   const transcript = session.live?.transcript;
@@ -477,6 +492,14 @@ function MiniWindow({
                 text={t(m.working)}
               />
             ))}
+            {pendingSent ? (
+              <Bubble
+                author={t(commonMessages.you)}
+                own
+                pending
+                text={pendingSent}
+              />
+            ) : null}
             {heard ? (
               <Bubble author={t(commonMessages.you)} own pending text={heard} />
             ) : null}
