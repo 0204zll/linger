@@ -211,6 +211,26 @@
   color: var(--app-ink);
 }
 
+/* On the sender's own dark message bubble, keep copy controls high-contrast. */
+.room-message-card[data-current-actor="true"]
+  .room-message-bubble
+  .message-code-copy {
+  color: rgb(255 255 255 / 72%);
+}
+
+.room-message-card[data-current-actor="true"]
+  .room-message-bubble
+  .message-code-copy:hover {
+  background: rgb(255 255 255 / 14%);
+  color: inherit;
+}
+
+.room-message-card[data-current-actor="true"]
+  .room-message-bubble
+  .message-code-copy[data-copied="true"] {
+  color: inherit;
+}
+
 @media (hover: none) {
   .message-code-copy {
     opacity: 1;
