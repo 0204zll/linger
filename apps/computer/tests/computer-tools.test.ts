@@ -3047,10 +3047,7 @@ it("runs bounded 2-attempt compaction loop and registers fail-fast session_befor
         retryDelayMs?: number;
       },
     ) => boolean;
-    resolveCompactionRequestTimeoutMs: (
-      ctx: unknown,
-      agentDir?: string,
-    ) => number | undefined;
+    resolveCompactionRequestTimeoutMs: (pi: unknown) => number | undefined;
     runGuardedCompaction: (options: {
       preparation: unknown;
       contextWindow: number;
@@ -3217,6 +3214,49 @@ it("runs bounded 2-attempt compaction loop and registers fail-fast session_befor
       { transportError: nestedSocketError },
     ).kind,
   ).toBe("retryable");
+  const sdkTimeoutAbortError = new DOMException(
+    "The operation was aborted",
+    "AbortError",
+  );
+  const fetchTimeoutError = new DOMException("Timed out", "TimeoutError");
+  expect(
+    classifyCompactionError(
+      { stopReason: "error", errorMessage: "Request timed out." },
+      new Error("Summarization failed: Request timed out."),
+      undefined,
+      undefined,
+      { transportError: sdkTimeoutAbortError },
+    ).kind,
+  ).toBe("retryable");
+  expect(
+    classifyCompactionError(
+      { stopReason: "error", errorMessage: "Timed out" },
+      new Error("Summarization failed: Timed out"),
+      undefined,
+      undefined,
+      { transportError: fetchTimeoutError },
+    ).kind,
+  ).toBe("retryable");
+  const abortedSignal = new AbortController();
+  abortedSignal.abort();
+  expect(
+    classifyCompactionError(
+      { stopReason: "error", errorMessage: "aborted" },
+      undefined,
+      abortedSignal.signal,
+      undefined,
+      { transportError: sdkTimeoutAbortError },
+    ).kind,
+  ).toBe("aborted");
+  expect(
+    classifyCompactionError(
+      { stopReason: "aborted", errorMessage: "aborted" },
+      undefined,
+      undefined,
+      undefined,
+      { transportError: sdkTimeoutAbortError },
+    ).kind,
+  ).toBe("aborted");
   expect(
     classifyCompactionError({
       stopReason: "error",
@@ -3737,224 +3777,205 @@ it("runs bounded 2-attempt compaction loop and registers fail-fast session_befor
 
   // OpenAI Responses SSE error strips status/code from formatted errorMessage;
   // onProviderStreamEvent captures `context_length_exceeded` so Attempt 0
-  // clips at level=1 and succeeds on Attempt 1. Also verifies carry-forward through
-  // session_before_compact and timeout/fetch forwarding rules.
-  const settingsRoot = await mkdtemp(
-    path.join(tmpdir(), "linger-pi-compaction-settings-"),
-  );
-  try {
-    const workspaceDir = path.join(settingsRoot, "workspace");
-    const agentDir = path.join(settingsRoot, "agent");
-    await mkdir(path.join(workspaceDir, ".pi"), { recursive: true });
-    await mkdir(agentDir, { recursive: true });
-    await writeFile(
-      path.join(workspaceDir, ".pi", "settings.json"),
-      JSON.stringify({ retry: { provider: { timeoutMs: 45000 } } }),
-      "utf8",
-    );
-    expect(
-      resolveCompactionRequestTimeoutMs(
-        { cwd: workspaceDir, isProjectTrusted: () => true },
-        agentDir,
-      ),
-    ).toBe(45000);
-    await writeFile(
-      path.join(workspaceDir, ".pi", "settings.json"),
-      JSON.stringify({ httpIdleTimeoutMs: 0 }),
-      "utf8",
-    );
-    expect(
-      resolveCompactionRequestTimeoutMs(
-        { cwd: workspaceDir, isProjectTrusted: () => true },
-        agentDir,
-      ),
-    ).toBe(2147483647);
+  // clips at level=1 and succeeds on Attempt 1. Also verifies in-memory
+  // session settings timeout resolution, carry-forward, and fetch forwarding.
+  expect(
+    resolveCompactionRequestTimeoutMs({
+      getSettings: () => ({ retry: { provider: { timeoutMs: 45000 } } }),
+    }),
+  ).toBe(45000);
+  expect(
+    resolveCompactionRequestTimeoutMs({
+      getSettings: () => ({ httpIdleTimeoutMs: 0 }),
+    }),
+  ).toBe(2147483647);
+  expect(
+    resolveCompactionRequestTimeoutMs({
+      getSettings: () => ({}),
+    }),
+  ).toBe(300000);
+  expect(resolveCompactionRequestTimeoutMs(undefined)).toBeUndefined();
+  expect(resolveCompactionRequestTimeoutMs({ on: () => {} })).toBeUndefined();
 
-    const observedStreamLengths: number[] = [];
-    const seenCompactFileOps: Array<{ read: string[]; edited: string[] }> = [];
-    const seenStreamOptions: Array<{
-      hasFetch: boolean;
-      maxRetries: unknown;
-      timeoutMs: unknown;
-    }> = [];
-    const streamCapturePi = {
-      on: (
-        event: string,
-        handler: (event: unknown, ctx: unknown) => unknown,
-      ) => {
-        handlers.set(`sse:${event}`, handler);
-      },
-    };
-    let sseCalls = 0;
-    registerCompactionGuard(streamCapturePi, {
-      retryDelayMs: 0,
-      compactFn: async (prep, model, _k, _h, _ci, _sig, _tl, streamFn) => {
-        sseCalls += 1;
-        const typed = prep as {
-          messagesToSummarize: Array<{ content: Array<{ text: string }> }>;
-          fileOps?: { read: Set<string>; edited: Set<string> };
-        };
-        observedStreamLengths.push(
-          typed.messagesToSummarize.reduce(
-            (sum, m) => sum + (m.content[0]?.text.length ?? 0),
-            0,
-          ),
-        );
-        seenCompactFileOps.push({
-          read: Array.from(typed.fileOps?.read ?? []),
-          edited: Array.from(typed.fileOps?.edited ?? []),
-        });
-        const sf = streamFn as (
-          model: unknown,
-          context: unknown,
-          options: unknown,
-        ) => Promise<{ result: () => Promise<unknown> }>;
-        const s = await sf(model, {}, {});
-        const msg = (await s.result()) as {
-          stopReason: string;
-          errorMessage?: string;
-        };
-        if (msg.stopReason === "error") {
-          throw new Error(msg.errorMessage ?? "failed");
-        }
-        return {
-          summary: "sse-recovered-summary",
-          firstKeptEntryId: "entry-kept",
-          tokensBefore: 2000,
-          details: {
-            readFiles: Array.from(typed.fileOps?.read ?? []),
-            modifiedFiles: Array.from(typed.fileOps?.edited ?? []),
-          },
-        };
-      },
-    });
-    const sseBeforeCompact = handlers.get("sse:session_before_compact")!;
-    statuses.length = 0;
-    const sseRecovered = await sseBeforeCompact(
-      {
-        reason: "threshold",
-        preparation: {
-          ...smallPrep,
-          fileOps: {
-            read: new Set<string>(["turn2-read.ts"]),
-            written: new Set<string>(),
-            edited: new Set<string>(),
-          },
-        },
-        branchEntries: [
-          {
-            type: "compaction",
-            fromHook: true,
-            details: {
-              readFiles: ["turn1-read.ts"],
-              modifiedFiles: ["turn1-edited.ts"],
-            },
-          },
-        ],
-      },
-      {
-        ...makeCtx(65536),
-        cwd: workspaceDir,
-        model: {
-          contextWindow: 65536,
-          maxTokens: 4096,
-          api: "openai-responses",
-        },
-        modelRegistry: {
-          streamSimple: async (
-            model: unknown,
-            _context: unknown,
-            options?: {
-              fetch?: unknown;
-              maxRetries?: unknown;
-              timeoutMs?: unknown;
-              onProviderStreamEvent?: (
-                event: unknown,
-                model: unknown,
-              ) => Promise<void> | void;
-            },
-          ) => {
-            seenStreamOptions.push({
-              hasFetch: typeof options?.fetch === "function",
-              maxRetries: options?.maxRetries,
-              timeoutMs: options?.timeoutMs,
-            });
-            if (sseCalls === 1) {
-              await options?.onProviderStreamEvent?.(
-                {
-                  type: "response.failed",
-                  response: {
-                    error: {
-                      code: "context_length_exceeded",
-                      type: "invalid_request_error",
-                    },
-                  },
-                },
-                model,
-              );
-            }
-            return {
-              [Symbol.asyncIterator]: async function* () {},
-              result: async () =>
-                sseCalls === 1
-                  ? {
-                      stopReason: "error",
-                      errorMessage:
-                        "Your input exceeds the context window of this model. Please adjust your input and try again.",
-                    }
-                  : { stopReason: "stop", content: [] },
-            };
-          },
-        },
-      },
-    );
-    expect(sseRecovered).toEqual({
-      compaction: {
+  const observedStreamLengths: number[] = [];
+  const seenCompactFileOps: Array<{ read: string[]; edited: string[] }> = [];
+  const seenStreamOptions: Array<{
+    hasFetch: boolean;
+    maxRetries: unknown;
+    timeoutMs: unknown;
+  }> = [];
+  const streamCapturePi = {
+    getSettings: () => ({ retry: { provider: { timeoutMs: 45000 } } }),
+    on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => {
+      handlers.set(`sse:${event}`, handler);
+    },
+  };
+  let sseCalls = 0;
+  registerCompactionGuard(streamCapturePi, {
+    retryDelayMs: 0,
+    compactFn: async (prep, model, _k, _h, _ci, _sig, _tl, streamFn) => {
+      sseCalls += 1;
+      const typed = prep as {
+        messagesToSummarize: Array<{ content: Array<{ text: string }> }>;
+        fileOps?: { read: Set<string>; edited: Set<string> };
+      };
+      observedStreamLengths.push(
+        typed.messagesToSummarize.reduce(
+          (sum, m) => sum + (m.content[0]?.text.length ?? 0),
+          0,
+        ),
+      );
+      seenCompactFileOps.push({
+        read: Array.from(typed.fileOps?.read ?? []),
+        edited: Array.from(typed.fileOps?.edited ?? []),
+      });
+      const sf = streamFn as (
+        model: unknown,
+        context: unknown,
+        options: unknown,
+      ) => Promise<{ result: () => Promise<unknown> }>;
+      const s = await sf(model, {}, {});
+      const msg = (await s.result()) as {
+        stopReason: string;
+        errorMessage?: string;
+      };
+      if (msg.stopReason === "error") {
+        throw new Error(msg.errorMessage ?? "failed");
+      }
+      return {
         summary: "sse-recovered-summary",
         firstKeptEntryId: "entry-kept",
         tokensBefore: 2000,
         details: {
-          readFiles: ["turn2-read.ts", "turn1-read.ts"],
-          modifiedFiles: ["turn1-edited.ts"],
+          readFiles: Array.from(typed.fileOps?.read ?? []),
+          modifiedFiles: Array.from(typed.fileOps?.edited ?? []),
+        },
+      };
+    },
+  });
+  const sseBeforeCompact = handlers.get("sse:session_before_compact")!;
+  statuses.length = 0;
+  const sseRecovered = await sseBeforeCompact(
+    {
+      reason: "threshold",
+      preparation: {
+        ...smallPrep,
+        fileOps: {
+          read: new Set<string>(["turn2-read.ts"]),
+          written: new Set<string>(),
+          edited: new Set<string>(),
         },
       },
-    });
-    expect(sseCalls).toBe(2);
-    expect(observedStreamLengths[1]!).toBeLessThan(observedStreamLengths[0]!);
-    expect(seenCompactFileOps[0]!.edited).toEqual(["turn1-edited.ts"]);
-    expect(seenStreamOptions[0]).toMatchObject({
-      hasFetch: true,
-      maxRetries: 0,
-    });
-    expect(typeof seenStreamOptions[0]!.timeoutMs).toBe("number");
-    expect(statuses).toEqual([]);
-
-    // Custom fetch wrapper is skipped for SDKs like google-vertex that reject it.
-    let vertexFetchOption: unknown = "unset";
-    await sseBeforeCompact(
-      { reason: "threshold", preparation: smallPrep },
-      {
-        ...makeCtx(65536),
-        model: { contextWindow: 65536, maxTokens: 4096, api: "google-vertex" },
-        modelRegistry: {
-          streamSimple: async (
-            _model: unknown,
-            _context: unknown,
-            options?: { fetch?: unknown },
-          ) => {
-            vertexFetchOption = options?.fetch;
-            return {
-              [Symbol.asyncIterator]: async function* () {},
-              result: async () => ({ stopReason: "stop", content: [] }),
-            };
+      branchEntries: [
+        {
+          type: "compaction",
+          fromHook: true,
+          details: {
+            readFiles: ["turn1-read.ts"],
+            modifiedFiles: ["turn1-edited.ts"],
           },
         },
+      ],
+    },
+    {
+      ...makeCtx(65536),
+      model: {
+        contextWindow: 65536,
+        maxTokens: 4096,
+        api: "openai-responses",
       },
-    );
-    expect(vertexFetchOption).toBeUndefined();
-  } finally {
-    await rm(settingsRoot, { recursive: true, force: true });
-  }
+      modelRegistry: {
+        streamSimple: async (
+          model: unknown,
+          _context: unknown,
+          options?: {
+            fetch?: unknown;
+            maxRetries?: unknown;
+            timeoutMs?: unknown;
+            onProviderStreamEvent?: (
+              event: unknown,
+              model: unknown,
+            ) => Promise<void> | void;
+          },
+        ) => {
+          seenStreamOptions.push({
+            hasFetch: typeof options?.fetch === "function",
+            maxRetries: options?.maxRetries,
+            timeoutMs: options?.timeoutMs,
+          });
+          if (sseCalls === 1) {
+            await options?.onProviderStreamEvent?.(
+              {
+                type: "response.failed",
+                response: {
+                  error: {
+                    code: "context_length_exceeded",
+                    type: "invalid_request_error",
+                  },
+                },
+              },
+              model,
+            );
+          }
+          return {
+            [Symbol.asyncIterator]: async function* () {},
+            result: async () =>
+              sseCalls === 1
+                ? {
+                    stopReason: "error",
+                    errorMessage:
+                      "Your input exceeds the context window of this model. Please adjust your input and try again.",
+                  }
+                : { stopReason: "stop", content: [] },
+          };
+        },
+      },
+    },
+  );
+  expect(sseRecovered).toEqual({
+    compaction: {
+      summary: "sse-recovered-summary",
+      firstKeptEntryId: "entry-kept",
+      tokensBefore: 2000,
+      details: {
+        readFiles: ["turn2-read.ts", "turn1-read.ts"],
+        modifiedFiles: ["turn1-edited.ts"],
+      },
+    },
+  });
+  expect(sseCalls).toBe(2);
+  expect(observedStreamLengths[1]!).toBeLessThan(observedStreamLengths[0]!);
+  expect(seenCompactFileOps[0]!.edited).toEqual(["turn1-edited.ts"]);
+  expect(seenStreamOptions[0]).toMatchObject({
+    hasFetch: true,
+    maxRetries: 0,
+    timeoutMs: 45000,
+  });
+  expect(statuses).toEqual([]);
+
+  // Custom fetch wrapper is skipped for SDKs like google-vertex that reject it.
+  let vertexFetchOption: unknown = "unset";
+  await sseBeforeCompact(
+    { reason: "threshold", preparation: smallPrep },
+    {
+      ...makeCtx(65536),
+      model: { contextWindow: 65536, maxTokens: 4096, api: "google-vertex" },
+      modelRegistry: {
+        streamSimple: async (
+          _model: unknown,
+          _context: unknown,
+          options?: { fetch?: unknown },
+        ) => {
+          vertexFetchOption = options?.fetch;
+          return {
+            [Symbol.asyncIterator]: async function* () {},
+            result: async () => ({ stopReason: "stop", content: [] }),
+          };
+        },
+      },
+    },
+  );
+  expect(vertexFetchOption).toBeUndefined();
 
   // Phase-aware lifecycle handling across mid-run, post-run, and parked reuse.
   const phaseHandlers = new Map<
@@ -4165,10 +4186,48 @@ it("captures real SSE overflow, plain-text HTTP 503/400, and socket resets throu
     | "sse-overflow-always"
     | "plain-503-then-ok"
     | "socket-reset-then-ok"
-    | "plain-400";
+    | "plain-400"
+    | "timeout-then-ok"
+    | "completions-inline-sse-overflow-then-ok";
 
   let mode: ServerMode = "sse-overflow-then-ok";
+  let currentTimeoutMs: number | undefined;
   const recordedBodies: string[] = [];
+  const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
+
+  const sendCompletedChatSse = (
+    res: import("node:http").ServerResponse,
+    text: string,
+  ) => {
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.write(
+      `data: ${JSON.stringify({
+        id: "chatcmpl_fixture",
+        object: "chat.completion.chunk",
+        created: 1700000000,
+        model: "gpt-chat-test",
+        choices: [
+          {
+            index: 0,
+            delta: { role: "assistant", content: text },
+            finish_reason: null,
+          },
+        ],
+      })}\n\n`,
+    );
+    res.write(
+      `data: ${JSON.stringify({
+        id: "chatcmpl_fixture",
+        object: "chat.completion.chunk",
+        created: 1700000000,
+        model: "gpt-chat-test",
+        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+        usage: { prompt_tokens: 120, completion_tokens: 16, total_tokens: 136 },
+      })}\n\n`,
+    );
+    res.write("data: [DONE]\n\n");
+    res.end();
+  };
 
   const sendCompletedSse = (
     res: import("node:http").ServerResponse,
@@ -4295,6 +4354,45 @@ it("captures real SSE overflow, plain-text HTTP 503/400, and socket resets throu
         sendCompletedSse(res, "## Summary\nRecovered after socket reset.");
         return;
       }
+      if (mode === "timeout-then-ok") {
+        if (attempt === 1) {
+          const timer = setTimeout(() => {
+            pendingTimers.delete(timer);
+            if (!res.writableEnded) {
+              res.end();
+            }
+          }, 5000);
+          pendingTimers.add(timer);
+          res.on("close", () => {
+            clearTimeout(timer);
+            pendingTimers.delete(timer);
+          });
+          return;
+        }
+        sendCompletedSse(res, "## Summary\nRecovered after provider timeout.");
+        return;
+      }
+      if (mode === "completions-inline-sse-overflow-then-ok") {
+        if (attempt === 1) {
+          res.writeHead(200, { "Content-Type": "text/event-stream" });
+          res.write(
+            `data: ${JSON.stringify({
+              error: {
+                code: "context_length_exceeded",
+                type: "invalid_request_error",
+                message: "Your input exceeds the context window.",
+              },
+            })}\n\n`,
+          );
+          res.end();
+          return;
+        }
+        sendCompletedChatSse(
+          res,
+          "## Summary\nRecovered after inline SSE overflow.",
+        );
+        return;
+      }
       res.writeHead(400, { "Content-Type": "text/plain" });
       res.end("Invalid parameter");
     });
@@ -4334,8 +4432,29 @@ it("captures real SSE overflow, plain-text HTTP 503/400, and socket resets throu
         },
       ],
     });
+    modelRegistry.registerProvider("fixture-openai-completions", {
+      baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+      apiKey: "fixture-key",
+      api: "openai-completions",
+      models: [
+        {
+          id: "gpt-chat-test",
+          name: "gpt-chat-test",
+          contextWindow: 65536,
+          maxTokens: 4096,
+          reasoning: false,
+          input: ["text"],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        },
+      ],
+    });
     const model = modelRegistry.find("fixture-openai", "gpt-test")!;
+    const chatModel = modelRegistry.find(
+      "fixture-openai-completions",
+      "gpt-chat-test",
+    )!;
     expect(model).toBeTruthy();
+    expect(chatModel).toBeTruthy();
 
     const handlers = new Map<
       string,
@@ -4343,6 +4462,10 @@ it("captures real SSE overflow, plain-text HTTP 503/400, and socket resets throu
     >();
     registerCompactionGuard(
       {
+        getSettings: () =>
+          currentTimeoutMs !== undefined
+            ? { retry: { provider: { timeoutMs: currentTimeoutMs } } }
+            : {},
         on: (
           event: string,
           handler: (event: unknown, ctx: unknown) => unknown,
@@ -4482,7 +4605,44 @@ it("captures real SSE overflow, plain-text HTTP 503/400, and socket resets throu
     await beforeAgentStart({ type: "before_agent_start" }, ctx);
     expect(abortCount).toBe(0);
     await agentSettled({ type: "agent_settled", aborted: false }, ctx);
+
+    // 6. Provider request timeout (timeoutMs: 120 via in-memory pi.getSettings())
+    // classifies as retryable rather than user aborted and succeeds on retry.
+    mode = "timeout-then-ok";
+    currentTimeoutMs = 120;
+    recordedBodies.length = 0;
+    statuses.length = 0;
+    const timeoutRecovered = (await beforeCompact(
+      { reason: "threshold", preparation: prep },
+      ctx,
+    )) as { compaction?: { summary: string } };
+    currentTimeoutMs = undefined;
+    expect(timeoutRecovered.compaction?.summary).toContain(
+      "Recovered after provider timeout.",
+    );
+    expect(recordedBodies).toHaveLength(2);
+    expect(statuses).toEqual([]);
+
+    // 7. openai-completions inline SSE error (`data: {"error": ...}` without
+    // `event: error` or top-level `"type":"error"`) clips and recovers on retry.
+    mode = "completions-inline-sse-overflow-then-ok";
+    recordedBodies.length = 0;
+    statuses.length = 0;
+    const completionsRecovered = (await beforeCompact(
+      { reason: "threshold", preparation: prep },
+      { ...ctx, model: chatModel },
+    )) as { compaction?: { summary: string } };
+    expect(completionsRecovered.compaction?.summary).toContain(
+      "Recovered after inline SSE overflow.",
+    );
+    expect(recordedBodies).toHaveLength(2);
+    expect(recordedBodies[1]!.length).toBeLessThan(recordedBodies[0]!.length);
+    expect(statuses).toEqual([]);
   } finally {
+    for (const timer of pendingTimers) {
+      clearTimeout(timer);
+    }
+    pendingTimers.clear();
     server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(tmpRoot, { recursive: true, force: true });

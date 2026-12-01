@@ -27,7 +27,6 @@ const {
   createMcpExtension,
   createPowerShellToolDefinition,
   createToolSearchExtension,
-  getAgentDir,
   getPowerShellConfig,
   serializeConversation,
 } = await import(
@@ -1024,6 +1023,7 @@ const RETRYABLE_ERROR_CODES = new Set([
   "UND_ERR_SOCKET",
   "UND_ERR_HEADERS_TIMEOUT",
   "UND_ERR_BODY_TIMEOUT",
+  "TimeoutError",
 ]);
 
 const DEFAULT_COMPACTION_RETRY_DELAY_MS = 1000;
@@ -1626,7 +1626,11 @@ function collectDiagnosticsStructuredFields(diagnostics, state) {
   }
 }
 
-function collectErrorChainStructuredFields(root, state) {
+function collectErrorChainStructuredFields(
+  root,
+  state,
+  { treatAbortAsAborted = true } = {},
+) {
   let current = root;
   const visited = new Set();
   for (
@@ -1638,8 +1642,14 @@ function collectErrorChainStructuredFields(root, state) {
     depth += 1
   ) {
     visited.add(current);
-    if (current.name === "AbortError") {
-      state.aborted = true;
+    if (current.name === "TimeoutError") {
+      state.tokens.add("TimeoutError");
+    } else if (current.name === "AbortError") {
+      if (treatAbortAsAborted) {
+        state.aborted = true;
+      } else {
+        state.tokens.add("TimeoutError");
+      }
     }
     if (state.statusCode === undefined) {
       if (isHttpErrorStatus(current.status)) {
@@ -1721,10 +1731,17 @@ export function classifyCompactionError(
     tokens: new Set(),
     aborted: false,
   };
-  collectErrorChainStructuredFields(error, state);
-  collectErrorChainStructuredFields(context?.transportError, state);
+  const callerAborted = Boolean(
+    signal?.aborted || response?.stopReason === "aborted",
+  );
+  collectErrorChainStructuredFields(error, state, {
+    treatAbortAsAborted: true,
+  });
+  collectErrorChainStructuredFields(context?.transportError, state, {
+    treatAbortAsAborted: callerAborted,
+  });
 
-  if (signal?.aborted || response?.stopReason === "aborted" || state.aborted) {
+  if (callerAborted || state.aborted) {
     return { kind: "aborted" };
   }
   if (response?.stopReason === "length") {
@@ -1973,11 +1990,11 @@ function createSseBlockObserver(onObservation) {
       }
       const extracted =
         extractProviderStreamErrorEvent(parsed) ??
-        (eventName === "error"
-          ? isPlainRecord(parsed.error)
-            ? parsed.error
-            : parsed
-          : undefined);
+        (isPlainRecord(parsed.error)
+          ? parsed.error
+          : eventName === "error"
+            ? parsed
+            : undefined);
       if (extracted) {
         onObservation?.({ streamError: extracted });
       }
@@ -2104,23 +2121,19 @@ export function createObservingCompactionFetch(baseFetch, onObservation) {
 }
 
 /**
- * Resolves Pi's effective provider timeout (provider retry timeout override or
- * HTTP idle timeout) so guarded compaction uses the session's configured deadline.
+ * Resolves Pi's effective provider timeout from in-memory session settings
+ * (provider retry timeout override or HTTP idle timeout) without touching disk.
  */
-export function resolveCompactionRequestTimeoutMs(
-  ctx,
-  agentDir = getAgentDir(),
-) {
+export function resolveCompactionRequestTimeoutMs(pi) {
   try {
-    const cwd =
-      typeof ctx?.cwd === "string" && ctx.cwd ? ctx.cwd : process.cwd();
-    const projectTrusted =
-      typeof ctx?.isProjectTrusted === "function"
-        ? ctx.isProjectTrusted()
-        : true;
-    const settingsManager = SettingsManager.create(cwd, agentDir, {
-      projectTrusted,
-    });
+    if (typeof pi?.getSettings !== "function") {
+      return undefined;
+    }
+    const rawSettings = pi.getSettings();
+    if (!isPlainRecord(rawSettings)) {
+      return undefined;
+    }
+    const settingsManager = SettingsManager.inMemory(rawSettings);
     const providerRetry = settingsManager.getProviderRetrySettings();
     const httpIdleTimeoutMs = settingsManager.getHttpIdleTimeoutMs();
     const effectiveTimeoutMs =
@@ -2250,7 +2263,7 @@ export function registerCompactionGuard(
       event.branchEntries,
     );
     const modelMaxTokens = positiveInt(ctx?.model?.maxTokens);
-    const configuredTimeoutMs = resolveCompactionRequestTimeoutMs(ctx);
+    const configuredTimeoutMs = resolveCompactionRequestTimeoutMs(pi);
 
     let lastResponse;
     let lastStreamError;
