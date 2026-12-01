@@ -21,10 +21,13 @@ delete process.env.LINGER_PI_STRATA_PIN;
 // An installed Pi may alias bare package imports to its own version. Resolve
 // the pinned public entry by URL so this adapter keeps its shipped API.
 const {
+  compact,
+  convertToLlm,
   createMcpExtension,
   createPowerShellToolDefinition,
   createToolSearchExtension,
   getPowerShellConfig,
+  serializeConversation,
 } = await import(
   new URL(
     "../node_modules/@earendil-works/pi-coding-agent/dist/bundle/index.js",
@@ -949,6 +952,1015 @@ export function registerProviderRequestTelemetry(pi) {
   return true;
 }
 
+export const COMPACTION_FAILURE_STATUS_KEY = "linger.compaction_failure";
+
+const COMPACTION_SUMMARIZATION_OVERHEAD_CHARS = 3600;
+const COMPACTION_TURN_PREFIX_OVERHEAD_CHARS = 1600;
+
+const COMPACTION_CLIP_PROFILES = [
+  {
+    toolCallArgChars: 1500,
+    toolResultChars: 1000,
+    messageTextChars: 3000,
+    dropOldest: false,
+  },
+  {
+    toolCallArgChars: 400,
+    toolResultChars: 400,
+    messageTextChars: 1200,
+    dropOldest: true,
+  },
+];
+
+const TOO_LONG_ERROR_CODES = new Set([
+  "exceed_context_size_error",
+  "context_length_exceeded",
+  "context_window_exceeded",
+  "contextWindowExceeded",
+  "prompt_too_long",
+  "request_too_large",
+]);
+
+const FATAL_ERROR_CODES = new Set([
+  "invalid_api_key",
+  "authentication_error",
+  "authentication_failed",
+  "unauthorized",
+  "UNAUTHENTICATED",
+  "PERMISSION_DENIED",
+  "model_not_found",
+  "model_not_loaded",
+  "insufficient_quota",
+  "billing",
+  "permission_error",
+]);
+
+const RETRYABLE_ERROR_CODES = new Set([
+  "provider_transport_failure",
+  "server_error",
+  "overloaded_error",
+  "service_unavailable",
+  "unavailable_error",
+  "rate_limit_exceeded",
+  "rate_limit",
+  "rate_limit_error",
+  "too_many_requests",
+  "RESOURCE_EXHAUSTED",
+  "UNAVAILABLE",
+  "INTERNAL",
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "ETIMEDOUT",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EPIPE",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_SOCKET",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+]);
+
+const FATAL_HTTP_STATUSES = new Set([401, 403, 404]);
+const RETRYABLE_HTTP_STATUSES = new Set([
+  408, 429, 500, 502, 503, 504, 520, 524,
+]);
+const STRUCTURED_HTTP_STATUS_KEYS = [
+  "status",
+  "statusCode",
+  "httpStatusCode",
+  "http_status_code",
+];
+const STRUCTURED_HTTP_PREFIX_PATTERNS = [
+  /^([45][0-9]{2})(?::\s|\s+\{|\s+status code\b)/,
+  /^[A-Za-z][A-Za-z0-9._ -]{0,63}\(([45][0-9]{2})\):\s/,
+];
+
+/**
+ * Estimates tokens from UTF-8 byte length so multi-byte non-ASCII text does
+ * not undercount compared to UTF-16 code-unit length.
+ */
+export function estimateUtf8Tokens(text) {
+  if (typeof text !== "string" || text.length === 0) {
+    return 0;
+  }
+  return Math.ceil(Buffer.byteLength(text, "utf8") / 4);
+}
+
+/**
+ * Computes the safety buffer reserved for summarization output tokens and
+ * tokenizer/overhead variance inside `contextWindow`.
+ */
+export function compactionBufferTokens(contextWindow) {
+  if (!positiveInt(contextWindow)) {
+    return 0;
+  }
+  const outputReserve = Math.min(4096, Math.floor(contextWindow / 4));
+  const safetyMargin = Math.max(2048, Math.floor(contextWindow * 0.15));
+  return Math.min(
+    Math.floor(contextWindow * 0.4),
+    outputReserve + safetyMargin,
+  );
+}
+
+/**
+ * Estimates the outbound summarization request tokens for `preparation` across
+ * both main history summarization and split-turn prefix summarization.
+ */
+export function estimateCompactionTokens(preparation, customInstructions) {
+  const messagesToSummarize = Array.isArray(preparation?.messagesToSummarize)
+    ? preparation.messagesToSummarize
+    : [];
+  const turnPrefixMessages = Array.isArray(preparation?.turnPrefixMessages)
+    ? preparation.turnPrefixMessages
+    : [];
+  const previousSummary =
+    typeof preparation?.previousSummary === "string"
+      ? preparation.previousSummary
+      : "";
+  const customText =
+    typeof customInstructions === "string" ? customInstructions : "";
+
+  let historyTokens = 0;
+  if (messagesToSummarize.length > 0) {
+    const serializedHistory = serializeConversation(
+      convertToLlm(messagesToSummarize),
+    );
+    historyTokens =
+      estimateUtf8Tokens(serializedHistory) +
+      estimateUtf8Tokens(previousSummary) +
+      estimateUtf8Tokens(customText) +
+      Math.ceil(COMPACTION_SUMMARIZATION_OVERHEAD_CHARS / 4);
+  }
+
+  let turnPrefixTokens = 0;
+  if (preparation?.isSplitTurn && turnPrefixMessages.length > 0) {
+    const serializedTurnPrefix = serializeConversation(
+      convertToLlm(turnPrefixMessages),
+    );
+    turnPrefixTokens =
+      estimateUtf8Tokens(serializedTurnPrefix) +
+      estimateUtf8Tokens(customText) +
+      Math.ceil(COMPACTION_TURN_PREFIX_OVERHEAD_CHARS / 4);
+  }
+
+  return {
+    maxRequestTokens: Math.max(historyTokens, turnPrefixTokens),
+    historyTokens,
+    turnPrefixTokens,
+  };
+}
+
+function safeSlicePrefix(text, len) {
+  if (len <= 0) return "";
+  if (len >= text.length) return text;
+  const code = text.charCodeAt(len - 1);
+  return code >= 0xd800 && code <= 0xdbff
+    ? text.slice(0, len - 1)
+    : text.slice(0, len);
+}
+
+function safeSliceSuffix(text, len) {
+  if (len <= 0) return "";
+  if (len >= text.length) return text;
+  const start = text.length - len;
+  const code = text.charCodeAt(start);
+  return code >= 0xdc00 && code <= 0xdfff
+    ? text.slice(start + 1)
+    : text.slice(start);
+}
+
+function truncateHeadTail(text, maxChars) {
+  if (typeof text !== "string" || text.length <= maxChars) {
+    return text;
+  }
+  const omitted = text.length - maxChars;
+  const marker = `\n[... ${omitted} chars omitted for compaction]\n`;
+  if (maxChars <= 64) {
+    return `${safeSlicePrefix(text, maxChars)}${marker}`;
+  }
+  const headLen = Math.ceil(maxChars * 0.6);
+  const tailLen = maxChars - headLen;
+  return `${safeSlicePrefix(text, headLen)}${marker}${safeSliceSuffix(text, tailLen)}`;
+}
+
+function clipContentArray(content, maxChars) {
+  if (!Array.isArray(content)) {
+    return typeof content === "string"
+      ? truncateHeadTail(content, maxChars)
+      : content;
+  }
+  return content.map((block) => {
+    if (
+      block &&
+      typeof block === "object" &&
+      block.type === "text" &&
+      typeof block.text === "string"
+    ) {
+      return { ...block, text: truncateHeadTail(block.text, maxChars) };
+    }
+    return block;
+  });
+}
+
+function clipToolCallArguments(args, maxChars) {
+  if (!args || typeof args !== "object" || Array.isArray(args)) {
+    return args;
+  }
+  const clipped = {};
+  for (const [key, value] of Object.entries(args)) {
+    if (typeof value === "string") {
+      clipped[key] = truncateHeadTail(value, maxChars);
+    } else if (value !== null && typeof value === "object") {
+      const json = JSON.stringify(value);
+      clipped[key] =
+        typeof json === "string" && json.length > maxChars
+          ? truncateHeadTail(json, maxChars)
+          : value;
+    } else {
+      clipped[key] = value;
+    }
+  }
+  return clipped;
+}
+
+function clipCompactionMessage(message, profile) {
+  if (!message || typeof message !== "object") {
+    return message;
+  }
+  switch (message.role) {
+    case "user":
+      return {
+        ...message,
+        content: clipContentArray(message.content, profile.messageTextChars),
+      };
+    case "toolResult":
+      return {
+        ...message,
+        content: clipContentArray(message.content, profile.toolResultChars),
+      };
+    case "assistant": {
+      if (!Array.isArray(message.content)) {
+        return { ...message };
+      }
+      const nextContent = [];
+      for (const block of message.content) {
+        if (!block || typeof block !== "object") {
+          nextContent.push(block);
+          continue;
+        }
+        if (block.type === "text" && typeof block.text === "string") {
+          nextContent.push({
+            ...block,
+            text: truncateHeadTail(block.text, profile.messageTextChars),
+          });
+          continue;
+        }
+        if (block.type === "toolCall") {
+          nextContent.push({
+            ...block,
+            arguments: clipToolCallArguments(
+              block.arguments,
+              profile.toolCallArgChars,
+            ),
+          });
+          continue;
+        }
+        nextContent.push(block);
+      }
+      return { ...message, content: nextContent };
+    }
+    case "bashExecution":
+      return {
+        ...message,
+        ...(typeof message.output === "string"
+          ? {
+              output: truncateHeadTail(message.output, profile.toolResultChars),
+            }
+          : {}),
+      };
+    case "custom":
+      return {
+        ...message,
+        content: clipContentArray(message.content, profile.messageTextChars),
+      };
+    case "branchSummary":
+    case "compactionSummary":
+      return {
+        ...message,
+        ...(typeof message.summary === "string"
+          ? {
+              summary: truncateHeadTail(
+                message.summary,
+                profile.messageTextChars,
+              ),
+            }
+          : {}),
+      };
+    default:
+      return { ...message };
+  }
+}
+
+function estimateSerializedMessagesTokens(messages) {
+  if (!Array.isArray(messages) || messages.length === 0) {
+    return 0;
+  }
+  return estimateUtf8Tokens(serializeConversation(convertToLlm(messages)));
+}
+
+function trimOldestMessagesToTarget(messages, fixedTokens, targetTokens) {
+  if (messages.length <= 1 || !positiveInt(targetTokens)) {
+    return messages;
+  }
+  if (
+    estimateSerializedMessagesTokens(messages) + fixedTokens <=
+    targetTokens
+  ) {
+    return messages;
+  }
+  if (
+    estimateSerializedMessagesTokens(messages.slice(messages.length - 1)) +
+      fixedTokens >
+    targetTokens
+  ) {
+    return messages.slice(messages.length - 1);
+  }
+  let lo = 0;
+  let hi = messages.length - 1;
+  while (lo + 1 < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (
+      estimateSerializedMessagesTokens(messages.slice(mid)) + fixedTokens <=
+      targetTokens
+    ) {
+      hi = mid;
+    } else {
+      lo = mid;
+    }
+  }
+  return messages.slice(hi);
+}
+
+/**
+ * Returns a non-mutating clipped copy of `preparation`, or `null` when
+ * nothing remains or aggressive clipping still cannot fit `targetTokens`.
+ */
+export function clipCompactionPreparation(
+  preparation,
+  level,
+  targetTokens,
+  customInstructions,
+) {
+  if (!preparation || typeof preparation !== "object") {
+    return null;
+  }
+  const profile = COMPACTION_CLIP_PROFILES[level >= 1 ? 1 : 0];
+  let messagesToSummarize = Array.isArray(preparation.messagesToSummarize)
+    ? preparation.messagesToSummarize.map((msg) =>
+        clipCompactionMessage(msg, profile),
+      )
+    : [];
+  let turnPrefixMessages = Array.isArray(preparation.turnPrefixMessages)
+    ? preparation.turnPrefixMessages.map((msg) =>
+        clipCompactionMessage(msg, profile),
+      )
+    : [];
+
+  if (messagesToSummarize.length === 0 && turnPrefixMessages.length === 0) {
+    return null;
+  }
+
+  let clipped = {
+    ...preparation,
+    messagesToSummarize,
+    turnPrefixMessages,
+  };
+
+  if (!profile.dropOldest) {
+    return clipped;
+  }
+
+  const previousSummary =
+    typeof clipped.previousSummary === "string" ? clipped.previousSummary : "";
+  const customText =
+    typeof customInstructions === "string" ? customInstructions : "";
+  const historyFixedTokens =
+    estimateUtf8Tokens(previousSummary) +
+    estimateUtf8Tokens(customText) +
+    Math.ceil(COMPACTION_SUMMARIZATION_OVERHEAD_CHARS / 4);
+  messagesToSummarize = trimOldestMessagesToTarget(
+    messagesToSummarize,
+    historyFixedTokens,
+    targetTokens,
+  );
+
+  if (clipped.isSplitTurn) {
+    const turnPrefixFixedTokens =
+      estimateUtf8Tokens(customText) +
+      Math.ceil(COMPACTION_TURN_PREFIX_OVERHEAD_CHARS / 4);
+    turnPrefixMessages = trimOldestMessagesToTarget(
+      turnPrefixMessages,
+      turnPrefixFixedTokens,
+      targetTokens,
+    );
+  }
+
+  clipped = {
+    ...clipped,
+    messagesToSummarize,
+    turnPrefixMessages,
+  };
+
+  const finalTokens = estimateCompactionTokens(
+    clipped,
+    customInstructions,
+  ).maxRequestTokens;
+  if (positiveInt(targetTokens) && finalTokens > targetTokens) {
+    return null;
+  }
+  return clipped;
+}
+
+/**
+ * Applies the 3-tier pre-compaction admission check:
+ * Tier 1 (> contextWindow): unexecutable;
+ * Tier 2 (> contextWindow - buffer): soft-clip and re-check;
+ * Tier 3 (<= contextWindow - buffer): executable.
+ */
+export function evaluateCompactionAdmission(
+  preparation,
+  contextWindow,
+  customInstructions,
+) {
+  if (!preparation || !positiveInt(contextWindow)) {
+    return {
+      executable: false,
+      tier: 1,
+      estimatedTokens: 0,
+      contextWindow: contextWindow ?? 0,
+      safeLimit: 0,
+    };
+  }
+  const buffer = compactionBufferTokens(contextWindow);
+  const safeLimit = contextWindow - buffer;
+  const estimated = estimateCompactionTokens(
+    preparation,
+    customInstructions,
+  ).maxRequestTokens;
+
+  if (estimated > contextWindow) {
+    return {
+      executable: false,
+      tier: 1,
+      estimatedTokens: estimated,
+      contextWindow,
+      safeLimit,
+    };
+  }
+
+  if (estimated > safeLimit) {
+    const clipped = clipCompactionPreparation(
+      preparation,
+      0,
+      safeLimit,
+      customInstructions,
+    );
+    const clippedTokens = clipped
+      ? estimateCompactionTokens(clipped, customInstructions).maxRequestTokens
+      : Number.POSITIVE_INFINITY;
+    if (!clipped || clippedTokens > safeLimit) {
+      return {
+        executable: false,
+        tier: 2,
+        estimatedTokens: estimated,
+        clippedTokens,
+        contextWindow,
+        safeLimit,
+      };
+    }
+    return {
+      executable: true,
+      tier: 2,
+      preparation: clipped,
+      estimatedTokens: clippedTokens,
+      contextWindow,
+      safeLimit,
+    };
+  }
+
+  return {
+    executable: true,
+    tier: 3,
+    preparation,
+    estimatedTokens: estimated,
+    contextWindow,
+    safeLimit,
+  };
+}
+
+function isHttpErrorStatus(value) {
+  return Number.isInteger(value) && value >= 400 && value <= 599;
+}
+
+function extractBalancedJsonObject(text, startIndex) {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = startIndex; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "{") {
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        return text.slice(startIndex, i + 1);
+      }
+    }
+  }
+  return undefined;
+}
+
+function collectStructuredFieldsFromObject(obj, state) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    return;
+  }
+  for (const key of STRUCTURED_HTTP_STATUS_KEYS) {
+    if (isHttpErrorStatus(obj[key]) && state.statusCode === undefined) {
+      state.statusCode = obj[key];
+    }
+  }
+  if (isHttpErrorStatus(obj.code) && state.statusCode === undefined) {
+    state.statusCode = obj.code;
+  }
+  for (const key of ["code", "errorCode", "error_code", "type", "reason"]) {
+    const value = obj[key];
+    if (typeof value === "string" && value.trim()) {
+      state.tokens.add(value.trim());
+    } else if (
+      typeof value === "number" &&
+      Number.isInteger(value) &&
+      !isHttpErrorStatus(value)
+    ) {
+      state.tokens.add(String(value));
+    }
+  }
+}
+
+function extractStructuredFieldsFromText(text, state) {
+  if (typeof text !== "string" || !text.trim()) {
+    return;
+  }
+  const trimmed = text.trim();
+  if (state.statusCode === undefined) {
+    for (const pattern of STRUCTURED_HTTP_PREFIX_PATTERNS) {
+      const match = trimmed.match(pattern);
+      if (match) {
+        const parsed = Number.parseInt(match[1], 10);
+        if (isHttpErrorStatus(parsed)) {
+          state.statusCode = parsed;
+          break;
+        }
+      }
+    }
+  }
+  for (let i = 0; i < trimmed.length; i += 1) {
+    if (trimmed[i] !== "{") {
+      continue;
+    }
+    const candidate = extractBalancedJsonObject(trimmed, i);
+    if (!candidate) {
+      break;
+    }
+    try {
+      const parsed = JSON.parse(candidate);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        if (
+          parsed.error &&
+          typeof parsed.error === "object" &&
+          !Array.isArray(parsed.error)
+        ) {
+          collectStructuredFieldsFromObject(parsed.error, state);
+        }
+        collectStructuredFieldsFromObject(parsed, state);
+        return;
+      }
+    } catch {
+      // Keep scanning in case a non-JSON brace precedes an embedded JSON object.
+    }
+  }
+}
+
+function isPlainRecord(value) {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function extractProviderStreamErrorEvent(streamEvent) {
+  if (!isPlainRecord(streamEvent)) {
+    return undefined;
+  }
+  if (streamEvent.type === "error") {
+    return isPlainRecord(streamEvent.error) ? streamEvent.error : streamEvent;
+  }
+  if (streamEvent.type === "response.failed") {
+    return isPlainRecord(streamEvent.response?.error)
+      ? streamEvent.response.error
+      : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Classifies a compaction failure strictly from structured fields (stopReason,
+ * HTTP status codes, and API/runtime error codes) without matching error prose.
+ */
+export function classifyCompactionError(response, error, signal, streamError) {
+  if (
+    signal?.aborted ||
+    response?.stopReason === "aborted" ||
+    error?.name === "AbortError"
+  ) {
+    return { kind: "aborted" };
+  }
+  if (response?.stopReason === "length") {
+    return { kind: "too_long" };
+  }
+
+  const state = {
+    statusCode: undefined,
+    tokens: new Set(),
+  };
+
+  if (Array.isArray(response?.diagnostics)) {
+    for (const entry of response.diagnostics) {
+      if (!entry || typeof entry !== "object") {
+        continue;
+      }
+      if (
+        entry.type === "provider_transport_failure" &&
+        typeof entry.details?.fallbackTransport === "string" &&
+        entry.details.fallbackTransport.trim() !== ""
+      ) {
+        continue;
+      }
+      collectStructuredFieldsFromObject(entry.details, state);
+      collectStructuredFieldsFromObject(entry.error, state);
+      if (entry.type === "provider_transport_failure") {
+        state.tokens.add(entry.type);
+      }
+    }
+  }
+
+  if (isPlainRecord(streamError)) {
+    if (isPlainRecord(streamError.error)) {
+      collectStructuredFieldsFromObject(streamError.error, state);
+    }
+    collectStructuredFieldsFromObject(streamError, state);
+  }
+
+  extractStructuredFieldsFromText(response?.errorMessage, state);
+  extractStructuredFieldsFromText(
+    error instanceof Error
+      ? error.message
+      : typeof error === "string"
+        ? error
+        : undefined,
+    state,
+  );
+
+  if (state.statusCode === undefined) {
+    if (isHttpErrorStatus(error?.status)) {
+      state.statusCode = error.status;
+    } else if (isHttpErrorStatus(error?.statusCode)) {
+      state.statusCode = error.statusCode;
+    }
+  }
+  for (const code of [error?.code, error?.cause?.code]) {
+    if (typeof code === "string" && code.trim()) {
+      state.tokens.add(code.trim());
+    }
+  }
+
+  if (
+    state.statusCode === 413 ||
+    [...state.tokens].some((token) => TOO_LONG_ERROR_CODES.has(token))
+  ) {
+    return { kind: "too_long" };
+  }
+  if (
+    FATAL_HTTP_STATUSES.has(state.statusCode) ||
+    [...state.tokens].some((token) => FATAL_ERROR_CODES.has(token))
+  ) {
+    return { kind: "fatal" };
+  }
+  if (
+    RETRYABLE_HTTP_STATUSES.has(state.statusCode) ||
+    [...state.tokens].some((token) => RETRYABLE_ERROR_CODES.has(token))
+  ) {
+    return { kind: "retryable" };
+  }
+  if (state.statusCode === 400) {
+    return { kind: "too_long" };
+  }
+  return { kind: "fatal" };
+}
+
+/**
+ * Runs 3-tier compaction admission followed by at most 2 compression attempts:
+ * one retry with aggressive clipping on `too_long`, or one plain retry on a
+ * transient retryable error.
+ */
+export async function runGuardedCompaction({
+  preparation,
+  contextWindow,
+  customInstructions,
+  signal,
+  conductCompress,
+}) {
+  const admission = evaluateCompactionAdmission(
+    preparation,
+    contextWindow,
+    customInstructions,
+  );
+  if (!admission.executable) {
+    return {
+      status: "unexecutable",
+      detail: `Compaction input (${admission.estimatedTokens} estimated tokens) cannot fit within context window (${admission.contextWindow})`,
+      admission,
+    };
+  }
+
+  let currentPrep = admission.preparation;
+  const aggressiveTarget = Math.max(
+    1024,
+    Math.floor(admission.safeLimit * 0.65),
+  );
+  let lastKind = "fatal";
+  let lastDetail = "Pi compaction failed";
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const outcome = await conductCompress(currentPrep, attempt);
+    if (outcome?.ok) {
+      return {
+        status: "compacted",
+        compaction: outcome.compaction,
+        attempts: attempt + 1,
+      };
+    }
+    const classified = classifyCompactionError(
+      outcome?.response,
+      outcome?.error,
+      signal,
+      outcome?.streamError,
+    );
+    lastKind = classified.kind;
+    if (typeof outcome?.detail === "string" && outcome.detail.trim()) {
+      lastDetail = outcome.detail.trim();
+    }
+    if (classified.kind === "aborted") {
+      return { status: "aborted", attempts: attempt + 1 };
+    }
+    if (attempt === 1) {
+      break;
+    }
+    if (classified.kind === "too_long") {
+      const clipped = clipCompactionPreparation(
+        currentPrep,
+        1,
+        aggressiveTarget,
+        customInstructions,
+      );
+      if (!clipped) {
+        break;
+      }
+      currentPrep = clipped;
+      continue;
+    }
+    if (classified.kind === "retryable") {
+      continue;
+    }
+    break;
+  }
+
+  return lastKind === "too_long"
+    ? { status: "unexecutable", detail: lastDetail, admission }
+    : { status: "failed", detail: lastDetail, admission };
+}
+
+function isCleanAgentEndReply(messages) {
+  if (!Array.isArray(messages)) {
+    return false;
+  }
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (msg?.role === "assistant") {
+      return msg.stopReason === "stop";
+    }
+  }
+  return false;
+}
+
+/**
+ * Registers the 3-tier compaction admission guard and phase-aware fail-fast
+ * short-circuit for compactions that cannot fit within the context window.
+ */
+export function registerCompactionGuard(pi, { compactFn = compact } = {}) {
+  if (typeof pi?.on !== "function") {
+    return false;
+  }
+  let runPhase = "idle";
+  let pendingThresholdOverflow = null;
+  let lastAgentEndCleanReply = false;
+
+  pi.on("session_start", () => {
+    runPhase = "idle";
+    pendingThresholdOverflow = null;
+    lastAgentEndCleanReply = false;
+    return undefined;
+  });
+
+  pi.on("agent_settled", () => {
+    runPhase = "idle";
+    pendingThresholdOverflow = null;
+    lastAgentEndCleanReply = false;
+    return undefined;
+  });
+
+  pi.on("session_before_compact", async (event, ctx) => {
+    pendingThresholdOverflow = null;
+    const phaseAtStart = runPhase;
+    const contextWindow = positiveInt(ctx?.model?.contextWindow);
+    if (
+      !event?.preparation ||
+      !ctx?.model ||
+      contextWindow === undefined ||
+      typeof ctx?.modelRegistry?.streamSimple !== "function"
+    ) {
+      return undefined;
+    }
+
+    let lastResponse;
+    let lastStreamError;
+    const wrappedStreamFn = async (model, context, options) => {
+      const priorOnProviderStreamEvent = options?.onProviderStreamEvent;
+      const wrappedOptions = {
+        ...options,
+        onProviderStreamEvent: async (streamEvent, streamModel) => {
+          const extracted = extractProviderStreamErrorEvent(streamEvent);
+          if (extracted) {
+            lastStreamError = extracted;
+          }
+          if (typeof priorOnProviderStreamEvent === "function") {
+            await priorOnProviderStreamEvent(streamEvent, streamModel);
+          }
+        },
+      };
+      const stream = await ctx.modelRegistry.streamSimple(
+        model,
+        context,
+        wrappedOptions,
+      );
+      return {
+        [Symbol.asyncIterator]: () => stream[Symbol.asyncIterator](),
+        result: async () => {
+          const response = await stream.result();
+          lastResponse = response;
+          return response;
+        },
+      };
+    };
+
+    const conductCompress = async (prep) => {
+      lastResponse = undefined;
+      lastStreamError = undefined;
+      try {
+        const result = await compactFn(
+          prep,
+          ctx.model,
+          undefined,
+          undefined,
+          event.customInstructions,
+          event.signal,
+          ctx.thinkingLevel,
+          wrappedStreamFn,
+          undefined,
+          { enabled: false, maxRetries: 0 },
+          undefined,
+          undefined,
+        );
+        if (event.signal?.aborted || lastResponse?.stopReason === "aborted") {
+          return {
+            ok: false,
+            response: lastResponse,
+            streamError: lastStreamError,
+            detail: "Compaction aborted",
+          };
+        }
+        return { ok: true, compaction: result };
+      } catch (error) {
+        const detail =
+          lastResponse?.errorMessage ||
+          (error instanceof Error ? error.message : String(error));
+        return {
+          ok: false,
+          response: lastResponse,
+          streamError: lastStreamError,
+          error,
+          detail,
+        };
+      }
+    };
+
+    const result = await runGuardedCompaction({
+      preparation: event.preparation,
+      contextWindow,
+      customInstructions: event.customInstructions,
+      signal: event.signal,
+      conductCompress,
+    });
+
+    if (result.status === "compacted") {
+      return { compaction: result.compaction };
+    }
+    if (result.status === "aborted") {
+      return { cancel: true };
+    }
+    if (
+      result.status === "unexecutable" ||
+      (event.reason === "overflow" && result.status === "failed")
+    ) {
+      if (event.reason === "threshold" && phaseAtStart === "post_run") {
+        return { cancel: true };
+      }
+      if (
+        event.reason === "overflow" &&
+        phaseAtStart === "post_run" &&
+        lastAgentEndCleanReply
+      ) {
+        return { cancel: true };
+      }
+      ctx?.ui?.setStatus?.(
+        COMPACTION_FAILURE_STATUS_KEY,
+        JSON.stringify({
+          code: "context_too_long",
+          status: result.status,
+          reason: event.reason,
+          detail: result.detail,
+        }),
+      );
+      if (event.reason === "threshold") {
+        if (phaseAtStart === "running" || phaseAtStart === "starting") {
+          ctx?.abort?.();
+        } else {
+          pendingThresholdOverflow = { detail: result.detail };
+        }
+      }
+      return { cancel: true };
+    }
+    return { cancel: true };
+  });
+
+  pi.on("before_agent_start", (_event, ctx) => {
+    runPhase = "starting";
+    lastAgentEndCleanReply = false;
+    if (!pendingThresholdOverflow) {
+      return undefined;
+    }
+    pendingThresholdOverflow = null;
+    ctx?.abort?.();
+    return undefined;
+  });
+
+  pi.on("agent_start", () => {
+    runPhase = "running";
+    lastAgentEndCleanReply = false;
+    pendingThresholdOverflow = null;
+    return undefined;
+  });
+
+  pi.on("agent_end", (event) => {
+    runPhase = "post_run";
+    pendingThresholdOverflow = null;
+    lastAgentEndCleanReply = isCleanAgentEndReply(event?.messages);
+    return undefined;
+  });
+
+  return true;
+}
+
 // The Daemon loads this extension for every Pi Run to enforce bash pipefail,
 // the shell-text-hook check (POSIX bash and Windows PowerShell), the
 // consecutive shell failure loop guard, permission review, managed MCP
@@ -959,6 +1971,7 @@ export function registerProviderRequestTelemetry(pi) {
 export default async function managedExtension(pi) {
   registerWindowsPowerShellTool(pi);
   registerProviderRequestTelemetry(pi);
+  registerCompactionGuard(pi);
   const strataPinConfig = parseStrataPinConfig(strataPinEnvRaw);
   if (strataPinConfig) {
     registerStrataPinHooks(pi, strataPinConfig);

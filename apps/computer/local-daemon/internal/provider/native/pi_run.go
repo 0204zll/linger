@@ -62,26 +62,27 @@ type piTurn struct {
 
 // piTurnState is what the event stream has taught the turn so far.
 type piTurnState struct {
-	active           bool
-	stopping         bool
-	running          bool
-	sawAssistant     bool
-	aborted          bool
-	settleAborted    bool
-	lengthTruncated  bool
-	requestMaxTokens int
-	failure          string
-	failureCode      string
-	diagnostics      RuntimeFailureDiagnostics
-	output           string
-	textID           string
-	filter           piMarkupFilter
-	thinkingOpen     bool
-	sawThinkingDelta bool
-	thinkingClosed   bool
-	usage            map[string]TokenCount
-	lastUsage        map[string]TokenCount
-	compactions      int64
+	active             bool
+	stopping           bool
+	running            bool
+	sawAssistant       bool
+	aborted            bool
+	compactionOverflow bool
+	settleAborted      bool
+	lengthTruncated    bool
+	requestMaxTokens   int
+	failure            string
+	failureCode        string
+	diagnostics        RuntimeFailureDiagnostics
+	output             string
+	textID             string
+	filter             piMarkupFilter
+	thinkingOpen       bool
+	sawThinkingDelta   bool
+	thinkingClosed     bool
+	usage              map[string]TokenCount
+	lastUsage          map[string]TokenCount
+	compactions        int64
 }
 
 func newPiTurn(runCtx context.Context, cancel context.CancelFunc, p *piProcess, reused bool, fence releaseFence, logger *slog.Logger) *piTurn {
@@ -160,6 +161,7 @@ func (t *piTurn) resetForContinuation() {
 	defer t.mu.Unlock()
 	t.settled = make(chan struct{})
 	t.settledClosed = false
+	t.compactionOverflow = false
 	t.settleAborted = false
 	t.sawAssistant = false
 	t.lengthTruncated = false
@@ -276,6 +278,32 @@ func (t *piTurn) observeProviderRequest(payload string) {
 	}
 	if meta.ContextWindow > 0 {
 		t.contextWindow = meta.ContextWindow
+	}
+}
+
+func (t *piTurn) observeCompactionFailure(payload string) {
+	var meta piCompactionFailureMeta
+	if json.Unmarshal([]byte(payload), &meta) != nil || meta.Code != "context_too_long" {
+		return
+	}
+	detail := strings.TrimSpace(meta.Detail)
+	if detail == "" {
+		detail = "Pi compaction cannot fit within context window"
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.aborted || (!t.active && t.sawAssistant && t.failure == "") {
+		return
+	}
+	if t.lengthTruncated && t.failureCode != "context_too_long" && meta.Status != "unexecutable" {
+		return
+	}
+	t.compactionOverflow = true
+	t.aborted = false
+	t.failureCode = "context_too_long"
+	t.diagnostics.Code = "contextWindowExceeded"
+	if t.failure == "" || !t.sawAssistant {
+		t.failure = detail
 	}
 }
 

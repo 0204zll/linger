@@ -22,10 +22,21 @@ const (
 // carrying the outgoing provider request's effective output cap and model bounds.
 const piProviderRequestStatusKey = "linger.provider_request"
 
+// piCompactionFailureStatusKey names the fire-and-forget extension status update
+// emitted when guarded Pi compaction cannot execute or recover within context bounds.
+const piCompactionFailureStatusKey = "linger.compaction_failure"
+
 type piProviderRequestMeta struct {
 	RequestMaxTokens int `json:"requestMaxTokens"`
 	ModelMaxTokens   int `json:"modelMaxTokens"`
 	ContextWindow    int `json:"contextWindow"`
+}
+
+type piCompactionFailureMeta struct {
+	Code   string `json:"code"`
+	Status string `json:"status"`
+	Reason string `json:"reason"`
+	Detail string `json:"detail"`
 }
 
 // piVerdict is the answer the managed extension parses.
@@ -60,6 +71,12 @@ func (p *piProcess) answerDialog(frame []byte) {
 	if request.Method == "setStatus" && request.StatusKey == piProviderRequestStatusKey {
 		if turn := p.boundTurn(); turn != nil {
 			turn.observeProviderRequest(request.StatusText)
+		}
+		return
+	}
+	if request.Method == "setStatus" && request.StatusKey == piCompactionFailureStatusKey {
+		if turn := p.boundTurn(); turn != nil {
+			turn.observeCompactionFailure(request.StatusText)
 		}
 		return
 	}

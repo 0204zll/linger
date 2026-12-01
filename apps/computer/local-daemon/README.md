@@ -633,6 +633,20 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   `MCP_UI_TOTAL_BLOCK_THRESHOLD = 6`), and blocks after 2 consecutive guard
   failures (`UI_NO_ACTION` / `UI_LOOP_GUARD`,
   `MCP_UI_GUARD_BLOCK_THRESHOLD = 2`) so repeated failing retries stop early.
+  `pi-mcp.mjs` also guards `session_before_compact` with a 3-tier token
+  admission check (`estimateCompactionTokens`), bounded 2-attempt compaction
+  retries using soft and binary-search prefix clipping plus `onProviderStreamEvent`
+  SSE error capture, and Run-phase tracking across `session_start`,
+  `before_agent_start`, `agent_start`, `agent_end`, and `agent_settled`:
+  unexecutable `threshold` compactions arm a one-shot `before_agent_start`
+  abort pre-run or call `ctx.abort()` immediately mid-run (leaving post-run
+  threshold checks non-fatal), and emit structured JSON on
+  `ctx.ui.setStatus("linger.compaction_failure", ...)` (`{code: "context_too_long", status, reason, detail}`)
+  unless a post-run check follows a clean assistant reply. Daemon maps those
+  unexecutable/overflow compaction failures (when not cancelled or preceded by a
+  clean reply or transient non-overflow `length` truncation) to
+  `context_too_long` / `contextWindowExceeded` instead of letting an aborted
+  turn wait or fail as interrupted.
 - Antigravity runs the same `permission.ShellTextRewritten` check inside its
   managed `PreToolUse` hook for `run_command` (except on Windows, where shells
   are PowerShell), returning `{"decision":"deny","reason":...}` so the model

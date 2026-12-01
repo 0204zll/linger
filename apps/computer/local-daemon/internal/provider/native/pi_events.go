@@ -211,6 +211,7 @@ func (t *piTurn) noteFailure(message string) {
 	t.mu.Lock()
 	t.failure = message
 	t.aborted = false
+	t.compactionOverflow = false
 	t.lengthTruncated = false
 	t.failureCode = failureCode
 	t.diagnostics = diagnostics
@@ -320,33 +321,39 @@ func (t *piTurn) applyMessageEnd(message piWireMessage, observed time.Time) {
 	if !t.oneShot {
 		t.output = piFilterMarkup(t.output)
 	}
-	t.failure = ""
-	t.failureCode = ""
-	t.diagnostics = RuntimeFailureDiagnostics{}
-	t.lengthTruncated = false
-	t.aborted = message.StopReason == "aborted"
-	switch {
-	case message.StopReason == "error":
-		t.failure = message.ErrorMessage
-		if t.failure == "" {
-			t.failure = "Pi assistant message stopped: " + message.StopReason
-		}
-		t.failureCode = errorFailureCode
-		t.diagnostics = errorDiagnostics
-	case t.aborted:
-		t.failure = message.ErrorMessage
-		if t.failure == "" {
-			t.failure = "Pi assistant message stopped: " + message.StopReason
-		}
-	case message.StopReason == "length" && !t.prefillOnly:
-		t.lengthTruncated = true
-		t.failure = "Pi assistant response truncated by token limit (stopReason=length)"
-		if detail := strings.TrimSpace(message.ErrorMessage); detail != "" {
-			t.failure += ": " + detail
-		}
-		if piLengthIndicatesContextOverflow(message, t.contextWindow, t.maxTokens, requestMaxTokens) {
-			t.failureCode = "context_too_long"
-			t.diagnostics.Code = "contextWindowExceeded"
+	if t.compactionOverflow && message.StopReason == "aborted" {
+		t.aborted = false
+		t.lengthTruncated = false
+	} else {
+		t.failure = ""
+		t.failureCode = ""
+		t.diagnostics = RuntimeFailureDiagnostics{}
+		t.compactionOverflow = false
+		t.lengthTruncated = false
+		t.aborted = message.StopReason == "aborted"
+		switch {
+		case message.StopReason == "error":
+			t.failure = message.ErrorMessage
+			if t.failure == "" {
+				t.failure = "Pi assistant message stopped: " + message.StopReason
+			}
+			t.failureCode = errorFailureCode
+			t.diagnostics = errorDiagnostics
+		case t.aborted:
+			t.failure = message.ErrorMessage
+			if t.failure == "" {
+				t.failure = "Pi assistant message stopped: " + message.StopReason
+			}
+		case message.StopReason == "length" && !t.prefillOnly:
+			t.lengthTruncated = true
+			t.failure = "Pi assistant response truncated by token limit (stopReason=length)"
+			if detail := strings.TrimSpace(message.ErrorMessage); detail != "" {
+				t.failure += ": " + detail
+			}
+			if piLengthIndicatesContextOverflow(message, t.contextWindow, t.maxTokens, requestMaxTokens) {
+				t.failureCode = "context_too_long"
+				t.diagnostics.Code = "contextWindowExceeded"
+			}
 		}
 	}
 	response := ModelResponse{Model: message.Model}

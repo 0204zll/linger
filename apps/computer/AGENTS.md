@@ -140,7 +140,11 @@
   stops for that cancellation and cleanup is confirmed. If Pi reports an abort
   while the cancellation RPC is pending, the Daemon gives Pi a bounded grace
   period to report whether the cancellation stopped that turn. An independent Pi
-  abort ends the Run as interrupted, including when a yield arrives late.
+  abort ends the Run as interrupted, including when a yield arrives late, unless
+  the managed extension previously reported an unexecutable pre-run or mid-run
+  compaction via `linger.compaction_failure` (then the Daemon classifies the
+  abort as `failed` with `context_too_long` / `contextWindowExceeded`, while
+  caller/scheduler cancellation still takes precedence).
 
 - Default tests use deterministic providers and real fixture child processes;
   they never call a live model.
