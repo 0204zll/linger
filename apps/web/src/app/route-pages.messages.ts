@@ -6,7 +6,6 @@ export const routePagesMessages = defineMessages("routePages", {
   openMessages: "Open Messages",
   loadingError: "TeamHub loading error",
   rooms: "Rooms",
-  roomNavigation: "Room navigation",
   backToRooms: "Back to my Rooms",
   roomRestrictedTitle: "This Room is not available to you",
   pageRestrictedTitle: "This page is not available to you",

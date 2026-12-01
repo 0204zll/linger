@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 
+import { desktopLocalServerCheck } from "@/app/desktop-shell";
 import { translate } from "@/i18n/language";
 
 import { computersMessages } from "./computers.messages";
@@ -25,31 +26,6 @@ const desktopComputerApi = (): DesktopComputerApi | undefined =>
     ? undefined
     : (window as { lingerDesktop?: { computer?: DesktopComputerApi } })
         .lingerDesktop?.computer;
-
-interface DesktopLocalServerProbe {
-  owned?(): Promise<boolean>;
-}
-
-interface DesktopLocalAccountProbe {
-  available?(): Promise<boolean>;
-}
-
-const desktopLocalServerCheck = (): (() => Promise<boolean>) | undefined => {
-  if (typeof window === "undefined") return undefined;
-  const desktop = (
-    window as {
-      lingerDesktop?: {
-        localServer?: DesktopLocalServerProbe;
-        localAccount?: DesktopLocalAccountProbe;
-      };
-    }
-  ).lingerDesktop;
-  if (typeof desktop?.localServer?.owned === "function")
-    return () => desktop.localServer!.owned!();
-  if (typeof desktop?.localAccount?.available === "function")
-    return () => desktop.localAccount!.available!();
-  return undefined;
-};
 
 /**
  * Whether the active server ships a downloadable CLI Computer release.

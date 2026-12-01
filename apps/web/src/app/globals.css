@@ -1493,31 +1493,34 @@ a[href][aria-disabled="true"],
   }
 }
 
-.ui-button-compact {
-  height: 1.75rem;
-  border-radius: 999px;
-}
+@layer components {
+  .ui-button-compact {
+    height: 1.75rem;
+    border-radius: 999px;
+  }
 
-.ui-button-default {
-  height: 2rem;
-  border-radius: 6px;
-}
+  .ui-button-default {
+    height: 2rem;
+    border-radius: 6px;
+  }
 
-.ui-button-large {
-  height: 2.25rem;
-  border-radius: 8px;
-}
+  .ui-button-large {
+    height: 2.25rem;
+    border-radius: 8px;
+    padding-inline: 1rem;
+  }
 
-.ui-button-icon {
-  width: 2rem;
-  height: 2rem;
-  border-radius: 8px;
-}
+  .ui-button-icon {
+    width: 2rem;
+    height: 2rem;
+    border-radius: 8px;
+  }
 
-.ui-button-icon-compact {
-  width: 1.75rem;
-  height: 1.75rem;
-  border-radius: 8px;
+  .ui-button-icon-compact {
+    width: 1.75rem;
+    height: 1.75rem;
+    border-radius: 8px;
+  }
 }
 
 .workspace-nav-row {
@@ -5579,4 +5582,173 @@ button.question-choice:focus-visible {
 :root[data-desktop-chrome="inset"]
   :is(.voice-mode-window, .recording-window-frame) {
   -webkit-app-region: no-drag;
+}
+
+/* Unreachable connection surface: ambient radial halo and sculptural mark. */
+.unreachable-halo {
+  background: radial-gradient(
+    circle,
+    rgba(238, 228, 210, 0.42) 0%,
+    rgba(246, 241, 231, 0.16) 42%,
+    rgba(252, 252, 250, 0) 70%
+  );
+  transition:
+    opacity 420ms var(--ease-town),
+    transform 420ms var(--ease-town),
+    background 420ms var(--ease-town);
+}
+.unreachable-stage[data-state="reconnecting"] .unreachable-halo {
+  background: radial-gradient(
+    circle,
+    rgba(245, 166, 75, 0.13) 0%,
+    rgba(242, 232, 214, 0.22) 38%,
+    rgba(252, 252, 250, 0) 70%
+  );
+  animation: unreachable-halo-breathe 2.6s ease-in-out infinite;
+}
+.unreachable-stage[data-state="recovered"] .unreachable-halo {
+  background: radial-gradient(
+    circle,
+    rgba(245, 166, 75, 0.16) 0%,
+    rgba(241, 231, 212, 0.24) 40%,
+    rgba(252, 252, 250, 0) 72%
+  );
+}
+.unreachable-stage[data-state="offline"] .unreachable-halo {
+  opacity: 0.5;
+}
+.unreachable-shake {
+  animation: unreachable-gentle-shake 280ms var(--ease-town);
+}
+.unreachable-sculpt-body {
+  fill: rgba(26, 25, 23, 0);
+  stroke-width: 1.55;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  transition:
+    fill 360ms var(--app-ease-spring),
+    stroke 360ms var(--ease-town),
+    opacity 300ms var(--ease-town);
+}
+.unreachable-sculpt-orb {
+  fill: rgba(245, 166, 75, 0);
+  stroke: var(--app-sculpt-orb-stroke);
+  stroke-width: 1.55;
+  transform-origin: 78px 46px;
+  transition:
+    fill 360ms var(--app-ease-spring),
+    stroke 360ms var(--ease-town),
+    transform 360ms var(--app-ease-spring),
+    opacity 300ms var(--ease-town);
+}
+.unreachable-sculpt-trace {
+  fill: none;
+  stroke: var(--app-ink);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-dasharray: 48 220;
+  stroke-dashoffset: 0;
+  opacity: 0;
+  transition: opacity 250ms var(--ease-town);
+}
+.unreachable-sculpt-slash {
+  stroke: hsl(var(--town-muted-foreground) / 0.45);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  opacity: 0;
+  transition: opacity 220ms var(--ease-town);
+}
+.unreachable-stage[data-state="reconnecting"] .unreachable-sculpt-orb {
+  fill: rgba(245, 166, 75, 0.85);
+  stroke: rgba(245, 166, 75, 0.9);
+  animation: unreachable-orb-breathe 2s ease-in-out infinite;
+}
+.unreachable-stage[data-state="reconnecting"] .unreachable-sculpt-trace {
+  opacity: 0.42;
+  animation: unreachable-trace-glide 2.2s linear infinite;
+}
+.unreachable-stage[data-state="local"] .unreachable-sculpt-orb {
+  fill: rgba(245, 166, 75, 0.24);
+  stroke: var(--app-sculpt-orb-local-stroke);
+  animation: unreachable-orb-breathe 2.8s ease-in-out infinite;
+}
+.unreachable-stage[data-state="offline"] .unreachable-sculpt-body {
+  opacity: 0.65;
+}
+.unreachable-stage[data-state="offline"] .unreachable-sculpt-orb {
+  opacity: 0.5;
+  transform: translate(3px, -3px);
+}
+.unreachable-stage[data-state="offline"] .unreachable-sculpt-slash {
+  opacity: 1;
+}
+.unreachable-stage[data-state="persistent"] .unreachable-sculpt-orb {
+  stroke: hsl(var(--town-warning) / 0.72);
+  fill: hsl(var(--town-warning) / 0.12);
+}
+.unreachable-stage[data-state="recovered"] .unreachable-sculpt-body {
+  fill: var(--app-ink);
+  stroke: var(--app-ink);
+}
+.unreachable-stage[data-state="recovered"] .unreachable-sculpt-orb {
+  fill: var(--app-brand-amber);
+  stroke: var(--app-brand-amber);
+  transform: scale(1.04);
+}
+@keyframes unreachable-halo-breathe {
+  0%,
+  100% {
+    transform: scale(0.97);
+    opacity: 0.85;
+  }
+  50% {
+    transform: scale(1.04);
+    opacity: 1;
+  }
+}
+@keyframes unreachable-gentle-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  25% {
+    transform: translateX(-4px);
+  }
+  60% {
+    transform: translateX(3px);
+  }
+  85% {
+    transform: translateX(-1px);
+  }
+}
+@keyframes unreachable-orb-breathe {
+  0%,
+  100% {
+    opacity: 0.42;
+    transform: scale(0.95);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.05);
+  }
+}
+@keyframes unreachable-trace-glide {
+  from {
+    stroke-dashoffset: 268;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .unreachable-halo,
+  .unreachable-shake,
+  .unreachable-sculpt-body,
+  .unreachable-sculpt-orb,
+  .unreachable-sculpt-trace,
+  .unreachable-sculpt-slash {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
 }
