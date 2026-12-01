@@ -57,7 +57,10 @@ func TestOutlookCalendarListenerMigrationUpgradesSingleSpecOutlookRoutines(t *te
 			 'Multi trigger','Judge events','actor_agent_a','UTC',true,
 			 'actor_agent_a','anotherme_proactive_listener:conn_outlook_multi',
 			 '[{"type":"outlook","account":"conn_outlook_multi","poll_interval_seconds":600},{"type":"gmail","account":"conn_gmail","poll_interval_seconds":600}]'::jsonb);
-
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
 		INSERT INTO room_routine_listeners(
 			id,tenant_id,room_id,routine_id,ordinal,kind,connection_id,poll_cursor,poll_next_at,poll_interval_seconds
 		) VALUES
