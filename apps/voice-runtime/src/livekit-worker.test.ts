@@ -7,9 +7,11 @@ import {
   eventId,
   giveUpOnLocalAsrFailure,
   localAsrFlushTimeoutMs,
+  localRecordingAsrFlushTimeoutMs,
   publisherAbsence,
   reportVoiceObservationWithRetry,
   retryVoiceTrackConsumer,
+  shutdownFlushTimeoutMs,
   teamHubCallbackRetryDelaysMs,
   VoiceTrackWorker,
   waitForAudioCompletionOrEventFailure,
@@ -86,6 +88,70 @@ describe("VoiceTrackWorker identities", () => {
       ).catch((error: unknown) => voiceTrackFailureCode(error));
       await vi.advanceTimersByTimeAsync(10);
       await expect(flushed).resolves.toBe("asr_finish_timeout");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds combined finish and event drain inside the shutdown deadline while reserving track_ended budget", async () => {
+    vi.useFakeTimers();
+    try {
+      const startedAt = Date.now();
+      const flushDeadlineMs = startedAt + shutdownFlushTimeoutMs - 8_000;
+      let finishDoneAt = 0;
+      const slowFinish = () =>
+        new Promise<void>((resolve) => {
+          setTimeout(() => {
+            finishDoneAt = Date.now();
+            resolve();
+          }, 44_000);
+        });
+      const slowDrain = new Promise<void>((resolve) => {
+        setTimeout(resolve, 69_000); // 25s after finish at t=44s
+      });
+      const flushed = waitForASRFlush(
+        { finish: slowFinish },
+        slowDrain,
+        localRecordingAsrFlushTimeoutMs,
+        30_000,
+        () => flushDeadlineMs,
+      ).catch((error: unknown) => ({
+        code: voiceTrackFailureCode(error),
+        at: Date.now() - startedAt,
+      }));
+
+      await vi.advanceTimersByTimeAsync(44_000);
+      expect(finishDoneAt - startedAt).toBe(44_000);
+
+      // Remaining budget until flushDeadlineMs (57s) is 13s, leaving 8s before
+      // the 65s shutdown ceiling for reportTrackEnded and cleanup.
+      await vi.advanceTimersByTimeAsync(13_000);
+      await expect(flushed).resolves.toEqual({
+        code: "asr_drain_timeout",
+        at: 57_000,
+      });
+
+      // When drain finishes within the remaining 13s window, flush succeeds
+      // with full track_ended callback headroom left before 65s.
+      const okStart = Date.now();
+      const okDeadline = okStart + shutdownFlushTimeoutMs - 8_000;
+      const okFlush = waitForASRFlush(
+        {
+          finish: () =>
+            new Promise<void>((resolve) => {
+              setTimeout(resolve, 44_000);
+            }),
+        },
+        new Promise<void>((resolve) => {
+          setTimeout(resolve, 54_000);
+        }),
+        localRecordingAsrFlushTimeoutMs,
+        30_000,
+        () => okDeadline,
+      );
+      await vi.advanceTimersByTimeAsync(54_000);
+      await expect(okFlush).resolves.toBeUndefined();
+      expect(Date.now() - okStart).toBe(54_000);
     } finally {
       vi.useRealTimers();
     }

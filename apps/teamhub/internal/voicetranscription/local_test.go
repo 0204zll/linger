@@ -1,6 +1,7 @@
 package voicetranscription
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -199,5 +201,168 @@ func TestLocalTranscriberRejectsUnconfiguredTarget(t *testing.T) {
 	}
 	if !strings.Contains(ErrProviderNotConfigured.Error(), "voice transcription") {
 		t.Fatalf("unexpected error text: %v", ErrProviderNotConfigured)
+	}
+}
+
+type blockingReadCloser struct {
+	ctx context.Context
+}
+
+func (b blockingReadCloser) Read(_ []byte) (int, error) {
+	<-b.ctx.Done()
+	return 0, b.ctx.Err()
+}
+
+func (blockingReadCloser) Close() error { return nil }
+
+func TestLocalTranscriberDirectBodyTimeoutMapsToProviderTimeout(t *testing.T) {
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       blockingReadCloser{ctx: r.Context()},
+			}, nil
+		}),
+	}
+	transcriber, err := NewLocalTranscriber(LocalConfig{
+		DirectURL:  "http://127.0.0.1:18220",
+		HTTPClient: client,
+	}, LocalTarget{ModelID: "whisper-large-v3-turbo"})
+	if err != nil {
+		t.Fatalf("NewLocalTranscriber: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	_, err = transcriber.TranscribeArchivePCM(ctx, make([]byte, 3200))
+	if !errors.Is(err, ErrProviderTimeout) {
+		t.Fatalf("slow body after 200 header -> err = %v, want ErrProviderTimeout", err)
+	}
+	if errors.Is(err, ErrInvalidProviderResponse) {
+		t.Fatalf("slow body must not be classified as ErrInvalidProviderResponse")
+	}
+}
+
+func TestLocalTranscriberRejectsMalformedPayloadsAndAcceptsExplicitSilence(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		body    string
+		wantErr error
+	}{
+		{name: "null payload", body: "null", wantErr: ErrInvalidProviderPayload},
+		{name: "empty object missing text", body: "{}", wantErr: ErrInvalidProviderPayload},
+		{name: "null text field", body: `{"text":null}`, wantErr: ErrInvalidProviderPayload},
+		{name: "non-string text field", body: `{"text":123}`, wantErr: ErrInvalidProviderPayload},
+		{name: "truncated json", body: `{"text":"hi`, wantErr: ErrInvalidProviderPayload},
+		{name: "explicit empty silence", body: `{"text":""}`, wantErr: nil},
+	} {
+		t.Run("direct/"+tc.name, func(t *testing.T) {
+			client := &http.Client{
+				Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(bytes.NewBufferString(tc.body)),
+					}, nil
+				}),
+			}
+			transcriber, err := NewLocalTranscriber(LocalConfig{
+				DirectURL:  "http://127.0.0.1:18220",
+				HTTPClient: client,
+			}, LocalTarget{ModelID: "whisper-large-v3-turbo"})
+			if err != nil {
+				t.Fatalf("NewLocalTranscriber: %v", err)
+			}
+			segments, err := transcriber.TranscribeArchivePCM(context.Background(), make([]byte, 3200))
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("body %q -> err = %v, want %v", tc.body, err, tc.wantErr)
+				}
+				if errors.Is(err, ErrInvalidProviderResponse) {
+					t.Fatalf("body %q must not map to ErrInvalidProviderResponse", tc.body)
+				}
+				return
+			}
+			if err != nil || len(segments) != 0 {
+				t.Fatalf("silence body %q -> (%+v, %v), want empty nil", tc.body, segments, err)
+			}
+		})
+	}
+
+	// Relay 200 with missing text must also fail rather than committing silence.
+	relayClient := testHandlerClient(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	})
+	relayTranscriber, err := NewLocalTranscriber(LocalConfig{
+		RelayURL:   "http://node-services.local",
+		RelayToken: "secret",
+		HTTPClient: relayClient,
+	}, LocalTarget{TenantID: "t1", OwnerActorID: "a1", ComputerID: "c1"})
+	if err != nil {
+		t.Fatalf("NewLocalTranscriber relay: %v", err)
+	}
+	if _, err := relayTranscriber.TranscribeArchivePCM(context.Background(), make([]byte, 3200)); !errors.Is(err, ErrInvalidProviderPayload) {
+		t.Fatalf("relay empty object -> err = %v, want ErrInvalidProviderPayload", err)
+	}
+}
+
+func TestLocalTranscriberDistinguishesPermanentRelay502FromProxy502(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		want   error
+	}{
+		{
+			name:   "permanent daemon tool missing 502",
+			status: http.StatusBadGateway,
+			body:   `{"error":{"code":"TOOL_NOT_INSTALLED","message":"localmodels tool is not installed","request_id":"req_1"}}`,
+			want:   ErrProviderRejected,
+		},
+		{
+			name:   "permanent sidecar 4xx 502",
+			status: http.StatusBadGateway,
+			body:   `{"error":{"code":"SIDECAR_HTTP_400","message":"unsupported audio","request_id":"req_2"}}`,
+			want:   ErrProviderRejected,
+		},
+		{
+			name:   "permanent speech unsupported 502",
+			status: http.StatusBadGateway,
+			body:   `{"error":{"code":"SPEECH_UNSUPPORTED","message":"speech unsupported","request_id":"req_3"}}`,
+			want:   ErrProviderRejected,
+		},
+		{
+			name:   "generic html proxy 502 stays retryable",
+			status: http.StatusBadGateway,
+			body:   `<html><body>502 Bad Gateway</body></html>`,
+			want:   ErrProviderFailure,
+		},
+		{
+			name:   "retryable sidecar 5xx 503 stays retryable",
+			status: http.StatusServiceUnavailable,
+			body:   `{"error":{"code":"LOCAL_COMPUTER_OFFLINE","message":"offline","request_id":"req_4"}}`,
+			want:   ErrProviderFailure,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := testHandlerClient(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			})
+			transcriber, err := NewLocalTranscriber(LocalConfig{
+				RelayURL:   "http://node-services.local",
+				RelayToken: "secret",
+				HTTPClient: client,
+			}, LocalTarget{TenantID: "t1", OwnerActorID: "a1", ComputerID: "c1"})
+			if err != nil {
+				t.Fatalf("NewLocalTranscriber: %v", err)
+			}
+			_, err = transcriber.TranscribeArchivePCM(context.Background(), make([]byte, 3200))
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("status=%d body=%s -> err = %v, want %v", tc.status, tc.body, err, tc.want)
+			}
+		})
 	}
 }

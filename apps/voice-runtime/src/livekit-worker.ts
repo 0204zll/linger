@@ -27,15 +27,20 @@ import { VoiceFailure } from "./voice-failure.js";
 import { isLocalModelFailure } from "./local-asr.js";
 
 const defaultAsrFlushTimeoutMs = 5_000;
+export const localAsrFlushTimeoutMs = 20_000;
 /**
  * Local speech decodes queued segments serially on the owner's machine.
- * Give recording stop enough room to drain backlog while reserving shutdown
- * budget for draining remaining callbacks and track_ended.
+ * Give recording stop up to 45 s to drain backlog; during shutdown the
+ * absolute 65 s deadline bounds finish + event drain while reserving budget
+ * for the final track_ended callback. Dictation keeps localAsrFlushTimeoutMs.
  */
-export const localAsrFlushTimeoutMs = 45_000;
+export const localRecordingAsrFlushTimeoutMs = 45_000;
 const dictationOuterFlushFloorMs = 20_000;
 const dictationOuterFlushHeadroomMs = 2_000;
 const teamHubCallbackBudgetMs = 8_000;
+export const shutdownFlushTimeoutMs = 65_000;
+const asrDrainTimeoutMs = 30_000;
+const minimumAsrDrainReserveMs = teamHubCallbackBudgetMs;
 export const teamHubCallbackRetryDelaysMs = [
   100, 250, 500, 1_000, 2_000, 4_000,
 ] as const;
@@ -67,6 +72,7 @@ interface CurrentVoiceTrack {
 export class VoiceTrackWorker {
   private readonly active = new Set<Promise<void>>();
   private readonly shutdownController = new AbortController();
+  private shutdownDeadlineMs?: number;
   private sessionCreatedAtMs = 0;
   private currentTrack?: CurrentVoiceTrack;
   private trackTail: Promise<void> = Promise.resolve();
@@ -265,12 +271,13 @@ export class VoiceTrackWorker {
     }, 1_000);
     ctx.addShutdownCallback(async () => {
       clearInterval(idleTimer);
+      this.shutdownDeadlineMs = Date.now() + shutdownFlushTimeoutMs;
       this.shutdownController.abort();
       this.currentTrack?.controller.abort();
       try {
         await withTimeout(
           Promise.all(this.active),
-          65_000,
+          shutdownFlushTimeoutMs,
           "Voice Runtime shutdown flush timed out",
         );
       } catch {
@@ -415,7 +422,11 @@ export class VoiceTrackWorker {
                 dictationOuterFlushHeadroomMs,
             )
           : this.asrFlushTimeoutMs,
-        30_000,
+        asrDrainTimeoutMs,
+        () =>
+          this.shutdownDeadlineMs === undefined
+            ? undefined
+            : this.shutdownDeadlineMs - teamHubCallbackBudgetMs,
       );
       await this.reportTrackEnded(
         voiceSessionId,
@@ -1150,16 +1161,33 @@ export const waitForASRFlush = async (
   eventTask: Promise<void>,
   timeoutMs: number,
   drainTimeoutMs = timeoutMs,
+  getFlushDeadlineMs?: () => number | undefined,
 ) => {
+  const initialDeadlineMs = getFlushDeadlineMs?.();
+  const finishTimeoutMs =
+    initialDeadlineMs === undefined
+      ? timeoutMs
+      : Math.max(
+          1,
+          Math.min(
+            timeoutMs,
+            initialDeadlineMs - Date.now() - minimumAsrDrainReserveMs,
+          ),
+        );
   await withTimeout(
     stream.finish(),
-    timeoutMs,
+    finishTimeoutMs,
     "ASR finish timed out",
     "asr_finish_timeout",
   );
+  const drainDeadlineMs = getFlushDeadlineMs?.();
+  const effectiveDrainTimeoutMs =
+    drainDeadlineMs === undefined
+      ? drainTimeoutMs
+      : Math.max(1, Math.min(drainTimeoutMs, drainDeadlineMs - Date.now()));
   await withTimeout(
     eventTask,
-    drainTimeoutMs,
+    effectiveDrainTimeoutMs,
     "ASR final drain timed out",
     "asr_drain_timeout",
   );

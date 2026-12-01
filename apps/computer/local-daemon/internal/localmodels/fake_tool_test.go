@@ -273,6 +273,14 @@ func runFakeSpeechTool(state string, args []string) int {
 		_, _ = fmt.Sscan(string(rawDelay), &delay)
 		time.Sleep(time.Duration(delay) * time.Millisecond)
 	}
+	if rawExit, err := os.ReadFile(filepath.Join(state, "speech-"+verb+"-exit")); err == nil {
+		var exit int
+		_, _ = fmt.Sscan(string(rawExit), &exit)
+		if exit != 0 {
+			fmt.Fprintf(os.Stderr, "simulated %s failure\n", verb)
+			return exit
+		}
+	}
 	if verb == "download" && len(args) >= 2 && args[1] == "bad-model" {
 		fmt.Println(`{"schema":"localmodels.speech-event/v1","event":"error","ok":false,"code":"MODEL_UNKNOWN","message":"unknown","model":"bad-model"}`)
 		return 2

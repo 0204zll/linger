@@ -9,6 +9,7 @@ import (
 
 var (
 	ErrInvalidInput            = errors.New("invalid voice transcription input")
+	ErrInvalidProviderPayload  = errors.New("malformed voice transcription provider payload")
 	ErrInvalidProviderResponse = errors.New("invalid voice transcription provider response")
 	ErrProviderFailure         = errors.New("voice transcription provider failed")
 	ErrProviderRateLimited     = errors.New("voice transcription provider rate limited")

@@ -85,7 +85,7 @@ func (s *Service) recoverTranscriptStep(ctx context.Context, captureID string) (
 	}
 	status, code := "pending", transcriptRecoveryUnavailableCode
 	var constraint *pgconn.PgError
-	if errors.Is(err, voicetranscription.ErrProviderRejected) || errors.Is(err, voicetranscription.ErrInvalidInput) || errors.Is(err, voicetranscription.ErrInvalidProviderResponse) || errors.Is(err, pgx.ErrNoRows) || (errors.As(err, &constraint) && constraint.Code == "23505") {
+	if errors.Is(err, voicetranscription.ErrProviderRejected) || errors.Is(err, voicetranscription.ErrInvalidInput) || errors.Is(err, voicetranscription.ErrInvalidProviderPayload) || errors.Is(err, voicetranscription.ErrInvalidProviderResponse) || errors.Is(err, pgx.ErrNoRows) || (errors.As(err, &constraint) && constraint.Code == "23505") {
 		status, code = "failed", "asr_recovery_rejected"
 	}
 	if errors.Is(err, errRecoverySpliceConflict) {

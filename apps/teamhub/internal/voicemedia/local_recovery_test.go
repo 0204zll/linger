@@ -3,9 +3,11 @@ package voicemedia
 import (
 	"bytes"
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/voicetranscription"
 )
 
@@ -137,5 +139,105 @@ func TestLocalRecoveryPipelineHandlesUntimedLocalizedTail(t *testing.T) {
 	}
 	if len(merged) != 3 || merged[0].StartMS != 47_400 || merged[len(merged)-1].EndMS != totalMS {
 		t.Fatalf("unexpected merged segments: %+v", merged)
+	}
+}
+
+func TestResolveArchiveRecoveryQueryErrorDoesNotFallbackToCloud(t *testing.T) {
+	dbErr := errors.New("connection reset by peer")
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "transient db error", err: dbErr},
+		{name: "missing session row", err: pgx.ErrNoRows},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service := New(nil, nil, nil)
+			sonioxKeyCalls := 0
+			soniox := voicetranscription.NewKeyedSonioxTranscriber(func(context.Context) (string, error) {
+				sonioxKeyCalls++
+				return "soniox-live-key", nil
+			}, voicetranscription.SonioxConfig{})
+			service.SetArchiveTranscriber(soniox, func(text string) string { return text })
+
+			localResolveCalls := 0
+			service.SetLocalArchiveTranscriber(func(SpeechDispatchConfig) (voicetranscription.ArchiveTranscriber, bool) {
+				localResolveCalls++
+				return nil, false
+			})
+			service.speechConfigReader = func(context.Context, string) ([]byte, error) {
+				return nil, tc.err
+			}
+
+			asr, _, _, ready, err := service.resolveArchiveRecovery(t.Context(), "capture_1")
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("resolveArchiveRecovery err = %v, want %v", err, tc.err)
+			}
+			if asr != nil || ready {
+				t.Fatalf("resolveArchiveRecovery = (asr=%v, ready=%v), want (nil, false)", asr != nil, ready)
+			}
+			if sonioxKeyCalls != 0 {
+				t.Fatalf("Soniox key queried %d times on speech_config error, want 0", sonioxKeyCalls)
+			}
+			if localResolveCalls != 0 {
+				t.Fatalf("local resolver called %d times on speech_config error, want 0", localResolveCalls)
+			}
+		})
+	}
+
+	// A successful NULL/empty speech_config read still routes legacy sessions to cloud Soniox.
+	service := New(nil, nil, nil)
+	sonioxKeyCalls := 0
+	soniox := voicetranscription.NewKeyedSonioxTranscriber(func(context.Context) (string, error) {
+		sonioxKeyCalls++
+		return "soniox-live-key", nil
+	}, voicetranscription.SonioxConfig{})
+	service.SetArchiveTranscriber(soniox, func(text string) string { return text })
+	service.speechConfigReader = func(context.Context, string) ([]byte, error) {
+		return nil, nil
+	}
+	asr, _, _, ready, err := service.resolveArchiveRecovery(t.Context(), "capture_legacy")
+	if err != nil || !ready || asr != soniox || sonioxKeyCalls != 1 {
+		t.Fatalf("legacy NULL speech_config = (asr=%v, ready=%v, err=%v, calls=%d), want soniox", asr == soniox, ready, err, sonioxKeyCalls)
+	}
+}
+
+func TestLocalRecoveryDoesNotAdvanceCursorOnTimeoutOrMalformedPayload(t *testing.T) {
+	const totalMS int64 = 10_000
+	reader := bytes.NewReader(make([]byte, totalMS*32))
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "slow body timeout", err: voicetranscription.ErrProviderTimeout},
+		{name: "malformed payload", err: voicetranscription.ErrInvalidProviderPayload},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			committed := 0
+			asr := recoveryASRFunc(func(context.Context, []byte) ([]voicetranscription.StreamingResult, error) {
+				return nil, tc.err
+			})
+			err := runRecoveryBlockPipelineWithOptions(
+				t.Context(),
+				reader,
+				0,
+				totalMS,
+				1,
+				localRecoveryBlockOptions,
+				func(ctx context.Context, cursor, _ int64) (recoveryBlock, error) {
+					return transcribeNextRecoveryBlockWithOptions(ctx, reader, asr, cursor, totalMS, localRecoveryBlockOptions)
+				},
+				func(context.Context, recoveryBlock) error {
+					committed++
+					return nil
+				},
+			)
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("pipeline err = %v, want %v", err, tc.err)
+			}
+			if committed != 0 {
+				t.Fatalf("committed = %d blocks, want 0 (cursor must not advance)", committed)
+			}
+		})
 	}
 }

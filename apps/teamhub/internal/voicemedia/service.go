@@ -29,6 +29,7 @@ type Service struct {
 	documents            *document.Service
 	archiveASR           voicetranscription.ArchiveTranscriber
 	localArchiveResolver func(SpeechDispatchConfig) (voicetranscription.ArchiveTranscriber, bool)
+	speechConfigReader   func(context.Context, string) ([]byte, error)
 	normalizeTranscript  func(string) string
 	// Concurrent provider calls per archive recovery; values below 1 run serially.
 	archiveRecoveryConcurrency int
@@ -64,16 +65,21 @@ func (s *Service) archiveTranscriberReady(ctx context.Context) (bool, error) {
 }
 
 func (s *Service) captureSpeechConfig(ctx context.Context, captureID string) (SpeechDispatchConfig, error) {
-	if s.pool == nil || captureID == "" {
-		return SpeechDispatchConfig{}, nil
-	}
 	var raw []byte
-	err := s.pool.QueryRow(ctx, "SELECT voice.speech_config FROM capture_sessions capture JOIN voice_sessions voice ON voice.id=capture.voice_session_id WHERE capture.id=$1", captureID).Scan(&raw)
-	if errors.Is(err, pgx.ErrNoRows) || len(raw) == 0 {
+	var err error
+	switch {
+	case s.speechConfigReader != nil:
+		raw, err = s.speechConfigReader(ctx, captureID)
+	case s.pool == nil || captureID == "":
 		return SpeechDispatchConfig{}, nil
+	default:
+		err = s.pool.QueryRow(ctx, "SELECT voice.speech_config FROM capture_sessions capture JOIN voice_sessions voice ON voice.id=capture.voice_session_id WHERE capture.id=$1", captureID).Scan(&raw)
 	}
 	if err != nil {
 		return SpeechDispatchConfig{}, err
+	}
+	if len(raw) == 0 {
+		return SpeechDispatchConfig{}, nil
 	}
 	var cfg SpeechDispatchConfig
 	if err := json.Unmarshal(raw, &cfg); err != nil {

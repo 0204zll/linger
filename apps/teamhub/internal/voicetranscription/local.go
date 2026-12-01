@@ -160,24 +160,14 @@ func (t *LocalTranscriber) transcribeViaRelay(ctx context.Context, wav []byte, t
 	if err != nil {
 		return nil, mapProviderTransportError(ctx, err)
 	}
-	if statusErr := mapLocalHTTPStatus(response.StatusCode()); statusErr != nil {
+	if statusErr := mapLocalRelayHTTPStatus(response.StatusCode(), response.Body); statusErr != nil {
 		return nil, statusErr
 	}
-	if response.JSON200 == nil {
-		return nil, ErrInvalidProviderResponse
+	text, segments, err := parseLocalTranscribeResponse(response.Body)
+	if err != nil {
+		return nil, err
 	}
-	var segments []localSegment
-	if response.JSON200.Segments != nil {
-		segments = make([]localSegment, 0, len(*response.JSON200.Segments))
-		for _, seg := range *response.JSON200.Segments {
-			segments = append(segments, localSegment{
-				Start: float64(seg.Start),
-				End:   float64(seg.End),
-				Text:  seg.Text,
-			})
-		}
-	}
-	return localSegments(response.JSON200.Text, segments, totalMS), nil
+	return localSegments(text, segments, totalMS), nil
 }
 
 func (t *LocalTranscriber) transcribeDirect(ctx context.Context, wav []byte, totalMS int64) ([]StreamingResult, error) {
@@ -222,19 +212,89 @@ func (t *LocalTranscriber) transcribeDirect(ctx context.Context, wav []byte, tot
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return nil, statusErr
 	}
-	var parsed struct {
-		Text     string         `json:"text"`
-		Segments []localSegment `json:"segments"`
+	rawBody, err := io.ReadAll(io.LimitReader(resp.Body, maxLocalResponseBytes+1))
+	if err != nil {
+		return nil, mapProviderTransportError(ctx, err)
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxLocalResponseBytes)).Decode(&parsed); err != nil {
-		return nil, ErrInvalidProviderResponse
+	if len(rawBody) > maxLocalResponseBytes {
+		return nil, ErrInvalidProviderPayload
 	}
-	return localSegments(parsed.Text, parsed.Segments, totalMS), nil
+	text, segments, err := parseLocalTranscribeResponse(rawBody)
+	if err != nil {
+		return nil, err
+	}
+	return localSegments(text, segments, totalMS), nil
 }
 
-// mapLocalHTTPStatus maps local ASR relay and sidecar statuses to recovery
-// errors. Computer offline (503) and temporary absence (404) stay retryable so
-// recovery resumes once the owner's machine reconnects.
+// parseLocalTranscribeResponse requires a JSON object carrying an explicit
+// string "text" field so malformed payloads (null, {}, missing text) are
+// rejected instead of being mistaken for valid silence ({"text": ""}).
+func parseLocalTranscribeResponse(raw []byte) (string, []localSegment, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return "", nil, ErrInvalidProviderPayload
+	}
+	var parsed struct {
+		Text     *string         `json:"text"`
+		Segments *[]localSegment `json:"segments"`
+	}
+	if err := json.Unmarshal(trimmed, &parsed); err != nil || parsed.Text == nil {
+		return "", nil, ErrInvalidProviderPayload
+	}
+	var segments []localSegment
+	if parsed.Segments != nil {
+		segments = *parsed.Segments
+	}
+	return *parsed.Text, segments, nil
+}
+
+// mapLocalRelayHTTPStatus classifies Node Services local ASR relay statuses,
+// turning known permanent Daemon failures surfaced as HTTP 502 into
+// ErrProviderRejected while keeping generic proxy 502s and offline 503s
+// retryable.
+func mapLocalRelayHTTPStatus(status int, body []byte) error {
+	if status == http.StatusBadGateway {
+		if code, ok := parseRelayErrorCode(body); ok && isPermanentLocalRelayCode(code) {
+			return ErrProviderRejected
+		}
+		return ErrProviderFailure
+	}
+	return mapLocalHTTPStatus(status)
+}
+
+func parseRelayErrorCode(body []byte) (string, bool) {
+	var envelope struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return "", false
+	}
+	code := strings.ToUpper(strings.TrimSpace(envelope.Error.Code))
+	if code == "" {
+		return "", false
+	}
+	return code, true
+}
+
+func isPermanentLocalRelayCode(code string) bool {
+	switch code {
+	case "TOOL_NOT_INSTALLED",
+		"SPEECH_UNSUPPORTED",
+		"LOCAL_SPEECH_UNSUPPORTED",
+		"LOCAL_VOICE_ASR_UNSUPPORTED",
+		"OWNER_MISMATCH",
+		"INVALID_AUDIO",
+		"TRANSCRIBE_INVALID_JSON":
+		return true
+	}
+	return strings.HasPrefix(code, "SIDECAR_HTTP_4") && code != "SIDECAR_HTTP_429"
+}
+
+// mapLocalHTTPStatus maps local ASR sidecar and generic relay statuses to
+// recovery errors. Computer offline (503) and temporary absence (404) stay
+// retryable so recovery resumes once the owner's machine reconnects.
 func mapLocalHTTPStatus(status int) error {
 	switch {
 	case status >= 200 && status < 300:
