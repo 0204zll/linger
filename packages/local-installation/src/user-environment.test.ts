@@ -33,6 +33,7 @@ describe("readUserEnvironment", () => {
       XAI_API_KEY: "",
       TEAMHUB_MOBILE_RELAY_URL: "",
       TZ: "",
+      MEMORY_DAILY_MODEL_TIMEOUT_SECONDS: "",
     });
     if (process.platform !== "win32")
       expect((await stat(file)).mode & 0o777).toBe(0o600);

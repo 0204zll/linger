@@ -15,6 +15,7 @@ import {
   type AgentObservation,
   type AgentTask,
 } from "../memory-agent.js";
+import { readDailyModelTimeoutMs } from "./config.js";
 import {
   applyCheckedDaily,
   checkDailyReport,
@@ -65,6 +66,7 @@ export async function runDayRead(
   collection: DailyCollection,
   store: UserMemoryStore = postgresUserMemoryStore(memoryDatabase()),
 ): Promise<DayReadResult> {
+  const timeoutMs = readDailyModelTimeoutMs() ?? STEP_TIMEOUT_MS;
   const owner = {
     tenantId: options.subject.tenantId,
     ownerActorId: options.subject.representedHumanActorId,
@@ -92,6 +94,7 @@ export async function runDayRead(
     daily.prompt,
     userMemoryEditSchema(evidence.map(({ ref }) => ref)),
     daily.schema,
+    timeoutMs,
   );
   const input = JSON.stringify({
     human: options.subject.representedHumanDisplayName,
@@ -318,6 +321,7 @@ function dayReadTask(
   dailyRules: string,
   memorySchema: Record<string, unknown>,
   dailySchema: Record<string, unknown>,
+  timeoutMs: number,
 ): AgentTask {
   return {
     name: "memory.day_read",
@@ -344,6 +348,6 @@ function dayReadTask(
     maxActions: LIMITS.actions,
     maxResultChars: LIMITS.result * 3,
     effort: "medium",
-    timeoutMs: STEP_TIMEOUT_MS,
+    timeoutMs,
   };
 }

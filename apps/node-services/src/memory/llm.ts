@@ -30,7 +30,7 @@ export async function runValidatedMemoryModelUpdate(
   owner: ModelOwner,
   artifacts: PromptArtifacts,
   validate: (outputPath: string) => Promise<void>,
-  dependencies: MemoryModelDependencies = {},
+  options: MemoryModelDependencies & { timeoutMs?: number } = {},
 ): Promise<string> {
   const write = (output: Record<string, unknown>) =>
     fs.writeFile(artifacts.outputPath, `${JSON.stringify(output, null, 2)}\n`);
@@ -40,6 +40,9 @@ export async function runValidatedMemoryModelUpdate(
       input: await fs.readFile(artifacts.promptPath, "utf8"),
       schemaName: "memory_update",
       outputSchema: JSON.parse(await fs.readFile(artifacts.schemaPath, "utf8")),
+      ...(options.timeoutMs === undefined
+        ? {}
+        : { timeoutMs: options.timeoutMs }),
       validate: async (candidate) => {
         await write(candidate);
         try {
@@ -50,7 +53,7 @@ export async function runValidatedMemoryModelUpdate(
         }
       },
     },
-    dependencies,
+    options,
   );
   // A request that joined a running call never wrote this file.
   await write(output);

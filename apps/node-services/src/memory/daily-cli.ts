@@ -4,6 +4,7 @@ import path from "node:path";
 import { isMainModule } from "../paths.js";
 import { applyMemoryUpdate, validateMemoryUpdate } from "./apply.js";
 import { loadAnotherMeSubjects } from "./collector.js";
+import { readDailyModelTimeoutMs } from "./config.js";
 import { closeMemoryDatabase } from "./database.js";
 import { localTimeZone, previousDate } from "./date.js";
 import {
@@ -175,6 +176,7 @@ export async function writeDailyReport(
 ): Promise<string | undefined> {
   const evidence = collection ?? (await collectAndPersistDaily(options, false));
   if (evidence.sessionFiles.length === 0) return undefined;
+  const timeoutMs = readDailyModelTimeoutMs();
   const artifacts = dailyArtifacts(options);
   await writeDailyPrompt(options, evidence, artifacts);
   const outputPath = await runValidatedMemoryModelUpdate(
@@ -186,6 +188,7 @@ export async function writeDailyReport(
     async (candidatePath) => {
       await prepareDailyOutput(options, evidence, candidatePath);
     },
+    { timeoutMs },
   );
   await applyDailyOutput(options, evidence, outputPath);
   return outputPath;

@@ -5,7 +5,10 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { runDayRead } from "../../src/memory/day-read.js";
-import type { DailyCollection } from "../../src/memory/daily-cli.js";
+import {
+  writeDailyReport,
+  type DailyCollection,
+} from "../../src/memory/daily-cli.js";
 import { setMemoryModelCall } from "../../src/memory/llm.js";
 import {
   emptyUserMemory,
@@ -13,7 +16,10 @@ import {
   type UserMemoryRevision,
   type UserMemoryStore,
 } from "../../src/memory/user-memory.js";
-import type { ModelChainCallRequest } from "../../src/runtime-model-call.js";
+import type {
+  ModelCall,
+  ModelChainCallRequest,
+} from "../../src/runtime-model-call.js";
 import { stubModelCall } from "../model-call-stub.js";
 
 const subjectKey = "agent_alice";
@@ -76,7 +82,10 @@ function memoryStore() {
   return { store, saved };
 }
 
-afterEach(() => setMemoryModelCall(() => undefined));
+afterEach(() => {
+  setMemoryModelCall(() => undefined);
+  vi.unstubAllEnvs();
+});
 
 function answerWith(
   replies: Record<string, unknown>[],
@@ -124,7 +133,13 @@ function dayCollection(memoryRoot: string): DailyCollection {
 }
 
 describe("runDayRead", () => {
-  it.each([true, false])("keeps valid edits (retry=%s)", async (fixed) => {
+  const cases = [
+    { fixed: true, timeout: undefined, expected: 300_000 },
+    { fixed: false, timeout: "900", expected: 900_000 },
+  ];
+  it.each(cases)("keeps valid edits (retry=$fixed)", async (example) => {
+    const { fixed, timeout, expected } = example;
+    vi.stubEnv("MEMORY_DAILY_MODEL_TIMEOUT_SECONDS", timeout);
     const memoryRoot = await fs.mkdtemp(path.join(os.tmpdir(), "day-read-"));
     const replies = [
       {
@@ -179,6 +194,10 @@ describe("runDayRead", () => {
     expect(requests.map((request) => request.step)).toEqual([
       "day-read/1",
       "day-read/2",
+    ]);
+    expect(requests.map((request) => request.timeoutMs)).toEqual([
+      expected,
+      expected,
     ]);
     expect(requests[0]!.instructions).toContain(
       "the memory.md edits, then the Daily report",
@@ -268,3 +287,32 @@ describe("runDayRead", () => {
     ]);
   });
 });
+
+it.each([
+  { timeout: undefined, expected: undefined },
+  { timeout: "900", expected: 900_000 },
+])(
+  "uses the Daily timeout for the standalone report ($timeout seconds)",
+  async ({ timeout, expected }) => {
+    vi.stubEnv("MEMORY_DAILY_MODEL_TIMEOUT_SECONDS", timeout);
+    const memoryRoot = await fs.mkdtemp(
+      path.join(os.tmpdir(), "daily-timeout-"),
+    );
+    const call = vi.fn<ModelCall["call"]>(async () => ({
+      model: "test",
+      output: daily,
+    }));
+    setMemoryModelCall(() => stubModelCall({ call }));
+    try {
+      await writeDailyReport(
+        { date, memoryRoot, memorySubjectKey: subjectKey, subject } as never,
+        dayCollection(memoryRoot),
+      );
+      expect(call).toHaveBeenCalledTimes(1);
+      const request = call.mock.calls[0]![0];
+      expect(request.timeoutMs).toBe(expected);
+    } finally {
+      await fs.rm(memoryRoot, { recursive: true, force: true });
+    }
+  },
+);

@@ -30,6 +30,10 @@ instead.
 Voice keys are normally saved in the app itself; a voice key written here
 still works and takes precedence over the one saved in the app.
 
+Use `MEMORY_DAILY_MODEL_TIMEOUT_SECONDS` to adjust how long a Daily memory
+model attempt can run. See the [Memory guide](../../apps/node-services/src/memory/README.md#daily-model-deadlines)
+for the allowed range and defaults.
+
 ```sh
 XAI_API_KEY=xai-...
 SONIOX_API_KEY=...

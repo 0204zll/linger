@@ -16,6 +16,7 @@ export const USER_ENVIRONMENT_KEYS = [
   "XAI_API_KEY",
   "TEAMHUB_MOBILE_RELAY_URL",
   "TZ",
+  "MEMORY_DAILY_MODEL_TIMEOUT_SECONDS",
 ] as const;
 export type UserEnvironmentKey = (typeof USER_ENVIRONMENT_KEYS)[number];
 export type UserEnvironment = Partial<Record<UserEnvironmentKey, string>>;
@@ -38,6 +39,8 @@ XAI_API_KEY=
 TEAMHUB_MOBILE_RELAY_URL=
 # Time zone of the services, for example America/New_York.
 TZ=
+# Optional maximum duration of one Daily model attempt, in seconds.
+MEMORY_DAILY_MODEL_TIMEOUT_SECONDS=
 `;
 
 export function userEnvironmentFile(root: string): string {

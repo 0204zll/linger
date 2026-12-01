@@ -29,6 +29,21 @@ export function readMemoryConfig(
   });
 }
 
+/** A per-attempt override within the Runner's model invocation bounds. */
+export function readDailyModelTimeoutMs(
+  environment: NodeJS.ProcessEnv = process.env,
+): number | undefined {
+  const seconds = environment.MEMORY_DAILY_MODEL_TIMEOUT_SECONDS?.trim();
+  if (!seconds) return undefined;
+  const duration = Number(seconds);
+  if (!/^\d+$/.test(seconds) || duration < 1 || duration > 14_400) {
+    throw new TypeError(
+      "MEMORY_DAILY_MODEL_TIMEOUT_SECONDS must be an integer from 1 to 14400",
+    );
+  }
+  return duration * 1_000;
+}
+
 function requiredServiceCredential(environment: NodeJS.ProcessEnv): string {
   const credential = serviceCredential("node-services-internal", environment);
   if (!credential) throw new TypeError("LINGER_SECRET_SEED is required");

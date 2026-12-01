@@ -733,6 +733,18 @@ model; it only does deterministic search and Evidence packaging, and the final a
 that made the tool call. LLM Wiki generates candidate pages step by step through the same Runtime; see
 `src/llm-wiki/AGENTS.md`.
 
+### Daily model deadlines
+
+Set `MEMORY_DAILY_MODEL_TIMEOUT_SECONDS=900` to allow each Daily model attempt
+up to 15 minutes. Desktop reads this setting from the instance's
+[`user.env`](../../../../scripts/installs/README.md#your-own-api-keys-userenv)
+when you quit and reopen Linger. For source or Compose deployments, set it in
+the root `.env`. The override accepts whole seconds from 1 to 14400 and applies
+to both the combined day read and the standalone Daily, including its use as
+a fallback. With the setting blank or omitted, a combined step has five
+minutes and a standalone attempt has ten. Time spent waiting for a Runtime
+slot does not count against an attempt.
+
 ### Manual commands
 
 ```bash

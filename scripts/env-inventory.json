@@ -29,8 +29,8 @@
     },
     "memory": {
       "owner": "docs",
-      "description": "Role selection for node-services; see apps/node-services/AGENTS.md. The default value runs as-is, and it is not listed in .env.example.",
-      "names": ["NODE_SERVICES_ROLES"]
+      "description": "Node Services role selection and Daily model call timeout override. Defaults apply; see apps/node-services/AGENTS.md and apps/node-services/src/memory/README.md.",
+      "names": ["MEMORY_DAILY_MODEL_TIMEOUT_SECONDS", "NODE_SERVICES_ROLES"]
     },
     "web": {
       "owner": "code-default",

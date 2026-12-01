@@ -6,7 +6,7 @@ import path from "node:path";
 import { parseEnv } from "node:util";
 import { afterEach, expect, test } from "vitest";
 import { loadInstance } from "./instance.js";
-import { updateUserKeys } from "./user-environment.js";
+import { updateUserKeys, userEnvironmentFile } from "./user-environment.js";
 import { readLiveKitSettings } from "./native-livekit.js";
 import { saveSourceBinding } from "./source-checkout.js";
 import { freePort } from "./ports.js";
@@ -304,6 +304,25 @@ test("keys saved from the setup page and LiveKit reach the Native services", asy
   expect(again.env).not.toHaveProperty("SONIOX_API_KEY");
   expect(again.env.XAI_API_KEY).toBe("xai-1");
 });
+test("forwards the Daily model timeout from user.env to Native services", async () => {
+  const f = await fixture();
+  const options = { home: f.home, name: "daily-model-timeout" };
+  const initial = await prepareNativeConfiguration(f.repo, options);
+  const userFile = userEnvironmentFile(initial.instance.root);
+  await writeFile(userFile, "MEMORY_DAILY_MODEL_TIMEOUT_SECONDS=900\n");
+
+  const native = await prepareNativeConfiguration(f.repo, options);
+  expect(native.env.MEMORY_DAILY_MODEL_TIMEOUT_SECONDS).toBe("900");
+  expect(
+    parseEnv(
+      await readFile(path.join(native.instance.root, "native.env"), "utf8"),
+    ).MEMORY_DAILY_MODEL_TIMEOUT_SECONDS,
+  ).toBe("900");
+  expect(await readFile(userFile, "utf8")).toBe(
+    "MEMORY_DAILY_MODEL_TIMEOUT_SECONDS=900\n",
+  );
+});
+
 test("an owned native instance follows a new checkout and keeps its data", async () => {
   const f = await fixture();
   const first = await prepareNativeConfiguration(f.repo, {
