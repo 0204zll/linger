@@ -6,7 +6,13 @@
 
 import type { BrowserWindow, WebContents } from "electron";
 
+import { supportsFramelessVoiceIsland } from "../shared/api.js";
+
 export type VoiceWindowPlatform = NodeJS.Platform;
+
+export function voiceIslandSupported(platform: VoiceWindowPlatform): boolean {
+  return supportsFramelessVoiceIsland(platform);
+}
 
 export interface VoiceWindowSize {
   readonly width: number;
@@ -62,10 +68,12 @@ export const voiceIslandBounds = (
   workArea: VoiceWindowArea,
 ): VoiceWindowArea => {
   const min = request.expanded ? VOICE_ISLAND_EXPANDED_MIN : VOICE_ISLAND_MIN;
-  const width = Math.min(
-    workArea.width,
-    Math.max(min.width, Math.round(request.width)),
-  );
+  // Collapsed capsules always return to the fixed 360 px pill width (clamped
+  // only when the display itself is narrower).
+  const requestedWidth = request.expanded
+    ? Math.max(min.width, Math.round(request.width))
+    : VOICE_ISLAND_MIN.width;
+  const width = Math.min(workArea.width, requestedWidth);
   const height = Math.min(
     workArea.height,
     Math.max(min.height, Math.round(request.height)),
@@ -93,11 +101,13 @@ export const voiceWindowLevel = (
 
 // The window the page's request opens. It has no parent, so it neither
 // minimizes nor hides with the main window and the main window never covers
-// it; Recording keeps its native title bar, while the Voice Mode island is a
-// frameless transparent capsule matching the in-page pill and stays locked
-// against user resizing until its conversation drawer opens. Windows lists
-// every window in the taskbar; this one belongs to the main window's session,
-// so it is left out there.
+// it; Recording keeps its native title bar, while on macOS the Voice Mode
+// island is a frameless transparent capsule matching the in-page pill and
+// stays non-resizable throughout (Electron does not support resizable
+// transparent windows across platforms; expand/collapse resizes it
+// programmatically via setBounds). Other platforms stay on the framed path
+// until natively verified. Windows lists every window in the taskbar; this one
+// belongs to the main window's session, so it is left out there.
 export const voiceWindowOptions = (
   platform: VoiceWindowPlatform,
   kind: VoiceWindowKind = "recording",
@@ -113,7 +123,7 @@ export const voiceWindowOptions = (
     skipTaskbar: platform === "win32",
     autoHideMenuBar: true,
   } as const;
-  if (kind === "island")
+  if (kind === "island" && voiceIslandSupported(platform))
     return {
       ...common,
       frame: false,

@@ -1428,106 +1428,188 @@ describe("WindowManagerModule", () => {
     }
   });
 
-  it("opens Voice Mode islands frameless and toggles resizability and bounds through setVoiceWindowBounds", async () => {
-    const { EventEmitter } = await import("node:events");
-    const { host, manager: windows } = setup({
-      serverUrl: "http://localhost:3000",
-    });
-    await host.start();
-    const content = contentView().webContents;
-    content.url = "http://localhost:3000/t/1/rooms/2/chat";
+  it("opens Voice Mode islands frameless on macOS and resizes programmatically without toggling setResizable", async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { value: "darwin" });
+    try {
+      const { EventEmitter } = await import("node:events");
+      const { host, manager: windows } = setup({
+        serverUrl: "http://localhost:3000",
+      });
+      await host.start();
+      const content = contentView().webContents;
+      content.url = "http://localhost:3000/t/1/rooms/2/chat";
 
-    const openHandler = content.setWindowOpenHandler.mock.calls.at(
-      -1,
-    )![0] as (details: { url: string; frameName: string }) => {
-      action: string;
-      overrideBrowserWindowOptions?: Record<string, unknown>;
-    };
+      const openHandler = content.setWindowOpenHandler.mock.calls.at(
+        -1,
+      )![0] as (details: { url: string; frameName: string }) => {
+        action: string;
+        overrideBrowserWindowOptions?: Record<string, unknown>;
+      };
 
-    const islandDecision = openHandler({
-      url: "about:blank",
-      frameName: "linger-voice-window-island-1",
-    });
-    expect(islandDecision.action).toBe("allow");
-    expect(islandDecision.overrideBrowserWindowOptions).toMatchObject({
-      frame: false,
-      transparent: true,
-      backgroundColor: "#00000000",
-      resizable: false,
-      minWidth: 360,
-      minHeight: 48,
-    });
+      const islandDecision = openHandler({
+        url: "about:blank",
+        frameName: "linger-voice-window-island-1",
+      });
+      expect(islandDecision.action).toBe("allow");
+      expect(islandDecision.overrideBrowserWindowOptions).toMatchObject({
+        frame: false,
+        transparent: true,
+        backgroundColor: "#00000000",
+        resizable: false,
+        minWidth: 360,
+        minHeight: 48,
+      });
 
-    const recordingDecision = openHandler({
-      url: "about:blank",
-      frameName: "linger-voice-window-2",
-    });
-    expect(recordingDecision.action).toBe("allow");
-    expect(recordingDecision.overrideBrowserWindowOptions).not.toHaveProperty(
-      "frame",
-      false,
-    );
+      const recordingDecision = openHandler({
+        url: "about:blank",
+        frameName: "linger-voice-window-2",
+      });
+      expect(recordingDecision.action).toBe("allow");
+      expect(recordingDecision.overrideBrowserWindowOptions).not.toHaveProperty(
+        "frame",
+        false,
+      );
 
-    const childContents = Object.assign(new EventEmitter(), {
-      opener: content.mainFrame,
-      setWindowOpenHandler: vi.fn(),
-      isDestroyed: vi.fn(() => false),
-      close: vi.fn(),
-    });
-    const child = Object.assign(new EventEmitter(), {
-      webContents: childContents,
-      setAlwaysOnTop: vi.fn(),
-      setVisibleOnAllWorkspaces: vi.fn(),
-      setMenuBarVisibility: vi.fn(),
-      setTitle: vi.fn(),
-      setPosition: vi.fn(),
-      setBounds: vi.fn(),
-      setMinimumSize: vi.fn(),
-      setResizable: vi.fn(),
-      getBounds: vi.fn(() => ({ x: 1000, y: 800, width: 360, height: 48 })),
-      isDestroyed: vi.fn(() => false),
-      destroy: vi.fn(() => {
-        child.isDestroyed.mockReturnValue(true);
-        child.emit("closed");
-      }),
-    });
-    content.emit("did-create-window", child, {
-      frameName: "linger-voice-window-island-1",
-    });
+      const childContents = Object.assign(new EventEmitter(), {
+        opener: content.mainFrame,
+        setWindowOpenHandler: vi.fn(),
+        isDestroyed: vi.fn(() => false),
+        close: vi.fn(),
+      });
+      const child = Object.assign(new EventEmitter(), {
+        webContents: childContents,
+        setAlwaysOnTop: vi.fn(),
+        setVisibleOnAllWorkspaces: vi.fn(),
+        setMenuBarVisibility: vi.fn(),
+        setTitle: vi.fn(),
+        setPosition: vi.fn(),
+        setBounds: vi.fn(),
+        setMinimumSize: vi.fn(),
+        setResizable: vi.fn(),
+        getBounds: vi.fn(() => ({ x: 1000, y: 800, width: 360, height: 48 })),
+        isDestroyed: vi.fn(() => false),
+        destroy: vi.fn(() => {
+          child.isDestroyed.mockReturnValue(true);
+          child.emit("closed");
+        }),
+      });
+      content.emit("did-create-window", child, {
+        frameName: "linger-voice-window-island-1",
+      });
 
-    // Stale frame name is ignored.
-    windows.setVoiceWindowBounds("linger-voice-window-island-stale", {
-      expanded: true,
-      width: 360,
-      height: 480,
-    });
-    expect(child.setBounds).not.toHaveBeenCalled();
+      // Stale frame name is ignored.
+      windows.setVoiceWindowBounds("linger-voice-window-island-stale", {
+        expanded: true,
+        width: 360,
+        height: 480,
+      });
+      expect(child.setBounds).not.toHaveBeenCalled();
 
-    // Expanding unlocks resizing and sets expanded minimum + clamped bounds.
-    windows.setVoiceWindowBounds("linger-voice-window-island-1", {
-      expanded: true,
-      width: 360,
-      height: 480,
-    });
-    expect(child.setMinimumSize).toHaveBeenLastCalledWith(360, 200);
-    expect(child.setBounds).toHaveBeenCalledWith(
-      expect.objectContaining({ width: 360, height: 480 }),
-    );
-    expect(child.setResizable).toHaveBeenLastCalledWith(true);
+      // Expanding updates minimum size and bounds while keeping resizable untouched.
+      windows.setVoiceWindowBounds("linger-voice-window-island-1", {
+        expanded: true,
+        width: 360,
+        height: 480,
+      });
+      expect(child.setMinimumSize).toHaveBeenLastCalledWith(360, 200);
+      expect(child.setBounds).toHaveBeenCalledWith(
+        expect.objectContaining({ width: 360, height: 480 }),
+      );
+      expect(child.setResizable).not.toHaveBeenCalled();
 
-    // Collapsing shrinks back to the capsule and locks resizability again.
-    windows.setVoiceWindowBounds("linger-voice-window-island-1", {
-      expanded: false,
-      width: 360,
-      height: 48,
-    });
-    expect(child.setMinimumSize).toHaveBeenLastCalledWith(360, 48);
-    expect(child.setBounds).toHaveBeenLastCalledWith(
-      expect.objectContaining({ width: 360, height: 48 }),
-    );
-    expect(child.setResizable).toHaveBeenLastCalledWith(false);
+      // Collapsing snaps back to 360x48 even if a wider width is requested,
+      // and never toggles native resizability on the transparent window.
+      windows.setVoiceWindowBounds("linger-voice-window-island-1", {
+        expanded: false,
+        width: 640,
+        height: 48,
+      });
+      expect(child.setMinimumSize).toHaveBeenLastCalledWith(360, 48);
+      expect(child.setBounds).toHaveBeenLastCalledWith(
+        expect.objectContaining({ width: 360, height: 48 }),
+      );
+      expect(child.setResizable).not.toHaveBeenCalled();
 
-    await host.stop("quit");
+      await host.stop("quit");
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
+  });
+
+  it("keeps Voice Mode islands on the framed path on non-macOS platforms", async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    for (const os of ["win32", "linux"] as const) {
+      Object.defineProperty(process, "platform", { value: os });
+      try {
+        state.windows.length = 0;
+        state.views.length = 0;
+        const { EventEmitter } = await import("node:events");
+        const { host, manager: windows } = setup({
+          serverUrl: "http://localhost:3000",
+        });
+        await host.start();
+        const content = contentView().webContents;
+        content.url = "http://localhost:3000/t/1/rooms/2/chat";
+
+        const openHandler = content.setWindowOpenHandler.mock.calls.at(
+          -1,
+        )![0] as (details: { url: string; frameName: string }) => {
+          action: string;
+          overrideBrowserWindowOptions?: Record<string, unknown>;
+        };
+        const decision = openHandler({
+          url: "about:blank",
+          frameName: "linger-voice-window-island-1",
+        });
+        expect(decision.action).toBe("allow");
+        expect(decision.overrideBrowserWindowOptions).not.toHaveProperty(
+          "frame",
+          false,
+        );
+        expect(decision.overrideBrowserWindowOptions).not.toHaveProperty(
+          "transparent",
+          true,
+        );
+
+        const childContents = Object.assign(new EventEmitter(), {
+          opener: content.mainFrame,
+          setWindowOpenHandler: vi.fn(),
+          isDestroyed: vi.fn(() => false),
+          close: vi.fn(),
+        });
+        const child = Object.assign(new EventEmitter(), {
+          webContents: childContents,
+          setAlwaysOnTop: vi.fn(),
+          setVisibleOnAllWorkspaces: vi.fn(),
+          setMenuBarVisibility: vi.fn(),
+          setTitle: vi.fn(),
+          setPosition: vi.fn(),
+          setBounds: vi.fn(),
+          setMinimumSize: vi.fn(),
+          setResizable: vi.fn(),
+          getBounds: vi.fn(() => ({ x: 1000, y: 800, width: 360, height: 96 })),
+          isDestroyed: vi.fn(() => false),
+          destroy: vi.fn(() => {
+            child.isDestroyed.mockReturnValue(true);
+            child.emit("closed");
+          }),
+        });
+        content.emit("did-create-window", child, {
+          frameName: "linger-voice-window-island-1",
+        });
+        windows.setVoiceWindowBounds("linger-voice-window-island-1", {
+          expanded: true,
+          width: 360,
+          height: 480,
+        });
+        expect(child.setBounds).not.toHaveBeenCalled();
+        expect(child.setResizable).not.toHaveBeenCalled();
+        await host.stop("quit");
+      } finally {
+        Object.defineProperty(process, "platform", platform);
+      }
+    }
   });
 });
 

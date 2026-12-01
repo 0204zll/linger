@@ -56,6 +56,7 @@ import {
   VOICE_ISLAND_MIN,
   type VoiceWindowKind,
   voiceIslandBounds,
+  voiceIslandSupported,
   voiceWindowOptions,
   acceptVoiceWindow,
   voiceWindowPosition,
@@ -356,7 +357,8 @@ export class WindowManagerModule implements Module {
     return this.#content?.webContents;
   }
 
-  // Resizes the frameless Voice Mode capsule and locks/unlocks user resizing.
+  // Programmatically resizes the frameless Voice Mode capsule without toggling
+  // native user resizability (transparent Electron windows stay resizable: false).
   setVoiceWindowBounds(
     frameName: string,
     bounds: {
@@ -377,10 +379,8 @@ export class WindowManagerModule implements Module {
     const { workArea } = screen.getDisplayMatching(current);
     const next = voiceIslandBounds(current, bounds, workArea);
     const min = bounds.expanded ? VOICE_ISLAND_EXPANDED_MIN : VOICE_ISLAND_MIN;
-    active.child.setResizable(true);
     active.child.setMinimumSize(min.width, min.height);
     active.child.setBounds(next);
-    active.child.setResizable(bounds.expanded);
   }
 
   markOpenFromSetup(): void {
@@ -927,9 +927,11 @@ export class WindowManagerModule implements Module {
     // fills itself so the call stays in this page.
     contents.setWindowOpenHandler((details) => {
       if (voiceWindowRequest(details, this.#serverUrl(), contents.getURL())) {
-        const kind: VoiceWindowKind = isVoiceIslandFrameName(details.frameName)
-          ? "island"
-          : "recording";
+        const kind: VoiceWindowKind =
+          isVoiceIslandFrameName(details.frameName) &&
+          voiceIslandSupported(process.platform)
+            ? "island"
+            : "recording";
         return {
           action: "allow",
           overrideBrowserWindowOptions: {
@@ -945,9 +947,11 @@ export class WindowManagerModule implements Module {
     contents.on("did-create-window", (child, details) => {
       const main = this.#window;
       const frameName = details?.frameName ?? "";
-      const kind: VoiceWindowKind = isVoiceIslandFrameName(frameName)
-        ? "island"
-        : "recording";
+      const kind: VoiceWindowKind =
+        isVoiceIslandFrameName(frameName) &&
+        voiceIslandSupported(process.platform)
+          ? "island"
+          : "recording";
       const close = acceptVoiceWindow(
         child,
         contents,

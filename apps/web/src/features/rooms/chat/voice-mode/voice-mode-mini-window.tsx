@@ -277,29 +277,29 @@ function MiniWindow({
   const floatedOpenSize = useRef<{ height: number; width: number }>(undefined);
   // A floated window's conversation is as tall as the window leaves it.
   const [floatedBody, setFloatedBody] = useState<number>();
+  const boundsRequestSeqRef = useRef(0);
+  useEffect(() => {
+    return () => {
+      boundsRequestSeqRef.current += 1;
+    };
+  }, [pip]);
   const openConversation = (next: boolean) => {
     if (!pip) return setOpen(next);
     if (framelessPip) {
-      const width = Math.max(islandWidth, pip.innerWidth || islandWidth);
+      const requestSeq = ++boundsRequestSeqRef.current;
       if (next) {
-        silentExpandedPipRef.current = undefined;
-        const height =
-          floatedOpenSize.current?.height ?? floatedConversationHeight;
-        setFloatedBody(height - islandHeight);
-        setOpen(true);
+        const height = floatedConversationHeight;
         void setVoicePipBounds("voice-mode", {
           expanded: true,
           height,
-          width,
+          width: islandWidth,
+        }).then((applied) => {
+          if (!applied || boundsRequestSeqRef.current !== requestSeq) return;
+          silentExpandedPipRef.current = undefined;
+          setFloatedBody(height - islandHeight);
+          setOpen(true);
         });
       } else {
-        floatedOpenSize.current = {
-          height: Math.max(
-            minWindowSize.height,
-            pip.innerHeight || floatedConversationHeight,
-          ),
-          width,
-        };
         const bannerHeight =
           silentBannerHeight > 0
             ? Math.max(
@@ -307,12 +307,14 @@ function MiniWindow({
                 silentBannerRef.current?.offsetHeight ?? 0,
               )
             : 0;
-        silentExpandedPipRef.current = bannerHeight > 0 ? pip : undefined;
-        setOpen(false);
         void setVoicePipBounds("voice-mode", {
           expanded: false,
           height: islandHeight + statusFooterHeight + bannerHeight,
-          width,
+          width: islandWidth,
+        }).then((applied) => {
+          if (!applied || boundsRequestSeqRef.current !== requestSeq) return;
+          silentExpandedPipRef.current = bannerHeight > 0 ? pip : undefined;
+          setOpen(false);
         });
       }
       return;
@@ -370,12 +372,11 @@ function MiniWindow({
           : 0;
       const targetHeight = islandHeight + statusFooterHeight + bannerHeight;
       silentExpandedPipRef.current = bannerHeight > 0 ? pip : undefined;
-      if (pip.innerHeight !== targetHeight) {
-        const width = Math.max(islandWidth, pip.innerWidth || islandWidth);
+      if (pip.innerHeight !== targetHeight || pip.innerWidth !== islandWidth) {
         void setVoicePipBounds("voice-mode", {
           expanded: false,
           height: targetHeight,
-          width,
+          width: islandWidth,
         });
       }
       return;

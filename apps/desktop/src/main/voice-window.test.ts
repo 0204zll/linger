@@ -7,6 +7,7 @@ import {
   acceptVoiceWindow,
   adoptVoiceWindow,
   voiceIslandBounds,
+  voiceIslandSupported,
   voiceWindowLevel,
   voiceWindowOptions,
   voiceWindowPosition,
@@ -445,17 +446,30 @@ describe("voiceWindowPosition", () => {
 describe("voiceWindowOptions island and voiceIslandBounds", () => {
   const workArea = { x: 0, y: 25, width: 1470, height: 931 };
 
-  it("opens the Voice Mode island as a frameless transparent non-resizable 360x48 capsule", () => {
-    for (const platform of ["darwin", "win32", "linux"] as const) {
+  it("opens the Voice Mode island frameless only on macOS and keeps framed options elsewhere", () => {
+    expect(voiceIslandSupported("darwin")).toBe(true);
+    expect(voiceIslandSupported("win32")).toBe(false);
+    expect(voiceIslandSupported("linux")).toBe(false);
+
+    const macOptions = voiceWindowOptions("darwin", "island");
+    expect(macOptions).toMatchObject({
+      frame: false,
+      transparent: true,
+      backgroundColor: "#00000000",
+      hasShadow: true,
+      resizable: false,
+      minWidth: VOICE_ISLAND_MIN.width,
+      minHeight: VOICE_ISLAND_MIN.height,
+      movable: true,
+      minimizable: false,
+      skipTaskbar: false,
+    });
+
+    for (const platform of ["win32", "linux"] as const) {
       const options = voiceWindowOptions(platform, "island");
+      expect(options).not.toHaveProperty("frame", false);
+      expect(options).not.toHaveProperty("transparent", true);
       expect(options).toMatchObject({
-        frame: false,
-        transparent: true,
-        backgroundColor: "#00000000",
-        hasShadow: true,
-        resizable: false,
-        minWidth: VOICE_ISLAND_MIN.width,
-        minHeight: VOICE_ISLAND_MIN.height,
         movable: true,
         minimizable: false,
         skipTaskbar: platform === "win32",
@@ -479,12 +493,24 @@ describe("voiceWindowOptions island and voiceIslandBounds", () => {
     });
   });
 
-  it("enforces collapsed and expanded minimum dimensions", () => {
-    const current = { x: 100, y: 100, width: 360, height: 48 };
+  it("enforces collapsed 360px pill width and expanded minimum dimensions", () => {
+    const current = { x: 100, y: 100, width: 640, height: 480 };
     expect(
       voiceIslandBounds(
         current,
         { expanded: false, width: 200, height: 20 },
+        workArea,
+      ),
+    ).toEqual({
+      x: 100,
+      y: 100,
+      width: VOICE_ISLAND_MIN.width,
+      height: VOICE_ISLAND_MIN.height,
+    });
+    expect(
+      voiceIslandBounds(
+        current,
+        { expanded: false, width: 640, height: 48 },
         workArea,
       ),
     ).toEqual({

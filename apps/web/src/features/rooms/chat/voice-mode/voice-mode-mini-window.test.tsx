@@ -989,7 +989,7 @@ describe("Voice Mode mini window", () => {
     }
   });
 
-  it("renders a rounded frameless capsule on modern desktop and toggles bounds via setBounds", async () => {
+  it("renders a rounded frameless capsule on modern desktop, keeps width fixed at 360, and preserves UI state on bridge failure", async () => {
     const fake = installFakeVoicePip();
     const setBounds = vi.fn(async () => undefined);
     (window as { lingerDesktop?: unknown }).lingerDesktop = {
@@ -1001,9 +1001,10 @@ describe("Voice Mode mini window", () => {
       },
     };
     try {
+      const size = { innerHeight: 48, innerWidth: 360 };
       Object.defineProperties(fake.pipWindow, {
-        innerHeight: { configurable: true, value: 48 },
-        innerWidth: { configurable: true, value: 360 },
+        innerHeight: { configurable: true, get: () => size.innerHeight },
+        innerWidth: { configurable: true, get: () => size.innerWidth },
       });
       renderWindow({ conversation: false });
       await act(() => openVoicePip("voice-mode"));
@@ -1014,21 +1015,69 @@ describe("Voice Mode mini window", () => {
       expect(region.className).toContain("rounded-3xl");
       expect(setBounds).not.toHaveBeenCalled();
 
-      fireEvent.click(
+      // Failed bridge call keeps the collapsed UI state intact.
+      setBounds.mockRejectedValueOnce(new Error("bounds rejected"));
+      await act(async () => {
+        fireEvent.click(
+          floating.getByRole("button", {
+            name: "Show Voice Mode conversation",
+          }),
+        );
+      });
+      expect(
         floating.getByRole("button", { name: "Show Voice Mode conversation" }),
-      );
+      ).toBeInTheDocument();
+
+      // Successful expand always requests the fixed 360px capsule width.
+      await act(async () => {
+        fireEvent.click(
+          floating.getByRole("button", {
+            name: "Show Voice Mode conversation",
+          }),
+        );
+      });
       expect(setBounds).toHaveBeenLastCalledWith(
         expect.stringMatching(/^linger-voice-window-island-\d+$/),
         { expanded: true, width: 360, height: 480 },
       );
-
-      fireEvent.click(
+      expect(
         floating.getByRole("button", { name: "Hide Voice Mode conversation" }),
-      );
+      ).toBeInTheDocument();
+
+      // Even if innerWidth drifts (including beyond the 4096 IPC cap),
+      // collapsing still requests 360x48 and preserves open state on failure.
+      size.innerWidth = 4200;
+      size.innerHeight = 480;
+      setBounds.mockRejectedValueOnce(new Error("bridge failure"));
+      await act(async () => {
+        fireEvent.click(
+          floating.getByRole("button", {
+            name: "Hide Voice Mode conversation",
+          }),
+        );
+      });
       expect(setBounds).toHaveBeenLastCalledWith(
         expect.stringMatching(/^linger-voice-window-island-\d+$/),
         { expanded: false, width: 360, height: 48 },
       );
+      expect(
+        floating.getByRole("button", { name: "Hide Voice Mode conversation" }),
+      ).toBeInTheDocument();
+
+      await act(async () => {
+        fireEvent.click(
+          floating.getByRole("button", {
+            name: "Hide Voice Mode conversation",
+          }),
+        );
+      });
+      expect(setBounds).toHaveBeenLastCalledWith(
+        expect.stringMatching(/^linger-voice-window-island-\d+$/),
+        { expanded: false, width: 360, height: 48 },
+      );
+      expect(
+        floating.getByRole("button", { name: "Show Voice Mode conversation" }),
+      ).toBeInTheDocument();
       act(() => fake.pipWindow.close());
     } finally {
       fake.remove();

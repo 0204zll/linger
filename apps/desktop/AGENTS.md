@@ -761,14 +761,17 @@ Gateway and runs Agents. The daemon exits with the app.
   page
   itself opened is kept; one from a frame in it is destroyed. It opens at the
   bottom right of the main window's screen. Recording (`linger-voice-window-<n>`)
-  keeps its native title bar and resizes down to 240x96. Voice Mode
-  (`linger-voice-window-island-<n>`, advertised via
+  keeps its native title bar and resizes down to 240x96. On macOS (`darwin`),
+  Voice Mode (`linger-voice-window-island-<n>`, advertised via
   `lingerDesktop.voiceWindow.framelessIsland`) opens as a frameless transparent
-  capsule (`360x48`, non-resizable while collapsed) matching the in-page pill
-  and moved via `-webkit-app-region: drag`; expanding or collapsing the
-  conversation drawer resizes it and toggles resizability through
+  capsule (`360x48`, `resizable: false` throughout to avoid Electron's
+  unsupported resizable-transparent window combination) matching the in-page
+  pill and moved via `-webkit-app-region: drag`; expanding or collapsing the
+  conversation drawer resizes it programmatically through
   `lingerDesktop.voiceWindow.setBounds` (`IPC.voiceWindowSetBounds`, clamped to
-  the display work area, minimum `360x200` when expanded). Its title is the one
+  the display work area, returning to `360x48` plus any active banner/footer
+  when collapsed and at least `360x200` when expanded). Windows and Linux stay
+  on the framed window path until natively verified. Its title is the one
   the page gives it in the interface language (in English, "Meeting"); a blank
   title keeps "Linger". It cannot be minimized, and closing it ends the call or
   the recording; it has no way back into the page or to the main window, and

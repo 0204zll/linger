@@ -97,7 +97,7 @@ export function voicePipFramelessIsland() {
   return desktopVoiceWindow()?.framelessIsland === true;
 }
 
-/** Resizes the active frameless desktop capsule and updates user resizability. */
+/** Programmatically resizes the active frameless desktop capsule. */
 export async function setVoicePipBounds(
   owner: VoicePipOwner,
   bounds: VoicePipBounds,
