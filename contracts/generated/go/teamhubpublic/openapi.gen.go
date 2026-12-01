@@ -3200,6 +3200,225 @@ func (e LocalSpeechViewUnavailableReasonCode) Valid() bool {
 	}
 }
 
+// Defines values for LocalTtsActionAcceptedAction.
+const (
+	LocalTtsActionAcceptedCancel    LocalTtsActionAcceptedAction = "cancel"
+	LocalTtsActionAcceptedConfigure LocalTtsActionAcceptedAction = "configure"
+	LocalTtsActionAcceptedDownload  LocalTtsActionAcceptedAction = "download"
+	LocalTtsActionAcceptedLoad      LocalTtsActionAcceptedAction = "load"
+	LocalTtsActionAcceptedRemove    LocalTtsActionAcceptedAction = "remove"
+	LocalTtsActionAcceptedUnload    LocalTtsActionAcceptedAction = "unload"
+)
+
+// Valid indicates whether the value is a known member of the LocalTtsActionAcceptedAction enum.
+func (e LocalTtsActionAcceptedAction) Valid() bool {
+	switch e {
+	case LocalTtsActionAcceptedCancel:
+		return true
+	case LocalTtsActionAcceptedConfigure:
+		return true
+	case LocalTtsActionAcceptedDownload:
+		return true
+	case LocalTtsActionAcceptedLoad:
+		return true
+	case LocalTtsActionAcceptedRemove:
+		return true
+	case LocalTtsActionAcceptedUnload:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalTtsActionRequestAction.
+const (
+	LocalTtsActionRequestCancel    LocalTtsActionRequestAction = "cancel"
+	LocalTtsActionRequestConfigure LocalTtsActionRequestAction = "configure"
+	LocalTtsActionRequestDownload  LocalTtsActionRequestAction = "download"
+	LocalTtsActionRequestLoad      LocalTtsActionRequestAction = "load"
+	LocalTtsActionRequestRemove    LocalTtsActionRequestAction = "remove"
+	LocalTtsActionRequestUnload    LocalTtsActionRequestAction = "unload"
+)
+
+// Valid indicates whether the value is a known member of the LocalTtsActionRequestAction enum.
+func (e LocalTtsActionRequestAction) Valid() bool {
+	switch e {
+	case LocalTtsActionRequestCancel:
+		return true
+	case LocalTtsActionRequestConfigure:
+		return true
+	case LocalTtsActionRequestDownload:
+		return true
+	case LocalTtsActionRequestLoad:
+		return true
+	case LocalTtsActionRequestRemove:
+		return true
+	case LocalTtsActionRequestUnload:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalTtsErrorCode.
+const (
+	LocalTtsErrorCodeActionFailed         LocalTtsErrorCode = "LOCAL_TTS_ACTION_FAILED"
+	LocalTtsErrorCodeActionForbidden      LocalTtsErrorCode = "LOCAL_TTS_ACTION_FORBIDDEN"
+	LocalTtsErrorCodeActionUnconfirmed    LocalTtsErrorCode = "LOCAL_TTS_ACTION_UNCONFIRMED"
+	LocalTtsErrorCodeDiskInsufficient     LocalTtsErrorCode = "LOCAL_TTS_DISK_INSUFFICIENT"
+	LocalTtsErrorCodeInvalidState         LocalTtsErrorCode = "LOCAL_TTS_INVALID_STATE"
+	LocalTtsErrorCodeJobRunning           LocalTtsErrorCode = "LOCAL_TTS_JOB_RUNNING"
+	LocalTtsErrorCodeLocalComputerOffline LocalTtsErrorCode = "LOCAL_COMPUTER_OFFLINE"
+	LocalTtsErrorCodeMemoryInsufficient   LocalTtsErrorCode = "LOCAL_TTS_MEMORY_INSUFFICIENT"
+	LocalTtsErrorCodeModelUnknown         LocalTtsErrorCode = "LOCAL_TTS_MODEL_UNKNOWN"
+	LocalTtsErrorCodePlatformUnsupported  LocalTtsErrorCode = "LOCAL_TTS_PLATFORM_UNSUPPORTED"
+	LocalTtsErrorCodeServiceUnavailable   LocalTtsErrorCode = "LOCAL_TTS_SERVICE_UNAVAILABLE"
+	LocalTtsErrorCodeUnavailable          LocalTtsErrorCode = "LOCAL_TTS_UNAVAILABLE"
+)
+
+// Valid indicates whether the value is a known member of the LocalTtsErrorCode enum.
+func (e LocalTtsErrorCode) Valid() bool {
+	switch e {
+	case LocalTtsErrorCodeActionFailed:
+		return true
+	case LocalTtsErrorCodeActionForbidden:
+		return true
+	case LocalTtsErrorCodeActionUnconfirmed:
+		return true
+	case LocalTtsErrorCodeDiskInsufficient:
+		return true
+	case LocalTtsErrorCodeInvalidState:
+		return true
+	case LocalTtsErrorCodeJobRunning:
+		return true
+	case LocalTtsErrorCodeLocalComputerOffline:
+		return true
+	case LocalTtsErrorCodeMemoryInsufficient:
+		return true
+	case LocalTtsErrorCodeModelUnknown:
+		return true
+	case LocalTtsErrorCodePlatformUnsupported:
+		return true
+	case LocalTtsErrorCodeServiceUnavailable:
+		return true
+	case LocalTtsErrorCodeUnavailable:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalTtsFallbackReason.
+const (
+	LocalTtsFallbackCpuOptimalForInt8         LocalTtsFallbackReason = "cpu_optimal_for_int8"
+	LocalTtsFallbackDriverUpdateRequired      LocalTtsFallbackReason = "driver_update_required"
+	LocalTtsFallbackGpuEngineUnavailable      LocalTtsFallbackReason = "gpu_engine_unavailable"
+	LocalTtsFallbackGpuInitFailed             LocalTtsFallbackReason = "gpu_init_failed"
+	LocalTtsFallbackGpuUnsupportedPlatform    LocalTtsFallbackReason = "gpu_unsupported_platform"
+	LocalTtsFallbackInsufficientUnifiedMemory LocalTtsFallbackReason = "insufficient_unified_memory"
+	LocalTtsFallbackInsufficientVram          LocalTtsFallbackReason = "insufficient_vram"
+	LocalTtsFallbackMemoryPressureCritical    LocalTtsFallbackReason = "memory_pressure_critical"
+	LocalTtsFallbackMemoryPressureWarn        LocalTtsFallbackReason = "memory_pressure_warn"
+	LocalTtsFallbackNoSupportedGpu            LocalTtsFallbackReason = "no_supported_gpu"
+	LocalTtsFallbackRuntimeOomFallback        LocalTtsFallbackReason = "runtime_oom_fallback"
+	LocalTtsFallbackVulkanUnavailable         LocalTtsFallbackReason = "vulkan_unavailable"
+	LocalTtsFallbackYieldedToLlm              LocalTtsFallbackReason = "yielded_to_llm"
+	LocalTtsFallbackYieldedToStt              LocalTtsFallbackReason = "yielded_to_stt"
+)
+
+// Valid indicates whether the value is a known member of the LocalTtsFallbackReason enum.
+func (e LocalTtsFallbackReason) Valid() bool {
+	switch e {
+	case LocalTtsFallbackCpuOptimalForInt8:
+		return true
+	case LocalTtsFallbackDriverUpdateRequired:
+		return true
+	case LocalTtsFallbackGpuEngineUnavailable:
+		return true
+	case LocalTtsFallbackGpuInitFailed:
+		return true
+	case LocalTtsFallbackGpuUnsupportedPlatform:
+		return true
+	case LocalTtsFallbackInsufficientUnifiedMemory:
+		return true
+	case LocalTtsFallbackInsufficientVram:
+		return true
+	case LocalTtsFallbackMemoryPressureCritical:
+		return true
+	case LocalTtsFallbackMemoryPressureWarn:
+		return true
+	case LocalTtsFallbackNoSupportedGpu:
+		return true
+	case LocalTtsFallbackRuntimeOomFallback:
+		return true
+	case LocalTtsFallbackVulkanUnavailable:
+		return true
+	case LocalTtsFallbackYieldedToLlm:
+		return true
+	case LocalTtsFallbackYieldedToStt:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalTtsRefreshAcceptedAction.
+const (
+	LocalTtsRefreshAcceptedRefresh LocalTtsRefreshAcceptedAction = "refresh"
+)
+
+// Valid indicates whether the value is a known member of the LocalTtsRefreshAcceptedAction enum.
+func (e LocalTtsRefreshAcceptedAction) Valid() bool {
+	switch e {
+	case LocalTtsRefreshAcceptedRefresh:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalTtsResponseFormat.
+const (
+	LocalTtsResponseFormatPcm LocalTtsResponseFormat = "pcm"
+	LocalTtsResponseFormatWav LocalTtsResponseFormat = "wav"
+)
+
+// Valid indicates whether the value is a known member of the LocalTtsResponseFormat enum.
+func (e LocalTtsResponseFormat) Valid() bool {
+	switch e {
+	case LocalTtsResponseFormatPcm:
+		return true
+	case LocalTtsResponseFormatWav:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalTtsViewUnavailableReasonCode.
+const (
+	LocalTtsViewNotReported      LocalTtsViewUnavailableReasonCode = "NOT_REPORTED"
+	LocalTtsViewToolFailed       LocalTtsViewUnavailableReasonCode = "TOOL_FAILED"
+	LocalTtsViewToolNotInstalled LocalTtsViewUnavailableReasonCode = "TOOL_NOT_INSTALLED"
+	LocalTtsViewTtsUnsupported   LocalTtsViewUnavailableReasonCode = "TTS_UNSUPPORTED"
+)
+
+// Valid indicates whether the value is a known member of the LocalTtsViewUnavailableReasonCode enum.
+func (e LocalTtsViewUnavailableReasonCode) Valid() bool {
+	switch e {
+	case LocalTtsViewNotReported:
+		return true
+	case LocalTtsViewToolFailed:
+		return true
+	case LocalTtsViewToolNotInstalled:
+		return true
+	case LocalTtsViewTtsUnsupported:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MailCanvasStateStatus.
 const (
 	MailCanvasStateStatusDeclined  MailCanvasStateStatus = "declined"
@@ -4859,6 +5078,48 @@ func (e VoiceTranscriptEventKind) Valid() bool {
 	case DictationTurn:
 		return true
 	case Speech:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for VoiceTtsCoexistPolicy.
+const (
+	VoiceTtsCoexistPolicyKeepBoth   VoiceTtsCoexistPolicy = "keep_both"
+	VoiceTtsCoexistPolicyUnloadChat VoiceTtsCoexistPolicy = "unload_chat"
+	VoiceTtsCoexistPolicyYieldToLlm VoiceTtsCoexistPolicy = "yield_to_llm"
+)
+
+// Valid indicates whether the value is a known member of the VoiceTtsCoexistPolicy enum.
+func (e VoiceTtsCoexistPolicy) Valid() bool {
+	switch e {
+	case VoiceTtsCoexistPolicyKeepBoth:
+		return true
+	case VoiceTtsCoexistPolicyUnloadChat:
+		return true
+	case VoiceTtsCoexistPolicyYieldToLlm:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for VoiceTtsEngine.
+const (
+	VoiceTtsEngineCloud  VoiceTtsEngine = "cloud"
+	VoiceTtsEngineLocal  VoiceTtsEngine = "local"
+	VoiceTtsEngineSystem VoiceTtsEngine = "system"
+)
+
+// Valid indicates whether the value is a known member of the VoiceTtsEngine enum.
+func (e VoiceTtsEngine) Valid() bool {
+	switch e {
+	case VoiceTtsEngineCloud:
+		return true
+	case VoiceTtsEngineLocal:
+		return true
+	case VoiceTtsEngineSystem:
 		return true
 	default:
 		return false
@@ -8368,6 +8629,215 @@ type LocalSpeechViewUnavailableReason struct {
 // LocalSpeechViewUnavailableReasonCode defines model for LocalSpeechViewUnavailableReason.Code.
 type LocalSpeechViewUnavailableReasonCode string
 
+// LocalTtsActionAccepted defines model for LocalTtsActionAccepted.
+type LocalTtsActionAccepted struct {
+	Action LocalTtsActionAcceptedAction `json:"action"`
+
+	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	ComputerId Id `json:"computer_id"`
+
+	// ModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, or qwen3-tts-0.6b.
+	ModelId *LocalTtsModelId `json:"model_id,omitempty"`
+}
+
+// LocalTtsActionAcceptedAction defines model for LocalTtsActionAccepted.Action.
+type LocalTtsActionAcceptedAction string
+
+// LocalTtsActionRequest A Computer owner's action on local TTS models or TTS runtime config.
+type LocalTtsActionRequest struct {
+	Action            LocalTtsActionRequestAction `json:"action"`
+	IncludeGpuEngine  *bool                       `json:"include_gpu_engine,omitempty"`
+	KeepLoadedSeconds *int                        `json:"keep_loaded_seconds,omitempty"`
+
+	// Language Speech recognition language: auto (default) or an ISO-639-1 / BCP-47 language tag such as zh, en, ja, ko, or yue.
+	Language *LocalSpeechLanguage `json:"language,omitempty"`
+
+	// ModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, or qwen3-tts-0.6b.
+	ModelId        *LocalTtsModelId        `json:"model_id,omitempty"`
+	ResponseFormat *LocalTtsResponseFormat `json:"response_format,omitempty"`
+	Speed          *float32                `json:"speed,omitempty"`
+	UseGpu         *bool                   `json:"use_gpu,omitempty"`
+
+	// Voice Voice identifier exposed by a local TTS model, such as zf_001 or af_maple.
+	Voice *LocalTtsVoiceId `json:"voice,omitempty"`
+}
+
+// LocalTtsActionRequestAction defines model for LocalTtsActionRequest.Action.
+type LocalTtsActionRequestAction string
+
+// LocalTtsConfig defines model for LocalTtsConfig.
+type LocalTtsConfig struct {
+	// KeepLoadedSeconds -1 never unloads while the sidecar runs; 0 unloads immediately after synthesis; positive values set idle TTL seconds (default 600).
+	KeepLoadedSeconds int `json:"keep_loaded_seconds"`
+
+	// Language Speech recognition language: auto (default) or an ISO-639-1 / BCP-47 language tag such as zh, en, ja, ko, or yue.
+	Language LocalSpeechLanguage `json:"language"`
+
+	// ModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, or qwen3-tts-0.6b.
+	ModelId        *LocalTtsModelId       `json:"model_id,omitempty"`
+	ResponseFormat LocalTtsResponseFormat `json:"response_format"`
+	Speed          float32                `json:"speed"`
+	UseGpu         bool                   `json:"use_gpu"`
+
+	// Voice Voice identifier exposed by a local TTS model, such as zf_001 or af_maple.
+	Voice *LocalTtsVoiceId `json:"voice,omitempty"`
+}
+
+// LocalTtsError defines model for LocalTtsError.
+type LocalTtsError struct {
+	Code      LocalTtsErrorCode `json:"code"`
+	Details   *[]ErrorDetail    `json:"details,omitempty"`
+	Message   string            `json:"message"`
+	RequestId string            `json:"request_id"`
+	Retryable *bool             `json:"retryable,omitempty"`
+}
+
+// LocalTtsErrorCode defines model for LocalTtsErrorCode.
+type LocalTtsErrorCode string
+
+// LocalTtsErrorResponse defines model for LocalTtsErrorResponse.
+type LocalTtsErrorResponse struct {
+	Error LocalTtsError `json:"error"`
+}
+
+// LocalTtsFallbackReason defines model for LocalTtsFallbackReason.
+type LocalTtsFallbackReason string
+
+// LocalTtsModel defines model for LocalTtsModel.
+type LocalTtsModel struct {
+	Active           bool    `json:"active"`
+	CommercialNotice *string `json:"commercial_notice,omitempty"`
+
+	// DefaultVoice Voice identifier exposed by a local TTS model, such as zf_001 or af_maple.
+	DefaultVoice  *LocalTtsVoiceId             `json:"default_voice,omitempty"`
+	DiskSizeBytes int64                        `json:"disk_size_bytes"`
+	Download      *LocalSpeechDownloadProgress `json:"download,omitempty"`
+	Engine        string                       `json:"engine"`
+	Error         *LocalSpeechModelError       `json:"error,omitempty"`
+	GpuSupported  bool                         `json:"gpu_supported"`
+
+	// Id Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, or qwen3-tts-0.6b.
+	Id                LocalTtsModelId       `json:"id"`
+	LanguageCount     int                   `json:"language_count"`
+	Languages         []string              `json:"languages"`
+	License           string                `json:"license"`
+	LicenseUrl        string                `json:"license_url"`
+	Name              string                `json:"name"`
+	RamEstimateBytes  int64                 `json:"ram_estimate_bytes"`
+	SampleRate        *int                  `json:"sample_rate,omitempty"`
+	State             LocalSpeechModelState `json:"state"`
+	Streaming         *bool                 `json:"streaming,omitempty"`
+	SupportsClone     *bool                 `json:"supports_clone,omitempty"`
+	VoiceCount        *int                  `json:"voice_count,omitempty"`
+	Voices            *[]LocalTtsVoice      `json:"voices,omitempty"`
+	VramEstimateBytes int64                 `json:"vram_estimate_bytes"`
+}
+
+// LocalTtsModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, or qwen3-tts-0.6b.
+type LocalTtsModelId = string
+
+// LocalTtsRefreshAccepted defines model for LocalTtsRefreshAccepted.
+type LocalTtsRefreshAccepted struct {
+	Action LocalTtsRefreshAcceptedAction `json:"action"`
+
+	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	ComputerId Id `json:"computer_id"`
+}
+
+// LocalTtsRefreshAcceptedAction defines model for LocalTtsRefreshAccepted.Action.
+type LocalTtsRefreshAcceptedAction string
+
+// LocalTtsResponseFormat defines model for LocalTtsResponseFormat.
+type LocalTtsResponseFormat string
+
+// LocalTtsRuntime defines model for LocalTtsRuntime.
+type LocalTtsRuntime struct {
+	// ActiveModel Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, or qwen3-tts-0.6b.
+	ActiveModel    *LocalTtsModelId `json:"active_model,omitempty"`
+	ActiveSessions int              `json:"active_sessions"`
+
+	// DefaultVoice Voice identifier exposed by a local TTS model, such as zf_001 or af_maple.
+	DefaultVoice         *LocalTtsVoiceId            `json:"default_voice,omitempty"`
+	EffectiveDevice      *LocalSpeechEffectiveDevice `json:"effective_device,omitempty"`
+	Engine               *string                     `json:"engine,omitempty"`
+	FallbackDetail       *string                     `json:"fallback_detail,omitempty"`
+	FallbackReason       *LocalTtsFallbackReason     `json:"fallback_reason,omitempty"`
+	IdleRemainingSeconds *int                        `json:"idle_remaining_seconds,omitempty"`
+	KeepLoadedSeconds    int                         `json:"keep_loaded_seconds"`
+	RamUsedBytes         int64                       `json:"ram_used_bytes"`
+	RequestedDevice      LocalSpeechRequestedDevice  `json:"requested_device"`
+	Running              bool                        `json:"running"`
+	State                LocalSpeechRuntimeState     `json:"state"`
+	VramUsedBytes        int64                       `json:"vram_used_bytes"`
+}
+
+// LocalTtsSynthesizeRequest Synthesize speech audio on an owned Local Computer's localmodels tts sidecar.
+type LocalTtsSynthesizeRequest struct {
+	Input             string  `json:"input"`
+	Instructions      *string `json:"instructions,omitempty"`
+	KeepLoadedSeconds *int    `json:"keep_loaded_seconds,omitempty"`
+
+	// ModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, or qwen3-tts-0.6b.
+	ModelId        *LocalTtsModelId        `json:"model_id,omitempty"`
+	ResponseFormat *LocalTtsResponseFormat `json:"response_format,omitempty"`
+	Speed          *float32                `json:"speed,omitempty"`
+	UseGpu         *bool                   `json:"use_gpu,omitempty"`
+
+	// Voice Voice identifier exposed by a local TTS model, such as zf_001 or af_maple.
+	Voice *LocalTtsVoiceId `json:"voice,omitempty"`
+}
+
+// LocalTtsSynthesizeResponse defines model for LocalTtsSynthesizeResponse.
+type LocalTtsSynthesizeResponse struct {
+	AudioWavBase64  string                      `json:"audio_wav_base64"`
+	ContentType     string                      `json:"content_type"`
+	DurationSeconds float32                     `json:"duration_seconds"`
+	EffectiveDevice *LocalSpeechEffectiveDevice `json:"effective_device,omitempty"`
+	FallbackReason  *LocalTtsFallbackReason     `json:"fallback_reason,omitempty"`
+	Model           string                      `json:"model"`
+	RequestedDevice LocalSpeechRequestedDevice  `json:"requested_device"`
+	SampleRate      int                         `json:"sample_rate"`
+	Voice           string                      `json:"voice"`
+}
+
+// LocalTtsView One Computer's local TTS status as last reported. Tenant members who can see the Computer may read; only its owner may act.
+type LocalTtsView struct {
+	Available bool                `json:"available"`
+	Computer  LocalModelsComputer `json:"computer"`
+	Config    *LocalTtsConfig     `json:"config,omitempty"`
+	Models    []LocalTtsModel     `json:"models"`
+
+	// ObservedAt UTC timestamp in RFC 3339 format with an explicit offset.
+	ObservedAt    *Timestamp                     `json:"observed_at,omitempty"`
+	Reason        *LocalTtsViewUnavailableReason `json:"reason,omitempty"`
+	Runtime       *LocalTtsRuntime               `json:"runtime,omitempty"`
+	ToolVersion   *string                        `json:"tool_version,omitempty"`
+	ViewerIsOwner bool                           `json:"viewer_is_owner"`
+}
+
+// LocalTtsViewUnavailableReason defines model for LocalTtsViewUnavailableReason.
+type LocalTtsViewUnavailableReason struct {
+	Code   LocalTtsViewUnavailableReasonCode `json:"code"`
+	Detail *string                           `json:"detail,omitempty"`
+}
+
+// LocalTtsViewUnavailableReasonCode defines model for LocalTtsViewUnavailableReason.Code.
+type LocalTtsViewUnavailableReasonCode string
+
+// LocalTtsVoice defines model for LocalTtsVoice.
+type LocalTtsVoice struct {
+	Gender *string `json:"gender,omitempty"`
+
+	// Id Voice identifier exposed by a local TTS model, such as zf_001 or af_maple.
+	Id       LocalTtsVoiceId `json:"id"`
+	IsClone  *bool           `json:"is_clone,omitempty"`
+	Language *string         `json:"language,omitempty"`
+	Name     string          `json:"name"`
+}
+
+// LocalTtsVoiceId Voice identifier exposed by a local TTS model, such as zf_001 or af_maple.
+type LocalTtsVoiceId = string
+
 // LoginRequest defines model for LoginRequest.
 type LoginRequest struct {
 	// Identifier The Account's email address, matched case-insensitively.
@@ -10609,9 +11079,19 @@ type UpdateVoiceSettingsRequest struct {
 	LocalModelId *LocalSpeechModelId `json:"local_model_id,omitempty"`
 
 	// SilenceTimeoutSeconds Seconds of silence before dictation auto-stops (0 disables auto-stop). Enforced client-side by the Web dictation client across both local and cloud transcription.
-	SilenceTimeoutSeconds *int                 `json:"silence_timeout_seconds,omitempty"`
-	SpeechProvider        *VoiceSpeechProvider `json:"speech_provider,omitempty"`
-	UseGpu                *bool                `json:"use_gpu,omitempty"`
+	SilenceTimeoutSeconds *int                   `json:"silence_timeout_seconds,omitempty"`
+	SpeechProvider        *VoiceSpeechProvider   `json:"speech_provider,omitempty"`
+	TtsAutoReadReply      *bool                  `json:"tts_auto_read_reply,omitempty"`
+	TtsCoexistPolicy      *VoiceTtsCoexistPolicy `json:"tts_coexist_policy,omitempty"`
+	TtsEngine             *VoiceTtsEngine        `json:"tts_engine,omitempty"`
+
+	// TtsModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, or qwen3-tts-0.6b.
+	TtsModelId        *LocalTtsModelId `json:"tts_model_id,omitempty"`
+	TtsShowReadButton *bool            `json:"tts_show_read_button,omitempty"`
+	TtsSpeed          *float32         `json:"tts_speed,omitempty"`
+	TtsVoice          *string          `json:"tts_voice,omitempty"`
+	TtsVolume         *int             `json:"tts_volume,omitempty"`
+	UseGpu            *bool            `json:"use_gpu,omitempty"`
 }
 
 // UrlPreviewFraming defines model for UrlPreviewFraming.
@@ -10947,6 +11427,20 @@ type VoiceSettings struct {
 	SilenceTimeoutSeconds int                 `json:"silence_timeout_seconds"`
 	SpeechProvider        VoiceSpeechProvider `json:"speech_provider"`
 
+	// TtsAutoReadReply Whether to automatically read each completed assistant reply aloud (default false).
+	TtsAutoReadReply *bool                  `json:"tts_auto_read_reply,omitempty"`
+	TtsCoexistPolicy *VoiceTtsCoexistPolicy `json:"tts_coexist_policy,omitempty"`
+	TtsEngine        *VoiceTtsEngine        `json:"tts_engine,omitempty"`
+
+	// TtsModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, or qwen3-tts-0.6b.
+	TtsModelId *LocalTtsModelId `json:"tts_model_id,omitempty"`
+
+	// TtsShowReadButton Whether to display the read-aloud button on assistant replies (default true).
+	TtsShowReadButton *bool    `json:"tts_show_read_button,omitempty"`
+	TtsSpeed          *float32 `json:"tts_speed,omitempty"`
+	TtsVoice          *string  `json:"tts_voice,omitempty"`
+	TtsVolume         *int     `json:"tts_volume,omitempty"`
+
 	// UpdatedAt UTC timestamp in RFC 3339 format with an explicit offset.
 	UpdatedAt *Timestamp `json:"updated_at,omitempty"`
 	UseGpu    bool       `json:"use_gpu"`
@@ -11000,6 +11494,12 @@ type VoiceTranscriptEventPage struct {
 	PartialStartOffsetMs *int64                 `json:"partial_start_offset_ms,omitempty"`
 	PartialTranscript    *string                `json:"partial_transcript,omitempty"`
 }
+
+// VoiceTtsCoexistPolicy defines model for VoiceTtsCoexistPolicy.
+type VoiceTtsCoexistPolicy string
+
+// VoiceTtsEngine defines model for VoiceTtsEngine.
+type VoiceTtsEngine string
 
 // WebSearchBackend One backend with the static text a client shows for it and its live state. status is ready when a call would run now: DuckDuckGo and direct always, You.com also without a key, the others with a key that is not rejected.
 type WebSearchBackend struct {
@@ -11482,6 +11982,9 @@ type LocalModelsRefused = LocalModelsErrorResponse
 
 // LocalSpeechRefused defines model for LocalSpeechRefused.
 type LocalSpeechRefused = LocalSpeechErrorResponse
+
+// LocalTtsRefused defines model for LocalTtsRefused.
+type LocalTtsRefused = LocalTtsErrorResponse
 
 // ModelSourceRefused defines model for ModelSourceRefused.
 type ModelSourceRefused = ModelSourceErrorResponse
@@ -12127,6 +12630,12 @@ type ActOnLocalComputerModelJSONRequestBody = LocalModelActionRequest
 
 // ActOnLocalComputerSpeechJSONRequestBody defines body for ActOnLocalComputerSpeech for application/json ContentType.
 type ActOnLocalComputerSpeechJSONRequestBody = LocalSpeechActionRequest
+
+// ActOnLocalComputerTtsJSONRequestBody defines body for ActOnLocalComputerTts for application/json ContentType.
+type ActOnLocalComputerTtsJSONRequestBody = LocalTtsActionRequest
+
+// SynthesizeLocalComputerTtsJSONRequestBody defines body for SynthesizeLocalComputerTts for application/json ContentType.
+type SynthesizeLocalComputerTtsJSONRequestBody = LocalTtsSynthesizeRequest
 
 // SwitchLocalComputerModelSourceJSONRequestBody defines body for SwitchLocalComputerModelSource for application/json ContentType.
 type SwitchLocalComputerModelSourceJSONRequestBody = ModelSourceSwitchRequest

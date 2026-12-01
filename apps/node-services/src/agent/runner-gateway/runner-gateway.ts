@@ -69,6 +69,13 @@ import {
   type LocalSpeechActionAck,
   type LocalSpeechActionCommand,
 } from "./runner-local-speech.js";
+import {
+  RunnerLocalTts,
+  type LocalTtsActionAck,
+  type LocalTtsActionCommand,
+  type LocalTtsSynthesizeCommand,
+  type LocalTtsSynthesizeResult,
+} from "./runner-local-tts.js";
 import { RunnerOperationPreparation } from "./runner-operation-preparation.js";
 import type {
   RunnerCapacityPermit,
@@ -163,6 +170,7 @@ export class RunnerGateway
   readonly #computerTools: RunnerComputerTools;
   readonly #localModels: RunnerLocalModels;
   readonly #localSpeech: RunnerLocalSpeech;
+  readonly #localTts: RunnerLocalTts;
   constructor(options: RunnerGatewayOptions) {
     const context = createRunnerGatewayContext(options);
     const owners: RunnerGatewayControllers = {
@@ -179,6 +187,7 @@ export class RunnerGateway
       computerTools: () => this.#computerTools,
       localModels: () => this.#localModels,
       localSpeech: () => this.#localSpeech,
+      localTts: () => this.#localTts,
       contextViewContent: () => this.contextViewContent,
     };
     this.#connections = new RunnerConnections(context, owners);
@@ -232,6 +241,7 @@ export class RunnerGateway
     this.#computerTools = new RunnerComputerTools(context, owners);
     this.#localModels = new RunnerLocalModels(context, owners);
     this.#localSpeech = new RunnerLocalSpeech(context, owners);
+    this.#localTts = new RunnerLocalTts(context, owners);
     validateRunnerGatewayContext(context);
     if (options.contextContent) {
       this.contextViewContent = createContextViewContent({
@@ -405,6 +415,18 @@ export class RunnerGateway
     command: LocalAsrTranscribeCommand,
   ): Promise<LocalAsrTranscribeResult> {
     return this.#localSpeech.transcribe(command);
+  }
+
+  async actOnLocalTts(
+    command: LocalTtsActionCommand,
+  ): Promise<LocalTtsActionAck> {
+    return this.#localTts.act(command);
+  }
+
+  async synthesizeLocalTts(
+    command: LocalTtsSynthesizeCommand,
+  ): Promise<LocalTtsSynthesizeResult> {
+    return this.#localTts.synthesize(command);
   }
 
   async modelSource(command: LocalModelSourceCommand) {

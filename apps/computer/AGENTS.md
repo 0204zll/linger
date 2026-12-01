@@ -49,6 +49,15 @@
   `PreferSystem32Images` policy does not load the older inbox
   `System32\onnxruntime.dll` ahead of `sherpa-onnx`, and sends loopback
   sidecar HTTP requests directly without any ambient proxy.
+- When `runner.welcome`'s `service_features` includes `local_voice_tts` (named
+  only for Daemons `>= 0.73.0` while `LINGER_LOCAL_SPEECH` is on), it runs the
+  parallel `localmodels tts` catalog and loopback synthesis bridge
+  (`internal/localmodels/tts.go`, `internal/daemon/local_tts.go`): reporting
+  sanitized `runner.local_tts` snapshots (never sending `base_url` or
+  `key_file`), handling `execute:local_tts_action`, and relaying
+  `execute:local_tts_synthesize` to the loopback `/v1/audio/speech` sidecar
+  without logging synthesis input text or instructions. Older `localmodels`
+  kits lacking the `tts` subcommand degrade gracefully to `TTS_UNSUPPORTED`.
 
 ## Structure
 

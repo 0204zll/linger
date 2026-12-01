@@ -895,6 +895,13 @@ type LocalComputerSpeechSnapshot struct {
 	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
 }
 
+type LocalComputerTtsSnapshot struct {
+	ComputerID string             `json:"computer_id"`
+	Snapshot   []byte             `json:"snapshot"`
+	ObservedAt pgtype.Timestamptz `json:"observed_at"`
+	UpdatedAt  pgtype.Timestamptz `json:"updated_at"`
+}
+
 type MailCanvasDelivery struct {
 	DocumentID   string             `json:"document_id"`
 	ID           string             `json:"id"`
@@ -2034,6 +2041,14 @@ type VoiceSetting struct {
 	UseGpu                bool               `json:"use_gpu"`
 	KeepLoadedSeconds     int32              `json:"keep_loaded_seconds"`
 	UpdatedAt             pgtype.Timestamptz `json:"updated_at"`
+	TtsShowReadButton     bool               `json:"tts_show_read_button"`
+	TtsAutoReadReply      bool               `json:"tts_auto_read_reply"`
+	TtsEngine             string             `json:"tts_engine"`
+	TtsModelID            pgtype.Text        `json:"tts_model_id"`
+	TtsVoice              pgtype.Text        `json:"tts_voice"`
+	TtsSpeed              float64            `json:"tts_speed"`
+	TtsVolume             int32              `json:"tts_volume"`
+	TtsCoexistPolicy      string             `json:"tts_coexist_policy"`
 }
 
 type VoiceTranscriptSegment struct {

@@ -177,6 +177,17 @@ build:assets` to check the initial JS budget.
   the Computer to report it (the button's hint says so) before asking for a
   cloud key, so a Room opened before the Computer reconnects after a restart
   still starts local speech.
+  Below the Voice input and Microphone sections, Settings › Voice renders a
+  unified `Read aloud` (`VoiceTtsSection`) section (`tts_show_read_button`,
+  `tts_auto_read_reply`, `tts_engine` for local/system/cloud, inline local TTS
+  model selector + metadata pills + download/cancel/remove subrow driven by
+  `local-tts` invalidations, `tts_coexist_policy` with contextual VRAM
+  admission guidance, `tts_voice` with GB 45438-2025 compliance notice on
+  cloning voices, `tts_speed`, `tts_volume`, and live Preview via local TTS
+  synthesis or `window.speechSynthesis`). Room timelines wire the assistant
+  message read-aloud action button and opt-in auto-read for newly arriving
+  completed Agent replies through `use-room-read-aloud.ts`, lazy-loading
+  `voice-tts-player.ts` on demand.
 - `src/i18n`: the interface languages (English and Simplified Chinese).
   `messages.ts` re-exports the React-free core from
   `@linger/service-kit/messages`, which the desktop shell shares,

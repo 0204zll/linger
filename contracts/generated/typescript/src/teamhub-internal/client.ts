@@ -422,6 +422,10 @@ export function createTeamHubAgentRuntimeStateClient(options: {
       body: Schemas["RecordLocalSpeechRequest"],
       signal?: AbortSignal,
     ) => post("local-computers/local-speech", body, signal),
+    recordLocalTts: (
+      body: Schemas["RecordLocalTtsRequest"],
+      signal?: AbortSignal,
+    ) => post("local-computers/local-tts", body, signal),
     recordRunOperation: (
       body: RecordAgentLocalRunOperationRequest,
       signal?: AbortSignal,

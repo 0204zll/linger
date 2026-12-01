@@ -835,6 +835,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/agent-runtime/local-computers/local-tts": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Store the latest local TTS snapshot a Computer reported.
+     * @description Agent Service forwards every runner.local_tts snapshot. TeamHub replaces the Computer's stored snapshot, keeps it while the Computer is offline, and publishes a local-tts invalidation hint with the Computer ID.
+     */
+    post: operations["recordAgentRuntimeLocalTts"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/agents/{agentId}/identity": {
     parameters: {
       query?: never;
@@ -3231,6 +3251,112 @@ export interface components {
       computer_id: components["schemas"]["Id"];
       snapshot: components["schemas"]["LocalSpeechSnapshot"];
     };
+    /** @enum {string} */
+    LocalTtsUnavailableCode:
+      | "TOOL_NOT_INSTALLED"
+      | "TTS_UNSUPPORTED"
+      | "TOOL_FAILED";
+    LocalTtsUnavailableReason: {
+      code: components["schemas"]["LocalTtsUnavailableCode"];
+      detail?: string;
+    };
+    /** @description Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, or qwen3-tts-0.6b. */
+    LocalTtsModelId: string;
+    /** @description Voice identifier exposed by a local TTS model, such as zf_001 or af_maple. */
+    LocalTtsVoiceId: string;
+    /** @enum {string} */
+    LocalTtsResponseFormat: "wav" | "pcm";
+    LocalTtsConfig: {
+      model_id?: components["schemas"]["LocalTtsModelId"];
+      voice?: components["schemas"]["LocalTtsVoiceId"];
+      speed: number;
+      response_format: components["schemas"]["LocalTtsResponseFormat"];
+      use_gpu: boolean;
+      /** @description -1 never unloads while the sidecar runs; 0 unloads immediately after synthesis; positive values set idle TTL seconds (default 600). */
+      keep_loaded_seconds: number;
+      language: components["schemas"]["LocalSpeechLanguage"];
+    };
+    /** @enum {string} */
+    LocalTtsFallbackReason:
+      | "insufficient_vram"
+      | "insufficient_unified_memory"
+      | "memory_pressure_warn"
+      | "memory_pressure_critical"
+      | "driver_update_required"
+      | "vulkan_unavailable"
+      | "gpu_engine_unavailable"
+      | "gpu_unsupported_platform"
+      | "cpu_optimal_for_int8"
+      | "gpu_init_failed"
+      | "runtime_oom_fallback"
+      | "yielded_to_llm"
+      | "yielded_to_stt"
+      | "no_supported_gpu";
+    LocalTtsRuntime: {
+      running: boolean;
+      state: components["schemas"]["LocalSpeechRuntimeState"];
+      active_model?: components["schemas"]["LocalTtsModelId"];
+      default_voice?: components["schemas"]["LocalTtsVoiceId"];
+      engine?: string | null;
+      requested_device: components["schemas"]["LocalSpeechRequestedDevice"];
+      effective_device?: components["schemas"]["LocalSpeechEffectiveDevice"];
+      fallback_reason?: components["schemas"]["LocalTtsFallbackReason"];
+      fallback_detail?: string | null;
+      /** Format: int64 */
+      vram_used_bytes: number;
+      /** Format: int64 */
+      ram_used_bytes: number;
+      keep_loaded_seconds: number;
+      idle_remaining_seconds?: number | null;
+      active_sessions: number;
+    };
+    LocalTtsVoice: {
+      id: components["schemas"]["LocalTtsVoiceId"];
+      name: string;
+      language?: string;
+      gender?: string;
+      is_clone?: boolean;
+    };
+    LocalTtsModel: {
+      id: components["schemas"]["LocalTtsModelId"];
+      name: string;
+      engine: string;
+      languages: string[];
+      language_count: number;
+      license: string;
+      license_url: string;
+      commercial_notice?: string | null;
+      /** Format: int64 */
+      disk_size_bytes: number;
+      /** Format: int64 */
+      vram_estimate_bytes: number;
+      /** Format: int64 */
+      ram_estimate_bytes: number;
+      gpu_supported: boolean;
+      streaming?: boolean;
+      sample_rate?: number;
+      supports_clone?: boolean;
+      default_voice?: components["schemas"]["LocalTtsVoiceId"];
+      voice_count?: number;
+      voices?: components["schemas"]["LocalTtsVoice"][];
+      state: components["schemas"]["LocalSpeechModelState"];
+      active: boolean;
+      download?: components["schemas"]["LocalSpeechDownloadProgress"];
+      error?: components["schemas"]["LocalSpeechModelError"];
+    };
+    LocalTtsSnapshot: {
+      available: boolean;
+      reason?: components["schemas"]["LocalTtsUnavailableReason"];
+      observed_at: components["schemas"]["Timestamp"];
+      tool_version?: string;
+      config?: components["schemas"]["LocalTtsConfig"];
+      runtime?: components["schemas"]["LocalTtsRuntime"];
+      models: components["schemas"]["LocalTtsModel"][];
+    };
+    RecordLocalTtsRequest: {
+      computer_id: components["schemas"]["Id"];
+      snapshot: components["schemas"]["LocalTtsSnapshot"];
+    };
     /**
      * @description Persisted Agent runtime type.
      * @enum {string}
@@ -5334,6 +5460,32 @@ export interface operations {
     requestBody: {
       content: {
         "application/json": components["schemas"]["RecordLocalSpeechRequest"];
+      };
+    };
+    responses: {
+      /** @description Stored. */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      500: components["responses"]["InternalError"];
+    };
+  };
+  recordAgentRuntimeLocalTts: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["RecordLocalTtsRequest"];
       };
     };
     responses: {

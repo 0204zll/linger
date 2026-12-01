@@ -18,6 +18,14 @@ type voiceSettingsPatchBody struct {
 	SilenceTimeoutSeconds *int            `json:"silence_timeout_seconds"`
 	UseGPU                *bool           `json:"use_gpu"`
 	KeepLoadedSeconds     *int            `json:"keep_loaded_seconds"`
+	TtsShowReadButton     *bool           `json:"tts_show_read_button"`
+	TtsAutoReadReply      *bool           `json:"tts_auto_read_reply"`
+	TtsEngine             *string         `json:"tts_engine"`
+	TtsModelID            json.RawMessage `json:"tts_model_id"`
+	TtsVoice              json.RawMessage `json:"tts_voice"`
+	TtsSpeed              *float64        `json:"tts_speed"`
+	TtsVolume             *int            `json:"tts_volume"`
+	TtsCoexistPolicy      *string         `json:"tts_coexist_policy"`
 }
 
 // getVoiceSettings returns the caller's voice transcription settings in one Tenant.
@@ -54,6 +62,14 @@ func (a *App) updateVoiceSettings(c *gin.Context) {
 		"silence_timeout_seconds": true,
 		"use_gpu":                 true,
 		"keep_loaded_seconds":     true,
+		"tts_show_read_button":    true,
+		"tts_auto_read_reply":     true,
+		"tts_engine":              true,
+		"tts_model_id":            true,
+		"tts_voice":               true,
+		"tts_speed":               true,
+		"tts_volume":              true,
+		"tts_coexist_policy":      true,
 	}
 	for key := range raw {
 		if !allowed[key] {
@@ -77,6 +93,12 @@ func (a *App) updateVoiceSettings(c *gin.Context) {
 		SilenceTimeoutSeconds: body.SilenceTimeoutSeconds,
 		UseGPU:                body.UseGPU,
 		KeepLoadedSeconds:     body.KeepLoadedSeconds,
+		TtsShowReadButton:     body.TtsShowReadButton,
+		TtsAutoReadReply:      body.TtsAutoReadReply,
+		TtsEngine:             body.TtsEngine,
+		TtsSpeed:              body.TtsSpeed,
+		TtsVolume:             body.TtsVolume,
+		TtsCoexistPolicy:      body.TtsCoexistPolicy,
 	}
 	if _, hasComputer := raw["local_computer_id"]; hasComputer {
 		update.SetLocalComputerID = true
@@ -96,6 +118,24 @@ func (a *App) updateVoiceSettings(c *gin.Context) {
 		}
 		update.LocalModelID = value
 	}
+	if _, hasTtsModel := raw["tts_model_id"]; hasTtsModel {
+		update.SetTtsModelID = true
+		value, ok := decodeNullableString(body.TtsModelID)
+		if !ok {
+			a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "tts_model_id must be a string or null")
+			return
+		}
+		update.TtsModelID = value
+	}
+	if _, hasTtsVoice := raw["tts_voice"]; hasTtsVoice {
+		update.SetTtsVoice = true
+		value, ok := decodeNullableString(body.TtsVoice)
+		if !ok {
+			a.writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "tts_voice must be a string or null")
+			return
+		}
+		update.TtsVoice = value
+	}
 
 	accountID := currentPrincipal(c).Session.AccountID
 	before, err := a.voice.VoiceSettings(c.Request.Context(), accountID, tenantID)
@@ -110,9 +150,11 @@ func (a *App) updateVoiceSettings(c *gin.Context) {
 	if a.writeVoiceMediaError(c, "update voice settings", err) {
 		return
 	}
-	// Only local speech starts workers on a settings change; with it off the
-	// workers follow the Soniox key alone.
-	if a.voiceLocalSpeech && (before.SpeechProvider != updated.SpeechProvider ||
+	sttChanged := body.SpeechProvider != nil || update.SetLocalComputerID || update.SetLocalModelID ||
+		body.Language != nil || body.UseGPU != nil || body.SilenceTimeoutSeconds != nil || body.KeepLoadedSeconds != nil
+	// Only local speech changes start ASR workers; TTS-only updates never wait
+	// on LiveKit ASR workers.
+	if sttChanged && a.voiceLocalSpeech && (before.SpeechProvider != updated.SpeechProvider ||
 		updated.SpeechProvider == voice.SpeechProviderLocal ||
 		updated.SpeechProvider == voice.SpeechProviderAuto) {
 		a.awaitVoiceWorkers(c.Request.Context())
@@ -133,6 +175,12 @@ func decodeNullableString(raw json.RawMessage) (*string, bool) {
 }
 
 func voiceSettingsModel(settings voice.Settings) httpapi.VoiceSettings {
+	showReadButton := settings.TtsShowReadButton
+	autoReadReply := settings.TtsAutoReadReply
+	ttsEngine := httpapi.VoiceTtsEngine(settings.TtsEngine)
+	ttsSpeed := float32(settings.TtsSpeed)
+	ttsVolume := settings.TtsVolume
+	ttsCoexist := httpapi.VoiceTtsCoexistPolicy(settings.TtsCoexistPolicy)
 	return httpapi.VoiceSettings{
 		SpeechProvider:        httpapi.VoiceSpeechProvider(settings.SpeechProvider),
 		LocalComputerId:       settings.LocalComputerID,
@@ -141,6 +189,14 @@ func voiceSettingsModel(settings voice.Settings) httpapi.VoiceSettings {
 		SilenceTimeoutSeconds: settings.SilenceTimeoutSeconds,
 		UseGpu:                settings.UseGPU,
 		KeepLoadedSeconds:     settings.KeepLoadedSeconds,
+		TtsShowReadButton:     &showReadButton,
+		TtsAutoReadReply:      &autoReadReply,
+		TtsEngine:             &ttsEngine,
+		TtsModelId:            settings.TtsModelID,
+		TtsVoice:              settings.TtsVoice,
+		TtsSpeed:              &ttsSpeed,
+		TtsVolume:             &ttsVolume,
+		TtsCoexistPolicy:      &ttsCoexist,
 		UpdatedAt:             settings.UpdatedAt,
 	}
 }

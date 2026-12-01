@@ -50,6 +50,9 @@ func runFakeTool(args []string) int {
 	if len(args) >= 6 && strings.Join(args[:5], " ") == "-P -s -m localmodels speech" {
 		return runFakeSpeechTool(state, args[5:])
 	}
+	if len(args) >= 6 && strings.Join(args[:5], " ") == "-P -s -m localmodels tts" {
+		return runFakeTtsTool(state, args[5:])
+	}
 	if len(args) < 6 || strings.Join(args[:5], " ") != "-P -s -m localmodels library" {
 		fmt.Fprintln(os.Stderr, "unexpected invocation", args)
 		return 3
@@ -238,6 +241,57 @@ func runFakeSpeechTool(state string, args []string) int {
 		return 0
 	default:
 		fmt.Println(`{"schema":"localmodels.speech-event/v1","event":"done"}`)
+		return 0
+	}
+}
+
+func runFakeTtsTool(state string, args []string) int {
+	if len(args) < 1 {
+		return 3
+	}
+	verb := args[0]
+	log, _ := os.OpenFile(filepath.Join(state, "calls.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	_, _ = fmt.Fprintf(log, "tts %s\n", strings.Join(args, " "))
+	_ = log.Close()
+
+	if verb == "--help" {
+		if rawCode, err := os.ReadFile(filepath.Join(state, "tts-help-exit")); err == nil {
+			var exit int
+			_, _ = fmt.Sscan(string(rawCode), &exit)
+			return exit
+		}
+		fmt.Println("usage: localmodels tts ...")
+		return 0
+	}
+	if rawCode, err := os.ReadFile(filepath.Join(state, "tts-exit")); err == nil {
+		var exit int
+		_, _ = fmt.Sscan(string(rawCode), &exit)
+		if rawErr, err := os.ReadFile(filepath.Join(state, "tts-stderr")); err == nil {
+			_, _ = os.Stderr.Write(rawErr)
+		}
+		return exit
+	}
+	if verb == "download" && len(args) >= 2 && args[1] == "bad-model" {
+		fmt.Println(`{"schema":"localmodels.tts-event/v1","event":"error","ok":false,"code":"MODEL_UNKNOWN","message":"unknown","model":"bad-model"}`)
+		return 2
+	}
+	if verb == "remove" && len(args) >= 2 && args[1] == "bad-model" {
+		fmt.Print("{\n \"schema\": \"localmodels.tts-event/v1\",\n \"event\": \"error\",\n \"ok\": false,\n \"code\": \"MODEL_UNKNOWN\",\n \"message\": \"unknown tts model\",\n \"model\": \"bad-model\"\n}\n")
+		return 2
+	}
+	if data, err := os.ReadFile(filepath.Join(state, "tts-"+verb+".json")); err == nil {
+		_, _ = os.Stdout.Write(data)
+		return 0
+	}
+	switch verb {
+	case "download", "load":
+		fmt.Println(`{"schema":"localmodels.tts-event/v1","event":"progress","done_bytes":10,"total_bytes":100}`)
+		return 0
+	case "configure":
+		fmt.Println(`{"schema":"localmodels.tts-config/v1","config":{"voice":"zf_001"}}`)
+		return 0
+	default:
+		fmt.Println(`{"schema":"localmodels.tts-event/v1","event":"done"}`)
 		return 0
 	}
 }

@@ -190,6 +190,8 @@ var agentShapes = map[string]func() wire.Shape{
 	"CapabilityLocalModelsExecute":        func() wire.Shape { return &wire.CapabilityLocalModelsExecute{} },
 	"CapabilityLocalSpeechActionExecute":  func() wire.Shape { return &wire.CapabilityLocalSpeechActionExecute{} },
 	"CapabilityLocalAsrTranscribeExecute": func() wire.Shape { return &wire.CapabilityLocalAsrTranscribeExecute{} },
+	"CapabilityLocalTtsActionExecute":     func() wire.Shape { return &wire.CapabilityLocalTtsActionExecute{} },
+	"CapabilityLocalTtsSynthesizeExecute": func() wire.Shape { return &wire.CapabilityLocalTtsSynthesizeExecute{} },
 	"CapabilityModelSource":               func() wire.Shape { return &wire.CapabilityModelSource{} },
 	"OperationPrepare":                    func() wire.Shape { return &wire.OperationPrepare{} },
 	"ProviderPrepare":                     func() wire.Shape { return &wire.ProviderPrepare{} },
@@ -326,6 +328,7 @@ func decodeGatewayCommand(encoded []byte) (protocol.Command, error) {
 		protocol.CommandCapabilitySkillsScan, protocol.CommandCapabilityBrowserConnect,
 		protocol.CommandCapabilityComputerPermission, protocol.CommandCapabilityLocalModels,
 		protocol.CommandCapabilityLocalSpeechAction, protocol.CommandCapabilityLocalAsrTranscribe,
+		protocol.CommandCapabilityLocalTtsAction, protocol.CommandCapabilityLocalTtsSynthesize,
 		protocol.CommandCapabilityModelSource:
 		// Their handlers decode the generated shape from the frame itself.
 		command.Payload = append(json.RawMessage(nil), encoded...)
@@ -502,8 +505,10 @@ func (s *gatewayStream) Send(ctx context.Context, event protocol.Event) error {
 		event.Type == protocol.EventCapabilityLocalModelsAccepted || event.Type == protocol.EventCapabilityLocalModelsRefused ||
 		event.Type == protocol.EventCapabilityLocalSpeechActionAccepted || event.Type == protocol.EventCapabilityLocalSpeechActionRefused ||
 		event.Type == protocol.EventCapabilityLocalAsrTranscribeSucceeded || event.Type == protocol.EventCapabilityLocalAsrTranscribeFailed ||
+		event.Type == protocol.EventCapabilityLocalTtsActionAccepted || event.Type == protocol.EventCapabilityLocalTtsActionRefused ||
+		event.Type == protocol.EventCapabilityLocalTtsSynthesizeSucceeded || event.Type == protocol.EventCapabilityLocalTtsSynthesizeFailed ||
 		event.Type == protocol.EventCapabilityModelSourceSucceeded || event.Type == protocol.EventCapabilityModelSourceFailed ||
-		event.Type == protocol.EventLocalModels || event.Type == protocol.EventLocalSpeech ||
+		event.Type == protocol.EventLocalModels || event.Type == protocol.EventLocalSpeech || event.Type == protocol.EventLocalTts ||
 		event.Type == protocol.EventProviderPrepared || event.Type == protocol.EventSessionCompacted ||
 		event.Type == protocol.EventModelInvoked || event.Type == protocol.EventComputerToolResult:
 		// Their handlers already encode the generated wire shape.

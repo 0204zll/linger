@@ -37,6 +37,7 @@ const (
 	TypeRunnerRuntimeDiagnostics    = "runner.runtime_diagnostics"
 	TypeRunnerLocalModels           = "runner.local_models"
 	TypeRunnerLocalSpeech           = "runner.local_speech"
+	TypeRunnerLocalTts              = "runner.local_tts"
 	TypeRuntimeRegistrationObserved = "runtime.registration.observed"
 	TypeAgentRunnerState            = "agent_runner.state"
 	TypeExecuted                    = "executed"
@@ -59,6 +60,8 @@ const (
 	KindLocalModels        = "local_models"
 	KindLocalSpeechAction  = "local_speech_action"
 	KindLocalAsrTranscribe = "local_asr_transcribe"
+	KindLocalTtsAction     = "local_tts_action"
+	KindLocalTtsSynthesize = "local_tts_synthesize"
 	KindModelSource        = "model_source"
 	TargetOperation        = "operation"
 	TargetProvider         = "provider"
@@ -100,6 +103,8 @@ var AgentToDaemonMessages = []Message{
 	{Name: "CapabilityLocalModelsExecute", Type: "execute", Match: map[string]string{"kind": "local_models"}},
 	{Name: "CapabilityLocalSpeechActionExecute", Type: "execute", Match: map[string]string{"kind": "local_speech_action"}},
 	{Name: "CapabilityLocalAsrTranscribeExecute", Type: "execute", Match: map[string]string{"kind": "local_asr_transcribe"}},
+	{Name: "CapabilityLocalTtsActionExecute", Type: "execute", Match: map[string]string{"kind": "local_tts_action"}},
+	{Name: "CapabilityLocalTtsSynthesizeExecute", Type: "execute", Match: map[string]string{"kind": "local_tts_synthesize"}},
 	{Name: "CapabilityModelSource", Type: "execute", Match: map[string]string{"kind": "model_source"}},
 	{Name: "OperationPrepare", Type: "prepare", Match: map[string]string{"target": "operation"}},
 	{Name: "ProviderPrepare", Type: "prepare", Match: map[string]string{"target": "provider"}},
@@ -120,6 +125,7 @@ var DaemonToAgentMessages = []Message{
 	{Name: "RunnerRuntimeDiagnostics", Type: "runner.runtime_diagnostics", Match: nil},
 	{Name: "RunnerLocalModels", Type: "runner.local_models", Match: nil},
 	{Name: "RunnerLocalSpeech", Type: "runner.local_speech", Match: nil},
+	{Name: "RunnerLocalTts", Type: "runner.local_tts", Match: nil},
 	{Name: "RuntimeRegistrationObserved", Type: "runtime.registration.observed", Match: nil},
 	{Name: "AgentRunnerReady", Type: "agent_runner.state", Match: map[string]string{"state": "ready"}},
 	{Name: "AgentRunnerRemoved", Type: "agent_runner.state", Match: map[string]string{"state": "removed"}},
@@ -139,6 +145,10 @@ var DaemonToAgentMessages = []Message{
 	{Name: "CapabilityLocalSpeechActionRefused", Type: "executed", Match: map[string]string{"kind": "local_speech_action", "outcome": "refused"}},
 	{Name: "CapabilityLocalAsrTranscribeSucceeded", Type: "executed", Match: map[string]string{"kind": "local_asr_transcribe", "outcome": "succeeded"}},
 	{Name: "CapabilityLocalAsrTranscribeFailed", Type: "executed", Match: map[string]string{"kind": "local_asr_transcribe", "outcome": "failed"}},
+	{Name: "CapabilityLocalTtsActionAccepted", Type: "executed", Match: map[string]string{"kind": "local_tts_action", "outcome": "accepted"}},
+	{Name: "CapabilityLocalTtsActionRefused", Type: "executed", Match: map[string]string{"kind": "local_tts_action", "outcome": "refused"}},
+	{Name: "CapabilityLocalTtsSynthesizeSucceeded", Type: "executed", Match: map[string]string{"kind": "local_tts_synthesize", "outcome": "succeeded"}},
+	{Name: "CapabilityLocalTtsSynthesizeFailed", Type: "executed", Match: map[string]string{"kind": "local_tts_synthesize", "outcome": "failed"}},
 	{Name: "CapabilityModelSourceSucceeded", Type: "executed", Match: map[string]string{"kind": "model_source", "outcome": "succeeded"}},
 	{Name: "CapabilityModelSourceFailed", Type: "executed", Match: map[string]string{"kind": "model_source", "outcome": "failed"}},
 	{Name: "OperationPrepared", Type: "prepared", Match: map[string]string{"target": "operation"}},
@@ -2023,6 +2033,339 @@ func (CapabilityLocalAsrTranscribeFailed) FixedFields() map[string]string {
 
 // RequiredFields lists the keys a CapabilityLocalAsrTranscribeFailed must carry.
 func (CapabilityLocalAsrTranscribeFailed) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "outcome", "error_code"}
+}
+
+// LocalTtsVoice mirrors the LocalTtsVoice schema shape.
+type LocalTtsVoice struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Language string `json:"language,omitempty"`
+	Gender   string `json:"gender,omitempty"`
+	IsClone  *bool  `json:"is_clone,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalTtsVoice.
+func (LocalTtsVoice) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalTtsVoice must carry.
+func (LocalTtsVoice) RequiredFields() []string { return []string{"id", "name"} }
+
+// LocalTtsConfig mirrors the LocalTtsConfig schema shape.
+type LocalTtsConfig struct {
+	ModelID           string  `json:"model_id,omitempty"`
+	Voice             string  `json:"voice,omitempty"`
+	Speed             float64 `json:"speed"`
+	ResponseFormat    string  `json:"response_format"`
+	UseGpu            bool    `json:"use_gpu"`
+	KeepLoadedSeconds int64   `json:"keep_loaded_seconds"`
+	Language          string  `json:"language"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalTtsConfig.
+func (LocalTtsConfig) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalTtsConfig must carry.
+func (LocalTtsConfig) RequiredFields() []string {
+	return []string{"speed", "response_format", "use_gpu", "keep_loaded_seconds", "language"}
+}
+
+// LocalTtsModel mirrors the LocalTtsModel schema shape.
+type LocalTtsModel struct {
+	ID                string                       `json:"id"`
+	Name              string                       `json:"name"`
+	Engine            string                       `json:"engine"`
+	Languages         []string                     `json:"languages"`
+	LanguageCount     uint64                       `json:"language_count"`
+	License           string                       `json:"license"`
+	LicenseURL        string                       `json:"license_url"`
+	CommercialNotice  string                       `json:"commercial_notice,omitempty"`
+	DiskSizeBytes     uint64                       `json:"disk_size_bytes"`
+	VramEstimateBytes uint64                       `json:"vram_estimate_bytes"`
+	RamEstimateBytes  uint64                       `json:"ram_estimate_bytes"`
+	GpuSupported      bool                         `json:"gpu_supported"`
+	Streaming         *bool                        `json:"streaming,omitempty"`
+	SampleRate        *uint64                      `json:"sample_rate,omitempty"`
+	SupportsClone     *bool                        `json:"supports_clone,omitempty"`
+	DefaultVoice      string                       `json:"default_voice,omitempty"`
+	VoiceCount        *uint64                      `json:"voice_count,omitempty"`
+	Voices            []LocalTtsVoice              `json:"voices,omitempty"`
+	State             string                       `json:"state"`
+	Active            bool                         `json:"active"`
+	Download          *LocalSpeechDownloadProgress `json:"download,omitempty"`
+	Error             *LocalSpeechError            `json:"error,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalTtsModel.
+func (LocalTtsModel) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalTtsModel must carry.
+func (LocalTtsModel) RequiredFields() []string {
+	return []string{"id", "name", "engine", "languages", "language_count", "license", "license_url", "disk_size_bytes", "vram_estimate_bytes", "ram_estimate_bytes", "gpu_supported", "state", "active"}
+}
+
+// LocalTtsRuntime mirrors the LocalTtsRuntime schema shape.
+type LocalTtsRuntime struct {
+	Running              bool    `json:"running"`
+	State                string  `json:"state"`
+	ActiveModel          string  `json:"active_model,omitempty"`
+	DefaultVoice         string  `json:"default_voice,omitempty"`
+	Engine               string  `json:"engine,omitempty"`
+	RequestedDevice      string  `json:"requested_device"`
+	EffectiveDevice      string  `json:"effective_device,omitempty"`
+	FallbackReason       string  `json:"fallback_reason,omitempty"`
+	FallbackDetail       string  `json:"fallback_detail,omitempty"`
+	VramUsedBytes        uint64  `json:"vram_used_bytes"`
+	RamUsedBytes         uint64  `json:"ram_used_bytes"`
+	KeepLoadedSeconds    int64   `json:"keep_loaded_seconds"`
+	IdleRemainingSeconds *uint64 `json:"idle_remaining_seconds,omitempty"`
+	ActiveSessions       uint64  `json:"active_sessions"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalTtsRuntime.
+func (LocalTtsRuntime) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalTtsRuntime must carry.
+func (LocalTtsRuntime) RequiredFields() []string {
+	return []string{"running", "state", "requested_device", "vram_used_bytes", "ram_used_bytes", "keep_loaded_seconds", "active_sessions"}
+}
+
+// LocalTtsUnavailableReason mirrors the LocalTtsUnavailableReason schema shape.
+type LocalTtsUnavailableReason struct {
+	Code   string `json:"code"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalTtsUnavailableReason.
+func (LocalTtsUnavailableReason) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalTtsUnavailableReason must carry.
+func (LocalTtsUnavailableReason) RequiredFields() []string { return []string{"code"} }
+
+// LocalTtsSnapshot mirrors the LocalTtsSnapshot schema shape.
+type LocalTtsSnapshot struct {
+	Available   bool                       `json:"available"`
+	Reason      *LocalTtsUnavailableReason `json:"reason,omitempty"`
+	ObservedAt  string                     `json:"observed_at"`
+	ToolVersion string                     `json:"tool_version,omitempty"`
+	Config      *LocalTtsConfig            `json:"config,omitempty"`
+	Runtime     *LocalTtsRuntime           `json:"runtime,omitempty"`
+	Models      []LocalTtsModel            `json:"models"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalTtsSnapshot.
+func (LocalTtsSnapshot) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalTtsSnapshot must carry.
+func (LocalTtsSnapshot) RequiredFields() []string {
+	return []string{"available", "observed_at", "models"}
+}
+
+// LocalTtsActionRefusal mirrors the LocalTtsActionRefusal schema shape.
+type LocalTtsActionRefusal struct {
+	Code   string `json:"code"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a LocalTtsActionRefusal.
+func (LocalTtsActionRefusal) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a LocalTtsActionRefusal must carry.
+func (LocalTtsActionRefusal) RequiredFields() []string { return []string{"code"} }
+
+// RunnerLocalTts mirrors the RunnerLocalTts schema shape.
+type RunnerLocalTts struct {
+	Type            string           `json:"type"`
+	ProtocolVersion string           `json:"protocol_version"`
+	RunnerID        string           `json:"runner_id"`
+	SentAt          string           `json:"sent_at"`
+	Revision        uint64           `json:"revision"`
+	LocalTts        LocalTtsSnapshot `json:"local_tts"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a RunnerLocalTts.
+func (RunnerLocalTts) FixedFields() map[string]string {
+	return map[string]string{"type": "runner.local_tts", "protocol_version": "2"}
+}
+
+// RequiredFields lists the keys a RunnerLocalTts must carry.
+func (RunnerLocalTts) RequiredFields() []string {
+	return []string{"type", "protocol_version", "runner_id", "sent_at", "revision", "local_tts"}
+}
+
+// CapabilityLocalTtsActionExecute mirrors the CapabilityLocalTtsActionExecute schema shape.
+type CapabilityLocalTtsActionExecute struct {
+	ProtocolVersion   string   `json:"protocol_version"`
+	CommandID         string   `json:"command_id"`
+	RunnerID          string   `json:"runner_id"`
+	TenantID          string   `json:"tenant_id"`
+	OwnerActorID      string   `json:"owner_actor_id"`
+	ConnectionEpoch   uint64   `json:"connection_epoch"`
+	ExpiresAt         string   `json:"expires_at"`
+	Type              string   `json:"type"`
+	Kind              string   `json:"kind"`
+	Action            string   `json:"action"`
+	ModelID           string   `json:"model_id,omitempty"`
+	Voice             string   `json:"voice,omitempty"`
+	Speed             *float64 `json:"speed,omitempty"`
+	ResponseFormat    string   `json:"response_format,omitempty"`
+	UseGpu            *bool    `json:"use_gpu,omitempty"`
+	KeepLoadedSeconds *int64   `json:"keep_loaded_seconds,omitempty"`
+	Language          string   `json:"language,omitempty"`
+	IncludeGpuEngine  *bool    `json:"include_gpu_engine,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityLocalTtsActionExecute.
+func (CapabilityLocalTtsActionExecute) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "execute", "kind": "local_tts_action"}
+}
+
+// RequiredFields lists the keys a CapabilityLocalTtsActionExecute must carry.
+func (CapabilityLocalTtsActionExecute) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "action"}
+}
+
+// CapabilityLocalTtsActionAccepted mirrors the CapabilityLocalTtsActionAccepted schema shape.
+type CapabilityLocalTtsActionAccepted struct {
+	ProtocolVersion string `json:"protocol_version"`
+	CommandID       string `json:"command_id"`
+	RunnerID        string `json:"runner_id"`
+	TenantID        string `json:"tenant_id"`
+	OwnerActorID    string `json:"owner_actor_id"`
+	ConnectionEpoch uint64 `json:"connection_epoch"`
+	ExpiresAt       string `json:"expires_at"`
+	Type            string `json:"type"`
+	Kind            string `json:"kind"`
+	Action          string `json:"action"`
+	ModelID         string `json:"model_id,omitempty"`
+	Outcome         string `json:"outcome"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityLocalTtsActionAccepted.
+func (CapabilityLocalTtsActionAccepted) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "executed", "kind": "local_tts_action", "outcome": "accepted"}
+}
+
+// RequiredFields lists the keys a CapabilityLocalTtsActionAccepted must carry.
+func (CapabilityLocalTtsActionAccepted) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "action", "outcome"}
+}
+
+// CapabilityLocalTtsActionRefused mirrors the CapabilityLocalTtsActionRefused schema shape.
+type CapabilityLocalTtsActionRefused struct {
+	ProtocolVersion string                `json:"protocol_version"`
+	CommandID       string                `json:"command_id"`
+	RunnerID        string                `json:"runner_id"`
+	TenantID        string                `json:"tenant_id"`
+	OwnerActorID    string                `json:"owner_actor_id"`
+	ConnectionEpoch uint64                `json:"connection_epoch"`
+	ExpiresAt       string                `json:"expires_at"`
+	Type            string                `json:"type"`
+	Kind            string                `json:"kind"`
+	Action          string                `json:"action"`
+	ModelID         string                `json:"model_id,omitempty"`
+	Refusal         LocalTtsActionRefusal `json:"refusal"`
+	Outcome         string                `json:"outcome"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityLocalTtsActionRefused.
+func (CapabilityLocalTtsActionRefused) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "executed", "kind": "local_tts_action", "outcome": "refused"}
+}
+
+// RequiredFields lists the keys a CapabilityLocalTtsActionRefused must carry.
+func (CapabilityLocalTtsActionRefused) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "action", "refusal", "outcome"}
+}
+
+// CapabilityLocalTtsSynthesizeExecute mirrors the CapabilityLocalTtsSynthesizeExecute schema shape.
+type CapabilityLocalTtsSynthesizeExecute struct {
+	ProtocolVersion   string   `json:"protocol_version"`
+	CommandID         string   `json:"command_id"`
+	RunnerID          string   `json:"runner_id"`
+	TenantID          string   `json:"tenant_id"`
+	OwnerActorID      string   `json:"owner_actor_id"`
+	ConnectionEpoch   uint64   `json:"connection_epoch"`
+	ExpiresAt         string   `json:"expires_at"`
+	Type              string   `json:"type"`
+	Kind              string   `json:"kind"`
+	Input             string   `json:"input"`
+	ModelID           string   `json:"model_id,omitempty"`
+	Voice             string   `json:"voice,omitempty"`
+	Speed             *float64 `json:"speed,omitempty"`
+	ResponseFormat    string   `json:"response_format,omitempty"`
+	UseGpu            *bool    `json:"use_gpu,omitempty"`
+	KeepLoadedSeconds *int64   `json:"keep_loaded_seconds,omitempty"`
+	Instructions      string   `json:"instructions,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityLocalTtsSynthesizeExecute.
+func (CapabilityLocalTtsSynthesizeExecute) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "execute", "kind": "local_tts_synthesize"}
+}
+
+// RequiredFields lists the keys a CapabilityLocalTtsSynthesizeExecute must carry.
+func (CapabilityLocalTtsSynthesizeExecute) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "input"}
+}
+
+// CapabilityLocalTtsSynthesizeSucceeded mirrors the CapabilityLocalTtsSynthesizeSucceeded schema shape.
+type CapabilityLocalTtsSynthesizeSucceeded struct {
+	ProtocolVersion string  `json:"protocol_version"`
+	CommandID       string  `json:"command_id"`
+	RunnerID        string  `json:"runner_id"`
+	TenantID        string  `json:"tenant_id"`
+	OwnerActorID    string  `json:"owner_actor_id"`
+	ConnectionEpoch uint64  `json:"connection_epoch"`
+	ExpiresAt       string  `json:"expires_at"`
+	Type            string  `json:"type"`
+	Kind            string  `json:"kind"`
+	Outcome         string  `json:"outcome"`
+	AudioWavBase64  string  `json:"audio_wav_base64"`
+	ContentType     string  `json:"content_type"`
+	SampleRate      uint64  `json:"sample_rate"`
+	DurationSeconds float64 `json:"duration_seconds"`
+	Model           string  `json:"model"`
+	Voice           string  `json:"voice"`
+	RequestedDevice string  `json:"requested_device"`
+	EffectiveDevice string  `json:"effective_device,omitempty"`
+	FallbackReason  string  `json:"fallback_reason,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityLocalTtsSynthesizeSucceeded.
+func (CapabilityLocalTtsSynthesizeSucceeded) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "executed", "kind": "local_tts_synthesize", "outcome": "succeeded"}
+}
+
+// RequiredFields lists the keys a CapabilityLocalTtsSynthesizeSucceeded must carry.
+func (CapabilityLocalTtsSynthesizeSucceeded) RequiredFields() []string {
+	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "outcome", "audio_wav_base64", "content_type", "sample_rate", "duration_seconds", "model", "voice", "requested_device"}
+}
+
+// CapabilityLocalTtsSynthesizeFailed mirrors the CapabilityLocalTtsSynthesizeFailed schema shape.
+type CapabilityLocalTtsSynthesizeFailed struct {
+	ProtocolVersion string `json:"protocol_version"`
+	CommandID       string `json:"command_id"`
+	RunnerID        string `json:"runner_id"`
+	TenantID        string `json:"tenant_id"`
+	OwnerActorID    string `json:"owner_actor_id"`
+	ConnectionEpoch uint64 `json:"connection_epoch"`
+	ExpiresAt       string `json:"expires_at"`
+	Type            string `json:"type"`
+	Kind            string `json:"kind"`
+	Outcome         string `json:"outcome"`
+	ErrorCode       string `json:"error_code"`
+	ErrorMessage    string `json:"error_message,omitempty"`
+	Retryable       *bool  `json:"retryable,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a CapabilityLocalTtsSynthesizeFailed.
+func (CapabilityLocalTtsSynthesizeFailed) FixedFields() map[string]string {
+	return map[string]string{"protocol_version": "2", "type": "executed", "kind": "local_tts_synthesize", "outcome": "failed"}
+}
+
+// RequiredFields lists the keys a CapabilityLocalTtsSynthesizeFailed must carry.
+func (CapabilityLocalTtsSynthesizeFailed) RequiredFields() []string {
 	return []string{"protocol_version", "command_id", "runner_id", "tenant_id", "owner_actor_id", "connection_epoch", "expires_at", "type", "kind", "outcome", "error_code"}
 }
 

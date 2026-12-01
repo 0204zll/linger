@@ -17,6 +17,8 @@ export type AgentToDaemonEnvelope =
   | CapabilityLocalModelsExecute
   | CapabilityLocalSpeechActionExecute
   | CapabilityLocalAsrTranscribeExecute
+  | CapabilityLocalTtsActionExecute
+  | CapabilityLocalTtsSynthesizeExecute
   | CapabilityModelSource
   | OperationPrepare
   | ProviderPrepare
@@ -53,6 +55,7 @@ export type ServiceFeature =
   | "model_invoke_usage_details"
   | "session_compact_usage"
   | "local_voice_asr"
+  | "local_voice_tts"
   | "local_models_storage"
   | "local_models_admission_v2"
   | "local_model_loading_status"
@@ -185,6 +188,47 @@ export type CapabilityLocalAsrTranscribeExecute = LocalSkillCommandIdentity & {
   keep_loaded_seconds?: number;
   audio_wav_base64: string;
 };
+/**
+ * Ask the Computer to act on its localmodels tts library or runtime configuration.
+ */
+export type CapabilityLocalTtsActionExecute = LocalSkillCommandIdentity & {
+  type: "execute";
+  kind: "local_tts_action";
+  action:
+    | "download"
+    | "cancel"
+    | "remove"
+    | "load"
+    | "unload"
+    | "configure"
+    | "refresh";
+  model_id?: LocalTtsModelId;
+  voice?: LocalTtsVoiceId;
+  speed?: number;
+  response_format?: LocalTtsResponseFormat;
+  use_gpu?: boolean;
+  keep_loaded_seconds?: number;
+  language?: LocalSpeechLanguage;
+  include_gpu_engine?: boolean;
+};
+export type LocalTtsModelId = string;
+export type LocalTtsVoiceId = string;
+export type LocalTtsResponseFormat = "wav" | "pcm";
+/**
+ * Relay one text synthesis request to the Computer's localmodels tts sidecar.
+ */
+export type CapabilityLocalTtsSynthesizeExecute = LocalSkillCommandIdentity & {
+  type: "execute";
+  kind: "local_tts_synthesize";
+  input: string;
+  model_id?: LocalTtsModelId;
+  voice?: LocalTtsVoiceId;
+  speed?: number;
+  response_format?: LocalTtsResponseFormat;
+  use_gpu?: boolean;
+  keep_loaded_seconds?: number;
+  instructions?: string;
+};
 export type CapabilityModelSource = LocalSkillCommandIdentity & {
   type: "execute";
   kind: "model_source";
@@ -279,6 +323,7 @@ export type DaemonToAgentEnvelope =
   | RunnerRuntimeDiagnostics
   | RunnerLocalModels
   | RunnerLocalSpeech
+  | RunnerLocalTts
   | RuntimeRegistrationObserved
   | AgentRunnerReady
   | AgentRunnerRemoved
@@ -298,6 +343,10 @@ export type DaemonToAgentEnvelope =
   | CapabilityLocalSpeechActionRefused
   | CapabilityLocalAsrTranscribeSucceeded
   | CapabilityLocalAsrTranscribeFailed
+  | CapabilityLocalTtsActionAccepted
+  | CapabilityLocalTtsActionRefused
+  | CapabilityLocalTtsSynthesizeSucceeded
+  | CapabilityLocalTtsSynthesizeFailed
   | CapabilityModelSourceSucceeded
   | CapabilityModelSourceFailed
   | OperationPrepared
@@ -493,6 +542,21 @@ export type LocalSpeechModelState =
   | "loading"
   | "loaded"
   | "failed";
+export type LocalTtsFallbackReason =
+  | "insufficient_vram"
+  | "insufficient_unified_memory"
+  | "memory_pressure_warn"
+  | "memory_pressure_critical"
+  | "driver_update_required"
+  | "vulkan_unavailable"
+  | "gpu_engine_unavailable"
+  | "gpu_unsupported_platform"
+  | "cpu_optimal_for_int8"
+  | "gpu_init_failed"
+  | "runtime_oom_fallback"
+  | "yielded_to_llm"
+  | "yielded_to_stt"
+  | "no_supported_gpu";
 export type AgentRunnerReady = AgentRunnerWireIdentity & {
   type: "agent_runner.state";
   runner_pid: PositiveInteger;
@@ -715,6 +779,88 @@ export type CapabilityLocalAsrTranscribeSucceeded =
 export type CapabilityLocalAsrTranscribeFailed = LocalSkillCommandIdentity & {
   type: "executed";
   kind: "local_asr_transcribe";
+  outcome: "failed";
+  error_code: string;
+  error_message?: string;
+  retryable?: boolean;
+};
+/**
+ * The Computer started the local TTS action or queued a refresh.
+ */
+export type CapabilityLocalTtsActionAccepted = LocalSkillCommandIdentity & {
+  type: "executed";
+  kind: "local_tts_action";
+  action:
+    | "download"
+    | "cancel"
+    | "remove"
+    | "load"
+    | "unload"
+    | "configure"
+    | "refresh";
+  model_id?: LocalTtsModelId;
+  outcome: "accepted";
+};
+/**
+ * The Computer refused the local TTS action.
+ */
+export type CapabilityLocalTtsActionRefused = LocalSkillCommandIdentity & {
+  type: "executed";
+  kind: "local_tts_action";
+  action:
+    | "download"
+    | "cancel"
+    | "remove"
+    | "load"
+    | "unload"
+    | "configure"
+    | "refresh";
+  model_id?: LocalTtsModelId;
+  refusal: LocalTtsActionRefusal;
+  outcome: "refused";
+};
+export type LocalTtsActionRefusalCode =
+  | "MODEL_UNKNOWN"
+  | "VOICE_UNKNOWN"
+  | "INVALID_STATE"
+  | "JOB_RUNNING"
+  | "DISK_INSUFFICIENT"
+  | "MEMORY_INSUFFICIENT"
+  | "PLATFORM_UNSUPPORTED"
+  | "DOWNLOAD_FAILED"
+  | "CHECKSUM_MISMATCH"
+  | "NETWORK_UNAVAILABLE"
+  | "ENGINE_START_FAILED"
+  | "MODEL_FILES_MISSING"
+  | "CANCELLED"
+  | "TTS_UNSUPPORTED"
+  | "TOOL_NOT_INSTALLED"
+  | "TOOL_FAILED"
+  | "UNKNOWN_ERROR";
+/**
+ * Synthesized speech audio returned from the Computer's local TTS sidecar.
+ */
+export type CapabilityLocalTtsSynthesizeSucceeded =
+  LocalSkillCommandIdentity & {
+    type: "executed";
+    kind: "local_tts_synthesize";
+    outcome: "succeeded";
+    audio_wav_base64: string;
+    content_type: string;
+    sample_rate: number;
+    duration_seconds: number;
+    model: string;
+    voice: string;
+    requested_device: LocalSpeechRequestedDevice;
+    effective_device?: LocalSpeechEffectiveDevice;
+    fallback_reason?: LocalTtsFallbackReason;
+  };
+/**
+ * Local TTS synthesis failed on the Computer.
+ */
+export type CapabilityLocalTtsSynthesizeFailed = LocalSkillCommandIdentity & {
+  type: "executed";
+  kind: "local_tts_synthesize";
   outcome: "failed";
   error_code: string;
   error_message?: string;
@@ -2135,6 +2281,95 @@ export interface LocalSpeechError {
   code: string;
   message: string;
 }
+/**
+ * The Computer's local TTS status. Sent after a runner.welcome whose service_features names local_voice_tts, after every TTS change, and at most every 2 seconds while a download or load runs.
+ */
+export interface RunnerLocalTts {
+  type: "runner.local_tts";
+  protocol_version: ProtocolVersion;
+  runner_id: Id;
+  sent_at: Timestamp;
+  revision: PositiveInteger;
+  local_tts: LocalTtsSnapshot;
+}
+export interface LocalTtsSnapshot {
+  available: boolean;
+  reason?: LocalTtsUnavailableReason;
+  observed_at: Timestamp;
+  tool_version?: string;
+  config?: LocalTtsConfig;
+  runtime?: LocalTtsRuntime;
+  /**
+   * @maxItems 64
+   */
+  models: LocalTtsModel[];
+}
+export interface LocalTtsUnavailableReason {
+  code: "TOOL_NOT_INSTALLED" | "TTS_UNSUPPORTED" | "TOOL_FAILED";
+  detail?: string;
+}
+export interface LocalTtsConfig {
+  model_id?: LocalTtsModelId;
+  voice?: LocalTtsVoiceId;
+  speed: number;
+  response_format: LocalTtsResponseFormat;
+  use_gpu: boolean;
+  keep_loaded_seconds: number;
+  language: LocalSpeechLanguage;
+}
+export interface LocalTtsRuntime {
+  running: boolean;
+  state: LocalSpeechRuntimeState;
+  active_model?: LocalTtsModelId;
+  default_voice?: LocalTtsVoiceId;
+  engine?: string;
+  requested_device: LocalSpeechRequestedDevice;
+  effective_device?: LocalSpeechEffectiveDevice;
+  fallback_reason?: LocalTtsFallbackReason;
+  fallback_detail?: string;
+  vram_used_bytes: NonNegativeInteger;
+  ram_used_bytes: NonNegativeInteger;
+  keep_loaded_seconds: number;
+  idle_remaining_seconds?: number;
+  active_sessions: NonNegativeInteger;
+}
+export interface LocalTtsModel {
+  id: LocalTtsModelId;
+  name: string;
+  engine: string;
+  /**
+   * @maxItems 256
+   */
+  languages: string[];
+  language_count: number;
+  license: string;
+  license_url: string;
+  commercial_notice?: string;
+  disk_size_bytes: NonNegativeInteger;
+  vram_estimate_bytes: NonNegativeInteger;
+  ram_estimate_bytes: NonNegativeInteger;
+  gpu_supported: boolean;
+  streaming?: boolean;
+  sample_rate?: number;
+  supports_clone?: boolean;
+  default_voice?: LocalTtsVoiceId;
+  voice_count?: number;
+  /**
+   * @maxItems 256
+   */
+  voices?: LocalTtsVoice[];
+  state: LocalSpeechModelState;
+  active: boolean;
+  download?: LocalSpeechDownloadProgress;
+  error?: LocalSpeechError;
+}
+export interface LocalTtsVoice {
+  id: LocalTtsVoiceId;
+  name: string;
+  language?: string;
+  gender?: string;
+  is_clone?: boolean;
+}
 export interface RuntimeRegistrationObserved {
   type: "runtime.registration.observed";
   protocol_version: ProtocolVersion;
@@ -2575,6 +2810,10 @@ export interface LocalAsrTranscribeSegment {
   start: number;
   end: number;
   text: string;
+}
+export interface LocalTtsActionRefusal {
+  code: LocalTtsActionRefusalCode;
+  detail?: string;
 }
 export interface ModelSourceStatus {
   mode: "local" | "subscription" | "byok";

@@ -1,0 +1,694 @@
+components:
+  responses:
+    LocalTtsRefused:
+      description: >-
+        The Computer or TeamHub refused the local-tts request; error.code is
+        one of LocalTtsErrorCode.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/LocalTtsErrorResponse"
+  schemas:
+    LocalTtsModelId:
+      description: >-
+        Stable localmodels tts catalog id, such as kokoro-v1.1-zh,
+        moss-tts-nano-100m, or qwen3-tts-0.6b.
+      type: string
+      pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$"
+    LocalTtsVoiceId:
+      description: >-
+        Voice identifier exposed by a local TTS model, such as zf_001 or
+        af_maple.
+      type: string
+      minLength: 1
+      maxLength: 200
+    LocalTtsResponseFormat:
+      type: string
+      enum: [wav, pcm]
+      x-enum-varnames:
+        - LocalTtsResponseFormatWav
+        - LocalTtsResponseFormatPcm
+    LocalTtsFallbackReason:
+      type: string
+      enum:
+        - insufficient_vram
+        - insufficient_unified_memory
+        - memory_pressure_warn
+        - memory_pressure_critical
+        - driver_update_required
+        - vulkan_unavailable
+        - gpu_engine_unavailable
+        - gpu_unsupported_platform
+        - cpu_optimal_for_int8
+        - gpu_init_failed
+        - runtime_oom_fallback
+        - yielded_to_llm
+        - yielded_to_stt
+        - no_supported_gpu
+      x-enum-varnames:
+        - LocalTtsFallbackInsufficientVram
+        - LocalTtsFallbackInsufficientUnifiedMemory
+        - LocalTtsFallbackMemoryPressureWarn
+        - LocalTtsFallbackMemoryPressureCritical
+        - LocalTtsFallbackDriverUpdateRequired
+        - LocalTtsFallbackVulkanUnavailable
+        - LocalTtsFallbackGpuEngineUnavailable
+        - LocalTtsFallbackGpuUnsupportedPlatform
+        - LocalTtsFallbackCpuOptimalForInt8
+        - LocalTtsFallbackGpuInitFailed
+        - LocalTtsFallbackRuntimeOomFallback
+        - LocalTtsFallbackYieldedToLlm
+        - LocalTtsFallbackYieldedToStt
+        - LocalTtsFallbackNoSupportedGpu
+    LocalTtsVoice:
+      type: object
+      additionalProperties: false
+      required: [id, name]
+      properties:
+        id:
+          $ref: "#/components/schemas/LocalTtsVoiceId"
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        language:
+          type: string
+          maxLength: 32
+        gender:
+          type: string
+          maxLength: 32
+        is_clone:
+          type: boolean
+    LocalTtsConfig:
+      type: object
+      additionalProperties: false
+      required: [speed, response_format, use_gpu, keep_loaded_seconds, language]
+      properties:
+        model_id:
+          $ref: "#/components/schemas/LocalTtsModelId"
+          nullable: true
+        voice:
+          $ref: "#/components/schemas/LocalTtsVoiceId"
+          nullable: true
+        speed:
+          type: number
+          minimum: 0.5
+          maximum: 2.0
+        response_format:
+          $ref: "#/components/schemas/LocalTtsResponseFormat"
+        use_gpu:
+          type: boolean
+        keep_loaded_seconds:
+          type: integer
+          minimum: -1
+          maximum: 86400
+          description: "-1 never unloads while the sidecar runs; 0 unloads immediately after synthesis; positive values set idle TTL seconds (default 600)."
+        language:
+          $ref: "./local-speech.yaml#/components/schemas/LocalSpeechLanguage"
+    LocalTtsModel:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - engine
+        - languages
+        - language_count
+        - license
+        - license_url
+        - disk_size_bytes
+        - vram_estimate_bytes
+        - ram_estimate_bytes
+        - gpu_supported
+        - state
+        - active
+      properties:
+        id:
+          $ref: "#/components/schemas/LocalTtsModelId"
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        engine:
+          type: string
+          minLength: 1
+          maxLength: 64
+        languages:
+          type: array
+          maxItems: 256
+          items:
+            type: string
+            minLength: 1
+            maxLength: 32
+        language_count:
+          type: integer
+          minimum: 0
+          maximum: 1000
+        license:
+          type: string
+          minLength: 1
+          maxLength: 128
+        license_url:
+          type: string
+          minLength: 1
+          maxLength: 2048
+        commercial_notice:
+          type: string
+          maxLength: 1000
+          nullable: true
+        disk_size_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        vram_estimate_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        ram_estimate_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        gpu_supported:
+          type: boolean
+        streaming:
+          type: boolean
+        sample_rate:
+          type: integer
+          minimum: 8000
+          maximum: 192000
+        supports_clone:
+          type: boolean
+        default_voice:
+          $ref: "#/components/schemas/LocalTtsVoiceId"
+          nullable: true
+        voice_count:
+          type: integer
+          minimum: 0
+          maximum: 10000
+        voices:
+          type: array
+          maxItems: 256
+          items:
+            $ref: "#/components/schemas/LocalTtsVoice"
+        state:
+          $ref: "./local-speech.yaml#/components/schemas/LocalSpeechModelState"
+        active:
+          type: boolean
+        download:
+          $ref: "./local-speech.yaml#/components/schemas/LocalSpeechDownloadProgress"
+          nullable: true
+        error:
+          $ref: "./local-speech.yaml#/components/schemas/LocalSpeechModelError"
+          nullable: true
+    LocalTtsRuntime:
+      type: object
+      additionalProperties: false
+      required:
+        - running
+        - state
+        - requested_device
+        - vram_used_bytes
+        - ram_used_bytes
+        - keep_loaded_seconds
+        - active_sessions
+      properties:
+        running:
+          type: boolean
+        state:
+          $ref: "./local-speech.yaml#/components/schemas/LocalSpeechRuntimeState"
+        active_model:
+          $ref: "#/components/schemas/LocalTtsModelId"
+          nullable: true
+        default_voice:
+          $ref: "#/components/schemas/LocalTtsVoiceId"
+          nullable: true
+        engine:
+          type: string
+          minLength: 1
+          maxLength: 64
+          nullable: true
+        requested_device:
+          $ref: "./local-speech.yaml#/components/schemas/LocalSpeechRequestedDevice"
+        effective_device:
+          $ref: "./local-speech.yaml#/components/schemas/LocalSpeechEffectiveDevice"
+          nullable: true
+        fallback_reason:
+          $ref: "#/components/schemas/LocalTtsFallbackReason"
+          nullable: true
+        fallback_detail:
+          type: string
+          maxLength: 1000
+          nullable: true
+        vram_used_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        ram_used_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        keep_loaded_seconds:
+          type: integer
+          minimum: -1
+          maximum: 86400
+        idle_remaining_seconds:
+          type: integer
+          minimum: 0
+          maximum: 86400
+          nullable: true
+        active_sessions:
+          type: integer
+          minimum: 0
+    LocalTtsUnavailableCode:
+      type: string
+      enum: [TOOL_NOT_INSTALLED, TTS_UNSUPPORTED, TOOL_FAILED]
+      x-enum-varnames:
+        - LocalTtsUnavailableToolNotInstalled
+        - LocalTtsUnavailableTtsUnsupported
+        - LocalTtsUnavailableToolFailed
+    LocalTtsUnavailableReason:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code:
+          $ref: "#/components/schemas/LocalTtsUnavailableCode"
+        detail:
+          type: string
+          maxLength: 4000
+    LocalTtsSnapshot:
+      type: object
+      additionalProperties: false
+      required: [available, observed_at, models]
+      properties:
+        available:
+          type: boolean
+        reason:
+          $ref: "#/components/schemas/LocalTtsUnavailableReason"
+        observed_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+        tool_version:
+          type: string
+          minLength: 1
+          maxLength: 64
+        config:
+          $ref: "#/components/schemas/LocalTtsConfig"
+        runtime:
+          $ref: "#/components/schemas/LocalTtsRuntime"
+        models:
+          type: array
+          maxItems: 64
+          items:
+            $ref: "#/components/schemas/LocalTtsModel"
+    RecordLocalTtsRequest:
+      type: object
+      additionalProperties: false
+      required: [computer_id, snapshot]
+      properties:
+        computer_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        snapshot:
+          $ref: "#/components/schemas/LocalTtsSnapshot"
+    LocalTtsActionKind:
+      type: string
+      enum: [download, cancel, remove, load, unload, configure, refresh]
+      x-enum-varnames:
+        - LocalTtsActionKindDownload
+        - LocalTtsActionKindCancel
+        - LocalTtsActionKindRemove
+        - LocalTtsActionKindLoad
+        - LocalTtsActionKindUnload
+        - LocalTtsActionKindConfigure
+        - LocalTtsActionKindRefresh
+    LocalTtsActionCommand:
+      description: >-
+        TeamHub asks Agent Service to send one execute local_tts_action frame
+        to an owned Computer.
+      type: object
+      additionalProperties: false
+      required: [request_id, action, expires_at]
+      properties:
+        request_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        action:
+          $ref: "#/components/schemas/LocalTtsActionKind"
+        model_id:
+          $ref: "#/components/schemas/LocalTtsModelId"
+        voice:
+          $ref: "#/components/schemas/LocalTtsVoiceId"
+        speed:
+          type: number
+          minimum: 0.5
+          maximum: 2.0
+        response_format:
+          $ref: "#/components/schemas/LocalTtsResponseFormat"
+        use_gpu:
+          type: boolean
+        keep_loaded_seconds:
+          type: integer
+          minimum: -1
+          maximum: 86400
+        language:
+          $ref: "./local-speech.yaml#/components/schemas/LocalSpeechLanguage"
+        include_gpu_engine:
+          type: boolean
+        expires_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+    LocalTtsActionRefusalCode:
+      type: string
+      enum:
+        - MODEL_UNKNOWN
+        - VOICE_UNKNOWN
+        - INVALID_STATE
+        - JOB_RUNNING
+        - DISK_INSUFFICIENT
+        - MEMORY_INSUFFICIENT
+        - PLATFORM_UNSUPPORTED
+        - DOWNLOAD_FAILED
+        - CHECKSUM_MISMATCH
+        - NETWORK_UNAVAILABLE
+        - ENGINE_START_FAILED
+        - MODEL_FILES_MISSING
+        - CANCELLED
+        - TTS_UNSUPPORTED
+        - TOOL_NOT_INSTALLED
+        - TOOL_FAILED
+        - UNKNOWN_ERROR
+      x-enum-varnames:
+        - LocalTtsRefusalModelUnknown
+        - LocalTtsRefusalVoiceUnknown
+        - LocalTtsRefusalInvalidState
+        - LocalTtsRefusalJobRunning
+        - LocalTtsRefusalDiskInsufficient
+        - LocalTtsRefusalMemoryInsufficient
+        - LocalTtsRefusalPlatformUnsupported
+        - LocalTtsRefusalDownloadFailed
+        - LocalTtsRefusalChecksumMismatch
+        - LocalTtsRefusalNetworkUnavailable
+        - LocalTtsRefusalEngineStartFailed
+        - LocalTtsRefusalModelFilesMissing
+        - LocalTtsRefusalCancelled
+        - LocalTtsRefusalTtsUnsupported
+        - LocalTtsRefusalToolNotInstalled
+        - LocalTtsRefusalToolFailed
+        - LocalTtsRefusalUnknownError
+    LocalTtsActionRefusal:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code:
+          $ref: "#/components/schemas/LocalTtsActionRefusalCode"
+        detail:
+          type: string
+          maxLength: 4000
+    LocalTtsActionAck:
+      type: object
+      additionalProperties: false
+      required: [request_id, outcome]
+      properties:
+        request_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        outcome:
+          type: string
+          enum: [accepted, refused]
+          x-enum-varnames:
+            - LocalTtsActionAcceptedOutcome
+            - LocalTtsActionRefusedOutcome
+        refusal:
+          $ref: "#/components/schemas/LocalTtsActionRefusal"
+    LocalTtsActionRequest:
+      description: >-
+        A Computer owner's action on local TTS models or TTS runtime config.
+      type: object
+      additionalProperties: false
+      required: [action]
+      properties:
+        action:
+          type: string
+          enum: [download, cancel, remove, load, unload, configure]
+          x-enum-varnames:
+            - LocalTtsActionRequestDownload
+            - LocalTtsActionRequestCancel
+            - LocalTtsActionRequestRemove
+            - LocalTtsActionRequestLoad
+            - LocalTtsActionRequestUnload
+            - LocalTtsActionRequestConfigure
+        model_id:
+          $ref: "#/components/schemas/LocalTtsModelId"
+        voice:
+          $ref: "#/components/schemas/LocalTtsVoiceId"
+        speed:
+          type: number
+          minimum: 0.5
+          maximum: 2.0
+        response_format:
+          $ref: "#/components/schemas/LocalTtsResponseFormat"
+        use_gpu:
+          type: boolean
+        keep_loaded_seconds:
+          type: integer
+          minimum: -1
+          maximum: 86400
+        language:
+          $ref: "./local-speech.yaml#/components/schemas/LocalSpeechLanguage"
+        include_gpu_engine:
+          type: boolean
+    LocalTtsActionAccepted:
+      type: object
+      additionalProperties: false
+      required: [computer_id, action]
+      properties:
+        computer_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        action:
+          type: string
+          enum: [download, cancel, remove, load, unload, configure]
+          x-enum-varnames:
+            - LocalTtsActionAcceptedDownload
+            - LocalTtsActionAcceptedCancel
+            - LocalTtsActionAcceptedRemove
+            - LocalTtsActionAcceptedLoad
+            - LocalTtsActionAcceptedUnload
+            - LocalTtsActionAcceptedConfigure
+        model_id:
+          $ref: "#/components/schemas/LocalTtsModelId"
+    LocalTtsRefreshAccepted:
+      type: object
+      additionalProperties: false
+      required: [computer_id, action]
+      properties:
+        computer_id:
+          $ref: "./common.yaml#/components/schemas/Id"
+        action:
+          type: string
+          enum: [refresh]
+          x-enum-varnames: [LocalTtsRefreshAcceptedRefresh]
+    LocalTtsViewUnavailableReason:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code:
+          type: string
+          enum: [TOOL_NOT_INSTALLED, TTS_UNSUPPORTED, TOOL_FAILED, NOT_REPORTED]
+          x-enum-varnames:
+            - LocalTtsViewToolNotInstalled
+            - LocalTtsViewTtsUnsupported
+            - LocalTtsViewToolFailed
+            - LocalTtsViewNotReported
+        detail:
+          type: string
+          maxLength: 4000
+    LocalTtsView:
+      description: >-
+        One Computer's local TTS status as last reported. Tenant members who
+        can see the Computer may read; only its owner may act.
+      type: object
+      additionalProperties: false
+      required: [computer, viewer_is_owner, available, models]
+      properties:
+        computer:
+          $ref: "./local-models.yaml#/components/schemas/LocalModelsComputer"
+        viewer_is_owner:
+          type: boolean
+        available:
+          type: boolean
+        reason:
+          $ref: "#/components/schemas/LocalTtsViewUnavailableReason"
+        observed_at:
+          $ref: "./common.yaml#/components/schemas/Timestamp"
+        tool_version:
+          type: string
+          minLength: 1
+          maxLength: 64
+        config:
+          $ref: "#/components/schemas/LocalTtsConfig"
+        runtime:
+          $ref: "#/components/schemas/LocalTtsRuntime"
+        models:
+          type: array
+          maxItems: 64
+          items:
+            $ref: "#/components/schemas/LocalTtsModel"
+    LocalTtsErrorCode:
+      type: string
+      enum:
+        - LOCAL_COMPUTER_OFFLINE
+        - LOCAL_TTS_ACTION_FORBIDDEN
+        - LOCAL_TTS_UNAVAILABLE
+        - LOCAL_TTS_MODEL_UNKNOWN
+        - LOCAL_TTS_INVALID_STATE
+        - LOCAL_TTS_JOB_RUNNING
+        - LOCAL_TTS_DISK_INSUFFICIENT
+        - LOCAL_TTS_MEMORY_INSUFFICIENT
+        - LOCAL_TTS_PLATFORM_UNSUPPORTED
+        - LOCAL_TTS_ACTION_FAILED
+        - LOCAL_TTS_ACTION_UNCONFIRMED
+        - LOCAL_TTS_SERVICE_UNAVAILABLE
+      x-enum-varnames:
+        - LocalTtsErrorCodeLocalComputerOffline
+        - LocalTtsErrorCodeActionForbidden
+        - LocalTtsErrorCodeUnavailable
+        - LocalTtsErrorCodeModelUnknown
+        - LocalTtsErrorCodeInvalidState
+        - LocalTtsErrorCodeJobRunning
+        - LocalTtsErrorCodeDiskInsufficient
+        - LocalTtsErrorCodeMemoryInsufficient
+        - LocalTtsErrorCodePlatformUnsupported
+        - LocalTtsErrorCodeActionFailed
+        - LocalTtsErrorCodeActionUnconfirmed
+        - LocalTtsErrorCodeServiceUnavailable
+    LocalTtsError:
+      type: object
+      additionalProperties: false
+      required: [code, message, request_id]
+      properties:
+        code:
+          $ref: "#/components/schemas/LocalTtsErrorCode"
+        message:
+          type: string
+          minLength: 1
+        request_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+        details:
+          type: array
+          items:
+            $ref: "./common.yaml#/components/schemas/ErrorDetail"
+        retryable:
+          type: boolean
+          default: false
+    LocalTtsErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/LocalTtsError"
+    LocalTtsSynthesizeRequest:
+      description: >-
+        Synthesize speech audio on an owned Local Computer's localmodels tts
+        sidecar.
+      type: object
+      additionalProperties: false
+      required: [input]
+      properties:
+        input:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        model_id:
+          $ref: "#/components/schemas/LocalTtsModelId"
+        voice:
+          $ref: "#/components/schemas/LocalTtsVoiceId"
+        speed:
+          type: number
+          minimum: 0.5
+          maximum: 2.0
+        response_format:
+          $ref: "#/components/schemas/LocalTtsResponseFormat"
+        use_gpu:
+          type: boolean
+        keep_loaded_seconds:
+          type: integer
+          minimum: -1
+          maximum: 86400
+        instructions:
+          type: string
+          maxLength: 1000
+    LocalTtsSynthesizeCommand:
+      description: >-
+        Internal request from TeamHub to Agent Service to synthesize text on an
+        owned Local Computer's TTS sidecar.
+      type: object
+      additionalProperties: false
+      required: [input]
+      properties:
+        input:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        model_id:
+          $ref: "#/components/schemas/LocalTtsModelId"
+        voice:
+          $ref: "#/components/schemas/LocalTtsVoiceId"
+        speed:
+          type: number
+          minimum: 0.5
+          maximum: 2.0
+        response_format:
+          $ref: "#/components/schemas/LocalTtsResponseFormat"
+        use_gpu:
+          type: boolean
+        keep_loaded_seconds:
+          type: integer
+          minimum: -1
+          maximum: 86400
+        instructions:
+          type: string
+          maxLength: 1000
+    LocalTtsSynthesizeResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - audio_wav_base64
+        - content_type
+        - sample_rate
+        - duration_seconds
+        - model
+        - voice
+        - requested_device
+      properties:
+        audio_wav_base64:
+          type: string
+          minLength: 1
+          maxLength: 3600000
+        content_type:
+          type: string
+          minLength: 1
+          maxLength: 64
+        sample_rate:
+          type: integer
+          minimum: 8000
+          maximum: 192000
+        duration_seconds:
+          type: number
+          minimum: 0
+        model:
+          type: string
+          minLength: 1
+          maxLength: 160
+        voice:
+          type: string
+          minLength: 1
+          maxLength: 200
+        requested_device:
+          $ref: "./local-speech.yaml#/components/schemas/LocalSpeechRequestedDevice"
+        effective_device:
+          $ref: "./local-speech.yaml#/components/schemas/LocalSpeechEffectiveDevice"
+          nullable: true
+        fallback_reason:
+          $ref: "#/components/schemas/LocalTtsFallbackReason"
+          nullable: true

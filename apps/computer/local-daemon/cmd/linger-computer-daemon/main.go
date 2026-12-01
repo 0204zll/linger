@@ -478,6 +478,13 @@ func run(args []string) (resultErr error) {
 		Publish:      func(snapshot wire.LocalSpeechSnapshot) { localDaemon.PublishLocalSpeech(snapshot) },
 	})
 	defer localSpeech.Close()
+	localTts := localmodels.NewTts(localmodels.TtsOptions{
+		Tool:         localModelsTool,
+		Environment:  baseProviderEnvironment,
+		JobDirectory: filepath.Join(computer.StateDirectory, "local-tts", "jobs"),
+		Publish:      func(snapshot wire.LocalTtsSnapshot) { localDaemon.PublishLocalTts(snapshot) },
+	})
+	defer localTts.Close()
 	antigravityExecutable := &antigravityExecutableTracker{path: discovered.Installations["antigravity"].ExecutablePath}
 	applyDiscovered := func(publishCtx context.Context, next provider.DiscoveryResult) error {
 		if antigravityExecutable.changed(next) && localDaemon != nil {
@@ -544,6 +551,7 @@ func run(args []string) (resultErr error) {
 		TeamHubCLIBin:       teamhubBin,
 		LocalModels:         localModels,
 		LocalSpeech:         localSpeech,
+		LocalTts:            localTts,
 		ModelSource:         modelSource,
 		ModelInvoker: provider.ModelInvoker{
 			TempBase:         operationTempBase,

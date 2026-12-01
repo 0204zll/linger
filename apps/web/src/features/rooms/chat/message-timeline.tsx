@@ -163,6 +163,8 @@ interface MessageTimelineProps {
     message: TeamHubMessage,
     reactionId: TeamHubMessageReactionId,
   ) => Promise<void>;
+  onToggleReadAloud?: (message: TeamHubMessage) => void;
+  readingAloudMessageId?: string | null;
   actorKinds?: Readonly<Record<string, "human" | "agent">>;
   onRetry: (clientId: string) => void;
   pendingMessages: PendingRoomMessage[];
@@ -214,6 +216,8 @@ export function MessageTimeline({
   onForwardMessage,
   onReply,
   onToggleReaction,
+  onToggleReadAloud,
+  readingAloudMessageId,
   actorKinds = EMPTY_ACTOR_KINDS,
   onRetry,
   pendingMessages,
@@ -371,6 +375,8 @@ export function MessageTimeline({
           onForwardMessage={onForwardMessage}
           onReply={onReply}
           onToggleReaction={onToggleReaction}
+          onToggleReadAloud={onToggleReadAloud}
+          readingAloud={readingAloudMessageId === message.id}
           actorKinds={actorKinds}
           selectedAsContext={selectedContextMessageIds.has(message.id)}
           tenantId={tenantId}

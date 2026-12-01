@@ -160,6 +160,7 @@ type App struct {
 	voiceQuickNotes                voicequicknotes.Writer
 	agentRuntimeState              *agentruntimestate.Service
 	recordLocalSpeech              func(context.Context, agentruntimestate.RecordLocalSpeechInput) (bool, error)
+	recordLocalTts                 func(context.Context, agentruntimestate.RecordLocalTtsInput) error
 	resolveRoomSpeech              func(context.Context, string, string, bool) (voice.SpeechResolution, error)
 	presentationSequences          *agentsendmessage.PresentationSequenceService
 	typedCards                     *typedcard.Service

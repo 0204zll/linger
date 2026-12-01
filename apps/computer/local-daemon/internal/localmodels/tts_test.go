@@ -1,0 +1,252 @@
+package localmodels
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
+)
+
+func makeTinyWav(sampleRate uint32, pcmBytes int) []byte {
+	wav := make([]byte, 44+pcmBytes)
+	copy(wav[0:4], "RIFF")
+	binary.LittleEndian.PutUint32(wav[4:8], uint32(36+pcmBytes))
+	copy(wav[8:12], "WAVE")
+	copy(wav[12:16], "fmt ")
+	binary.LittleEndian.PutUint32(wav[16:20], 16)
+	binary.LittleEndian.PutUint16(wav[20:22], 1)
+	binary.LittleEndian.PutUint16(wav[22:24], 1)
+	binary.LittleEndian.PutUint32(wav[24:28], sampleRate)
+	binary.LittleEndian.PutUint32(wav[28:32], sampleRate*2)
+	binary.LittleEndian.PutUint16(wav[32:34], 2)
+	binary.LittleEndian.PutUint16(wav[34:36], 16)
+	copy(wav[36:40], "data")
+	binary.LittleEndian.PutUint32(wav[40:44], uint32(pcmBytes))
+	return wav
+}
+
+func TestTtsLibraryGracefulUnsupportedWhenSubcommandMissing(t *testing.T) {
+	fake := newFakeTool(t)
+	oldStatus := status()
+	oldStatus["tool_version"] = "0.1.0.dev65"
+	fake.write("status.json", oldStatus)
+	if err := os.WriteFile(filepath.Join(fake.state, "tts-exit"), []byte("2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fake.state, "tts-help-exit"), []byte("2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var published []wire.LocalTtsSnapshot
+	lib := NewTts(TtsOptions{
+		Tool:         &fake.tool,
+		Environment:  fakeSpeechEnv(),
+		JobDirectory: filepath.Join(t.TempDir(), "jobs"),
+		Publish:      func(s wire.LocalTtsSnapshot) { published = append(published, s) },
+	})
+	defer lib.Close()
+
+	snap := lib.Refresh(context.Background())
+	if snap.Available {
+		t.Fatalf("expected unavailable snapshot, got %+v", snap)
+	}
+	if snap.Reason == nil || snap.Reason.Code != CodeTtsUnsupported {
+		t.Fatalf("expected TTS_UNSUPPORTED, got %+v", snap.Reason)
+	}
+	if !strings.Contains(snap.Reason.Detail, "0.1.0.dev65") {
+		t.Fatalf("expected version detail, got %q", snap.Reason.Detail)
+	}
+	if len(published) != 1 {
+		t.Fatalf("expected 1 published snapshot, got %d", len(published))
+	}
+
+	refusal, answered := lib.Act(context.Background(), TtsAction{Name: TtsActionUnload}, time.Now().Add(5*time.Second))
+	if !answered || refusal == nil || refusal.Code != CodeTtsUnsupported {
+		t.Fatalf("expected TTS_UNSUPPORTED refusal on Act, got answered=%v refusal=%+v", answered, refusal)
+	}
+
+	_, err := lib.Synthesize(context.Background(), TtsSynthesizeRequest{Input: "Hello"})
+	var ttsErr *TtsSynthesizeError
+	if !errors.As(err, &ttsErr) || ttsErr.Code != CodeTtsUnsupported {
+		t.Fatalf("expected TTS_UNSUPPORTED synthesize error, got %v", err)
+	}
+}
+
+func TestTtsLibraryNewerKitFailureReportsToolFailed(t *testing.T) {
+	fake := newFakeTool(t)
+	newStatus := status()
+	newStatus["tool_version"] = "0.1.0.dev70"
+	fake.write("status.json", newStatus)
+	if err := os.WriteFile(filepath.Join(fake.state, "tts-exit"), []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fake.state, "tts-stderr"), []byte("internal runtime error\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	lib := NewTts(TtsOptions{
+		Tool:         &fake.tool,
+		Environment:  fakeSpeechEnv(),
+		JobDirectory: filepath.Join(t.TempDir(), "jobs"),
+	})
+	defer lib.Close()
+
+	snap := lib.Refresh(context.Background())
+	if snap.Available || snap.Reason == nil || snap.Reason.Code != CodeToolFailed {
+		t.Fatalf("expected TOOL_FAILED when tts --help succeeds, got %+v", snap.Reason)
+	}
+}
+
+func TestTtsLibraryStatusActionsAndSynthesize(t *testing.T) {
+	keyFile := filepath.Join(t.TempDir(), "tts.key")
+	if err := os.WriteFile(keyFile, []byte("secret-tts-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	wav := makeTinyWav(24000, 4800)
+	var mu sync.Mutex
+	var lastAuth string
+	var lastBody map[string]any
+	sidecar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/v1/audio/speech":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			lastAuth = r.Header.Get("Authorization")
+			lastBody = body
+			mu.Unlock()
+			w.Header().Set("Content-Type", "audio/wav")
+			w.Header().Set("X-Audio-Seconds", "0.10")
+			w.Header().Set("X-Audio-Sample-Rate", "24000")
+			w.Header().Set("X-TTS-Model", "kokoro-v1.1-zh")
+			w.Header().Set("X-TTS-Voice", "zf_001")
+			w.Header().Set("X-TTS-Requested-Device", "cpu")
+			w.Header().Set("X-TTS-Effective-Device", "cpu")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(wav)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer sidecar.Close()
+
+	fake := newFakeTool(t)
+	fake.write("tts-status.json", map[string]any{
+		"schema":       ttsStatusSchema,
+		"tool_version": "0.1.0.dev70",
+		"observed_at":  "2026-12-01T12:00:00Z",
+		"config": map[string]any{
+			"model_id":            "kokoro-v1.1-zh",
+			"voice":               "zf_001",
+			"speed":               1.1,
+			"response_format":     "wav",
+			"use_gpu":             false,
+			"keep_loaded_seconds": 600,
+			"language":            "zh",
+		},
+		"runtime": map[string]any{
+			"running":             true,
+			"state":               "loaded",
+			"base_url":            sidecar.URL,
+			"key_file":            keyFile,
+			"active_model":        "kokoro-v1.1-zh",
+			"default_voice":       "zf_001",
+			"engine":              "sherpa-onnx",
+			"requested_device":    "cpu",
+			"effective_device":    "cpu",
+			"vram_used_bytes":     0,
+			"ram_used_bytes":      390000000,
+			"keep_loaded_seconds": 600,
+			"active_sessions":     0,
+		},
+		"models": []any{
+			map[string]any{
+				"id":                  "kokoro-v1.1-zh",
+				"name":                "Kokoro-82M v1.1-zh",
+				"engine":              "sherpa-onnx",
+				"languages":           []string{"zh", "en"},
+				"language_count":      2,
+				"license":             "Apache-2.0",
+				"license_url":         "https://www.apache.org/licenses/LICENSE-2.0",
+				"disk_size_bytes":     376000000,
+				"vram_estimate_bytes": 0,
+				"ram_estimate_bytes":  390000000,
+				"gpu_supported":       false,
+				"streaming":           false,
+				"sample_rate":         24000,
+				"supports_clone":      false,
+				"default_voice":       "zf_001",
+				"voice_count":         103,
+				"voices": []any{
+					map[string]any{"id": "zf_001", "name": "Xiaobei", "language": "zh", "gender": "female"},
+				},
+				"state":  "loaded",
+				"active": true,
+			},
+		},
+	})
+
+	lib := NewTts(TtsOptions{
+		Tool:         &fake.tool,
+		Environment:  fakeSpeechEnv(),
+		JobDirectory: filepath.Join(t.TempDir(), "jobs"),
+		HTTPClient:   sidecar.Client(),
+	})
+	defer lib.Close()
+
+	snap := lib.Refresh(context.Background())
+	if !snap.Available || len(snap.Models) != 1 || snap.Models[0].ID != "kokoro-v1.1-zh" {
+		t.Fatalf("unexpected tts snapshot: %+v", snap)
+	}
+	if len(snap.Models[0].Voices) != 1 || snap.Models[0].Voices[0].ID != "zf_001" {
+		t.Fatalf("expected voices mapped, got %+v", snap.Models[0].Voices)
+	}
+
+	speed := 1.15
+	res, err := lib.Synthesize(context.Background(), TtsSynthesizeRequest{
+		Input:   "Hello Linger",
+		ModelID: "kokoro-v1.1-zh",
+		Voice:   "zf_001",
+		Speed:   &speed,
+	})
+	if err != nil {
+		t.Fatalf("Synthesize failed: %v", err)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(res.AudioWavBase64)
+	if err != nil || len(decoded) != len(wav) {
+		t.Fatalf("unexpected decoded wav len=%d err=%v", len(decoded), err)
+	}
+	if res.SampleRate != 24000 || res.Model != "kokoro-v1.1-zh" || res.Voice != "zf_001" {
+		t.Fatalf("unexpected synthesize metadata: %+v", res)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if lastAuth != "Bearer secret-tts-token" {
+		t.Fatalf("expected bearer token auth, got %q", lastAuth)
+	}
+	if lastBody["input"] != "Hello Linger" || lastBody["voice"] != "zf_001" {
+		t.Fatalf("unexpected sidecar body: %+v", lastBody)
+	}
+
+	// Refusal event on unknown model.
+	refusal, answered := lib.Act(context.Background(), TtsAction{Name: TtsActionRemove, Model: "bad-model"}, time.Now().Add(5*time.Second))
+	if !answered || refusal == nil || refusal.Code != "MODEL_UNKNOWN" {
+		t.Fatalf("expected MODEL_UNKNOWN refusal, got answered=%v refusal=%+v", answered, refusal)
+	}
+}

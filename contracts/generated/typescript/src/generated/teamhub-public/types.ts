@@ -761,6 +761,70 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/local-tts": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    /**
+     * Read the local TTS status one Local Computer last reported.
+     * @description TeamHub answers from the latest snapshot the Computer sent, so an offline Computer shows what it last reported. Tenant members who can see the Computer may read; only its owner may act. A local-tts invalidation hint with the Computer ID follows every stored snapshot.
+     */
+    get: operations["getLocalComputerTts"];
+    put?: never;
+    /** Ask an owned Local Computer to refresh its local TTS status. */
+    post: operations["refreshLocalComputerTts"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/local-tts/actions": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Download, cancel, remove, load, unload, or configure local TTS on an owned Local Computer. */
+    post: operations["actOnLocalComputerTts"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v0/tenants/{tenantId}/local-computers/{computerId}/local-tts/synthesize": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Synthesize speech audio on an owned Local Computer's local TTS sidecar. */
+    post: operations["synthesizeLocalComputerTts"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/tenants/{tenantId}/local-computers/{computerId}/model-source": {
     parameters: {
       query?: never;
@@ -5613,6 +5677,194 @@ export interface components {
         | "configure";
       model_id?: components["schemas"]["LocalSpeechModelId"];
     };
+    LocalTtsViewUnavailableReason: {
+      /** @enum {string} */
+      code:
+        | "TOOL_NOT_INSTALLED"
+        | "TTS_UNSUPPORTED"
+        | "TOOL_FAILED"
+        | "NOT_REPORTED";
+      detail?: string;
+    };
+    /** @description Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, or qwen3-tts-0.6b. */
+    LocalTtsModelId: string;
+    /** @description Voice identifier exposed by a local TTS model, such as zf_001 or af_maple. */
+    LocalTtsVoiceId: string;
+    /** @enum {string} */
+    LocalTtsResponseFormat: "wav" | "pcm";
+    LocalTtsConfig: {
+      model_id?: components["schemas"]["LocalTtsModelId"];
+      voice?: components["schemas"]["LocalTtsVoiceId"];
+      speed: number;
+      response_format: components["schemas"]["LocalTtsResponseFormat"];
+      use_gpu: boolean;
+      /** @description -1 never unloads while the sidecar runs; 0 unloads immediately after synthesis; positive values set idle TTL seconds (default 600). */
+      keep_loaded_seconds: number;
+      language: components["schemas"]["LocalSpeechLanguage"];
+    };
+    /** @enum {string} */
+    LocalTtsFallbackReason:
+      | "insufficient_vram"
+      | "insufficient_unified_memory"
+      | "memory_pressure_warn"
+      | "memory_pressure_critical"
+      | "driver_update_required"
+      | "vulkan_unavailable"
+      | "gpu_engine_unavailable"
+      | "gpu_unsupported_platform"
+      | "cpu_optimal_for_int8"
+      | "gpu_init_failed"
+      | "runtime_oom_fallback"
+      | "yielded_to_llm"
+      | "yielded_to_stt"
+      | "no_supported_gpu";
+    LocalTtsRuntime: {
+      running: boolean;
+      state: components["schemas"]["LocalSpeechRuntimeState"];
+      active_model?: components["schemas"]["LocalTtsModelId"];
+      default_voice?: components["schemas"]["LocalTtsVoiceId"];
+      engine?: string | null;
+      requested_device: components["schemas"]["LocalSpeechRequestedDevice"];
+      effective_device?: components["schemas"]["LocalSpeechEffectiveDevice"];
+      fallback_reason?: components["schemas"]["LocalTtsFallbackReason"];
+      fallback_detail?: string | null;
+      /** Format: int64 */
+      vram_used_bytes: number;
+      /** Format: int64 */
+      ram_used_bytes: number;
+      keep_loaded_seconds: number;
+      idle_remaining_seconds?: number | null;
+      active_sessions: number;
+    };
+    LocalTtsVoice: {
+      id: components["schemas"]["LocalTtsVoiceId"];
+      name: string;
+      language?: string;
+      gender?: string;
+      is_clone?: boolean;
+    };
+    LocalTtsModel: {
+      id: components["schemas"]["LocalTtsModelId"];
+      name: string;
+      engine: string;
+      languages: string[];
+      language_count: number;
+      license: string;
+      license_url: string;
+      commercial_notice?: string | null;
+      /** Format: int64 */
+      disk_size_bytes: number;
+      /** Format: int64 */
+      vram_estimate_bytes: number;
+      /** Format: int64 */
+      ram_estimate_bytes: number;
+      gpu_supported: boolean;
+      streaming?: boolean;
+      sample_rate?: number;
+      supports_clone?: boolean;
+      default_voice?: components["schemas"]["LocalTtsVoiceId"];
+      voice_count?: number;
+      voices?: components["schemas"]["LocalTtsVoice"][];
+      state: components["schemas"]["LocalSpeechModelState"];
+      active: boolean;
+      download?: components["schemas"]["LocalSpeechDownloadProgress"];
+      error?: components["schemas"]["LocalSpeechModelError"];
+    };
+    /** @description One Computer's local TTS status as last reported. Tenant members who can see the Computer may read; only its owner may act. */
+    LocalTtsView: {
+      computer: components["schemas"]["LocalModelsComputer"];
+      viewer_is_owner: boolean;
+      available: boolean;
+      reason?: components["schemas"]["LocalTtsViewUnavailableReason"];
+      observed_at?: components["schemas"]["Timestamp"];
+      tool_version?: string;
+      config?: components["schemas"]["LocalTtsConfig"];
+      runtime?: components["schemas"]["LocalTtsRuntime"];
+      models: components["schemas"]["LocalTtsModel"][];
+    };
+    LocalTtsRefreshAccepted: {
+      computer_id: components["schemas"]["Id"];
+      /** @enum {string} */
+      action: "refresh";
+    };
+    /** @enum {string} */
+    LocalTtsErrorCode:
+      | "LOCAL_COMPUTER_OFFLINE"
+      | "LOCAL_TTS_ACTION_FORBIDDEN"
+      | "LOCAL_TTS_UNAVAILABLE"
+      | "LOCAL_TTS_MODEL_UNKNOWN"
+      | "LOCAL_TTS_INVALID_STATE"
+      | "LOCAL_TTS_JOB_RUNNING"
+      | "LOCAL_TTS_DISK_INSUFFICIENT"
+      | "LOCAL_TTS_MEMORY_INSUFFICIENT"
+      | "LOCAL_TTS_PLATFORM_UNSUPPORTED"
+      | "LOCAL_TTS_ACTION_FAILED"
+      | "LOCAL_TTS_ACTION_UNCONFIRMED"
+      | "LOCAL_TTS_SERVICE_UNAVAILABLE";
+    LocalTtsError: {
+      code: components["schemas"]["LocalTtsErrorCode"];
+      message: string;
+      request_id: string;
+      details?: components["schemas"]["ErrorDetail"][];
+      /** @default false */
+      retryable: boolean;
+    };
+    LocalTtsErrorResponse: {
+      error: components["schemas"]["LocalTtsError"];
+    };
+    /** @description A Computer owner's action on local TTS models or TTS runtime config. */
+    LocalTtsActionRequest: {
+      /** @enum {string} */
+      action:
+        | "download"
+        | "cancel"
+        | "remove"
+        | "load"
+        | "unload"
+        | "configure";
+      model_id?: components["schemas"]["LocalTtsModelId"];
+      voice?: components["schemas"]["LocalTtsVoiceId"];
+      speed?: number;
+      response_format?: components["schemas"]["LocalTtsResponseFormat"];
+      use_gpu?: boolean;
+      keep_loaded_seconds?: number;
+      language?: components["schemas"]["LocalSpeechLanguage"];
+      include_gpu_engine?: boolean;
+    };
+    LocalTtsActionAccepted: {
+      computer_id: components["schemas"]["Id"];
+      /** @enum {string} */
+      action:
+        | "download"
+        | "cancel"
+        | "remove"
+        | "load"
+        | "unload"
+        | "configure";
+      model_id?: components["schemas"]["LocalTtsModelId"];
+    };
+    /** @description Synthesize speech audio on an owned Local Computer's localmodels tts sidecar. */
+    LocalTtsSynthesizeRequest: {
+      input: string;
+      model_id?: components["schemas"]["LocalTtsModelId"];
+      voice?: components["schemas"]["LocalTtsVoiceId"];
+      speed?: number;
+      response_format?: components["schemas"]["LocalTtsResponseFormat"];
+      use_gpu?: boolean;
+      keep_loaded_seconds?: number;
+      instructions?: string;
+    };
+    LocalTtsSynthesizeResponse: {
+      audio_wav_base64: string;
+      content_type: string;
+      sample_rate: number;
+      duration_seconds: number;
+      model: string;
+      voice: string;
+      requested_device: components["schemas"]["LocalSpeechRequestedDevice"];
+      effective_device?: components["schemas"]["LocalSpeechEffectiveDevice"];
+      fallback_reason?: components["schemas"]["LocalTtsFallbackReason"];
+    };
     /**
      * @description Active model source mode on a Local Computer.
      * @enum {string}
@@ -7463,6 +7715,10 @@ export interface components {
     };
     /** @enum {string} */
     VoiceSpeechProvider: "auto" | "local" | "cloud";
+    /** @enum {string} */
+    VoiceTtsEngine: "local" | "system" | "cloud";
+    /** @enum {string} */
+    VoiceTtsCoexistPolicy: "yield_to_llm" | "keep_both" | "unload_chat";
     VoiceSettings: {
       speech_provider: components["schemas"]["VoiceSpeechProvider"];
       local_computer_id?: components["schemas"]["Id"];
@@ -7473,6 +7729,16 @@ export interface components {
       use_gpu: boolean;
       /** @description -1 never unloads while sidecar runs; 0 unloads immediately; positive values set idle TTL in seconds (default 900). */
       keep_loaded_seconds: number;
+      /** @description Whether to display the read-aloud button on assistant replies (default true). */
+      tts_show_read_button?: boolean;
+      /** @description Whether to automatically read each completed assistant reply aloud (default false). */
+      tts_auto_read_reply?: boolean;
+      tts_engine?: components["schemas"]["VoiceTtsEngine"];
+      tts_model_id?: components["schemas"]["LocalTtsModelId"];
+      tts_voice?: string | null;
+      tts_speed?: number;
+      tts_volume?: number;
+      tts_coexist_policy?: components["schemas"]["VoiceTtsCoexistPolicy"];
       updated_at?: components["schemas"]["Timestamp"];
     };
     UpdateVoiceSettingsRequest: {
@@ -7484,6 +7750,14 @@ export interface components {
       silence_timeout_seconds?: number;
       use_gpu?: boolean;
       keep_loaded_seconds?: number;
+      tts_show_read_button?: boolean;
+      tts_auto_read_reply?: boolean;
+      tts_engine?: components["schemas"]["VoiceTtsEngine"];
+      tts_model_id?: components["schemas"]["LocalTtsModelId"];
+      tts_voice?: string | null;
+      tts_speed?: number;
+      tts_volume?: number;
+      tts_coexist_policy?: components["schemas"]["VoiceTtsCoexistPolicy"];
     };
     /** @enum {string} */
     VoiceProvider: "soniox" | "xai";
@@ -9284,6 +9558,15 @@ export interface components {
         "application/json": components["schemas"]["LocalSpeechErrorResponse"];
       };
     };
+    /** @description The Computer or TeamHub refused the local-tts request; error.code is one of LocalTtsErrorCode. */
+    LocalTtsRefused: {
+      headers: {
+        [name: string]: unknown;
+      };
+      content: {
+        "application/json": components["schemas"]["LocalTtsErrorResponse"];
+      };
+    };
     /** @description The Computer or TeamHub refused the model-source request; error.code is one of ModelSourceErrorCode. */
     ModelSourceRefused: {
       headers: {
@@ -10725,6 +11008,131 @@ export interface operations {
       502: components["responses"]["LocalSpeechRefused"];
       503: components["responses"]["LocalSpeechRefused"];
       504: components["responses"]["LocalSpeechRefused"];
+    };
+  };
+  getLocalComputerTts: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The Computer and its local TTS status. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalTtsView"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+    };
+  };
+  refreshLocalComputerTts: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The Computer started refreshing its local TTS status. */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalTtsRefreshAccepted"];
+        };
+      };
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["LocalTtsRefused"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["LocalTtsRefused"];
+      502: components["responses"]["LocalTtsRefused"];
+      503: components["responses"]["LocalTtsRefused"];
+      504: components["responses"]["LocalTtsRefused"];
+    };
+  };
+  actOnLocalComputerTts: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LocalTtsActionRequest"];
+      };
+    };
+    responses: {
+      /** @description The Computer started the local TTS action. */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalTtsActionAccepted"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["LocalTtsRefused"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["LocalTtsRefused"];
+      502: components["responses"]["LocalTtsRefused"];
+      503: components["responses"]["LocalTtsRefused"];
+      504: components["responses"]["LocalTtsRefused"];
+    };
+  };
+  synthesizeLocalComputerTts: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tenantId: components["parameters"]["TenantId"];
+        computerId: components["parameters"]["ComputerId"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["LocalTtsSynthesizeRequest"];
+      };
+    };
+    responses: {
+      /** @description Synthesized speech audio and runtime metadata. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["LocalTtsSynthesizeResponse"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      403: components["responses"]["LocalTtsRefused"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["LocalTtsRefused"];
+      502: components["responses"]["LocalTtsRefused"];
+      503: components["responses"]["LocalTtsRefused"];
+      504: components["responses"]["LocalTtsRefused"];
     };
   };
   getLocalComputerModelSource: {

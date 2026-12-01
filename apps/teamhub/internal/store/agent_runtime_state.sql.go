@@ -588,6 +588,16 @@ func (q *Queries) DeleteLocalComputerSpeechSnapshot(ctx context.Context, compute
 	return err
 }
 
+const deleteLocalComputerTtsSnapshot = `-- name: DeleteLocalComputerTtsSnapshot :exec
+DELETE FROM local_computer_tts_snapshots
+WHERE computer_id=$1::text
+`
+
+func (q *Queries) DeleteLocalComputerTtsSnapshot(ctx context.Context, computerID string) error {
+	_, err := q.db.Exec(ctx, deleteLocalComputerTtsSnapshot, computerID)
+	return err
+}
+
 const deletePendingAgentRuntimeLocalComputerEnrollments = `-- name: DeletePendingAgentRuntimeLocalComputerEnrollments :exec
 DELETE FROM local_computer_enrollments
 WHERE tenant_id=$1::text
@@ -1377,6 +1387,19 @@ WHERE computer_id=$1::text
 
 func (q *Queries) GetLocalComputerSpeechSnapshot(ctx context.Context, computerID string) ([]byte, error) {
 	row := q.db.QueryRow(ctx, getLocalComputerSpeechSnapshot, computerID)
+	var snapshot []byte
+	err := row.Scan(&snapshot)
+	return snapshot, err
+}
+
+const getLocalComputerTtsSnapshot = `-- name: GetLocalComputerTtsSnapshot :one
+SELECT snapshot
+FROM local_computer_tts_snapshots
+WHERE computer_id=$1::text
+`
+
+func (q *Queries) GetLocalComputerTtsSnapshot(ctx context.Context, computerID string) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getLocalComputerTtsSnapshot, computerID)
 	var snapshot []byte
 	err := row.Scan(&snapshot)
 	return snapshot, err
@@ -5015,5 +5038,26 @@ type UpsertLocalComputerSpeechSnapshotParams struct {
 
 func (q *Queries) UpsertLocalComputerSpeechSnapshot(ctx context.Context, arg UpsertLocalComputerSpeechSnapshotParams) error {
 	_, err := q.db.Exec(ctx, upsertLocalComputerSpeechSnapshot, arg.ComputerID, arg.Snapshot, arg.ObservedAt)
+	return err
+}
+
+const upsertLocalComputerTtsSnapshot = `-- name: UpsertLocalComputerTtsSnapshot :exec
+INSERT INTO local_computer_tts_snapshots(computer_id,snapshot,observed_at,updated_at)
+VALUES($1::text,$2::jsonb,
+       $3::timestamptz,clock_timestamp())
+ON CONFLICT (computer_id) DO UPDATE
+SET snapshot=EXCLUDED.snapshot,
+    observed_at=EXCLUDED.observed_at,
+    updated_at=EXCLUDED.updated_at
+`
+
+type UpsertLocalComputerTtsSnapshotParams struct {
+	ComputerID string             `json:"computer_id"`
+	Snapshot   []byte             `json:"snapshot"`
+	ObservedAt pgtype.Timestamptz `json:"observed_at"`
+}
+
+func (q *Queries) UpsertLocalComputerTtsSnapshot(ctx context.Context, arg UpsertLocalComputerTtsSnapshotParams) error {
+	_, err := q.db.Exec(ctx, upsertLocalComputerTtsSnapshot, arg.ComputerID, arg.Snapshot, arg.ObservedAt)
 	return err
 }

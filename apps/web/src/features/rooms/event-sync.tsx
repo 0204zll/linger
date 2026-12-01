@@ -19,7 +19,9 @@ import {
 import { tenantModelSourceQueryKey } from "@/features/local-models/model-source-queries";
 import {
   localSpeechQueryKey,
+  localTtsQueryKey,
   tenantLocalSpeechQueryKey,
+  tenantLocalTtsQueryKey,
   voiceSettingsQueryKey,
 } from "@/features/voice-settings/voice-settings-queries";
 import { teamHubDocumentsQueryKey } from "@/features/teamhub/document-queries";
@@ -182,6 +184,7 @@ async function applyInvalidation(
         queries.push(
           tenantModelSourceQueryKey(tenantId),
           tenantLocalSpeechQueryKey(tenantId),
+          tenantLocalTtsQueryKey(tenantId),
         );
       }
       await Promise.all([
@@ -200,6 +203,12 @@ async function applyInvalidation(
     case "local-speech":
       await refreshActiveQueries(queryClient, [
         localSpeechQueryKey(tenantId, hint.id),
+        voiceSettingsQueryKey(tenantId),
+      ]);
+      return;
+    case "local-tts":
+      await refreshActiveQueries(queryClient, [
+        localTtsQueryKey(tenantId, hint.id),
         voiceSettingsQueryKey(tenantId),
       ]);
       return;

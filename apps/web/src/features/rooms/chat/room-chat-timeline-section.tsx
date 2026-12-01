@@ -8,6 +8,7 @@ import { composerMessages } from "./composer.messages";
 
 import { JumpToLatestButton } from "./jump-to-latest-button";
 import { MessageTimeline } from "./message-timeline";
+import { useRoomReadAloud } from "./use-room-read-aloud";
 import type { RoomChatData } from "./use-room-chat-data";
 import type { RoomChatConversationState } from "./use-room-chat-conversation-state";
 import type { RoomChatTimelineActions } from "./use-room-chat-timeline-actions";
@@ -55,6 +56,11 @@ export function RoomChatTimelineSection({
     voiceLiveDraft,
     voiceLiveReplies,
   } = state;
+  const readAloud = useRoomReadAloud({
+    messages: presentedMessages,
+    roomId: room.id,
+    tenantId,
+  });
   const terminalNotice =
     room.participation === "left"
       ? t(chatMessages.leftRoom)
@@ -109,6 +115,10 @@ export function RoomChatTimelineSection({
       onCardDecision={actions.timelineActions.onCardDecision}
       onCloseLinkedSource={navigation.closeLinkedMessage}
       onToggleReaction={conversation.toggleReaction}
+      onToggleReadAloud={
+        readAloud.showButton ? readAloud.toggleMessage : undefined
+      }
+      readingAloudMessageId={readAloud.playingMessageId}
       actorKinds={actions.actorKinds}
       onForwardMessage={setForwardMessage}
       onMentionAuthor={interactions.mentionAuthor}

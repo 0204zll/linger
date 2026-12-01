@@ -5291,6 +5291,53 @@ button.question-choice:focus-visible {
   opacity: 0.5;
 }
 
+.voice-range-slider {
+  appearance: none;
+  height: 4px;
+  border-radius: 999px;
+  background: hsl(var(--town-input));
+  cursor: pointer;
+}
+.voice-range-slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: 2px solid hsl(var(--town-card));
+  background: hsl(var(--town-primary));
+  box-shadow: var(--town-shadow-sm);
+  transition: transform 150ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+.voice-range-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: 2px solid hsl(var(--town-card));
+  background: hsl(var(--town-primary));
+  box-shadow: var(--town-shadow-sm);
+  transition: transform 150ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+.voice-range-slider:hover:not(:disabled)::-webkit-slider-thumb {
+  transform: scale(1.1);
+}
+.voice-range-slider:hover:not(:disabled)::-moz-range-thumb {
+  transform: scale(1.1);
+}
+.voice-range-slider:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--app-ring);
+}
+.voice-range-slider:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+@media (prefers-reduced-motion: reduce) {
+  .voice-range-slider::-webkit-slider-thumb,
+  .voice-range-slider::-moz-range-thumb {
+    transition: none;
+  }
+}
+
 .pocket-note-paper {
   line-height: 1.6;
 }

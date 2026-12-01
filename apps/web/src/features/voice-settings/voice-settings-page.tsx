@@ -63,12 +63,15 @@ import { cn } from "@/lib/cn";
 
 import { useMicrophoneTest } from "./use-microphone-test";
 import { VoiceLocalModelsSection } from "./voice-local-models-section";
+import { VoiceTtsSection } from "./voice-tts-section";
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
 import {
   configureLocalComputerSpeech,
+  configureLocalComputerTts,
   DEFAULT_VOICE_SETTINGS,
   localSpeechQueryKey,
   localSpeechQueryOptions,
+  localTtsQueryKey,
   refreshLocalComputerSpeech,
   refreshVoiceMediaPolicy,
   resolveSpeechComputer,
@@ -175,9 +178,11 @@ export function VoiceSettingsPage() {
   const settingsMutation = useMutation({
     mutationFn: async ({
       forwardConfigure,
+      forwardTtsConfigure,
       patch,
     }: {
       forwardConfigure?: boolean;
+      forwardTtsConfigure?: boolean;
       patch: TeamHubUpdateVoiceSettingsRequest;
     }) => {
       const updated = await updateVoiceSettings(client, tenantId, patch);
@@ -197,15 +202,33 @@ export function VoiceSettingsPage() {
           updated,
         );
       }
-      return { forwarded: shouldForward, updated };
+      const shouldForwardTts = Boolean(
+        forwardTtsConfigure &&
+        localSpeech &&
+        computerId &&
+        resolvedComputer?.status === "online",
+      );
+      if (shouldForwardTts && computerId) {
+        await configureLocalComputerTts(client, tenantId, computerId, updated);
+      }
+      return {
+        forwarded: shouldForward,
+        forwardedTts: shouldForwardTts,
+        updated,
+      };
     },
     onError: () => setSaveError(t(m.errorSettingsSave)),
     onMutate: () => setSaveError(null),
-    onSuccess: ({ forwarded, updated }) => {
+    onSuccess: ({ forwarded, forwardedTts, updated }) => {
       queryClient.setQueryData(voiceSettingsQueryKey(tenantId), updated);
       if (forwarded && computerId) {
         void queryClient.invalidateQueries({
           queryKey: localSpeechQueryKey(tenantId, computerId),
+        });
+      }
+      if (forwardedTts && computerId) {
+        void queryClient.invalidateQueries({
+          queryKey: localTtsQueryKey(tenantId, computerId),
         });
       }
       void refreshVoiceMediaPolicy(client, tenantId);
@@ -438,6 +461,25 @@ export function VoiceSettingsPage() {
           <MicrophoneInputRow tenantId={tenantId} />
         </div>
       </section>
+
+      <div aria-hidden="true" className="border-t border-border/60" />
+
+      {/* Section 3: Read aloud (TTS) */}
+      <VoiceTtsSection
+        computerId={computerId}
+        computerName={resolvedComputer?.display_name}
+        computerOffline={resolvedComputer?.status === "offline"}
+        localSpeech={localSpeech}
+        onUpdateSettings={(patch, options) =>
+          settingsMutation.mutate({
+            forwardTtsConfigure: options?.forwardTtsConfigure,
+            patch,
+          })
+        }
+        savingSettings={settingsMutation.isPending}
+        settings={settings}
+        tenantId={tenantId}
+      />
     </main>
   );
 }

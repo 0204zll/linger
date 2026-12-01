@@ -225,4 +225,127 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   quickSetupEnabling: "Enabling…",
   quickSetupNoOnlineComputer:
     "No online Computer with local speech was found. You can still use Cloud transcription.",
+
+  voiceInputEyebrow: "Voice input",
+  ttsSectionHeading: "Read aloud",
+  ttsSectionDescription:
+    "Read assistant replies aloud with local models or system speech.",
+  ttsRefreshAction: "Refresh local TTS",
+  ttsShowReadButtonLabel: "Read-aloud button",
+  ttsShowReadButtonDescription: "Show on assistant replies",
+  ttsAutoReadLabel: "Auto-read replies",
+  ttsAutoReadDescription: "Read each reply aloud automatically",
+  ttsEngineLabel: "TTS engine",
+  ttsEngineDescription: "Choose how Linger generates spoken audio.",
+  ttsEngineLocal: "Linger local model",
+  ttsEngineSystem: "System speech",
+  ttsEngineCloud: "Cloud API",
+  ttsEngineSystemHint:
+    "Uses your operating system's built-in speech voices — zero download, zero VRAM.",
+  ttsEngineCloudUnavailable:
+    "Cloud TTS API is not configured on this server yet. Switch to a local model or system speech to read replies aloud.",
+  ttsModelLabel: "TTS model",
+  ttsModelDescription: "Downloaded locally on your Computer",
+  ttsModelPlaceholder: "Select a TTS model",
+  ttsModelStatusDownloaded: "Downloaded · {size}",
+  ttsModelStatusLoaded: "Loaded · {size}",
+  ttsModelStatusNotDownloaded: "Not downloaded · {size}",
+  ttsModelStatusDownloading: "Downloading…",
+  ttsModelStatusLoading: "Loading…",
+  ttsModelStatusFailed: "Failed",
+  ttsModelPillStreaming: "Streaming",
+  ttsModelPillSentence: "Sentence",
+  ttsModelPillCpuOnly: "0 VRAM · CPU",
+  ttsModelPillGpuVram: "~{vram} VRAM · GPU/CPU",
+  ttsModelPillSampleRate: "{khz} kHz",
+  ttsModelActionDownload: "Download",
+  ttsModelActionCancel: "Cancel",
+  ttsModelActionRemove: "Remove",
+  ttsModelActionRetry: "Retry",
+  ttsModelDeleteTitle: "Delete TTS model?",
+  ttsModelDeleteBody:
+    "Remove {name} from this computer to free {size} of disk space. You can download it again later.",
+  ttsUnavailableDeploymentTitle: "Local models are not enabled here",
+  ttsUnavailableDeploymentBody:
+    "This server does not run local speech models. Switch to System speech for zero-download playback.",
+  ttsUnavailableNoComputerTitle: "No local Computer connected",
+  ttsUnavailableNoComputerBody:
+    "Connect a Computer in <link>Settings → Computers</link> to use local TTS models, or switch to System speech.",
+  ttsUnavailableOfflineTitle: "Local TTS unavailable ({name} offline)",
+  ttsUnavailableOfflineBody:
+    "Reconnect {name} in <link>Settings → Computers</link> to manage or play local TTS models, or switch to System speech.",
+  ttsUnavailableUnsupportedTitle: "Local TTS requires a newer kit",
+  ttsUnavailableUnsupportedBody:
+    "This Computer's local models tool does not include local TTS yet. Update it in <link>Settings → Computers</link>, or use System speech right away.",
+  ttsUnavailableToolNotInstalled:
+    "Local models tools are not installed on this Computer yet. Check <link>Settings → Computers</link>, or use System speech.",
+  ttsUnavailableToolFailed:
+    "The local TTS runtime reported an error on this Computer. Try refreshing or switch to System speech.",
+  ttsUnavailableNotReported:
+    "Waiting for this Computer to report its local TTS catalog. Try refreshing or switch to System speech.",
+  ttsUnavailableReadOnly:
+    "Only this Computer's owner can download or remove local TTS models.",
+  ttsSwitchToSystemAction: "Use system speech",
+  ttsFallbackYieldedToStt:
+    "Read aloud yielded GPU memory to active speech recognition and is running on CPU.",
+  ttsCoexistLabel: "Keep chat model loaded",
+  ttsCoexistDescription:
+    "Control how TTS shares memory with your local chat LLM.",
+  ttsCoexistYieldToLlm: "Yield to chat model (Recommended)",
+  ttsCoexistKeepBoth: "Keep both loaded",
+  ttsCoexistUnloadChat: "Unload chat model while reading",
+  ttsCoexistHintCpuOnly:
+    "{name} runs on CPU using 0 VRAM and coexists with your local chat model without unloading it.",
+  ttsCoexistHintGpuYield:
+    "{name} runs at lower priority (RANK=3), auto-unloads after idle, and falls back to CPU whenever your local chat model needs VRAM.",
+  ttsCoexistHintGpuKeepBoth:
+    "Keeps both {name} and your chat model resident when VRAM allows; requires more available GPU memory.",
+  ttsCoexistHintGpuUnloadChat:
+    "Allows the local chat model to unload during read-aloud so {name} gets full GPU memory.",
+  ttsCoexistHintGenericYield:
+    "CPU-only TTS models use 0 VRAM; GPU-capable models automatically yield to CPU when VRAM is tight.",
+  ttsVoiceLabel: "Voice",
+  ttsVoiceDescriptionLocal: "Voice provided by the selected local TTS model.",
+  ttsVoiceDescriptionSystem:
+    "Voice provided by your browser or operating system.",
+  ttsVoiceSystemDefault: "System default voice",
+  ttsVoiceModelDefault: "Model default voice",
+  ttsVoiceUnavailable: "No voices reported yet",
+  ttsCloneComplianceTitle: "Voice cloning compliance notice (GB 45438-2025)",
+  ttsCloneComplianceBody:
+    "Before using a cloned voice, obtain explicit authorization from the speaker and ensure AI-synthesized audio (AIGC) is clearly labeled.",
+  ttsSpeedLabel: "Speed",
+  ttsSpeedDescription: "Playback speed for read-aloud audio.",
+  ttsVolumeLabel: "Volume",
+  ttsVolumeDescription: "Output volume for read-aloud audio.",
+  ttsPreviewLabel: "Preview voice",
+  ttsPreviewDescription: "Synthesize and play a short sample phrase.",
+  ttsPreviewAction: "Preview",
+  ttsPreviewStop: "Stop",
+  ttsPreviewLoading: "Synthesizing…",
+  ttsPreviewPlaying: "Playing sample…",
+  ttsPreviewPlayingDevice: "Playing sample ({device})…",
+  ttsPreviewSample: "Hello! This is a voice preview from Linger Read Aloud.",
+  ttsPreviewNeedsDownload:
+    "Download the selected TTS model first, or switch to System speech.",
+  ttsPreviewNeedsOnlineComputer:
+    "Reconnect your Computer to preview local TTS, or switch to System speech.",
+  ttsPreviewSystemUnsupported:
+    "System speech synthesis is not available in this browser.",
+  ttsPreviewFailed: "Could not preview this voice right now. Try again.",
+  ttsErrorVoiceUnknown: "This Computer does not recognize the selected voice.",
+  ttsErrorUnsupported:
+    "This Computer's local models tool does not support local TTS yet.",
+  ttsErrorUnavailable: "Local TTS is currently unavailable on this Computer.",
+  ttsErrorActionFailed: "The Computer could not complete that TTS action.",
+  ttsErrorSynthesizeFailed: "Local TTS synthesis failed on this Computer.",
+  ttsErrorServiceUnavailable:
+    "Local TTS management is temporarily unavailable. Try again.",
+  ttsErrorJobRunning:
+    "Another TTS model task is already running on this Computer.",
+  ttsErrorModelUnknown: "This Computer does not recognize that TTS model.",
+  ttsErrorPlatformUnsupported:
+    "This TTS model is not supported on this Computer's platform.",
+  ttsErrorForbidden:
+    "Only this Computer's owner can change its local TTS models.",
 });

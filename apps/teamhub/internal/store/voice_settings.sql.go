@@ -13,7 +13,9 @@ import (
 
 const getVoiceSettings = `-- name: GetVoiceSettings :one
 SELECT account_id, tenant_id, speech_provider, local_computer_id, local_model_id,
-       language, silence_timeout_seconds, use_gpu, keep_loaded_seconds, updated_at
+       language, silence_timeout_seconds, use_gpu, keep_loaded_seconds, updated_at,
+       tts_show_read_button, tts_auto_read_reply, tts_engine, tts_model_id,
+       tts_voice, tts_speed, tts_volume, tts_coexist_policy
 FROM voice_settings
 WHERE account_id = $1::text
   AND tenant_id = $2::text
@@ -38,6 +40,14 @@ func (q *Queries) GetVoiceSettings(ctx context.Context, arg GetVoiceSettingsPara
 		&i.UseGpu,
 		&i.KeepLoadedSeconds,
 		&i.UpdatedAt,
+		&i.TtsShowReadButton,
+		&i.TtsAutoReadReply,
+		&i.TtsEngine,
+		&i.TtsModelID,
+		&i.TtsVoice,
+		&i.TtsSpeed,
+		&i.TtsVolume,
+		&i.TtsCoexistPolicy,
 	)
 	return i, err
 }
@@ -118,7 +128,9 @@ func (q *Queries) ListOwnedLocalSpeechComputers(ctx context.Context, arg ListOwn
 const upsertVoiceSettings = `-- name: UpsertVoiceSettings :one
 INSERT INTO voice_settings(
   account_id, tenant_id, speech_provider, local_computer_id, local_model_id,
-  language, silence_timeout_seconds, use_gpu, keep_loaded_seconds, updated_at
+  language, silence_timeout_seconds, use_gpu, keep_loaded_seconds, updated_at,
+  tts_show_read_button, tts_auto_read_reply, tts_engine, tts_model_id,
+  tts_voice, tts_speed, tts_volume, tts_coexist_policy
 ) VALUES (
   $1::text,
   $2::text,
@@ -129,7 +141,15 @@ INSERT INTO voice_settings(
   $7::integer,
   $8::boolean,
   $9::integer,
-  clock_timestamp()
+  clock_timestamp(),
+  $10::boolean,
+  $11::boolean,
+  $12::text,
+  $13::text,
+  $14::text,
+  $15::double precision,
+  $16::integer,
+  $17::text
 )
 ON CONFLICT (account_id, tenant_id) DO UPDATE
 SET speech_provider = EXCLUDED.speech_provider,
@@ -139,9 +159,19 @@ SET speech_provider = EXCLUDED.speech_provider,
     silence_timeout_seconds = EXCLUDED.silence_timeout_seconds,
     use_gpu = EXCLUDED.use_gpu,
     keep_loaded_seconds = EXCLUDED.keep_loaded_seconds,
-    updated_at = EXCLUDED.updated_at
+    updated_at = EXCLUDED.updated_at,
+    tts_show_read_button = EXCLUDED.tts_show_read_button,
+    tts_auto_read_reply = EXCLUDED.tts_auto_read_reply,
+    tts_engine = EXCLUDED.tts_engine,
+    tts_model_id = EXCLUDED.tts_model_id,
+    tts_voice = EXCLUDED.tts_voice,
+    tts_speed = EXCLUDED.tts_speed,
+    tts_volume = EXCLUDED.tts_volume,
+    tts_coexist_policy = EXCLUDED.tts_coexist_policy
 RETURNING account_id, tenant_id, speech_provider, local_computer_id, local_model_id,
-          language, silence_timeout_seconds, use_gpu, keep_loaded_seconds, updated_at
+          language, silence_timeout_seconds, use_gpu, keep_loaded_seconds, updated_at,
+          tts_show_read_button, tts_auto_read_reply, tts_engine, tts_model_id,
+          tts_voice, tts_speed, tts_volume, tts_coexist_policy
 `
 
 type UpsertVoiceSettingsParams struct {
@@ -154,6 +184,14 @@ type UpsertVoiceSettingsParams struct {
 	SilenceTimeoutSeconds int32       `json:"silence_timeout_seconds"`
 	UseGpu                bool        `json:"use_gpu"`
 	KeepLoadedSeconds     int32       `json:"keep_loaded_seconds"`
+	TtsShowReadButton     bool        `json:"tts_show_read_button"`
+	TtsAutoReadReply      bool        `json:"tts_auto_read_reply"`
+	TtsEngine             string      `json:"tts_engine"`
+	TtsModelID            pgtype.Text `json:"tts_model_id"`
+	TtsVoice              pgtype.Text `json:"tts_voice"`
+	TtsSpeed              float64     `json:"tts_speed"`
+	TtsVolume             int32       `json:"tts_volume"`
+	TtsCoexistPolicy      string      `json:"tts_coexist_policy"`
 }
 
 func (q *Queries) UpsertVoiceSettings(ctx context.Context, arg UpsertVoiceSettingsParams) (VoiceSetting, error) {
@@ -167,6 +205,14 @@ func (q *Queries) UpsertVoiceSettings(ctx context.Context, arg UpsertVoiceSettin
 		arg.SilenceTimeoutSeconds,
 		arg.UseGpu,
 		arg.KeepLoadedSeconds,
+		arg.TtsShowReadButton,
+		arg.TtsAutoReadReply,
+		arg.TtsEngine,
+		arg.TtsModelID,
+		arg.TtsVoice,
+		arg.TtsSpeed,
+		arg.TtsVolume,
+		arg.TtsCoexistPolicy,
 	)
 	var i VoiceSetting
 	err := row.Scan(
@@ -180,6 +226,14 @@ func (q *Queries) UpsertVoiceSettings(ctx context.Context, arg UpsertVoiceSettin
 		&i.UseGpu,
 		&i.KeepLoadedSeconds,
 		&i.UpdatedAt,
+		&i.TtsShowReadButton,
+		&i.TtsAutoReadReply,
+		&i.TtsEngine,
+		&i.TtsModelID,
+		&i.TtsVoice,
+		&i.TtsSpeed,
+		&i.TtsVolume,
+		&i.TtsCoexistPolicy,
 	)
 	return i, err
 }

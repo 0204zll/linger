@@ -12,6 +12,7 @@ import type {
   DebugHistoryInspectionResult,
   LocalModelsSnapshot,
   LocalSpeechSnapshot,
+  LocalTtsSnapshot,
   ModelInvoke,
   ModelInvoked,
   RunTokenCounts,
@@ -55,6 +56,7 @@ import { operationMCPPrepareIdentity } from "./runner-operations.js";
 import type { RunnerComputerTools } from "./runner-computer-tools.js";
 import type { RunnerLocalModels } from "./runner-local-models.js";
 import type { RunnerLocalSpeech } from "./runner-local-speech.js";
+import type { RunnerLocalTts } from "./runner-local-tts.js";
 import type { ModelQueue } from "./model-queue.js";
 import type { RunnerModelInvocation } from "./runner-model-invocation.js";
 import type { RunnerSessionCompaction } from "./runner-session-compaction.js";
@@ -287,6 +289,10 @@ export interface ConnectedRunner {
   localSpeechRevision: number;
   /** The latest runner.local_speech snapshot reported on this connection. */
   localSpeechSnapshot?: LocalSpeechSnapshot;
+  /** The last runner.local_tts revision; 0 until the connection sends one. */
+  localTtsRevision: number;
+  /** The latest runner.local_tts snapshot reported on this connection. */
+  localTtsSnapshot?: LocalTtsSnapshot;
 }
 
 export interface AgentRunnerStateWaiter {
@@ -402,6 +408,7 @@ export interface RunnerGatewayControllers {
   readonly computerTools: () => RunnerComputerTools;
   readonly localModels: () => RunnerLocalModels;
   readonly localSpeech: () => RunnerLocalSpeech;
+  readonly localTts: () => RunnerLocalTts;
   readonly contextViewContent: () => ContextViewContent | undefined;
 }
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 5_000;

@@ -55,6 +55,12 @@ export const runnerGatewayEnvelopeSchema = {
           $ref: "#/$defs/CapabilityLocalAsrTranscribeExecute",
         },
         {
+          $ref: "#/$defs/CapabilityLocalTtsActionExecute",
+        },
+        {
+          $ref: "#/$defs/CapabilityLocalTtsSynthesizeExecute",
+        },
+        {
           $ref: "#/$defs/CapabilityModelSource",
         },
         {
@@ -105,6 +111,9 @@ export const runnerGatewayEnvelopeSchema = {
         },
         {
           $ref: "#/$defs/RunnerLocalSpeech",
+        },
+        {
+          $ref: "#/$defs/RunnerLocalTts",
         },
         {
           $ref: "#/$defs/RuntimeRegistrationObserved",
@@ -162,6 +171,18 @@ export const runnerGatewayEnvelopeSchema = {
         },
         {
           $ref: "#/$defs/CapabilityLocalAsrTranscribeFailed",
+        },
+        {
+          $ref: "#/$defs/CapabilityLocalTtsActionAccepted",
+        },
+        {
+          $ref: "#/$defs/CapabilityLocalTtsActionRefused",
+        },
+        {
+          $ref: "#/$defs/CapabilityLocalTtsSynthesizeSucceeded",
+        },
+        {
+          $ref: "#/$defs/CapabilityLocalTtsSynthesizeFailed",
         },
         {
           $ref: "#/$defs/CapabilityModelSourceSucceeded",
@@ -244,6 +265,7 @@ export const runnerGatewayEnvelopeSchema = {
         "model_invoke_usage_details",
         "session_compact_usage",
         "local_voice_asr",
+        "local_voice_tts",
         "local_models_storage",
         "local_models_admission_v2",
         "local_model_loading_status",
@@ -4109,6 +4131,706 @@ export const runnerGatewayEnvelopeSchema = {
             },
             kind: {
               const: "local_asr_transcribe",
+            },
+            outcome: {
+              const: "failed",
+            },
+            error_code: {
+              type: "string",
+              minLength: 1,
+              maxLength: 128,
+            },
+            error_message: {
+              type: "string",
+              maxLength: 4000,
+            },
+            retryable: {
+              type: "boolean",
+            },
+          },
+        },
+      ],
+    },
+    LocalTtsModelId: {
+      type: "string",
+      pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$",
+    },
+    LocalTtsVoiceId: {
+      type: "string",
+      minLength: 1,
+      maxLength: 200,
+    },
+    LocalTtsResponseFormat: {
+      type: "string",
+      enum: ["wav", "pcm"],
+    },
+    LocalTtsFallbackReason: {
+      type: "string",
+      enum: [
+        "insufficient_vram",
+        "insufficient_unified_memory",
+        "memory_pressure_warn",
+        "memory_pressure_critical",
+        "driver_update_required",
+        "vulkan_unavailable",
+        "gpu_engine_unavailable",
+        "gpu_unsupported_platform",
+        "cpu_optimal_for_int8",
+        "gpu_init_failed",
+        "runtime_oom_fallback",
+        "yielded_to_llm",
+        "yielded_to_stt",
+        "no_supported_gpu",
+      ],
+    },
+    LocalTtsVoice: {
+      type: "object",
+      additionalProperties: false,
+      required: ["id", "name"],
+      properties: {
+        id: {
+          $ref: "#/$defs/LocalTtsVoiceId",
+        },
+        name: {
+          type: "string",
+          minLength: 1,
+          maxLength: 200,
+        },
+        language: {
+          type: "string",
+          maxLength: 32,
+        },
+        gender: {
+          type: "string",
+          maxLength: 32,
+        },
+        is_clone: {
+          type: "boolean",
+        },
+      },
+    },
+    LocalTtsConfig: {
+      type: "object",
+      additionalProperties: false,
+      required: [
+        "speed",
+        "response_format",
+        "use_gpu",
+        "keep_loaded_seconds",
+        "language",
+      ],
+      properties: {
+        model_id: {
+          $ref: "#/$defs/LocalTtsModelId",
+        },
+        voice: {
+          $ref: "#/$defs/LocalTtsVoiceId",
+        },
+        speed: {
+          type: "number",
+          minimum: 0.5,
+          maximum: 2,
+        },
+        response_format: {
+          $ref: "#/$defs/LocalTtsResponseFormat",
+        },
+        use_gpu: {
+          type: "boolean",
+        },
+        keep_loaded_seconds: {
+          type: "integer",
+          minimum: -1,
+          maximum: 86400,
+        },
+        language: {
+          $ref: "#/$defs/LocalSpeechLanguage",
+        },
+      },
+    },
+    LocalTtsModel: {
+      type: "object",
+      additionalProperties: false,
+      required: [
+        "id",
+        "name",
+        "engine",
+        "languages",
+        "language_count",
+        "license",
+        "license_url",
+        "disk_size_bytes",
+        "vram_estimate_bytes",
+        "ram_estimate_bytes",
+        "gpu_supported",
+        "state",
+        "active",
+      ],
+      properties: {
+        id: {
+          $ref: "#/$defs/LocalTtsModelId",
+        },
+        name: {
+          type: "string",
+          minLength: 1,
+          maxLength: 200,
+        },
+        engine: {
+          type: "string",
+          minLength: 1,
+          maxLength: 64,
+        },
+        languages: {
+          type: "array",
+          maxItems: 256,
+          items: {
+            type: "string",
+            minLength: 1,
+            maxLength: 32,
+          },
+        },
+        language_count: {
+          type: "integer",
+          minimum: 0,
+          maximum: 1000,
+        },
+        license: {
+          type: "string",
+          minLength: 1,
+          maxLength: 128,
+        },
+        license_url: {
+          type: "string",
+          minLength: 1,
+          maxLength: 2048,
+        },
+        commercial_notice: {
+          type: "string",
+          maxLength: 1000,
+        },
+        disk_size_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        vram_estimate_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        ram_estimate_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        gpu_supported: {
+          type: "boolean",
+        },
+        streaming: {
+          type: "boolean",
+        },
+        sample_rate: {
+          type: "integer",
+          minimum: 8000,
+          maximum: 192000,
+        },
+        supports_clone: {
+          type: "boolean",
+        },
+        default_voice: {
+          $ref: "#/$defs/LocalTtsVoiceId",
+        },
+        voice_count: {
+          type: "integer",
+          minimum: 0,
+          maximum: 10000,
+        },
+        voices: {
+          type: "array",
+          maxItems: 256,
+          items: {
+            $ref: "#/$defs/LocalTtsVoice",
+          },
+        },
+        state: {
+          $ref: "#/$defs/LocalSpeechModelState",
+        },
+        active: {
+          type: "boolean",
+        },
+        download: {
+          $ref: "#/$defs/LocalSpeechDownloadProgress",
+        },
+        error: {
+          $ref: "#/$defs/LocalSpeechError",
+        },
+      },
+    },
+    LocalTtsRuntime: {
+      type: "object",
+      additionalProperties: false,
+      required: [
+        "running",
+        "state",
+        "requested_device",
+        "vram_used_bytes",
+        "ram_used_bytes",
+        "keep_loaded_seconds",
+        "active_sessions",
+      ],
+      properties: {
+        running: {
+          type: "boolean",
+        },
+        state: {
+          $ref: "#/$defs/LocalSpeechRuntimeState",
+        },
+        active_model: {
+          $ref: "#/$defs/LocalTtsModelId",
+        },
+        default_voice: {
+          $ref: "#/$defs/LocalTtsVoiceId",
+        },
+        engine: {
+          type: "string",
+          minLength: 1,
+          maxLength: 64,
+        },
+        requested_device: {
+          $ref: "#/$defs/LocalSpeechRequestedDevice",
+        },
+        effective_device: {
+          $ref: "#/$defs/LocalSpeechEffectiveDevice",
+        },
+        fallback_reason: {
+          $ref: "#/$defs/LocalTtsFallbackReason",
+        },
+        fallback_detail: {
+          type: "string",
+          maxLength: 1000,
+        },
+        vram_used_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        ram_used_bytes: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        keep_loaded_seconds: {
+          type: "integer",
+          minimum: -1,
+          maximum: 86400,
+        },
+        idle_remaining_seconds: {
+          type: "integer",
+          minimum: 0,
+          maximum: 86400,
+        },
+        active_sessions: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+      },
+    },
+    LocalTtsUnavailableReason: {
+      type: "object",
+      additionalProperties: false,
+      required: ["code"],
+      properties: {
+        code: {
+          enum: ["TOOL_NOT_INSTALLED", "TTS_UNSUPPORTED", "TOOL_FAILED"],
+        },
+        detail: {
+          type: "string",
+          maxLength: 4000,
+        },
+      },
+    },
+    LocalTtsSnapshot: {
+      type: "object",
+      additionalProperties: false,
+      required: ["available", "observed_at", "models"],
+      properties: {
+        available: {
+          type: "boolean",
+        },
+        reason: {
+          $ref: "#/$defs/LocalTtsUnavailableReason",
+        },
+        observed_at: {
+          $ref: "#/$defs/Timestamp",
+        },
+        tool_version: {
+          type: "string",
+          minLength: 1,
+          maxLength: 64,
+        },
+        config: {
+          $ref: "#/$defs/LocalTtsConfig",
+        },
+        runtime: {
+          $ref: "#/$defs/LocalTtsRuntime",
+        },
+        models: {
+          type: "array",
+          maxItems: 64,
+          items: {
+            $ref: "#/$defs/LocalTtsModel",
+          },
+        },
+      },
+    },
+    LocalTtsActionRefusalCode: {
+      type: "string",
+      enum: [
+        "MODEL_UNKNOWN",
+        "VOICE_UNKNOWN",
+        "INVALID_STATE",
+        "JOB_RUNNING",
+        "DISK_INSUFFICIENT",
+        "MEMORY_INSUFFICIENT",
+        "PLATFORM_UNSUPPORTED",
+        "DOWNLOAD_FAILED",
+        "CHECKSUM_MISMATCH",
+        "NETWORK_UNAVAILABLE",
+        "ENGINE_START_FAILED",
+        "MODEL_FILES_MISSING",
+        "CANCELLED",
+        "TTS_UNSUPPORTED",
+        "TOOL_NOT_INSTALLED",
+        "TOOL_FAILED",
+        "UNKNOWN_ERROR",
+      ],
+    },
+    LocalTtsActionRefusal: {
+      type: "object",
+      additionalProperties: false,
+      required: ["code"],
+      properties: {
+        code: {
+          $ref: "#/$defs/LocalTtsActionRefusalCode",
+        },
+        detail: {
+          type: "string",
+          maxLength: 4000,
+        },
+      },
+    },
+    RunnerLocalTts: {
+      description:
+        "The Computer's local TTS status. Sent after a runner.welcome whose service_features names local_voice_tts, after every TTS change, and at most every 2 seconds while a download or load runs.",
+      type: "object",
+      additionalProperties: false,
+      required: [
+        "type",
+        "protocol_version",
+        "runner_id",
+        "sent_at",
+        "revision",
+        "local_tts",
+      ],
+      properties: {
+        type: {
+          const: "runner.local_tts",
+        },
+        protocol_version: {
+          $ref: "#/$defs/ProtocolVersion",
+        },
+        runner_id: {
+          $ref: "#/$defs/Id",
+        },
+        sent_at: {
+          $ref: "#/$defs/Timestamp",
+        },
+        revision: {
+          $ref: "#/$defs/PositiveInteger",
+        },
+        local_tts: {
+          $ref: "#/$defs/LocalTtsSnapshot",
+        },
+      },
+    },
+    CapabilityLocalTtsActionExecute: {
+      description:
+        "Ask the Computer to act on its localmodels tts library or runtime configuration.",
+      type: "object",
+      unevaluatedProperties: false,
+      allOf: [
+        {
+          $ref: "#/$defs/LocalSkillCommandIdentity",
+        },
+        {
+          type: "object",
+          required: ["type", "kind", "action"],
+          properties: {
+            type: {
+              const: "execute",
+            },
+            kind: {
+              const: "local_tts_action",
+            },
+            action: {
+              enum: [
+                "download",
+                "cancel",
+                "remove",
+                "load",
+                "unload",
+                "configure",
+                "refresh",
+              ],
+            },
+            model_id: {
+              $ref: "#/$defs/LocalTtsModelId",
+            },
+            voice: {
+              $ref: "#/$defs/LocalTtsVoiceId",
+            },
+            speed: {
+              type: "number",
+              minimum: 0.5,
+              maximum: 2,
+            },
+            response_format: {
+              $ref: "#/$defs/LocalTtsResponseFormat",
+            },
+            use_gpu: {
+              type: "boolean",
+            },
+            keep_loaded_seconds: {
+              type: "integer",
+              minimum: -1,
+              maximum: 86400,
+            },
+            language: {
+              $ref: "#/$defs/LocalSpeechLanguage",
+            },
+            include_gpu_engine: {
+              type: "boolean",
+            },
+          },
+        },
+      ],
+    },
+    CapabilityLocalTtsActionAccepted: {
+      description:
+        "The Computer started the local TTS action or queued a refresh.",
+      type: "object",
+      unevaluatedProperties: false,
+      allOf: [
+        {
+          $ref: "#/$defs/LocalSkillCommandIdentity",
+        },
+        {
+          type: "object",
+          required: ["type", "kind", "action", "outcome"],
+          properties: {
+            type: {
+              const: "executed",
+            },
+            kind: {
+              const: "local_tts_action",
+            },
+            action: {
+              enum: [
+                "download",
+                "cancel",
+                "remove",
+                "load",
+                "unload",
+                "configure",
+                "refresh",
+              ],
+            },
+            model_id: {
+              $ref: "#/$defs/LocalTtsModelId",
+            },
+            outcome: {
+              const: "accepted",
+            },
+          },
+        },
+      ],
+    },
+    CapabilityLocalTtsActionRefused: {
+      description: "The Computer refused the local TTS action.",
+      type: "object",
+      unevaluatedProperties: false,
+      allOf: [
+        {
+          $ref: "#/$defs/LocalSkillCommandIdentity",
+        },
+        {
+          type: "object",
+          required: ["type", "kind", "action", "refusal", "outcome"],
+          properties: {
+            type: {
+              const: "executed",
+            },
+            kind: {
+              const: "local_tts_action",
+            },
+            action: {
+              enum: [
+                "download",
+                "cancel",
+                "remove",
+                "load",
+                "unload",
+                "configure",
+                "refresh",
+              ],
+            },
+            model_id: {
+              $ref: "#/$defs/LocalTtsModelId",
+            },
+            refusal: {
+              $ref: "#/$defs/LocalTtsActionRefusal",
+            },
+            outcome: {
+              const: "refused",
+            },
+          },
+        },
+      ],
+    },
+    CapabilityLocalTtsSynthesizeExecute: {
+      description:
+        "Relay one text synthesis request to the Computer's localmodels tts sidecar.",
+      type: "object",
+      unevaluatedProperties: false,
+      allOf: [
+        {
+          $ref: "#/$defs/LocalSkillCommandIdentity",
+        },
+        {
+          type: "object",
+          required: ["type", "kind", "input"],
+          properties: {
+            type: {
+              const: "execute",
+            },
+            kind: {
+              const: "local_tts_synthesize",
+            },
+            input: {
+              type: "string",
+              minLength: 1,
+              maxLength: 4096,
+            },
+            model_id: {
+              $ref: "#/$defs/LocalTtsModelId",
+            },
+            voice: {
+              $ref: "#/$defs/LocalTtsVoiceId",
+            },
+            speed: {
+              type: "number",
+              minimum: 0.5,
+              maximum: 2,
+            },
+            response_format: {
+              $ref: "#/$defs/LocalTtsResponseFormat",
+            },
+            use_gpu: {
+              type: "boolean",
+            },
+            keep_loaded_seconds: {
+              type: "integer",
+              minimum: -1,
+              maximum: 86400,
+            },
+            instructions: {
+              type: "string",
+              maxLength: 1000,
+            },
+          },
+        },
+      ],
+    },
+    CapabilityLocalTtsSynthesizeSucceeded: {
+      description:
+        "Synthesized speech audio returned from the Computer's local TTS sidecar.",
+      type: "object",
+      unevaluatedProperties: false,
+      allOf: [
+        {
+          $ref: "#/$defs/LocalSkillCommandIdentity",
+        },
+        {
+          type: "object",
+          required: [
+            "type",
+            "kind",
+            "outcome",
+            "audio_wav_base64",
+            "content_type",
+            "sample_rate",
+            "duration_seconds",
+            "model",
+            "voice",
+            "requested_device",
+          ],
+          properties: {
+            type: {
+              const: "executed",
+            },
+            kind: {
+              const: "local_tts_synthesize",
+            },
+            outcome: {
+              const: "succeeded",
+            },
+            audio_wav_base64: {
+              type: "string",
+              minLength: 1,
+              maxLength: 3600000,
+            },
+            content_type: {
+              type: "string",
+              minLength: 1,
+              maxLength: 64,
+            },
+            sample_rate: {
+              type: "integer",
+              minimum: 8000,
+              maximum: 192000,
+            },
+            duration_seconds: {
+              type: "number",
+              minimum: 0,
+            },
+            model: {
+              type: "string",
+              minLength: 1,
+              maxLength: 160,
+            },
+            voice: {
+              type: "string",
+              minLength: 1,
+              maxLength: 200,
+            },
+            requested_device: {
+              $ref: "#/$defs/LocalSpeechRequestedDevice",
+            },
+            effective_device: {
+              $ref: "#/$defs/LocalSpeechEffectiveDevice",
+            },
+            fallback_reason: {
+              $ref: "#/$defs/LocalTtsFallbackReason",
+            },
+          },
+        },
+      ],
+    },
+    CapabilityLocalTtsSynthesizeFailed: {
+      description: "Local TTS synthesis failed on the Computer.",
+      type: "object",
+      unevaluatedProperties: false,
+      allOf: [
+        {
+          $ref: "#/$defs/LocalSkillCommandIdentity",
+        },
+        {
+          type: "object",
+          required: ["type", "kind", "outcome", "error_code"],
+          properties: {
+            type: {
+              const: "executed",
+            },
+            kind: {
+              const: "local_tts_synthesize",
             },
             outcome: {
               const: "failed",

@@ -47,12 +47,15 @@ const (
 	// InvalidateLocalSpeech: a Local Computer's local speech snapshot changed.
 	// The id is the Computer ID.
 	InvalidateLocalSpeech = "local-speech"
+	// InvalidateLocalTts: a Local Computer's local TTS snapshot changed.
+	// The id is the Computer ID.
+	InvalidateLocalTts = "local-tts"
 )
 
 var invalidationResources = map[string]bool{
 	InvalidateRoom: true, InvalidateRoomRunStatus: true, InvalidateDirectory: true, InvalidateAgents: true, InvalidateAnotherMe: true,
 	InvalidateComputers: true, InvalidateConnections: true, InvalidateWorkItems: true, InvalidateDocument: true,
-	InvalidateDocumentAccess: true, InvalidateLocalModels: true, InvalidateLocalSpeech: true,
+	InvalidateDocumentAccess: true, InvalidateLocalModels: true, InvalidateLocalSpeech: true, InvalidateLocalTts: true,
 }
 
 // ValidInvalidationResource reports whether resource is a published hint type.

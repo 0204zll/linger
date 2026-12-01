@@ -118,7 +118,7 @@ func TestRunnerWireContractFixtures(t *testing.T) {
 		for _, kind := range []string{protocol.CommandRunnerWelcome, protocol.CommandRunnerReconciled, protocol.CommandRegistrationSnapshot,
 			protocol.CommandAgentRunnerEnsure, protocol.CommandAgentRunnerRemove, protocol.CommandAgentCLICredentialPut,
 			protocol.CommandDebugInspect, protocol.CommandCapabilitySkillsScan, protocol.CommandCapabilityBrowserConnect,
-			protocol.CommandCapabilityComputerPermission, protocol.CommandCapabilityLocalModels, protocol.CommandCapabilityLocalSpeechAction, protocol.CommandCapabilityLocalAsrTranscribe, protocol.CommandCapabilityModelSource, protocol.CommandOperationPrepare, protocol.CommandOperationStart, protocol.CommandOperationInput,
+			protocol.CommandCapabilityComputerPermission, protocol.CommandCapabilityLocalModels, protocol.CommandCapabilityLocalSpeechAction, protocol.CommandCapabilityLocalAsrTranscribe, protocol.CommandCapabilityLocalTtsAction, protocol.CommandCapabilityLocalTtsSynthesize, protocol.CommandCapabilityModelSource, protocol.CommandOperationPrepare, protocol.CommandOperationStart, protocol.CommandOperationInput,
 			protocol.CommandOperationCancel, protocol.CommandOperationAck, protocol.CommandProviderPrepare,
 			protocol.CommandSessionCompact, protocol.CommandModelInvoke, protocol.CommandModelInvokeCancel,
 			protocol.CommandComputerToolCall} {
@@ -253,10 +253,15 @@ func runnerWireDaemonEvents(t *testing.T) []protocol.Event {
 	capability(protocol.EventCapabilityLocalSpeechActionRefused, "local_speech_action", "refused", map[string]any{"action": "refresh", "refusal": map[string]any{"code": "SPEECH_UNSUPPORTED"}})
 	capability(protocol.EventCapabilityLocalAsrTranscribeSucceeded, "local_asr_transcribe", "succeeded", map[string]any{"text": "Hello world.", "language": "en", "duration": 1.2, "model": "sensevoice-small", "requested_device": "cpu", "effective_device": "cpu", "segments": []any{map[string]any{"start": 0.0, "end": 1.2, "text": "Hello world."}}})
 	capability(protocol.EventCapabilityLocalAsrTranscribeFailed, "local_asr_transcribe", "failed", map[string]any{"error_code": "SIDECAR_START_FAILED", "error_message": "sidecar unavailable", "retryable": true})
+	capability(protocol.EventCapabilityLocalTtsActionAccepted, "local_tts_action", "accepted", map[string]any{"action": "download", "model_id": "kokoro-v1.1-zh"})
+	capability(protocol.EventCapabilityLocalTtsActionRefused, "local_tts_action", "refused", map[string]any{"action": "refresh", "refusal": map[string]any{"code": "TTS_UNSUPPORTED"}})
+	capability(protocol.EventCapabilityLocalTtsSynthesizeSucceeded, "local_tts_synthesize", "succeeded", map[string]any{"audio_wav_base64": "UklGRg==", "content_type": "audio/wav", "sample_rate": 24000, "duration_seconds": 1.2, "model": "kokoro-v1.1-zh", "voice": "zf_001", "requested_device": "cpu", "effective_device": "cpu"})
+	capability(protocol.EventCapabilityLocalTtsSynthesizeFailed, "local_tts_synthesize", "failed", map[string]any{"error_code": "SIDECAR_START_FAILED", "error_message": "tts sidecar unavailable", "retryable": true})
 	capability(protocol.EventCapabilityModelSourceSucceeded, "model_source", "succeeded", map[string]any{"action": "test", "test_result": map[string]any{"ok": true, "protocol": "anthropic", "url": "https://api.example.com/v1/messages", "model_id": "vendor/model", "context_window": 200000}})
 	capability(protocol.EventCapabilityModelSourceFailed, "model_source", "failed", map[string]any{"action": "apply", "error": failure})
 	appendEvent(protocol.EventLocalModels, map[string]any{"type": "runner.local_models", "protocol_version": "2", "runner_id": "computer-1", "sent_at": "2026-10-28T00:00:00Z", "revision": 1, "local_models": map[string]any{"available": false, "reason": map[string]any{"code": "TOOL_NOT_INSTALLED"}, "observed_at": "2026-10-28T00:00:00Z", "pools": []any{}, "models": []any{}}})
 	appendEvent(protocol.EventLocalSpeech, map[string]any{"type": "runner.local_speech", "protocol_version": "2", "runner_id": "computer-1", "sent_at": "2026-10-28T00:00:00Z", "revision": 1, "local_speech": map[string]any{"available": false, "reason": map[string]any{"code": "SPEECH_UNSUPPORTED"}, "observed_at": "2026-10-28T00:00:00Z", "models": []any{}}})
+	appendEvent(protocol.EventLocalTts, map[string]any{"type": "runner.local_tts", "protocol_version": "2", "runner_id": "computer-1", "sent_at": "2026-10-28T00:00:00Z", "revision": 1, "local_tts": map[string]any{"available": false, "reason": map[string]any{"code": "TTS_UNSUPPORTED"}, "observed_at": "2026-10-28T00:00:00Z", "models": []any{}}})
 	appendEvent(protocol.EventOperationPrepared, map[string]any{"prepare_command_id": "prepare-1", "prepared": true, "outcome": "ready", "duration_ms": 1})
 	appendEvent(protocol.EventOperationAccepted, map[string]any{"runner_pid": 123})
 	appendEvent(protocol.EventOperationEvent, map[string]any{"type": "status.changed", "status": "working"})

@@ -26,6 +26,12 @@ import {
   LocalSpeechActionTimeoutError,
   type LocalSpeechActionCommand,
 } from "../../runner-gateway/runner-local-speech.js";
+import {
+  LocalTtsActionTimeoutError,
+  LocalTtsSynthesizeFailedError,
+  LocalTtsSynthesizeTimeoutError,
+  type LocalTtsActionCommand,
+} from "../../runner-gateway/runner-local-tts.js";
 import { isRecord } from "@linger/service-kit";
 import {
   isByokProtocol,
@@ -72,6 +78,8 @@ export interface LocalComputerRouteHandlers {
   actOnLocalComputerModels(context: Context): Promise<Response> | Response;
   actOnLocalComputerSpeech(context: Context): Promise<Response> | Response;
   transcribeLocalAsr(context: Context): Promise<Response> | Response;
+  actOnLocalComputerTts(context: Context): Promise<Response> | Response;
+  synthesizeLocalComputerTts(context: Context): Promise<Response> | Response;
   getLocalComputerModelSource(context: Context): Promise<Response> | Response;
   applyLocalComputerModelSource(context: Context): Promise<Response> | Response;
   testLocalComputerByok(context: Context): Promise<Response> | Response;
@@ -344,6 +352,105 @@ export const createLocalComputerRouteHandlers = (options: {
       });
     } catch (error) {
       throw localAsrTranscribeRequestError(error);
+    }
+  },
+  actOnLocalComputerTts: async (context) => {
+    const management = requireLocalComputerManagement(
+      options.localComputerManagement,
+    );
+    if (!management.actOnLocalTts) {
+      throw new LocalComputerHttpError(
+        503,
+        "LOCAL_TTS_UNAVAILABLE",
+        "Local TTS is unavailable",
+      );
+    }
+    const body = parseLocalTtsActionCommand(
+      await options.readJsonBody(context),
+    );
+    try {
+      const ack = await management.actOnLocalTts({
+        tenantId: options.pathId(context, "tenantId"),
+        ownerActorId: options.pathId(context, "ownerActorId"),
+        computerId: options.pathId(context, "computerId"),
+        action: body.action,
+        ...(body.model_id === undefined ? {} : { modelId: body.model_id }),
+        ...(body.voice === undefined ? {} : { voice: body.voice }),
+        ...(body.speed === undefined ? {} : { speed: body.speed }),
+        ...(body.response_format === undefined
+          ? {}
+          : { responseFormat: body.response_format }),
+        ...(body.use_gpu === undefined ? {} : { useGpu: body.use_gpu }),
+        ...(body.keep_loaded_seconds === undefined
+          ? {}
+          : { keepLoadedSeconds: body.keep_loaded_seconds }),
+        ...(body.language === undefined ? {} : { language: body.language }),
+        ...(body.include_gpu_engine === undefined
+          ? {}
+          : { includeGpuEngine: body.include_gpu_engine }),
+        expiresAt: body.expires_at,
+        signal: context.req.raw.signal,
+      });
+      return writeJson(context, 200, {
+        request_id: body.request_id,
+        ...ack,
+      });
+    } catch (error) {
+      throw localTtsRequestError(error);
+    }
+  },
+  synthesizeLocalComputerTts: async (context) => {
+    const management = requireLocalComputerManagement(
+      options.localComputerManagement,
+    );
+    if (!management.synthesizeLocalTts) {
+      throw new LocalComputerHttpError(
+        503,
+        "LOCAL_TTS_UNAVAILABLE",
+        "Local TTS synthesis is unavailable",
+      );
+    }
+    const body = parseLocalTtsSynthesizeCommand(
+      await options.readJsonBody(context),
+    );
+    try {
+      const result = await management.synthesizeLocalTts({
+        tenantId: options.pathId(context, "tenantId"),
+        ownerActorId: options.pathId(context, "ownerActorId"),
+        computerId: options.pathId(context, "computerId"),
+        input: body.input,
+        ...(body.model_id === undefined ? {} : { modelId: body.model_id }),
+        ...(body.voice === undefined ? {} : { voice: body.voice }),
+        ...(body.speed === undefined ? {} : { speed: body.speed }),
+        ...(body.response_format === undefined
+          ? {}
+          : { responseFormat: body.response_format }),
+        ...(body.use_gpu === undefined ? {} : { useGpu: body.use_gpu }),
+        ...(body.keep_loaded_seconds === undefined
+          ? {}
+          : { keepLoadedSeconds: body.keep_loaded_seconds }),
+        ...(body.instructions === undefined
+          ? {}
+          : { instructions: body.instructions }),
+        signal: context.req.raw.signal,
+      });
+      return writeJson(context, 200, {
+        audio_wav_base64: result.audioWavBase64,
+        content_type: result.contentType,
+        sample_rate: result.sampleRate,
+        duration_seconds: result.durationSeconds,
+        model: result.model,
+        voice: result.voice,
+        requested_device: result.requestedDevice,
+        ...(result.effectiveDevice === undefined
+          ? {}
+          : { effective_device: result.effectiveDevice }),
+        ...(result.fallbackReason === undefined
+          ? {}
+          : { fallback_reason: result.fallbackReason }),
+      });
+    } catch (error) {
+      throw localTtsSynthesizeRequestError(error);
     }
   },
   getLocalComputerModelSource: async (context) => {
@@ -804,6 +911,23 @@ export const registerLocalAsrTranscribeRoute = (
   app.all(path, (context) => methodNotAllowed(context, "POST"));
 };
 
+export function registerLocalComputerTtsRoutes(
+  app: Hono,
+  handlers: Pick<
+    LocalComputerRouteHandlers,
+    "actOnLocalComputerTts" | "synthesizeLocalComputerTts"
+  >,
+): void {
+  const actionsPath =
+    "/v1/tenants/:tenantId/owners/:ownerActorId/local-computers/:computerId/local-tts-actions";
+  const synthesizePath =
+    "/v1/tenants/:tenantId/owners/:ownerActorId/local-computers/:computerId/local-tts-synthesize";
+  app.post(actionsPath, handlers.actOnLocalComputerTts);
+  app.all(actionsPath, (context) => methodNotAllowed(context, "POST"));
+  app.post(synthesizePath, handlers.synthesizeLocalComputerTts);
+  app.all(synthesizePath, (context) => methodNotAllowed(context, "POST"));
+}
+
 const LOCAL_MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/u;
 const LOCAL_MODEL_ACTIONS: ReadonlySet<unknown> = new Set([
   "download",
@@ -1090,6 +1214,199 @@ const localAsrTranscribeRequestError = (error: unknown): Error => {
   return error instanceof Error
     ? error
     : new Error("Local ASR transcription failed");
+};
+
+const LOCAL_TTS_VOICE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+const LOCAL_TTS_MAX_INPUT_CHARS = 4000;
+const LOCAL_TTS_MAX_INSTRUCTIONS_CHARS = 512;
+
+const isLocalTtsVoiceId = (value: unknown): value is string =>
+  typeof value === "string" && LOCAL_TTS_VOICE_ID_PATTERN.test(value);
+
+const isLocalTtsSpeed = (value: unknown): value is number =>
+  typeof value === "number" &&
+  Number.isFinite(value) &&
+  value >= 0.5 &&
+  value <= 2.0;
+
+const isLocalTtsResponseFormat = (value: unknown): value is "wav" | "pcm" =>
+  value === "wav" || value === "pcm";
+
+const parseLocalTtsActionCommand = (value: unknown) => {
+  if (
+    !isRecord(value) ||
+    Object.keys(value).some(
+      (key) =>
+        ![
+          "request_id",
+          "action",
+          "model_id",
+          "voice",
+          "speed",
+          "response_format",
+          "use_gpu",
+          "keep_loaded_seconds",
+          "language",
+          "include_gpu_engine",
+          "expires_at",
+        ].includes(key),
+    ) ||
+    !isProtocolId(value.request_id) ||
+    !LOCAL_SPEECH_ACTIONS.has(value.action) ||
+    !isTimestamp(value.expires_at) ||
+    (LOCAL_SPEECH_MODEL_REQUIRED_ACTIONS.has(value.action) &&
+      !isLocalSpeechModelId(value.model_id)) ||
+    (value.model_id !== undefined && !isLocalSpeechModelId(value.model_id)) ||
+    (value.voice !== undefined && !isLocalTtsVoiceId(value.voice)) ||
+    (value.speed !== undefined && !isLocalTtsSpeed(value.speed)) ||
+    (value.response_format !== undefined &&
+      !isLocalTtsResponseFormat(value.response_format)) ||
+    (value.use_gpu !== undefined && typeof value.use_gpu !== "boolean") ||
+    (value.keep_loaded_seconds !== undefined &&
+      !isKeepLoadedSeconds(value.keep_loaded_seconds)) ||
+    (value.language !== undefined && !isLocalSpeechLanguage(value.language)) ||
+    (value.include_gpu_engine !== undefined &&
+      typeof value.include_gpu_engine !== "boolean")
+  ) {
+    throw new LocalComputerHttpError(
+      400,
+      "INVALID_LOCAL_TTS_ACTION",
+      "Local TTS action is invalid",
+    );
+  }
+  return value as {
+    readonly request_id: string;
+    readonly action: LocalTtsActionCommand["action"];
+    readonly model_id?: string;
+    readonly voice?: string;
+    readonly speed?: number;
+    readonly response_format?: "wav" | "pcm";
+    readonly use_gpu?: boolean;
+    readonly keep_loaded_seconds?: number;
+    readonly language?: string;
+    readonly include_gpu_engine?: boolean;
+    readonly expires_at: string;
+  };
+};
+
+// Never include input or instructions in the error; they carry user speech text.
+const parseLocalTtsSynthesizeCommand = (value: unknown) => {
+  if (
+    !isRecord(value) ||
+    Object.keys(value).some(
+      (key) =>
+        ![
+          "input",
+          "model_id",
+          "voice",
+          "speed",
+          "response_format",
+          "use_gpu",
+          "keep_loaded_seconds",
+          "instructions",
+        ].includes(key),
+    ) ||
+    typeof value.input !== "string" ||
+    value.input.trim().length === 0 ||
+    Array.from(value.input).length > LOCAL_TTS_MAX_INPUT_CHARS ||
+    (value.model_id !== undefined && !isLocalSpeechModelId(value.model_id)) ||
+    (value.voice !== undefined && !isLocalTtsVoiceId(value.voice)) ||
+    (value.speed !== undefined && !isLocalTtsSpeed(value.speed)) ||
+    (value.response_format !== undefined &&
+      !isLocalTtsResponseFormat(value.response_format)) ||
+    (value.use_gpu !== undefined && typeof value.use_gpu !== "boolean") ||
+    (value.keep_loaded_seconds !== undefined &&
+      !isKeepLoadedSeconds(value.keep_loaded_seconds)) ||
+    (value.instructions !== undefined &&
+      (typeof value.instructions !== "string" ||
+        Array.from(value.instructions).length >
+          LOCAL_TTS_MAX_INSTRUCTIONS_CHARS))
+  ) {
+    throw new LocalComputerHttpError(
+      400,
+      "INVALID_LOCAL_TTS_REQUEST",
+      "Local TTS synthesis request is invalid",
+    );
+  }
+  return value as {
+    readonly input: string;
+    readonly model_id?: string;
+    readonly voice?: string;
+    readonly speed?: number;
+    readonly response_format?: "wav" | "pcm";
+    readonly use_gpu?: boolean;
+    readonly keep_loaded_seconds?: number;
+    readonly instructions?: string;
+  };
+};
+
+const localTtsRequestError = (error: unknown): Error => {
+  if (error instanceof LocalComputerNotFoundError) {
+    return new LocalComputerHttpError(
+      404,
+      "LOCAL_COMPUTER_NOT_FOUND",
+      error.message,
+    );
+  }
+  if (error instanceof LocalComputerOfflineError) {
+    return new LocalComputerHttpError(
+      503,
+      "LOCAL_COMPUTER_OFFLINE",
+      error.message,
+    );
+  }
+  if (error instanceof LocalComputerCapabilityError) {
+    return new LocalComputerHttpError(
+      409,
+      "LOCAL_TTS_UNSUPPORTED",
+      error.message,
+    );
+  }
+  if (error instanceof LocalTtsActionTimeoutError) {
+    return new LocalComputerHttpError(
+      503,
+      "LOCAL_TTS_ACTION_TIMEOUT",
+      error.message,
+    );
+  }
+  return error instanceof Error ? error : new Error("Local TTS action failed");
+};
+
+const localTtsSynthesizeRequestError = (error: unknown): Error => {
+  if (error instanceof LocalComputerNotFoundError) {
+    return new LocalComputerHttpError(
+      404,
+      "LOCAL_COMPUTER_NOT_FOUND",
+      error.message,
+    );
+  }
+  if (error instanceof LocalComputerOfflineError) {
+    return new LocalComputerHttpError(
+      503,
+      "LOCAL_COMPUTER_OFFLINE",
+      error.message,
+    );
+  }
+  if (error instanceof LocalComputerCapabilityError) {
+    return new LocalComputerHttpError(
+      409,
+      "LOCAL_TTS_UNSUPPORTED",
+      error.message,
+    );
+  }
+  if (error instanceof LocalTtsSynthesizeTimeoutError) {
+    return new LocalComputerHttpError(
+      504,
+      "LOCAL_TTS_SYNTHESIZE_TIMEOUT",
+      error.message,
+    );
+  }
+  if (error instanceof LocalTtsSynthesizeFailedError) {
+    return new LocalComputerHttpError(502, error.code, error.message);
+  }
+  return error instanceof Error
+    ? error
+    : new Error("Local TTS synthesis failed");
 };
 
 const browserConnection = async (

@@ -56,6 +56,20 @@ components:
         - VoiceSpeechProviderAuto
         - VoiceSpeechProviderLocal
         - VoiceSpeechProviderCloud
+    VoiceTtsEngine:
+      type: string
+      enum: [local, system, cloud]
+      x-enum-varnames:
+        - VoiceTtsEngineLocal
+        - VoiceTtsEngineSystem
+        - VoiceTtsEngineCloud
+    VoiceTtsCoexistPolicy:
+      type: string
+      enum: [yield_to_llm, keep_both, unload_chat]
+      x-enum-varnames:
+        - VoiceTtsCoexistPolicyYieldToLlm
+        - VoiceTtsCoexistPolicyKeepBoth
+        - VoiceTtsCoexistPolicyUnloadChat
     VoiceSettings:
       type: object
       additionalProperties: false
@@ -88,6 +102,31 @@ components:
           minimum: -1
           maximum: 86400
           description: "-1 never unloads while sidecar runs; 0 unloads immediately; positive values set idle TTL in seconds (default 900)."
+        tts_show_read_button:
+          type: boolean
+          description: Whether to display the read-aloud button on assistant replies (default true).
+        tts_auto_read_reply:
+          type: boolean
+          description: Whether to automatically read each completed assistant reply aloud (default false).
+        tts_engine:
+          $ref: "#/components/schemas/VoiceTtsEngine"
+        tts_model_id:
+          $ref: "./local-tts.yaml#/components/schemas/LocalTtsModelId"
+          nullable: true
+        tts_voice:
+          type: string
+          maxLength: 200
+          nullable: true
+        tts_speed:
+          type: number
+          minimum: 0.5
+          maximum: 2.0
+        tts_volume:
+          type: integer
+          minimum: 0
+          maximum: 100
+        tts_coexist_policy:
+          $ref: "#/components/schemas/VoiceTtsCoexistPolicy"
         updated_at:
           $ref: "./common.yaml#/components/schemas/Timestamp"
     UpdateVoiceSettingsRequest:
@@ -115,6 +154,29 @@ components:
           type: integer
           minimum: -1
           maximum: 86400
+        tts_show_read_button:
+          type: boolean
+        tts_auto_read_reply:
+          type: boolean
+        tts_engine:
+          $ref: "#/components/schemas/VoiceTtsEngine"
+        tts_model_id:
+          $ref: "./local-tts.yaml#/components/schemas/LocalTtsModelId"
+          nullable: true
+        tts_voice:
+          type: string
+          maxLength: 200
+          nullable: true
+        tts_speed:
+          type: number
+          minimum: 0.5
+          maximum: 2.0
+        tts_volume:
+          type: integer
+          minimum: 0
+          maximum: 100
+        tts_coexist_policy:
+          $ref: "#/components/schemas/VoiceTtsCoexistPolicy"
     VoiceProvider:
       type: string
       enum: [soniox, xai]

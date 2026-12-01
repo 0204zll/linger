@@ -1193,6 +1193,192 @@ func (e LocalSpeechRequestedDevice) Valid() bool {
 	}
 }
 
+// Defines values for LocalTtsActionAckOutcome.
+const (
+	LocalTtsActionAcceptedOutcome LocalTtsActionAckOutcome = "accepted"
+	LocalTtsActionRefusedOutcome  LocalTtsActionAckOutcome = "refused"
+)
+
+// Valid indicates whether the value is a known member of the LocalTtsActionAckOutcome enum.
+func (e LocalTtsActionAckOutcome) Valid() bool {
+	switch e {
+	case LocalTtsActionAcceptedOutcome:
+		return true
+	case LocalTtsActionRefusedOutcome:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalTtsActionKind.
+const (
+	LocalTtsActionKindCancel    LocalTtsActionKind = "cancel"
+	LocalTtsActionKindConfigure LocalTtsActionKind = "configure"
+	LocalTtsActionKindDownload  LocalTtsActionKind = "download"
+	LocalTtsActionKindLoad      LocalTtsActionKind = "load"
+	LocalTtsActionKindRefresh   LocalTtsActionKind = "refresh"
+	LocalTtsActionKindRemove    LocalTtsActionKind = "remove"
+	LocalTtsActionKindUnload    LocalTtsActionKind = "unload"
+)
+
+// Valid indicates whether the value is a known member of the LocalTtsActionKind enum.
+func (e LocalTtsActionKind) Valid() bool {
+	switch e {
+	case LocalTtsActionKindCancel:
+		return true
+	case LocalTtsActionKindConfigure:
+		return true
+	case LocalTtsActionKindDownload:
+		return true
+	case LocalTtsActionKindLoad:
+		return true
+	case LocalTtsActionKindRefresh:
+		return true
+	case LocalTtsActionKindRemove:
+		return true
+	case LocalTtsActionKindUnload:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalTtsActionRefusalCode.
+const (
+	LocalTtsRefusalCancelled           LocalTtsActionRefusalCode = "CANCELLED"
+	LocalTtsRefusalChecksumMismatch    LocalTtsActionRefusalCode = "CHECKSUM_MISMATCH"
+	LocalTtsRefusalDiskInsufficient    LocalTtsActionRefusalCode = "DISK_INSUFFICIENT"
+	LocalTtsRefusalDownloadFailed      LocalTtsActionRefusalCode = "DOWNLOAD_FAILED"
+	LocalTtsRefusalEngineStartFailed   LocalTtsActionRefusalCode = "ENGINE_START_FAILED"
+	LocalTtsRefusalInvalidState        LocalTtsActionRefusalCode = "INVALID_STATE"
+	LocalTtsRefusalJobRunning          LocalTtsActionRefusalCode = "JOB_RUNNING"
+	LocalTtsRefusalMemoryInsufficient  LocalTtsActionRefusalCode = "MEMORY_INSUFFICIENT"
+	LocalTtsRefusalModelFilesMissing   LocalTtsActionRefusalCode = "MODEL_FILES_MISSING"
+	LocalTtsRefusalModelUnknown        LocalTtsActionRefusalCode = "MODEL_UNKNOWN"
+	LocalTtsRefusalNetworkUnavailable  LocalTtsActionRefusalCode = "NETWORK_UNAVAILABLE"
+	LocalTtsRefusalPlatformUnsupported LocalTtsActionRefusalCode = "PLATFORM_UNSUPPORTED"
+	LocalTtsRefusalToolFailed          LocalTtsActionRefusalCode = "TOOL_FAILED"
+	LocalTtsRefusalToolNotInstalled    LocalTtsActionRefusalCode = "TOOL_NOT_INSTALLED"
+	LocalTtsRefusalTtsUnsupported      LocalTtsActionRefusalCode = "TTS_UNSUPPORTED"
+	LocalTtsRefusalUnknownError        LocalTtsActionRefusalCode = "UNKNOWN_ERROR"
+	LocalTtsRefusalVoiceUnknown        LocalTtsActionRefusalCode = "VOICE_UNKNOWN"
+)
+
+// Valid indicates whether the value is a known member of the LocalTtsActionRefusalCode enum.
+func (e LocalTtsActionRefusalCode) Valid() bool {
+	switch e {
+	case LocalTtsRefusalCancelled:
+		return true
+	case LocalTtsRefusalChecksumMismatch:
+		return true
+	case LocalTtsRefusalDiskInsufficient:
+		return true
+	case LocalTtsRefusalDownloadFailed:
+		return true
+	case LocalTtsRefusalEngineStartFailed:
+		return true
+	case LocalTtsRefusalInvalidState:
+		return true
+	case LocalTtsRefusalJobRunning:
+		return true
+	case LocalTtsRefusalMemoryInsufficient:
+		return true
+	case LocalTtsRefusalModelFilesMissing:
+		return true
+	case LocalTtsRefusalModelUnknown:
+		return true
+	case LocalTtsRefusalNetworkUnavailable:
+		return true
+	case LocalTtsRefusalPlatformUnsupported:
+		return true
+	case LocalTtsRefusalToolFailed:
+		return true
+	case LocalTtsRefusalToolNotInstalled:
+		return true
+	case LocalTtsRefusalTtsUnsupported:
+		return true
+	case LocalTtsRefusalUnknownError:
+		return true
+	case LocalTtsRefusalVoiceUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalTtsFallbackReason.
+const (
+	LocalTtsFallbackCpuOptimalForInt8         LocalTtsFallbackReason = "cpu_optimal_for_int8"
+	LocalTtsFallbackDriverUpdateRequired      LocalTtsFallbackReason = "driver_update_required"
+	LocalTtsFallbackGpuEngineUnavailable      LocalTtsFallbackReason = "gpu_engine_unavailable"
+	LocalTtsFallbackGpuInitFailed             LocalTtsFallbackReason = "gpu_init_failed"
+	LocalTtsFallbackGpuUnsupportedPlatform    LocalTtsFallbackReason = "gpu_unsupported_platform"
+	LocalTtsFallbackInsufficientUnifiedMemory LocalTtsFallbackReason = "insufficient_unified_memory"
+	LocalTtsFallbackInsufficientVram          LocalTtsFallbackReason = "insufficient_vram"
+	LocalTtsFallbackMemoryPressureCritical    LocalTtsFallbackReason = "memory_pressure_critical"
+	LocalTtsFallbackMemoryPressureWarn        LocalTtsFallbackReason = "memory_pressure_warn"
+	LocalTtsFallbackNoSupportedGpu            LocalTtsFallbackReason = "no_supported_gpu"
+	LocalTtsFallbackRuntimeOomFallback        LocalTtsFallbackReason = "runtime_oom_fallback"
+	LocalTtsFallbackVulkanUnavailable         LocalTtsFallbackReason = "vulkan_unavailable"
+	LocalTtsFallbackYieldedToLlm              LocalTtsFallbackReason = "yielded_to_llm"
+	LocalTtsFallbackYieldedToStt              LocalTtsFallbackReason = "yielded_to_stt"
+)
+
+// Valid indicates whether the value is a known member of the LocalTtsFallbackReason enum.
+func (e LocalTtsFallbackReason) Valid() bool {
+	switch e {
+	case LocalTtsFallbackCpuOptimalForInt8:
+		return true
+	case LocalTtsFallbackDriverUpdateRequired:
+		return true
+	case LocalTtsFallbackGpuEngineUnavailable:
+		return true
+	case LocalTtsFallbackGpuInitFailed:
+		return true
+	case LocalTtsFallbackGpuUnsupportedPlatform:
+		return true
+	case LocalTtsFallbackInsufficientUnifiedMemory:
+		return true
+	case LocalTtsFallbackInsufficientVram:
+		return true
+	case LocalTtsFallbackMemoryPressureCritical:
+		return true
+	case LocalTtsFallbackMemoryPressureWarn:
+		return true
+	case LocalTtsFallbackNoSupportedGpu:
+		return true
+	case LocalTtsFallbackRuntimeOomFallback:
+		return true
+	case LocalTtsFallbackVulkanUnavailable:
+		return true
+	case LocalTtsFallbackYieldedToLlm:
+		return true
+	case LocalTtsFallbackYieldedToStt:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalTtsResponseFormat.
+const (
+	LocalTtsResponseFormatPcm LocalTtsResponseFormat = "pcm"
+	LocalTtsResponseFormatWav LocalTtsResponseFormat = "wav"
+)
+
+// Valid indicates whether the value is a known member of the LocalTtsResponseFormat enum.
+func (e LocalTtsResponseFormat) Valid() bool {
+	switch e {
+	case LocalTtsResponseFormatPcm:
+		return true
+	case LocalTtsResponseFormatWav:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MemoryCalendarFailureTask.
 const (
 	MemoryCalendarFailureTaskDaily        MemoryCalendarFailureTask = "daily"
@@ -2439,6 +2625,96 @@ type LocalSpeechModelId = string
 // LocalSpeechRequestedDevice defines model for LocalSpeechRequestedDevice.
 type LocalSpeechRequestedDevice string
 
+// LocalTtsActionAck defines model for LocalTtsActionAck.
+type LocalTtsActionAck struct {
+	Outcome LocalTtsActionAckOutcome `json:"outcome"`
+	Refusal *LocalTtsActionRefusal   `json:"refusal,omitempty"`
+
+	// RequestId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	RequestId Id `json:"request_id"`
+}
+
+// LocalTtsActionAckOutcome defines model for LocalTtsActionAck.Outcome.
+type LocalTtsActionAckOutcome string
+
+// LocalTtsActionCommand TeamHub asks Agent Service to send one execute local_tts_action frame to an owned Computer.
+type LocalTtsActionCommand struct {
+	Action LocalTtsActionKind `json:"action"`
+
+	// ExpiresAt UTC timestamp in RFC 3339 format with an explicit offset.
+	ExpiresAt         Timestamp `json:"expires_at"`
+	IncludeGpuEngine  *bool     `json:"include_gpu_engine,omitempty"`
+	KeepLoadedSeconds *int      `json:"keep_loaded_seconds,omitempty"`
+
+	// Language Speech recognition language: auto (default) or an ISO-639-1 / BCP-47 language tag such as zh, en, ja, ko, or yue.
+	Language *LocalSpeechLanguage `json:"language,omitempty"`
+
+	// ModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, or qwen3-tts-0.6b.
+	ModelId *LocalTtsModelId `json:"model_id,omitempty"`
+
+	// RequestId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	RequestId      Id                      `json:"request_id"`
+	ResponseFormat *LocalTtsResponseFormat `json:"response_format,omitempty"`
+	Speed          *float32                `json:"speed,omitempty"`
+	UseGpu         *bool                   `json:"use_gpu,omitempty"`
+
+	// Voice Voice identifier exposed by a local TTS model, such as zf_001 or af_maple.
+	Voice *LocalTtsVoiceId `json:"voice,omitempty"`
+}
+
+// LocalTtsActionKind defines model for LocalTtsActionKind.
+type LocalTtsActionKind string
+
+// LocalTtsActionRefusal defines model for LocalTtsActionRefusal.
+type LocalTtsActionRefusal struct {
+	Code   LocalTtsActionRefusalCode `json:"code"`
+	Detail *string                   `json:"detail,omitempty"`
+}
+
+// LocalTtsActionRefusalCode defines model for LocalTtsActionRefusalCode.
+type LocalTtsActionRefusalCode string
+
+// LocalTtsFallbackReason defines model for LocalTtsFallbackReason.
+type LocalTtsFallbackReason string
+
+// LocalTtsModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, or qwen3-tts-0.6b.
+type LocalTtsModelId = string
+
+// LocalTtsResponseFormat defines model for LocalTtsResponseFormat.
+type LocalTtsResponseFormat string
+
+// LocalTtsSynthesizeCommand Internal request from TeamHub to Agent Service to synthesize text on an owned Local Computer's TTS sidecar.
+type LocalTtsSynthesizeCommand struct {
+	Input             string  `json:"input"`
+	Instructions      *string `json:"instructions,omitempty"`
+	KeepLoadedSeconds *int    `json:"keep_loaded_seconds,omitempty"`
+
+	// ModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, or qwen3-tts-0.6b.
+	ModelId        *LocalTtsModelId        `json:"model_id,omitempty"`
+	ResponseFormat *LocalTtsResponseFormat `json:"response_format,omitempty"`
+	Speed          *float32                `json:"speed,omitempty"`
+	UseGpu         *bool                   `json:"use_gpu,omitempty"`
+
+	// Voice Voice identifier exposed by a local TTS model, such as zf_001 or af_maple.
+	Voice *LocalTtsVoiceId `json:"voice,omitempty"`
+}
+
+// LocalTtsSynthesizeResponse defines model for LocalTtsSynthesizeResponse.
+type LocalTtsSynthesizeResponse struct {
+	AudioWavBase64  string                      `json:"audio_wav_base64"`
+	ContentType     string                      `json:"content_type"`
+	DurationSeconds float32                     `json:"duration_seconds"`
+	EffectiveDevice *LocalSpeechEffectiveDevice `json:"effective_device,omitempty"`
+	FallbackReason  *LocalTtsFallbackReason     `json:"fallback_reason,omitempty"`
+	Model           string                      `json:"model"`
+	RequestedDevice LocalSpeechRequestedDevice  `json:"requested_device"`
+	SampleRate      int                         `json:"sample_rate"`
+	Voice           string                      `json:"voice"`
+}
+
+// LocalTtsVoiceId Voice identifier exposed by a local TTS model, such as zf_001 or af_maple.
+type LocalTtsVoiceId = string
+
 // ManifestEntries defines model for ManifestEntries.
 type ManifestEntries = []ManifestEntry
 
@@ -3394,6 +3670,12 @@ type ActOnLocalComputerModelsJSONRequestBody = LocalModelActionCommand
 
 // ActOnLocalComputerSpeechJSONRequestBody defines body for ActOnLocalComputerSpeech for application/json ContentType.
 type ActOnLocalComputerSpeechJSONRequestBody = LocalSpeechActionCommand
+
+// ActOnLocalComputerTtsJSONRequestBody defines body for ActOnLocalComputerTts for application/json ContentType.
+type ActOnLocalComputerTtsJSONRequestBody = LocalTtsActionCommand
+
+// SynthesizeLocalComputerTtsJSONRequestBody defines body for SynthesizeLocalComputerTts for application/json ContentType.
+type SynthesizeLocalComputerTtsJSONRequestBody = LocalTtsSynthesizeCommand
 
 // ApplyLocalComputerModelSourceJSONRequestBody defines body for ApplyLocalComputerModelSource for application/json ContentType.
 type ApplyLocalComputerModelSourceJSONRequestBody = ModelSourceApplyCommand
@@ -4438,6 +4720,16 @@ type ClientInterface interface {
 
 	ActOnLocalComputerSpeech(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerSpeechJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ActOnLocalComputerTtsWithBody request with any body
+	ActOnLocalComputerTtsWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	ActOnLocalComputerTts(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerTtsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SynthesizeLocalComputerTtsWithBody request with any body
+	SynthesizeLocalComputerTtsWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	SynthesizeLocalComputerTts(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body SynthesizeLocalComputerTtsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetLocalComputerModelSource request
 	GetLocalComputerModelSource(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -5171,6 +5463,54 @@ func (c *Client) ActOnLocalComputerSpeechWithBody(ctx context.Context, tenantId 
 
 func (c *Client) ActOnLocalComputerSpeech(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerSpeechJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewActOnLocalComputerSpeechRequest(c.Server, tenantId, ownerActorId, computerId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ActOnLocalComputerTtsWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewActOnLocalComputerTtsRequestWithBody(c.Server, tenantId, ownerActorId, computerId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ActOnLocalComputerTts(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerTtsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewActOnLocalComputerTtsRequest(c.Server, tenantId, ownerActorId, computerId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) SynthesizeLocalComputerTtsWithBody(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSynthesizeLocalComputerTtsRequestWithBody(c.Server, tenantId, ownerActorId, computerId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) SynthesizeLocalComputerTts(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body SynthesizeLocalComputerTtsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSynthesizeLocalComputerTtsRequest(c.Server, tenantId, ownerActorId, computerId, body)
 	if err != nil {
 		return nil, err
 	}
@@ -7011,6 +7351,128 @@ func NewActOnLocalComputerSpeechRequestWithBody(server string, tenantId TenantId
 	return req, nil
 }
 
+// NewActOnLocalComputerTtsRequest calls the generic ActOnLocalComputerTts builder with application/json body
+func NewActOnLocalComputerTtsRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerTtsJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewActOnLocalComputerTtsRequestWithBody(server, tenantId, ownerActorId, computerId, "application/json", bodyReader)
+}
+
+// NewActOnLocalComputerTtsRequestWithBody generates requests for ActOnLocalComputerTts with any type of body
+func NewActOnLocalComputerTtsRequestWithBody(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tenantId", tenantId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "ownerActorId", ownerActorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "computerId", computerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/tenants/%s/owners/%s/local-computers/%s/local-tts-actions", pathParam0, pathParam1, pathParam2)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewSynthesizeLocalComputerTtsRequest calls the generic SynthesizeLocalComputerTts builder with application/json body
+func NewSynthesizeLocalComputerTtsRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body SynthesizeLocalComputerTtsJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSynthesizeLocalComputerTtsRequestWithBody(server, tenantId, ownerActorId, computerId, "application/json", bodyReader)
+}
+
+// NewSynthesizeLocalComputerTtsRequestWithBody generates requests for SynthesizeLocalComputerTts with any type of body
+func NewSynthesizeLocalComputerTtsRequestWithBody(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tenantId", tenantId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "ownerActorId", ownerActorId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "computerId", computerId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/tenants/%s/owners/%s/local-computers/%s/local-tts-synthesize", pathParam0, pathParam1, pathParam2)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewGetLocalComputerModelSourceRequest generates requests for GetLocalComputerModelSource
 func NewGetLocalComputerModelSourceRequest(server string, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId) (*http.Request, error) {
 	var err error
@@ -7635,6 +8097,16 @@ type ClientWithResponsesInterface interface {
 	ActOnLocalComputerSpeechWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ActOnLocalComputerSpeechResponse, error)
 
 	ActOnLocalComputerSpeechWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerSpeechJSONRequestBody, reqEditors ...RequestEditorFn) (*ActOnLocalComputerSpeechResponse, error)
+
+	// ActOnLocalComputerTtsWithBodyWithResponse request with any body
+	ActOnLocalComputerTtsWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ActOnLocalComputerTtsResponse, error)
+
+	ActOnLocalComputerTtsWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerTtsJSONRequestBody, reqEditors ...RequestEditorFn) (*ActOnLocalComputerTtsResponse, error)
+
+	// SynthesizeLocalComputerTtsWithBodyWithResponse request with any body
+	SynthesizeLocalComputerTtsWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SynthesizeLocalComputerTtsResponse, error)
+
+	SynthesizeLocalComputerTtsWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body SynthesizeLocalComputerTtsJSONRequestBody, reqEditors ...RequestEditorFn) (*SynthesizeLocalComputerTtsResponse, error)
 
 	// GetLocalComputerModelSourceWithResponse request
 	GetLocalComputerModelSourceWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*GetLocalComputerModelSourceResponse, error)
@@ -8885,6 +9357,79 @@ func (r ActOnLocalComputerSpeechResponse) ContentType() string {
 	return ""
 }
 
+type ActOnLocalComputerTtsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *LocalTtsActionAck
+	JSON400      *BadRequest
+	JSON401      *Unauthenticated
+	JSON404      *NotFound
+	JSON409      *Conflict
+	JSON502      *BadGateway
+	JSON503      *ServiceUnavailable
+}
+
+// Status returns HTTPResponse.Status
+func (r ActOnLocalComputerTtsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ActOnLocalComputerTtsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ActOnLocalComputerTtsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type SynthesizeLocalComputerTtsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *LocalTtsSynthesizeResponse
+	JSON400      *BadRequest
+	JSON401      *Unauthenticated
+	JSON404      *NotFound
+	JSON409      *Conflict
+	JSON502      *BadGateway
+	JSON503      *ServiceUnavailable
+	JSON504      *ErrorResponse
+}
+
+// Status returns HTTPResponse.Status
+func (r SynthesizeLocalComputerTtsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SynthesizeLocalComputerTtsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SynthesizeLocalComputerTtsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type GetLocalComputerModelSourceResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -9671,6 +10216,40 @@ func (c *ClientWithResponses) ActOnLocalComputerSpeechWithResponse(ctx context.C
 		return nil, err
 	}
 	return ParseActOnLocalComputerSpeechResponse(rsp)
+}
+
+// ActOnLocalComputerTtsWithBodyWithResponse request with arbitrary body returning *ActOnLocalComputerTtsResponse
+func (c *ClientWithResponses) ActOnLocalComputerTtsWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ActOnLocalComputerTtsResponse, error) {
+	rsp, err := c.ActOnLocalComputerTtsWithBody(ctx, tenantId, ownerActorId, computerId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseActOnLocalComputerTtsResponse(rsp)
+}
+
+func (c *ClientWithResponses) ActOnLocalComputerTtsWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body ActOnLocalComputerTtsJSONRequestBody, reqEditors ...RequestEditorFn) (*ActOnLocalComputerTtsResponse, error) {
+	rsp, err := c.ActOnLocalComputerTts(ctx, tenantId, ownerActorId, computerId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseActOnLocalComputerTtsResponse(rsp)
+}
+
+// SynthesizeLocalComputerTtsWithBodyWithResponse request with arbitrary body returning *SynthesizeLocalComputerTtsResponse
+func (c *ClientWithResponses) SynthesizeLocalComputerTtsWithBodyWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SynthesizeLocalComputerTtsResponse, error) {
+	rsp, err := c.SynthesizeLocalComputerTtsWithBody(ctx, tenantId, ownerActorId, computerId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSynthesizeLocalComputerTtsResponse(rsp)
+}
+
+func (c *ClientWithResponses) SynthesizeLocalComputerTtsWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, body SynthesizeLocalComputerTtsJSONRequestBody, reqEditors ...RequestEditorFn) (*SynthesizeLocalComputerTtsResponse, error) {
+	rsp, err := c.SynthesizeLocalComputerTts(ctx, tenantId, ownerActorId, computerId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSynthesizeLocalComputerTtsResponse(rsp)
 }
 
 // GetLocalComputerModelSourceWithResponse request returning *GetLocalComputerModelSourceResponse
@@ -11614,6 +12193,149 @@ func ParseActOnLocalComputerSpeechResponse(rsp *http.Response) (*ActOnLocalCompu
 			return nil, err
 		}
 		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseActOnLocalComputerTtsResponse parses an HTTP response from a ActOnLocalComputerTtsWithResponse call
+func ParseActOnLocalComputerTtsResponse(rsp *http.Response) (*ActOnLocalComputerTtsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ActOnLocalComputerTtsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest LocalTtsActionAck
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest BadGateway
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSynthesizeLocalComputerTtsResponse parses an HTTP response from a SynthesizeLocalComputerTtsWithResponse call
+func ParseSynthesizeLocalComputerTtsResponse(rsp *http.Response) (*SynthesizeLocalComputerTtsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SynthesizeLocalComputerTtsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest LocalTtsSynthesizeResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthenticated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 502:
+		var dest BadGateway
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON502 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 504:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON504 = &dest
 
 	}
 

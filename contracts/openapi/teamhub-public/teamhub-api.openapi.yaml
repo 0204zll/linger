@@ -1052,6 +1052,128 @@ paths:
           $ref: '../components/local-speech.yaml#/components/responses/LocalSpeechRefused'
         '504':
           $ref: '../components/local-speech.yaml#/components/responses/LocalSpeechRefused'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/local-tts:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ComputerId'
+    get:
+      tags: [Local Computers]
+      operationId: getLocalComputerTts
+      summary: Read the local TTS status one Local Computer last reported.
+      description: >-
+        TeamHub answers from the latest snapshot the Computer sent, so an offline Computer shows
+        what it last reported. Tenant members who can see the Computer may read; only its owner
+        may act. A local-tts invalidation hint with the Computer ID follows every stored snapshot.
+      responses:
+        '200':
+          description: The Computer and its local TTS status.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/local-tts.yaml#/components/schemas/LocalTtsView'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+    post:
+      tags: [Local Computers]
+      operationId: refreshLocalComputerTts
+      summary: Ask an owned Local Computer to refresh its local TTS status.
+      responses:
+        '202':
+          description: The Computer started refreshing its local TTS status.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/local-tts.yaml#/components/schemas/LocalTtsRefreshAccepted'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/local-tts.yaml#/components/responses/LocalTtsRefused'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/local-tts.yaml#/components/responses/LocalTtsRefused'
+        '502':
+          $ref: '../components/local-tts.yaml#/components/responses/LocalTtsRefused'
+        '503':
+          $ref: '../components/local-tts.yaml#/components/responses/LocalTtsRefused'
+        '504':
+          $ref: '../components/local-tts.yaml#/components/responses/LocalTtsRefused'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/local-tts/actions:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ComputerId'
+    post:
+      tags: [Local Computers]
+      operationId: actOnLocalComputerTts
+      summary: Download, cancel, remove, load, unload, or configure local TTS on an owned Local Computer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/local-tts.yaml#/components/schemas/LocalTtsActionRequest'
+      responses:
+        '202':
+          description: The Computer started the local TTS action.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/local-tts.yaml#/components/schemas/LocalTtsActionAccepted'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/local-tts.yaml#/components/responses/LocalTtsRefused'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/local-tts.yaml#/components/responses/LocalTtsRefused'
+        '502':
+          $ref: '../components/local-tts.yaml#/components/responses/LocalTtsRefused'
+        '503':
+          $ref: '../components/local-tts.yaml#/components/responses/LocalTtsRefused'
+        '504':
+          $ref: '../components/local-tts.yaml#/components/responses/LocalTtsRefused'
+  /v0/tenants/{tenantId}/local-computers/{computerId}/local-tts/synthesize:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+      - $ref: '#/components/parameters/ComputerId'
+    post:
+      tags: [Local Computers]
+      operationId: synthesizeLocalComputerTts
+      summary: Synthesize speech audio on an owned Local Computer's local TTS sidecar.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/local-tts.yaml#/components/schemas/LocalTtsSynthesizeRequest'
+      responses:
+        '200':
+          description: Synthesized speech audio and runtime metadata.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/local-tts.yaml#/components/schemas/LocalTtsSynthesizeResponse'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '403':
+          $ref: '../components/local-tts.yaml#/components/responses/LocalTtsRefused'
+        '404':
+          $ref: '../components/common.yaml#/components/responses/NotFound'
+        '409':
+          $ref: '../components/local-tts.yaml#/components/responses/LocalTtsRefused'
+        '502':
+          $ref: '../components/local-tts.yaml#/components/responses/LocalTtsRefused'
+        '503':
+          $ref: '../components/local-tts.yaml#/components/responses/LocalTtsRefused'
+        '504':
+          $ref: '../components/local-tts.yaml#/components/responses/LocalTtsRefused'
   /v0/tenants/{tenantId}/local-computers/{computerId}/model-source:
     parameters:
       - $ref: '#/components/parameters/TenantId'
