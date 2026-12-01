@@ -9,7 +9,9 @@ import (
 
 var (
 	// ErrLiveUnavailable reports that the Room has no Agent that can join Live.
-	ErrLiveUnavailable         = errors.New("Live requires an eligible Room Agent")
+	ErrLiveUnavailable = errors.New("Live requires an eligible Room Agent")
+	// ErrLiveSessionActive reports that another Live session is already active in the Room.
+	ErrLiveSessionActive       = errors.New("Live is already active in this Room")
 	ErrProviderUnavailable     = errors.New("voice media provider is unavailable")
 	ErrSessionClosed           = errors.New("voice session is closed")
 	ErrCaptureConflict         = errors.New("voice capture state conflicts with the requested operation")
@@ -23,6 +25,13 @@ const (
 	PurposeHardwareControl = "hardware_control"
 	PurposeChatDictation   = "chat_dictation"
 	PurposeChatLive        = "chat_live"
+)
+
+// The client that publishes a VoiceSession's microphone. A mobile Live
+// session has no page to read or operate.
+const (
+	ClientWeb    = "web"
+	ClientMobile = "mobile"
 )
 
 type VoiceSession struct {
@@ -64,6 +73,8 @@ type CreateVoiceSessionRequest struct {
 	AuthSessionID string
 	RoomID        string
 	Purpose       string
+	// Client is ClientWeb or ClientMobile; empty means ClientWeb.
+	Client string
 	// SpeechConfig is optional serialized SpeechDispatchConfig persisted with
 	// the session so reconnects and reconciles emit identical dispatch metadata.
 	SpeechConfig json.RawMessage

@@ -11,6 +11,10 @@ import (
 
 var teamhubEnvironment = []string{
 	"TEAMHUB_PERMISSION_REVIEW",
+	"TEAMHUB_MOBILE_ENABLED",
+	"TEAMHUB_MOBILE_LAN_ADDRESS",
+	"TEAMHUB_MOBILE_RELAY_URL",
+	"TEAMHUB_MOBILE_PUSH_SERVICE_URL",
 	"TEAMHUB_TRUSTED_PROXIES",
 	"TEAMHUB_HTTP_ADDRESS",
 	"TEAMHUB_DATABASE_URL",
@@ -480,6 +484,36 @@ func TestPermissionReviewConfiguration(t *testing.T) {
 	t.Setenv("TEAMHUB_PERMISSION_REVIEW", "false")
 	if cfg, err = Load(); err != nil || cfg.PermissionReview.Enabled {
 		t.Fatalf("false must keep the review off: enabled=%v err=%v", cfg.PermissionReview.Enabled, err)
+	}
+}
+
+func TestMobileEnabledFlag(t *testing.T) {
+	clearTeamHubEnvironment(t)
+	t.Setenv("TEAMHUB_DATABASE_URL", "postgres://environment.example/teamhub")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Mobile.Enabled {
+		t.Fatal("mobile support must be off by default")
+	}
+	t.Setenv("TEAMHUB_MOBILE_ENABLED", "yes")
+	if _, err = Load(); err == nil || !strings.Contains(err.Error(), "true or false") {
+		t.Fatalf("a non-boolean switch must fail: %v", err)
+	}
+	for _, value := range []string{"1", "true", "TRUE"} {
+		t.Setenv("TEAMHUB_MOBILE_ENABLED", value)
+		cfg, err = Load()
+		if err != nil || !cfg.Mobile.Enabled {
+			t.Fatalf("TEAMHUB_MOBILE_ENABLED=%q must enable mobile: enabled=%v err=%v", value, cfg.Mobile.Enabled, err)
+		}
+	}
+	for _, value := range []string{"0", "false"} {
+		t.Setenv("TEAMHUB_MOBILE_ENABLED", value)
+		cfg, err = Load()
+		if err != nil || cfg.Mobile.Enabled {
+			t.Fatalf("TEAMHUB_MOBILE_ENABLED=%q must keep mobile off: enabled=%v err=%v", value, cfg.Mobile.Enabled, err)
+		}
 	}
 }
 

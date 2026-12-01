@@ -12,6 +12,11 @@
       "linger-production": "./dist/index.js",
       "default": "./src/index.ts"
     },
+    "./agent-defaults": {
+      "types": "./src/agent-defaults.ts",
+      "linger-production": "./dist/agent-defaults.js",
+      "default": "./src/agent-defaults.ts"
+    },
     "./byok-endpoint": {
       "types": "./src/byok-endpoint.ts",
       "linger-production": "./dist/byok-endpoint.js",

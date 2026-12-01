@@ -12,7 +12,7 @@ import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 
 import { ActorAvatarImageProvider } from "./actor-avatar-image";
 
-import { GENERAL_AGENT_INSTRUCTIONS } from "../general-agent-defaults";
+import { GENERAL_AGENT_INSTRUCTIONS } from "@linger/service-kit/agent-defaults";
 import { UNSET_AGENT_INSTRUCTIONS } from "./agent-instruction-text";
 import { EditAgentProfileDialog } from "./edit-agent-profile-dialog";
 import { EditAgentInstructionsDialog } from "./edit-agent-instructions-dialog";

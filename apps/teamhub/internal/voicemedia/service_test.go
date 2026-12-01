@@ -103,15 +103,30 @@ func TestIssuePublisherGrantDoesNotMintCredentialWhenSessionRestoreFails(t *test
 }
 
 func TestActiveVoiceSessionConstraintIsAProductConflict(t *testing.T) {
-	err := &pgconn.PgError{
+	authSessionConflict := &pgconn.PgError{
 		Code: "23505", ConstraintName: "voice_sessions_active_auth_session_idx",
 	}
-	if !isActiveVoiceSessionConflict(err) {
+	if !isActiveVoiceSessionConflict(authSessionConflict) {
 		t.Fatal("active VoiceSession unique violation was not classified")
 	}
-	if isActiveVoiceSessionConflict(&pgconn.PgError{
+	if isLiveSessionActiveConflict(authSessionConflict) {
+		t.Fatal("auth session conflict was misclassified as a Live room conflict")
+	}
+
+	liveRoomConflict := &pgconn.PgError{
+		Code: "23505", ConstraintName: "voice_sessions_live_foreground_idx",
+	}
+	if !isLiveSessionActiveConflict(liveRoomConflict) {
+		t.Fatal("Live foreground unique violation was not classified")
+	}
+	if isActiveVoiceSessionConflict(liveRoomConflict) {
+		t.Fatal("Live foreground conflict was misclassified as an auth session conflict")
+	}
+
+	unrelated := &pgconn.PgError{
 		Code: "23505", ConstraintName: "voice_sessions_pkey",
-	}) {
+	}
+	if isActiveVoiceSessionConflict(unrelated) || isLiveSessionActiveConflict(unrelated) {
 		t.Fatal("unrelated unique violation was classified as an active VoiceSession conflict")
 	}
 }

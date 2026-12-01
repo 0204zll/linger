@@ -1,4 +1,4 @@
-import { GENERAL_AGENT_INSTRUCTIONS } from "../general-agent-defaults";
+import { GENERAL_AGENT_INSTRUCTIONS } from "@linger/service-kit/agent-defaults";
 
 export const UNSET_AGENT_INSTRUCTIONS =
   "Instructions haven't been set yet. They'll be written from the first conversation.";

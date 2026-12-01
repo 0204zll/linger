@@ -71,6 +71,11 @@ export const TARGETS = [
     packages: ["apps/voice-runtime"],
   },
   {
+    target: "check-relay",
+    lane: "fast",
+    paths: ["apps/relay/", "contracts/mobile-session/"],
+  },
+  {
     target: "check-teamhub-cli",
     lane: "fast",
     ci: "teamhub-cli",

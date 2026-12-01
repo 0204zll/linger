@@ -15,7 +15,7 @@ import { createAgentMessages } from "./create-agent.messages";
 import {
   GENERAL_AGENT_DEFAULT_NAME,
   GENERAL_AGENT_INSTRUCTIONS,
-} from "./general-agent-defaults";
+} from "@linger/service-kit/agent-defaults";
 import {
   teamHubIdentityQueryOptions,
   tenantActorsQueryKey,
