@@ -195,7 +195,7 @@ build:assets` to check the initial JS budget.
   dividers, and the footer use the chat metadata tokens. Its titles keep their
   own scale, with desktop content inset toward the middle on both sides and
   the left copy and timeline inset by two additional 40px grid cells. Linger
-  uses the fox portrait on its blue tile.
+  uses the red panda portrait on its slate blue tile.
 - The login header uses the transparent horizontal Linger wordmark in
   `public/linger-wordmark.svg`, with the proportions of `assets/logo-horizontal.svg`.
 - The Another Me Chat shows a collapsed header alert icon while TeamHub's

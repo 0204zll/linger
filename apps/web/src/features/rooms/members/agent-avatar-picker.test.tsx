@@ -38,7 +38,7 @@ describe("AgentAvatarEditor", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Choose avatar" }));
     const gallery = await screen.findByRole("radiogroup", { name: "Avatars" });
-    expect(within(gallery).getAllByRole("radio")).toHaveLength(45);
+    expect(within(gallery).getAllByRole("radio")).toHaveLength(150);
     expect(
       within(gallery).getByRole("radio", { name: "Avatar 3" }),
     ).toHaveAttribute("aria-checked", "true");

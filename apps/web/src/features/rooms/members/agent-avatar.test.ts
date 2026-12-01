@@ -47,11 +47,11 @@ describe("Agent avatar persistence", () => {
 
 describe("Agent avatar appearance", () => {
   it("pairs every character with the background it was drawn on", () => {
-    expect(AGENT_AVATAR_KEYS).toHaveLength(45);
-    expect(new Set(AGENT_FIGURE_NAMES).size).toBe(45);
-    expect(agentAvatarAppearance(figureKey("owl"))).toEqual({
-      color: "#537085",
-      figure: "owl",
+    expect(AGENT_AVATAR_KEYS).toHaveLength(150);
+    expect(new Set(AGENT_FIGURE_NAMES).size).toBe(150);
+    expect(agentAvatarAppearance(figureKey("red_panda"))).toEqual({
+      color: "#698CA1",
+      figure: "red_panda",
       kind: "figure",
     });
   });

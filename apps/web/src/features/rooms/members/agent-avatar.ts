@@ -21,7 +21,24 @@ const AGENT_FIGURES = `
   crocodile:D5A241 flamingo:8C5E73 lion:D7A66A crab:A99BD6 octopus:45729B bat:ADBF7D
   camel:DEAE48 bee:4781AF zebra:DEA861 moose:A6B97C beaver:C3A8D5 snail:E3AE43
   rhino:32609F kangaroo:CB9A3D dolphin:795367 chameleon:32657C goat:C39155 gorilla:988FC2
-  sloth:507290 swan:9EB06D boar:EAB648
+  sloth:507290 swan:9EB06D boar:EAB648 wombat:126D9D hamster:E9A73E butterfly:7F4A68
+  ostrich:87A35B seahorse:DA9A5B swordfish:AC8ECF crane:804968 manta_ray:8BA55E ferret:126D9D
+  capybara:1B6C97 monkey:E7A742 cardinal:7A4B65 woodpecker:8AA561 heron:D99E5F cheetah:AB90CE
+  mole:80516B piranha:8BA662 scorpion:166E98 platypus:26658E rooster:744863 anteater:8BA263
+  tapir:D3995C wolf:AB95CF snake:286993 eagle:8BA263 lynx:3375A0 hippo:236A93
+  turkey:E6A53E lemur:784864 ibex:86A15F hyena:DB9D59 pelican:AD91CD skunk:246B94
+  shark:89A460 mantis:206C95 porcupine:3B6F93 meerkat:D4A043 armadillo:795365 llama:91A16C
+  bison:C79964 peacock:B29ECE puffin:3E749E badger:9FAC75 manatee:416B94 red_panda:698CA1
+  axolotl:D39F56 guinea_pig:85956F okapi:AB96B3 vulture:804963 flying_fish:688DA4 lobster:D2A77A
+  iguana:91A37E puma:EFE0C7 mouse:69889B walrus:CC9F52 quokka:869773 yak:A399AB
+  donkey:CCAC84 aardvark:829AAA kingfisher:97A583 polar_bear:718DA1 cockatoo:76596A opossum:6D8499
+  chinchilla:CC994C quail:869779 ibis:9989A2 tarantula:C7A37D eel:829375 prairie_dog:EEDCC2
+  bulldog:6C8B9B goldfish:CF9B4C groundhog:859573 stork:835665 cuttlefish:918299 dragonfly:678696
+  cicada:919C7B hummingbird:D7A557 stag_beetle:C8A586 pigeon:54849A magpie:E0A848 ant:B97274
+  caterpillar:408D92 grasshopper:A996BA clam:63A1A4 echidna:336E76 kiwi:4581A6 dodo:8E9D6A
+  pufferfish:328086 starfish:AA93C0 weasel:A86A6A cassowary:347D84 hammerhead:39849A mink:558AA2
+  ladybug:67A2A5 anglerfish:2D8E95 pronghorn:56A5A6 hornbill:EDAD45 wolverine:6D7DA8 gazelle:83995F
+  secretary_bird:BF6B72 shoebill:228D96 sawfish:9D89B8 frilled_lizard:429B9B tarsier:F1A940 numbat:5F7AA9
 `
   .trim()
   .split(/\s+/)

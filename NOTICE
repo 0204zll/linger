@@ -12,7 +12,7 @@ third_party/licenses/.
    the integrations. They are not covered by this repository's license.
 
 2. Agent avatars, scene images, and brand files
-   Paths: apps/web/public/agent-avatars/ (45 SVG avatars)
+   Paths: apps/web/public/agent-avatars/ (150 SVG avatars)
    and apps/web/src/features/settings/profile-background.png
    Designed by SimplexAI and released under this repository's license.
 
