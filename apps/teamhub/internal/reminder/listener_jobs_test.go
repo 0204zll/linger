@@ -470,3 +470,106 @@ func TestOversizedMailDoesNotBlockLaterMessages(t *testing.T) {
 		})
 	}
 }
+
+func TestNextAlignedPollAtConvergesConnectionsPerRoomAndSpreadsRooms(t *testing.T) {
+	interval := 10 * time.Minute
+	roomA := "room_alpha"
+	baseNow := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	slot := nextAlignedPollAt(baseNow, interval, roomA)
+	guard := min(listenerPollGridGuard, interval/4)
+	if !slot.After(baseNow.Add(guard)) || slot.After(baseNow.Add(guard+interval)) {
+		t.Fatalf("slot %s out of expected range for now=%s", slot, baseNow)
+	}
+	if slot.Nanosecond() != 0 {
+		t.Fatalf("slot %s must use whole-second precision", slot)
+	}
+
+	// Multiple connections in the same Room converge onto the identical next
+	// grid tick despite staggered completion times, error-recovery offsets,
+	// or finishing slightly early / right on the previous boundary.
+	wantNext := slot.Add(interval)
+	for _, tc := range []struct {
+		name string
+		now  time.Time
+	}{
+		{"on boundary", slot},
+		{"10ms before boundary", slot.Add(-10 * time.Millisecond)},
+		{"inside guard margin before boundary", slot.Add(-20 * time.Second)},
+		{"fast poll after boundary", slot.Add(150 * time.Millisecond)},
+		{"slow poll hydration after boundary", slot.Add(42 * time.Second)},
+		{"recovered after error backoff", slot.Add(3*time.Minute + 15*time.Second)},
+	} {
+		got := nextAlignedPollAt(tc.now, interval, roomA)
+		if !got.Equal(wantNext) {
+			t.Errorf("%s: got %s, want %s", tc.name, got, wantNext)
+		}
+	}
+
+	// Finishing well ahead of a grid slot (outside the guard margin) snaps to it.
+	if got := nextAlignedPollAt(slot.Add(-2*time.Minute), interval, roomA); !got.Equal(slot) {
+		t.Fatalf("well before boundary: got %s, want %s", got, slot)
+	}
+
+	// Different Rooms distribute across the interval rather than colliding.
+	phases := make(map[time.Duration]struct{})
+	for i := range 50 {
+		s := nextAlignedPollAt(baseNow, interval, fmt.Sprintf("room_%d", i))
+		phases[s.Sub(s.Truncate(interval))] = struct{}{}
+	}
+	if len(phases) < 30 {
+		t.Fatalf("expected rooms to distribute across interval, got only %d distinct phases", len(phases))
+	}
+}
+
+func TestNextPollAtKeepsFastDrainUnalignedAndSnapsSteadyState(t *testing.T) {
+	interval := 10 * time.Minute
+	roomID := "room_drain"
+	now := time.Date(2026, 12, 1, 14, 2, 13, 0, time.UTC)
+
+	fast := nextPollAt(now, interval, time.Minute, roomID)
+	if !fast.Equal(now.Add(time.Minute)) {
+		t.Fatalf("fast drain should stay unaligned at now+1m: got %s, want %s", fast, now.Add(time.Minute))
+	}
+
+	steady := nextPollAt(now, interval, 0, roomID)
+	want := nextAlignedPollAt(now, interval, roomID)
+	if !steady.Equal(want) {
+		t.Fatalf("steady state should align to Room grid: got %s, want %s", steady, want)
+	}
+}
+
+func TestSlackPollAlignsSingleChannelAndRotatesMultiChannel(t *testing.T) {
+	makeProvider := func(channels []map[string]string) *composio.Client {
+		return pollTestProvider(t, func(endpoint string, _ map[string]string) (int, any) {
+			switch endpoint {
+			case "/auth.test":
+				return http.StatusOK, map[string]any{"ok": true, "team_id": "T", "user_id": "U"}
+			case "/conversations.list":
+				return http.StatusOK, map[string]any{"ok": true, "channels": channels}
+			case "/conversations.history":
+				return http.StatusOK, map[string]any{"ok": true, "messages": []any{}}
+			default:
+				return http.StatusInternalServerError, nil
+			}
+		})
+	}
+
+	single := makeProvider([]map[string]string{{"id": "A", "name": "general"}})
+	spec := ListenerSpec{Channel: "*", PollIntervalSeconds: 600, Match: &ListenerMatch{Kind: "mention"}}
+	read, err := fetchSlack(context.Background(), single, "ca", spec, pollCursor{Channels: map[string]string{"A": "10"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.nextPoll != 0 {
+		t.Fatalf("single-channel Slack should use steady-state aligned poll (nextPoll=0), got %v", read.nextPoll)
+	}
+
+	multi := makeProvider([]map[string]string{{"id": "A", "name": "general"}, {"id": "B", "name": "eng"}, {"id": "C", "name": "ops"}})
+	read, err = fetchSlack(context.Background(), multi, "ca", spec, pollCursor{Channels: map[string]string{"A": "10", "B": "10", "C": "10"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.nextPoll != 200*time.Second {
+		t.Fatalf("multi-channel Slack should rotate at interval/channels (200s), got %v", read.nextPoll)
+	}
+}

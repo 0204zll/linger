@@ -2,6 +2,8 @@ package reminder
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,8 +29,9 @@ const (
 	listenerPollKind  = "listener.poll"
 	listenerSweepKind = "listener.sweep"
 
-	listenerMaxAttempts  = 4
-	listenerErrorBackoff = 60 // seconds added to the interval after a failed poll
+	listenerMaxAttempts   = 4
+	listenerErrorBackoff  = 60 // seconds added to the interval after a failed poll
+	listenerPollGridGuard = 30 * time.Second
 	// maxEventsPerPoll caps the events one poll routes; the rest wait in the
 	// cursor for the next poll.
 	maxEventsPerPoll = 25
@@ -188,8 +191,8 @@ func (s *Service) pollBinding(ctx context.Context, provider *composio.Client, ro
 		cursor = pollCursor{Grant: &grant}
 	}
 	if !target.record.Enabled {
-		// Disabled routine: hold position without fetching so resume is cheap.
-		return s.advancePoll(ctx, bindingID, cursor, interval)
+		// Disabled routine: hold position on the Room's grid without fetching so resume is cheap.
+		return s.advancePoll(ctx, bindingID, cursor, nextAlignedPollAt(s.currentTime(), interval, target.binding.RoomID))
 	}
 	// Each provider request and retry checks authority without holding a DB lock over I/O.
 	callCtx := composio.WithRequestAuthorization(ctx, func(ctx context.Context) error { return grant.Check(ctx, store.New(s.pool)) })
@@ -201,9 +204,6 @@ func (s *Service) pollBinding(ctx context.Context, provider *composio.Client, ro
 		return &listenerPollFailed{cause: err}
 	}
 	read.cursor.Grant = &grant
-	if read.nextPoll > 0 {
-		interval = read.nextPoll
-	}
 	if !read.cursor.bootstrapped() {
 		read.cursor = cursor // defensive: fetchers must bootstrap, never lose the old cursor
 	}
@@ -215,15 +215,54 @@ func (s *Service) pollBinding(ctx context.Context, provider *composio.Client, ro
 	}
 	read.cursor.Pending = nil
 	shown := matched
+	fastPoll := read.nextPoll
 	if len(shown) > maxEventsPerPoll {
 		shown = shown[:maxEventsPerPoll]
 		read.cursor.Pending = matched[maxEventsPerPoll:]
-		interval = time.Minute
+		fastPoll = time.Minute
 	}
 	for i := range shown {
 		shown[i].Grant = &grant
 	}
-	return s.commitPoll(ctx, target.binding, target.record, read.cursor, interval, shown, router)
+	nextAt := nextPollAt(s.currentTime(), interval, fastPoll, target.binding.RoomID)
+	return s.commitPoll(ctx, target.binding, target.record, read.cursor, nextAt, shown, router)
+}
+
+// nextAlignedPollAt maps roomID to a deterministic phase offset in
+// [0, interval) and returns the next grid slot strictly after now plus a small
+// guard margin, so multiple connections in the same Room converge onto the same
+// poll ticks while different Rooms spread across the interval.
+func nextAlignedPollAt(now time.Time, interval time.Duration, roomID string) time.Time {
+	if interval <= 0 {
+		interval = defaultPollIntervalSec * time.Second
+	}
+	now = now.UTC()
+	sum := sha256.Sum256([]byte(roomID))
+	// Quantize phase to whole seconds (or microseconds for sub-second test
+	// intervals) so slots survive PostgreSQL timestamptz round-trips exactly.
+	step := time.Second
+	if interval < time.Second {
+		step = time.Microsecond
+	}
+	slots := uint64(interval / step)
+	var phase time.Duration
+	if slots > 0 {
+		phase = time.Duration(binary.BigEndian.Uint64(sum[:8])%slots) * step
+	}
+	guard := min(listenerPollGridGuard, interval/4)
+	cutoff := now.Add(guard)
+	slot := cutoff.Truncate(interval).Add(phase)
+	if !slot.After(cutoff) {
+		slot = slot.Add(interval)
+	}
+	return slot
+}
+
+func nextPollAt(now time.Time, interval, fastPoll time.Duration, roomID string) time.Time {
+	if fastPoll > 0 {
+		return now.UTC().Add(fastPoll)
+	}
+	return nextAlignedPollAt(now, interval, roomID)
 }
 
 // loadPollTarget reads what one poll needs. A nil target means there is
@@ -260,14 +299,14 @@ func (s *Service) loadPollTarget(ctx context.Context, bindingID string) (*pollTa
 	return &pollTarget{binding: binding, record: record, spec: specs[binding.Ordinal], connection: connection}, nil
 }
 
-func (s *Service) advancePoll(ctx context.Context, bindingID string, cursor pollCursor, interval time.Duration) error {
+func (s *Service) advancePoll(ctx context.Context, bindingID string, cursor pollCursor, nextAt time.Time) error {
 	encoded, err := cursor.encode()
 	if err != nil {
 		return err
 	}
 	return store.New(s.pool).AdvanceRoutineListenerPoll(ctx, store.AdvanceRoutineListenerPollParams{
 		PollCursor: encoded,
-		PollNextAt: pgtype.Timestamptz{Time: time.Now().UTC().Add(interval), Valid: true},
+		PollNextAt: pgtype.Timestamptz{Time: nextAt.UTC(), Valid: true},
 		ID:         bindingID,
 	})
 }
@@ -275,7 +314,7 @@ func (s *Service) advancePoll(ctx context.Context, bindingID string, cursor poll
 // delayPoll keeps a failed poll's cursor and tries again after delay.
 func (s *Service) delayPoll(ctx context.Context, bindingID string, delay time.Duration) error {
 	return store.New(s.pool).DelayRoutineListenerPoll(ctx, store.DelayRoutineListenerPollParams{
-		PollNextAt: pgtype.Timestamptz{Time: time.Now().UTC().Add(delay), Valid: true},
+		PollNextAt: pgtype.Timestamptz{Time: s.currentTime().Add(delay), Valid: true},
 		ID:         bindingID,
 	})
 }
@@ -283,7 +322,7 @@ func (s *Service) delayPoll(ctx context.Context, bindingID string, delay time.Du
 // commitPoll routes the new events, writes their dedup rows, and advances the
 // cursor in one transaction. Nothing is routed once the Routine lost its
 // connection or grant during the read.
-func (s *Service) commitPoll(ctx context.Context, binding store.RoomRoutineListener, record store.RoomReminder, cursor pollCursor, interval time.Duration, shown []ListenerEvent, router EventRouter) error {
+func (s *Service) commitPoll(ctx context.Context, binding store.RoomRoutineListener, record store.RoomReminder, cursor pollCursor, nextAt time.Time, shown []ListenerEvent, router EventRouter) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -337,7 +376,7 @@ func (s *Service) commitPoll(ctx context.Context, binding store.RoomRoutineListe
 	}
 	if err := queries.AdvanceRoutineListenerPoll(ctx, store.AdvanceRoutineListenerPollParams{
 		PollCursor: encoded,
-		PollNextAt: pgtype.Timestamptz{Time: time.Now().UTC().Add(interval), Valid: true},
+		PollNextAt: pgtype.Timestamptz{Time: nextAt.UTC(), Valid: true},
 		ID:         binding.ID,
 	}); err != nil {
 		return err
@@ -444,11 +483,13 @@ func fetchSlack(ctx context.Context, provider *composio.Client, ca string, spec 
 	} else {
 		cursor.Channels[channel.ID] = max(oldest, cursor.Slack.Newest)
 		cursor.Slack = &slackPollCursor{ChannelID: channels[(index+1)%len(channels)].ID}
-		interval := time.Duration(spec.PollIntervalSeconds) * time.Second
-		if interval <= 0 {
-			interval = defaultPollIntervalSec * time.Second
+		if len(channels) > 1 {
+			interval := time.Duration(spec.PollIntervalSeconds) * time.Second
+			if interval <= 0 {
+				interval = defaultPollIntervalSec * time.Second
+			}
+			read.nextPoll = max(time.Minute, interval/time.Duration(len(channels)))
 		}
-		read.nextPoll = max(time.Minute, interval/time.Duration(len(channels)))
 	}
 	read.cursor = cursor
 	return read, nil
