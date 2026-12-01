@@ -11,7 +11,9 @@ const SHELL_PATH = "/bin/sh";
 // Development and test isolation overrides that must survive a LaunchServices
 // relaunch when explicitly set on the outgoing process.
 const RELAUNCH_ENV_KEYS = [
+  "LINGER_HOME",
   "LINGER_DESKTOP_USER_DATA",
+  "LINGER_BRIDGE_STATE_DIR",
   "LINGER_SERVER_URL",
   "LINGER_CHECKOUT",
   "LINGER_LOCAL_SPEECH",

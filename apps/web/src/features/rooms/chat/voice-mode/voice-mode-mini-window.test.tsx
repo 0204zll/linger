@@ -843,12 +843,77 @@ describe("Voice Mode mini window", () => {
         permission: "microphone",
       });
       fireEvent.click(screen.getByRole("button", { name: "Restart Linger" }));
-      expect(actDesktop).toHaveBeenCalledWith({
+      fireEvent.click(screen.getByRole("button", { name: "Restart Linger" }));
+      expect(actDesktop).toHaveBeenCalledTimes(2);
+      expect(actDesktop).toHaveBeenLastCalledWith({
         action: "relaunch",
         subject: "linger",
       });
     } finally {
       (window as { lingerDesktop?: unknown }).lingerDesktop = previousDesktop;
+    }
+  });
+
+  it("grows a collapsed floated window for the macOS silent-mic banner and restores it when cleared", async () => {
+    const fake = installFakeVoicePip();
+    const actDesktop = vi.fn(async () => undefined);
+    (window as { lingerDesktop?: unknown }).lingerDesktop = {
+      platform: "darwin",
+      permissions: { act: actDesktop },
+      voiceWindow: { floats: true },
+    };
+    try {
+      const view = renderWindow({ conversation: false });
+      await act(() => openVoicePip("voice-mode"));
+      const floating = within(fake.document.body);
+      await floating.findByRole("region", { name: "Voice Mode window" });
+
+      const size = { innerHeight: 96, outerHeight: 124 };
+      const resizeTo = vi.fn((_width: number, height: number) => {
+        size.outerHeight = height;
+        size.innerHeight = height - 28;
+      });
+      Object.defineProperties(fake.pipWindow, {
+        innerHeight: { configurable: true, get: () => size.innerHeight },
+        outerHeight: { configurable: true, get: () => size.outerHeight },
+      });
+      Object.assign(fake.pipWindow, {
+        innerWidth: 360,
+        outerWidth: 360,
+        resizeTo,
+        screen: { availHeight: 900, availWidth: 1400 },
+      });
+
+      // Activating silent-mic while collapsed grows the floating window to fit
+      // the island bar, warning copy, and macOS recovery actions.
+      voice.session!.microphoneSilent = true;
+      view.refresh();
+      expect(resizeTo).toHaveBeenLastCalledWith(360, 48 + 76 + 28);
+      expect(
+        floating.getByRole("button", { name: "Microphone Settings" }),
+      ).toBeInTheDocument();
+      expect(
+        floating.getByRole("button", { name: "Restart Linger" }),
+      ).toBeInTheDocument();
+
+      // Opening and closing the conversation keeps the banner height instead of
+      // clipping back down to the island bar alone.
+      fireEvent.click(
+        floating.getByRole("button", { name: "Show Voice Mode conversation" }),
+      );
+      expect(resizeTo).toHaveBeenLastCalledWith(360, 480 + 28);
+      fireEvent.click(
+        floating.getByRole("button", { name: "Hide Voice Mode conversation" }),
+      );
+      expect(resizeTo).toHaveBeenLastCalledWith(360, 48 + 76 + 28);
+
+      // Clearing the warning restores the collapsed island height.
+      voice.session!.microphoneSilent = false;
+      view.refresh();
+      expect(resizeTo).toHaveBeenLastCalledWith(360, 48 + 28);
+      act(() => fake.pipWindow.close());
+    } finally {
+      fake.remove();
     }
   });
 

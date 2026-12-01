@@ -34,6 +34,7 @@ export function useVoiceMedia(
       refs.silenceCleanupRef.current?.();
       refs.silenceCleanupRef.current = undefined;
       setMicrophoneSilent(false);
+      if (!refs.mountedRef.current || refs.trackRef.current !== track) return;
       refs.silenceCleanupRef.current = observeMicrophoneSilence(
         track.mediaStreamTrack,
         (silent) => {

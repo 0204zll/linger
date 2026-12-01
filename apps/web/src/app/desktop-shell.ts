@@ -1,5 +1,7 @@
 import { useState } from "react";
 
+export type DesktopPlatform = "darwin" | "win32" | "linux";
+
 /**
  * The desktop app (its preload exposes `window.lingerDesktop`) lays the
  * window out as a fixed module rail, a collapsible list and content cards on
@@ -9,6 +11,16 @@ import { useState } from "react";
  */
 export function isDesktopShell(): boolean {
   return typeof window !== "undefined" && "lingerDesktop" in window;
+}
+
+/** Operating system reported by the running Linger Desktop shell, if any. */
+export function desktopPlatform(): DesktopPlatform | undefined {
+  if (typeof window === "undefined") return undefined;
+  const platform = (window as { lingerDesktop?: { platform?: unknown } })
+    .lingerDesktop?.platform;
+  return platform === "darwin" || platform === "win32" || platform === "linux"
+    ? platform
+    : undefined;
 }
 
 export function markDesktopShell(root: HTMLElement = document.documentElement) {

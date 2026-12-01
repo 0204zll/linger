@@ -7,13 +7,13 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { desktopPlatform, type DesktopPlatform } from "@/app/desktop-shell";
+
 import {
   desktopModelStorage,
-  desktopPlatform,
   openFolderMessage,
   revealFileMessage,
   type DesktopModelStorageApi,
-  type DesktopPlatform,
 } from "./desktop-model-storage";
 import { localModelsMessages as m } from "./local-models.messages";
 import {

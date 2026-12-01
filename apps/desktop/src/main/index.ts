@@ -530,10 +530,10 @@ async function main(): Promise<void> {
   };
   let quitting = false;
   app.on("before-quit", (event) => {
-    windows.prepareQuit();
+    event.preventDefault();
     if (quitting) return;
     quitting = true;
-    event.preventDefault();
+    windows.prepareQuit();
     // Setup and the uninstaller stop the services and the local models
     // themselves right after --quit; a stop from here would race theirs.
     void host

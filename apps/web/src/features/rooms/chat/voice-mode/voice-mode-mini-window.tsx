@@ -26,6 +26,7 @@ import {
 import { createPortal } from "react-dom";
 import { useMatch, useNavigate } from "react-router";
 
+import { desktopPlatform } from "@/app/desktop-shell";
 import { cn } from "@/lib/cn";
 import { commonMessages } from "@/i18n/common.messages";
 import { translate } from "@/i18n/language";
@@ -33,10 +34,7 @@ import { useT } from "@/i18n/use-translation";
 import { isRunWorking } from "@/features/teamhub/run-status";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubMessage } from "@/features/teamhub/teamhub-types";
-import {
-  desktopPermissions,
-  desktopPlatform,
-} from "@/features/local-computer/desktop-computer";
+import { desktopPermissions } from "@/features/local-computer/desktop-computer";
 import {
   readRoomComposerDraft,
   subscribeRoomComposerDrafts,
@@ -221,6 +219,24 @@ function MiniWindow({
     [],
   );
 
+  const state = session.state;
+  const muted = session.muted;
+  // A live call wakes up until the live model itself is connected, even once
+  // the microphone is heard; dictation wakes up until it listens.
+  const waking =
+    state.status === "connecting" ||
+    state.status === "idle" ||
+    Boolean(state.speechLoading) ||
+    Boolean(session.live?.waking);
+  const listening = Boolean(state.microphoneActive) && !muted && !waking;
+  const silentMicWarning = listening && Boolean(session.microphoneSilent);
+  const isMacDesktop = desktopPlatform() === "darwin";
+  const desktopPerms = isMacDesktop ? desktopPermissions() : undefined;
+  const silentBannerHeight = silentMicWarning ? (desktopPerms ? 76 : 52) : 0;
+  const silentBannerRef = useRef<HTMLDivElement>(null);
+  const silentExpandedPipRef = useRef<Window | undefined>(undefined);
+  const [restartingDesktop, setRestartingDesktop] = useState(false);
+
   // Every session opens as the island alone. Its arrow opens the
   // conversation below; dragging an edge or corner of the open window gives
   // it any other size, which it keeps as the conversation closes (the width)
@@ -234,15 +250,29 @@ function MiniWindow({
   const [floatedBody, setFloatedBody] = useState<number>();
   const openConversation = (next: boolean) => {
     if (!pip) return setOpen(next);
-    const target = floatedTarget(pip, next, floatedOpenSize.current);
+    const collapsedExtra = next
+      ? 0
+      : Math.max(
+          silentBannerHeight,
+          silentBannerRef.current?.offsetHeight ?? 0,
+        );
+    const target = floatedTarget(
+      pip,
+      next,
+      floatedOpenSize.current,
+      collapsedExtra,
+    );
     floatedOpenSize.current = target.openSize;
     if (next) {
+      silentExpandedPipRef.current = undefined;
       setFloatedBody(target.body);
       setOpen(true);
       animateFloated(pip, target.height);
+    } else {
+      silentExpandedPipRef.current = collapsedExtra > 0 ? pip : undefined;
+      // The window shuts over the conversation, which goes once it is hidden.
+      animateFloated(pip, target.height, () => setOpen(false));
     }
-    // The window shuts over the conversation, which goes once it is hidden.
-    else animateFloated(pip, target.height, () => setOpen(false));
   };
   // A floated window the Human resizes gives its conversation the new height;
   // the window's own open and close animation already sets it.
@@ -259,6 +289,32 @@ function MiniWindow({
     pip.addEventListener("resize", fit);
     return () => pip.removeEventListener("resize", fit);
   }, [pip]);
+  // Keep a collapsed floating window tall enough for the silent-mic banner and
+  // its macOS recovery actions, then restore it once the warning clears.
+  useLayoutEffect(() => {
+    if (!pip || open) return;
+    if (
+      typeof pip.resizeTo !== "function" ||
+      typeof pip.outerHeight !== "number" ||
+      typeof pip.innerHeight !== "number"
+    )
+      return;
+    const chromeHeight = Math.max(0, pip.outerHeight - pip.innerHeight);
+    if (silentBannerHeight > 0) {
+      const bannerHeight = Math.max(
+        silentBannerHeight,
+        silentBannerRef.current?.offsetHeight ?? 0,
+      );
+      const targetHeight = islandHeight + bannerHeight + chromeHeight;
+      silentExpandedPipRef.current = pip;
+      if (pip.outerHeight < targetHeight) animateFloated(pip, targetHeight);
+      return;
+    }
+    if (silentExpandedPipRef.current === pip) {
+      silentExpandedPipRef.current = undefined;
+      animateFloated(pip, islandHeight + chromeHeight);
+    }
+  }, [open, pip, silentBannerHeight]);
   const frameRef = useRef<HTMLElement>(null);
   const { consumeDrag, dragHandlers, moveTo, place, position, remember } =
     useDraggablePosition(
@@ -316,19 +372,6 @@ function MiniWindow({
     return () => observer.disconnect();
   }, [pip, showConversation]);
 
-  const state = session.state;
-  const muted = session.muted;
-  // A live call wakes up until the live model itself is connected, even once
-  // the microphone is heard; dictation wakes up until it listens.
-  const waking =
-    state.status === "connecting" ||
-    state.status === "idle" ||
-    Boolean(state.speechLoading) ||
-    Boolean(session.live?.waking);
-  const listening = Boolean(state.microphoneActive) && !muted && !waking;
-  const silentMicWarning = listening && Boolean(session.microphoneSilent);
-  const isMacDesktop = desktopPlatform() === "darwin";
-  const desktopPerms = isMacDesktop ? desktopPermissions() : undefined;
   // Another Me leans in once each time the call wakes up.
   const [cheer, setCheer] = useState(0);
   const [wasWaking, setWasWaking] = useState(waking);
@@ -344,7 +387,6 @@ function MiniWindow({
   );
   // The conversation is as tall as its words up to a preset; a dragged or
   // floated window gives it whatever its own height leaves below the island.
-  const silentBannerHeight = silentMicWarning ? (desktopPerms ? 68 : 44) : 0;
   const footerHeight =
     silentBannerHeight +
     (notice ? statusRowHeight : 0) +
@@ -585,6 +627,7 @@ function MiniWindow({
           <div
             className="flex shrink-0 flex-col gap-1 border-t border-app-border bg-app-canvas px-3 py-1.5 text-[12px] leading-4 text-app-muted"
             data-voice-silent-mic=""
+            ref={silentBannerRef}
             role="alert"
           >
             <p className="flex items-start gap-1.5">
@@ -615,13 +658,15 @@ function MiniWindow({
                   {t(m.openMicrophoneSettings)}
                 </button>
                 <button
-                  className="rounded text-[11px] font-medium leading-4 text-app-ink underline decoration-app-border underline-offset-2 hover:decoration-app-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-focus"
+                  className="rounded text-[11px] font-medium leading-4 text-app-ink underline decoration-app-border underline-offset-2 hover:decoration-app-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-focus disabled:opacity-50"
                   data-voice-risk="confirm"
-                  onClick={() =>
+                  disabled={restartingDesktop}
+                  onClick={() => {
+                    setRestartingDesktop(true);
                     void desktopPerms
                       .act({ action: "relaunch", subject: "linger" })
-                      .catch(() => undefined)
-                  }
+                      .catch(() => setRestartingDesktop(false));
+                  }}
                   type="button"
                 >
                   {t(m.restartLinger)}
@@ -887,12 +932,13 @@ function floatedTarget(
   view: Window,
   open: boolean,
   openSize: { height: number; width: number } | undefined,
+  collapsedExtraHeight = 0,
 ) {
   const chromeHeight = view.outerHeight - view.innerHeight;
   const opened = openSize?.height ?? floatedConversationHeight + chromeHeight;
   return {
     body: opened - chromeHeight - islandHeight,
-    height: open ? opened : islandHeight + chromeHeight,
+    height: open ? opened : islandHeight + collapsedExtraHeight + chromeHeight,
     openSize: open
       ? openSize
       : { height: view.outerHeight, width: view.outerWidth },
@@ -909,7 +955,7 @@ let floatedFrame: { view: Window; id: number } | undefined;
 function animateFloated(view: Window, height: number, done?: () => void) {
   if (floatedFrame) floatedFrame.view.cancelAnimationFrame(floatedFrame.id);
   floatedFrame = undefined;
-  const to = Math.min(height, view.screen.availHeight || height);
+  const to = Math.min(height, view.screen?.availHeight || height);
   const width = view.outerWidth;
   const resize = (next: number) => {
     try {

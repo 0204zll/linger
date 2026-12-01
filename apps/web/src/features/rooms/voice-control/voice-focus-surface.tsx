@@ -15,6 +15,7 @@ import {
   type PointerEvent,
   type ReactNode,
 } from "react";
+import { desktopPlatform } from "@/app/desktop-shell";
 import { AutoHeight } from "@/components/ui/auto-height";
 import { Icon } from "@/components/ui/icon";
 import { Button } from "@/components/ui/button";
@@ -23,10 +24,7 @@ import type { Translate } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
-import {
-  desktopPermissions,
-  desktopPlatform,
-} from "@/features/local-computer/desktop-computer";
+import { desktopPermissions } from "@/features/local-computer/desktop-computer";
 import {
   isTranscriptRecoveryPaused,
   useOptionalVoiceControl,
@@ -113,6 +111,7 @@ export function VoiceFocusSurface({
   const pauseState = pause.captureId === capture?.id ? pause : { pausedMs: 0 };
   const paused = pauseState.pausedAt !== undefined;
   const [confirmingStop, setConfirmingStop] = useState(false);
+  const [restartingDesktop, setRestartingDesktop] = useState(false);
   // Keep the body in place while its height animates closed.
   const [lastView, setLastView] = useState<RecordingView>("transcript");
   if (view && view !== lastView) setLastView(view);
@@ -474,10 +473,12 @@ export function VoiceFocusSurface({
         }
         onRestartLinger={
           silentMicWarning && desktopPerms
-            ? () =>
+            ? () => {
+                setRestartingDesktop(true);
                 void desktopPerms
                   .act({ action: "relaunch", subject: "linger" })
-                  .catch(() => undefined)
+                  .catch(() => setRestartingDesktop(false));
+              }
             : undefined
         }
         onRetryStop={
@@ -486,6 +487,7 @@ export function VoiceFocusSurface({
             : undefined
         }
         reconnecting={actionPending}
+        restarting={restartingDesktop}
         silentMicrophoneMessage={
           silentMicWarning
             ? t(
@@ -688,6 +690,7 @@ function VoiceFocusNotices({
   onRestartLinger,
   onRetryStop,
   reconnecting,
+  restarting,
   silentMicrophoneMessage,
   statusMessage,
   subtitle,
@@ -702,6 +705,7 @@ function VoiceFocusNotices({
   onRestartLinger?: () => void;
   onRetryStop?: () => void;
   reconnecting: boolean;
+  restarting: boolean;
   silentMicrophoneMessage?: string;
   statusMessage: string | false | undefined;
   subtitle?: string;
@@ -766,6 +770,7 @@ function VoiceFocusNotices({
               {onRestartLinger ? (
                 <Button
                   data-voice-risk="confirm"
+                  disabled={restarting}
                   onClick={onRestartLinger}
                   size="compact"
                   tone="ghost"

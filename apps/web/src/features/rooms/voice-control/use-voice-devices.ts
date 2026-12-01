@@ -66,9 +66,12 @@ export function useVoiceDevices(
       setSelectedDeviceId(device.deviceId);
       setDevices(available);
       writeStorage(deviceStorageKey(tenantId), JSON.stringify(device));
-      if (refs.trackRef.current) {
-        await refs.trackRef.current.setDeviceId(device.deviceId);
-        observeTrackSilence?.(refs.trackRef.current);
+      const track = refs.trackRef.current;
+      if (track) {
+        await track.setDeviceId(device.deviceId);
+        if (refs.mountedRef.current && refs.trackRef.current === track) {
+          observeTrackSilence?.(track);
+        }
       }
     },
     [

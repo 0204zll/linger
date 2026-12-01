@@ -1,3 +1,5 @@
+import type { DesktopPlatform } from "@/app/desktop-shell";
+
 import { localModelsMessages as m } from "./local-models.messages";
 
 export type DesktopModelStorageErrorCode =
@@ -20,11 +22,8 @@ export interface DesktopModelStorageApi {
   revealPath(targetPath: string): Promise<DesktopModelStorageActionResult>;
 }
 
-export type DesktopPlatform = "darwin" | "win32" | "linux";
-
 interface WindowWithDesktopStorage {
   lingerDesktop?: {
-    platform?: DesktopPlatform;
     localModelsStorage?: DesktopModelStorageApi;
   };
 }
@@ -38,13 +37,6 @@ export function desktopModelStorage(): DesktopModelStorageApi | undefined {
   return typeof window === "undefined"
     ? undefined
     : (window as WindowWithDesktopStorage).lingerDesktop?.localModelsStorage;
-}
-
-/** Platform reported by the running Linger Desktop shell, if any. */
-export function desktopPlatform(): DesktopPlatform | undefined {
-  return typeof window === "undefined"
-    ? undefined
-    : (window as WindowWithDesktopStorage).lingerDesktop?.platform;
 }
 
 /** Message descriptor for opening the top-level model storage folder. */

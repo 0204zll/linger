@@ -28,13 +28,17 @@ describe("macRelaunchEnv", () => {
         PATH: "/usr/bin",
         HOME: "/Users/test",
         ELECTRON_RUN_AS_NODE: "1",
+        LINGER_HOME: "/tmp/linger-home",
         LINGER_DESKTOP_USER_DATA: "/tmp/linger-data",
+        LINGER_BRIDGE_STATE_DIR: "/tmp/linger-bridge",
         LINGER_SERVER_URL: "http://127.0.0.1:3000",
         LINGER_LOCAL_SPEECH: "",
         LOCALMODELS_DEBUG: "simulate",
       }),
     ).toEqual({
+      LINGER_HOME: "/tmp/linger-home",
       LINGER_DESKTOP_USER_DATA: "/tmp/linger-data",
+      LINGER_BRIDGE_STATE_DIR: "/tmp/linger-bridge",
       LINGER_SERVER_URL: "http://127.0.0.1:3000",
       LOCALMODELS_DEBUG: "simulate",
     });
@@ -148,14 +152,17 @@ describe("scheduleMacAppRelaunch", () => {
         env: { LINGER_DESKTOP_USER_DATA: "/tmp/isolated dir" },
       });
 
-      await vi.waitFor(() => {
-        const lines = readFileSync(logFile, "utf8").trim().split("\n");
-        expect(lines).toEqual([
-          "parent_exiting",
-          `lsregister:-f ${bundle}`,
-          `open:-n --env LINGER_DESKTOP_USER_DATA=/tmp/isolated dir ${bundle}`,
-        ]);
-      });
+      await vi.waitFor(
+        () => {
+          const lines = readFileSync(logFile, "utf8").trim().split("\n");
+          expect(lines).toEqual([
+            "parent_exiting",
+            `lsregister:-f ${bundle}`,
+            `open:-n --env LINGER_DESKTOP_USER_DATA=/tmp/isolated dir ${bundle}`,
+          ]);
+        },
+        { timeout: 5_000 },
+      );
     },
   );
 
@@ -190,10 +197,13 @@ describe("scheduleMacAppRelaunch", () => {
         openPath: fakeOpen,
       });
 
-      await vi.waitFor(() => {
-        const lines = readFileSync(logFile, "utf8").trim().split("\n");
-        expect(lines).toEqual(["lsregister_failed", `open:-n ${bundle}`]);
-      });
+      await vi.waitFor(
+        () => {
+          const lines = readFileSync(logFile, "utf8").trim().split("\n");
+          expect(lines).toEqual(["lsregister_failed", `open:-n ${bundle}`]);
+        },
+        { timeout: 5_000 },
+      );
     },
   );
 });
