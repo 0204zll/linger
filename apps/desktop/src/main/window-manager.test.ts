@@ -1325,72 +1325,107 @@ describe("WindowManagerModule", () => {
 
   it("forwards IPC.voiceWindowClosed with frameName on direct voice-window close and suppresses it on replacement or teardown", async () => {
     const { EventEmitter } = await import("node:events");
-    const { host } = setup({ serverUrl: "http://localhost:3000" });
-    await host.start();
-    const content = contentView().webContents;
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { value: "linux" });
+    try {
+      const { host } = setup({ serverUrl: "http://localhost:3000" });
+      await host.start();
+      const content = contentView().webContents;
 
-    const makeVoiceChild = () => {
-      const childContents = Object.assign(new EventEmitter(), {
-        opener: content.mainFrame,
-        setWindowOpenHandler: vi.fn(),
-        isDestroyed: vi.fn(() => false),
-        close: vi.fn(() => {
-          childContents.isDestroyed.mockReturnValue(true);
-        }),
+      const makeVoiceChild = () => {
+        const childContents = Object.assign(new EventEmitter(), {
+          opener: content.mainFrame,
+          setWindowOpenHandler: vi.fn(),
+          isDestroyed: vi.fn(() => false),
+          close: vi.fn(() => {
+            childContents.isDestroyed.mockReturnValue(true);
+          }),
+        });
+        const child = Object.assign(new EventEmitter(), {
+          webContents: childContents,
+          setAlwaysOnTop: vi.fn(),
+          setVisibleOnAllWorkspaces: vi.fn(),
+          setMenuBarVisibility: vi.fn(),
+          setTitle: vi.fn(),
+          setPosition: vi.fn(),
+          getBounds: vi.fn(() => ({ x: 0, y: 0, width: 360, height: 96 })),
+          isDestroyed: vi.fn(() => false),
+          destroy: vi.fn(() => {
+            child.isDestroyed.mockReturnValue(true);
+            child.emit("closed");
+          }),
+        });
+        return { child, childContents };
+      };
+
+      // On Linux, direct user/WM `close` prevents Electron's default unload
+      // wait, destroys the child window, and emits IPC.voiceWindowClosed once
+      // with the exact frameName.
+      const first = makeVoiceChild();
+      content.emit("did-create-window", first.child, {
+        frameName: "linger-voice-window-1",
       });
-      const child = Object.assign(new EventEmitter(), {
-        webContents: childContents,
-        setAlwaysOnTop: vi.fn(),
-        setVisibleOnAllWorkspaces: vi.fn(),
-        setMenuBarVisibility: vi.fn(),
-        setTitle: vi.fn(),
-        setPosition: vi.fn(),
-        getBounds: vi.fn(() => ({ x: 0, y: 0, width: 360, height: 96 })),
-        isDestroyed: vi.fn(() => false),
-        destroy: vi.fn(() => {
-          child.isDestroyed.mockReturnValue(true);
-          child.emit("closed");
-        }),
+      const wmCloseEvent = { preventDefault: vi.fn() };
+      first.child.emit("close", wmCloseEvent);
+      expect(wmCloseEvent.preventDefault).toHaveBeenCalledOnce();
+      expect(first.child.destroy).toHaveBeenCalledOnce();
+      expect(content.send).toHaveBeenCalledTimes(1);
+      expect(content.send).toHaveBeenCalledWith(
+        IPC.voiceWindowClosed,
+        "linger-voice-window-1",
+      );
+
+      // On macOS/Windows, `close` is not intercepted so older Web releases keep
+      // normal DOM `pagehide`, while `closed` still emits IPC.voiceWindowClosed.
+      content.send.mockClear();
+      Object.defineProperty(process, "platform", { value: "darwin" });
+      const macVoice = makeVoiceChild();
+      content.emit("did-create-window", macVoice.child, {
+        frameName: "linger-voice-window-mac",
       });
-      return { child, childContents };
-    };
+      const macCloseEvent = { preventDefault: vi.fn() };
+      macVoice.child.emit("close", macCloseEvent);
+      expect(macCloseEvent.preventDefault).not.toHaveBeenCalled();
+      expect(macVoice.child.destroy).not.toHaveBeenCalled();
+      expect(content.send).not.toHaveBeenCalledWith(
+        IPC.voiceWindowClosed,
+        expect.anything(),
+      );
+      macVoice.child.emit("closed");
+      expect(content.send).toHaveBeenCalledTimes(1);
+      expect(content.send).toHaveBeenCalledWith(
+        IPC.voiceWindowClosed,
+        "linger-voice-window-mac",
+      );
 
-    // Direct user/WM close emits IPC.voiceWindowClosed with the exact frameName.
-    const first = makeVoiceChild();
-    content.emit("did-create-window", first.child, {
-      frameName: "linger-voice-window-1",
-    });
-    first.child.emit("closed");
-    expect(content.send).toHaveBeenCalledWith(
-      IPC.voiceWindowClosed,
-      "linger-voice-window-1",
-    );
-    expect(first.childContents.close).toHaveBeenCalledOnce();
+      // Replacing a floating window destroys the old one without sending IPC.
+      content.send.mockClear();
+      Object.defineProperty(process, "platform", { value: "linux" });
+      const second = makeVoiceChild();
+      const third = makeVoiceChild();
+      content.emit("did-create-window", second.child, {
+        frameName: "linger-voice-window-2",
+      });
+      content.emit("did-create-window", third.child, {
+        frameName: "linger-voice-window-3",
+      });
+      expect(second.child.destroy).toHaveBeenCalledOnce();
+      expect(content.send).not.toHaveBeenCalledWith(
+        IPC.voiceWindowClosed,
+        expect.anything(),
+      );
 
-    // Replacing a floating window destroys the old one without sending IPC.
-    content.send.mockClear();
-    const second = makeVoiceChild();
-    const third = makeVoiceChild();
-    content.emit("did-create-window", second.child, {
-      frameName: "linger-voice-window-2",
-    });
-    content.emit("did-create-window", third.child, {
-      frameName: "linger-voice-window-3",
-    });
-    expect(second.child.destroy).toHaveBeenCalledOnce();
-    expect(content.send).not.toHaveBeenCalledWith(
-      IPC.voiceWindowClosed,
-      expect.anything(),
-    );
-
-    // Main-window teardown destroys the active voice window without sending IPC.
-    state.windows.at(-1)!.emit("closed");
-    expect(third.child.destroy).toHaveBeenCalledOnce();
-    expect(content.send).not.toHaveBeenCalledWith(
-      IPC.voiceWindowClosed,
-      expect.anything(),
-    );
-    await host.stop("quit");
+      // Main-window teardown destroys the active voice window without sending IPC.
+      state.windows.at(-1)!.emit("closed");
+      expect(third.child.destroy).toHaveBeenCalledOnce();
+      expect(content.send).not.toHaveBeenCalledWith(
+        IPC.voiceWindowClosed,
+        expect.anything(),
+      );
+      await host.stop("quit");
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
   });
 });
 

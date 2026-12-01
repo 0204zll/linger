@@ -175,21 +175,28 @@ export function adoptVoiceWindow(
   };
   opener.on("did-start-navigation", onNavigate);
   opener.on("render-process-gone", close);
-  child.on("closed", () => {
+  // On Linux X11 (Electron 44), letting BrowserWindow's default close flow
+  // delegate to an unnavigated `window.open("about:blank")` popup WebContents
+  // can leave the popup WebContents alive in CDP while skipping `closed` and
+  // DOM `pagehide`. Intercept direct user/WM `close` on Linux only so macOS
+  // and Windows keep normal `pagehide` dispatch for older Web releases while
+  // `closed` still notifies `onUserClose`; `child.destroy()` synchronously
+  // emits `closed` and destroys the guest WebContents via BrowserWindow's
+  // destructor.
+  if (platform === "linux") {
+    child.on("close", (event) => {
+      if (closingByTeardown) return;
+      event.preventDefault();
+      if (!child.isDestroyed()) child.destroy();
+    });
+  }
+  child.once("closed", () => {
     for (const [source, events] of sources)
       for (const event of events) source.off(event, raise);
     opener.off("did-start-navigation", onNavigate);
     opener.off("render-process-gone", close);
     hold(opener, -1);
-    // On Linux X11, closing an initial `about:blank` popup via the WM can leave
-    // its WebContents alive while the opener still holds the WindowProxy and
-    // portal, and skip DOM `pagehide`. On direct user/WM closes only (never
-    // main-process teardown), close any lingering WebContents and notify the
-    // opener so Voice Mode exits cleanly.
-    if (!closingByTeardown) {
-      if (!contents.isDestroyed()) contents.close();
-      if (!opener.isDestroyed()) onUserClose?.();
-    }
+    if (!closingByTeardown && !opener.isDestroyed()) onUserClose?.();
   });
   return close;
 }

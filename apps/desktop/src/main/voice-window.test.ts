@@ -237,7 +237,57 @@ describe("adoptVoiceWindow", () => {
     f.child.emit("page-title-updated", event, "  ");
     expect(f.child.setTitle).toHaveBeenCalledOnce();
   });
-  it("notifies onUserClose and closes lingering popup WebContents on direct close, never on teardown", () => {
+
+  it("intercepts WM/user close on Linux to destroy the window and notify opener once", () => {
+    const wmClosed = fakes();
+    const onUserClose = vi.fn();
+    adoptVoiceWindow(
+      wmClosed.child as never,
+      wmClosed.opener as never,
+      "linux",
+      [],
+      onUserClose,
+    );
+    const closeEvent = { preventDefault: vi.fn() };
+    wmClosed.child.emit("close", closeEvent);
+
+    expect(closeEvent.preventDefault).toHaveBeenCalledOnce();
+    expect(wmClosed.child.destroy).toHaveBeenCalledOnce();
+    expect(onUserClose).toHaveBeenCalledOnce();
+    expect(wmClosed.childContents.close).not.toHaveBeenCalled();
+    expect(wmClosed.opener.setBackgroundThrottling).toHaveBeenLastCalledWith(
+      true,
+    );
+  });
+
+  it.each(["darwin", "win32"] as const)(
+    "keeps default close and pagehide flow on %s while still notifying onUserClose on closed",
+    (platform) => {
+      const f = fakes();
+      const onUserClose = vi.fn();
+      adoptVoiceWindow(
+        f.child as never,
+        f.opener as never,
+        platform,
+        [],
+        onUserClose,
+      );
+      expect(f.child.listenerCount("close")).toBe(0);
+
+      const closeEvent = { preventDefault: vi.fn() };
+      f.child.emit("close", closeEvent);
+      expect(closeEvent.preventDefault).not.toHaveBeenCalled();
+      expect(f.child.destroy).not.toHaveBeenCalled();
+      expect(onUserClose).not.toHaveBeenCalled();
+
+      f.child.emit("closed");
+      expect(onUserClose).toHaveBeenCalledOnce();
+      expect(f.childContents.close).not.toHaveBeenCalled();
+      expect(f.opener.setBackgroundThrottling).toHaveBeenLastCalledWith(true);
+    },
+  );
+
+  it("notifies onUserClose on direct closed, never on teardown", () => {
     const userClosed = fakes();
     const onUserClose = vi.fn();
     adoptVoiceWindow(
@@ -249,7 +299,7 @@ describe("adoptVoiceWindow", () => {
     );
     userClosed.child.emit("closed");
     expect(onUserClose).toHaveBeenCalledOnce();
-    expect(userClosed.childContents.close).toHaveBeenCalledOnce();
+    expect(userClosed.childContents.close).not.toHaveBeenCalled();
 
     // Direct close after opener is already destroyed does not notify opener.
     const openerGone = fakes();
