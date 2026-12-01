@@ -811,7 +811,7 @@ describe("VoiceSettingsPage", () => {
     });
 
     renderVoicePage(fixture, {
-      initialEntry: `/t/${tenantId}/settings/voice?tab=local`,
+      initialEntry: `/t/${tenantId}/settings/voice`,
     });
 
     const svCard = (await screen.findByText("SenseVoice Small")).closest(
@@ -1091,5 +1091,81 @@ describe("VoiceSettingsPage", () => {
       expect(fixture.settingsUpdates).toContainEqual({ language: "en" }),
     );
     expect(ttsActions).toHaveLength(ttsActionsBeforeSystemChange);
+  });
+
+  it("prioritizes local speech models above Soniox Cloud and focuses the section on ?tab=local", async () => {
+    const scrollIntoView = vi.fn();
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoView;
+    try {
+      const fixture = setupFixture({
+        policy: {
+          active_speech_provider: "cloud",
+          local_speech_available: true,
+          local_speech_enabled: true,
+          local_speech_ready: false,
+          soniox_key: { can_save: true, source: "stored" },
+          voice_available: true,
+          voice_media_supported: true,
+        },
+        view: {
+          models: [
+            senseVoiceModel({ active: false, state: "absent" }),
+            whisperModel({ active: false, state: "absent" }),
+          ],
+        },
+      });
+
+      renderVoicePage(fixture, {
+        initialEntry: `/t/${tenantId}/settings/voice?tab=local`,
+      });
+
+      await screen.findByText("SenseVoice Small");
+      const rows = Array.from(
+        document.querySelectorAll("[data-speech-model]"),
+      ).map((el) => el.getAttribute("data-speech-model"));
+      expect(rows).toEqual([
+        "sensevoice-small",
+        "whisper-large-v3-turbo",
+        "soniox-cloud",
+      ]);
+
+      const localSection = document.querySelector(
+        "[data-voice-local-models-section]",
+      ) as HTMLElement;
+      expect(localSection).not.toBeNull();
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "start" });
+      expect(localSection).toHaveFocus();
+    } finally {
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
+
+  it("degrades gracefully on ?tab=local when local speech is disabled (SaaS)", async () => {
+    const fixture = setupFixture({
+      policy: {
+        active_speech_provider: "cloud",
+        local_speech_available: false,
+        local_speech_enabled: false,
+        local_speech_ready: false,
+        soniox_key: { can_save: true, source: "stored" },
+        voice_available: true,
+        voice_media_supported: true,
+      },
+    });
+
+    renderVoicePage(fixture, {
+      initialEntry: `/t/${tenantId}/settings/voice?tab=local`,
+    });
+
+    await screen.findByText("Soniox Cloud");
+    expect(
+      document.querySelector("[data-voice-local-models-section]"),
+    ).toBeNull();
+    expect(
+      Array.from(document.querySelectorAll("[data-speech-model]")).map((el) =>
+        el.getAttribute("data-speech-model"),
+      ),
+    ).toEqual(["soniox-cloud"]);
   });
 });

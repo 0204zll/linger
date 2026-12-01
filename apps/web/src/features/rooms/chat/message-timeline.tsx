@@ -516,6 +516,7 @@ export function MessageTimeline({
                     settledPendingLiveReplies.length > 0 ||
                     (pendingMessages.length === 0 && startsOwnGroup)
                   }
+                  tenantId={tenantId}
                 />
               </>
             ) : null}

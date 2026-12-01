@@ -515,4 +515,23 @@ describe("Voice Mode picture-in-picture window", () => {
       document.documentElement.style.removeProperty("--test-theme-color");
     }
   });
+
+  it("focuses the main window via desktop IPC and window.focus from a floating voice window", async () => {
+    const { focusMainWindowFromVoicePip } = await import("./voice-pip");
+    const showMainWindow = vi.fn(async () => undefined);
+    const focusSpy = vi.spyOn(window, "focus").mockImplementation(() => {});
+    const previousDesktop = (window as { lingerDesktop?: unknown })
+      .lingerDesktop;
+    (window as { lingerDesktop?: unknown }).lingerDesktop = {
+      voiceWindow: { floats: true, showMainWindow },
+    };
+    try {
+      focusMainWindowFromVoicePip();
+      expect(showMainWindow).toHaveBeenCalledOnce();
+      expect(focusSpy).toHaveBeenCalledOnce();
+    } finally {
+      focusSpy.mockRestore();
+      (window as { lingerDesktop?: unknown }).lingerDesktop = previousDesktop;
+    }
+  });
 });

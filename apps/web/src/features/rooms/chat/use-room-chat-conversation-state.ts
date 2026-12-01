@@ -382,6 +382,7 @@ export function useRoomChatConversationState({
     setVoiceLiveDraft((previous) => ({
       actor: currentActor,
       error: presentation.error,
+      errorCode: presentation.errorCode,
       startedAt: previous?.startedAt ?? Date.now(),
       statusLabel,
       text: presentation.text,

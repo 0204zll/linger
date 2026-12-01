@@ -889,3 +889,19 @@ describe("DesktopIpcModule changelog", () => {
     await f.host.stop("quit");
   });
 });
+
+describe("DesktopIpcModule voiceWindow", () => {
+  it("shows and focuses the main window for same-origin main-frame requests only", async () => {
+    const f = await fixture();
+    await f.invoke(IPC.voiceWindowShowMain, SERVER);
+    expect(f.windows.show).toHaveBeenCalledOnce();
+    expect(() =>
+      f.invoke(IPC.voiceWindowShowMain, "https://evil.example.com"),
+    ).toThrow("Not allowed");
+    expect(() => f.invokeSubframe(IPC.voiceWindowShowMain, SERVER)).toThrow(
+      "Not allowed",
+    );
+    expect(f.windows.show).toHaveBeenCalledOnce();
+    await f.host.stop("quit");
+  });
+});

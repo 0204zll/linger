@@ -14,6 +14,7 @@ export interface VoiceModePresentation {
   microphoneSilent?: boolean;
   speechLoading?: boolean;
   error?: string;
+  errorCode?: string;
   expectedText?: string;
   sourceId?: string;
   /** The draft that preceded dictation; lets a remounted composer resume. */

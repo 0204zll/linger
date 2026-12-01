@@ -121,6 +121,7 @@ const api: LingerDesktopApi = {
     },
     setBounds: (frameName, bounds) =>
       ipcRenderer.invoke(IPC.voiceWindowSetBounds, frameName, bounds),
+    showMainWindow: () => ipcRenderer.invoke(IPC.voiceWindowShowMain),
   },
   language: {
     set: (language) => ipcRenderer.invoke(IPC.languageSet, language),

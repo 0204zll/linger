@@ -421,6 +421,11 @@ export class DesktopIpcModule implements Module {
       this.#unsubscribe.push(() => ipcMain.removeHandler(channel));
     };
 
+    handleMainFrame(IPC.voiceWindowShowMain, () => {
+      windows.show();
+      if (process.platform === "darwin") app.focus({ steal: true });
+    });
+
     const localModelsStorage = this.#localModelsStorage;
     if (localModelsStorage) {
       handleMainFrame(IPC.localModelsStorageOpenFolder, () =>

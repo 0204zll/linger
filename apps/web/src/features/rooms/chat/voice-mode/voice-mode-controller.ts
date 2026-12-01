@@ -1,4 +1,7 @@
-import { VoiceModeDisconnectedError } from "./voice-mode-errors";
+import {
+  VoiceModeDisconnectedError,
+  voiceModeErrorCode,
+} from "./voice-mode-errors";
 import { translate } from "@/i18n/language";
 import {
   describeMicrophoneRefused,
@@ -31,6 +34,8 @@ export interface VoiceModeState {
   /** The speech model is still loading; words are kept until it is ready. */
   speechLoading?: boolean;
   error?: string;
+  /** Structured runtime/ASR failure code for recovery gating without prose matching. */
+  errorCode?: string;
   canRetry?: boolean;
 }
 
@@ -155,6 +160,7 @@ export class VoiceModeController {
       microphoneActive: false,
       speechLoading: false,
       error: undefined,
+      errorCode: undefined,
     });
     const operation = (async () => {
       try {
@@ -231,6 +237,7 @@ export class VoiceModeController {
         this.publish({
           status: "error",
           error: describe(error),
+          errorCode: voiceModeErrorCode(error),
           flushing: false,
         });
       } finally {
@@ -246,7 +253,7 @@ export class VoiceModeController {
 
   async retry() {
     if (!this.state.canRetry) return;
-    this.publish({ error: undefined });
+    this.publish({ error: undefined, errorCode: undefined });
     await this.deliver(true);
   }
 
@@ -393,6 +400,7 @@ export class VoiceModeController {
         status: "connecting",
         microphoneActive: false,
         error: undefined,
+        errorCode: undefined,
       });
       void operation.then(() => {
         if (this.closing === operation) this.closing = undefined;
@@ -409,6 +417,7 @@ export class VoiceModeController {
       status: "error",
       microphoneActive: false,
       error: describe(error),
+      errorCode: voiceModeErrorCode(error),
     });
     if (connection && !this.closing) {
       const operation = connection.close().catch(() => undefined);

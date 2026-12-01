@@ -148,6 +148,7 @@ export function usePocketDictation({
     connecting: state.status === "connecting" && !state.microphoneActive,
     stopping,
     error: state.error,
+    errorCode: state.errorCode,
     level,
     liveText: state.text,
     start() {

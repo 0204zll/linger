@@ -5,6 +5,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
+import type { TeamHubVoiceMediaPolicy } from "@/features/teamhub/teamhub-types";
+import { VoiceCapabilitiesContext } from "../../voice-control/voice-control-context";
 import VoiceModeMiniWindow, {
   clampPosition,
   sessionMessages,
@@ -99,22 +101,49 @@ beforeEach(() => {
 });
 
 function LocationProbe() {
-  return <span data-testid="location">{useLocation().pathname}</span>;
+  const location = useLocation();
+  return (
+    <>
+      <span data-testid="location">{location.pathname}</span>
+      <span data-testid="location-full">
+        {location.pathname}
+        {location.search}
+      </span>
+    </>
+  );
 }
 
 /** Renders the window with its conversation open, unless only the island. */
-function renderWindow({ conversation = true } = {}) {
+function renderWindow({
+  conversation = true,
+  policy,
+}: {
+  conversation?: boolean;
+  policy?: TeamHubVoiceMediaPolicy;
+} = {}) {
   const client = new QueryClient();
   const runtime = createTestTeamHubRuntime();
   const tree = () => (
     <QueryClientProvider client={client}>
       <TeamHubRuntimeProvider runtime={runtime}>
-        <MemoryRouter
-          initialEntries={["/t/tenant-northstar/rooms/room-other/chat"]}
+        <VoiceCapabilitiesContext
+          value={
+            policy
+              ? {
+                  policy,
+                  voiceAvailable: true,
+                  voiceMedia: policy.voice_media_supported,
+                }
+              : { voiceAvailable: true, voiceMedia: true }
+          }
         >
-          <VoiceModeMiniWindow currentActorId="actor-me" />
-          <LocationProbe />
-        </MemoryRouter>
+          <MemoryRouter
+            initialEntries={["/t/tenant-northstar/rooms/room-other/chat"]}
+          >
+            <VoiceModeMiniWindow currentActorId="actor-me" />
+            <LocationProbe />
+          </MemoryRouter>
+        </VoiceCapabilitiesContext>
       </TeamHubRuntimeProvider>
     </QueryClientProvider>
   );
@@ -1178,5 +1207,230 @@ describe("Voice Mode mini window", () => {
 
     expect(screen.getByText("Mic off")).toBeVisible();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows a visible error banner, expands collapsed floated PiP, and navigates + focuses main window on CTA click", async () => {
+    const fake = installFakeVoicePip();
+    const showMainWindow = vi.fn(async () => undefined);
+    const focusSpy = vi.spyOn(window, "focus").mockImplementation(() => {});
+    (window as { lingerDesktop?: unknown }).lingerDesktop = {
+      voiceWindow: { floats: true, showMainWindow },
+    };
+    const policy: TeamHubVoiceMediaPolicy = {
+      active_speech_provider: "cloud",
+      local_speech_available: true,
+      local_speech_enabled: true,
+      local_speech_ready: false,
+      soniox_key: { can_save: true, source: "stored" },
+      voice_available: true,
+      voice_media_supported: true,
+      xai_key: { can_save: true, source: "none" },
+    };
+    try {
+      const view = renderWindow({ conversation: false, policy });
+      await act(() => openVoicePip("voice-mode"));
+      const floating = within(fake.document.body);
+      await floating.findByRole("region", { name: "Voice Mode window" });
+
+      const size = { innerHeight: 96, outerHeight: 124 };
+      const resizeTo = vi.fn((_width: number, height: number) => {
+        size.outerHeight = height;
+        size.innerHeight = height - 28;
+      });
+      Object.defineProperties(fake.pipWindow, {
+        innerHeight: { configurable: true, get: () => size.innerHeight },
+        outerHeight: { configurable: true, get: () => size.outerHeight },
+      });
+      Object.assign(fake.pipWindow, {
+        innerWidth: 360,
+        outerWidth: 360,
+        resizeTo,
+        screen: { availHeight: 900, availWidth: 1400 },
+      });
+
+      voice.session!.state = {
+        ...voice.session!.state,
+        error: "Your Soniox balance or usage limit is used up.",
+        errorCode: "asr_balance_exhausted",
+        microphoneActive: false,
+        status: "error",
+      };
+      view.refresh();
+
+      expect(floating.getByText("Stopped")).toBeVisible();
+      const alert = floating.getByRole("alert");
+      expect(alert).toHaveAttribute("data-voice-mode-error", "");
+      expect(alert).toHaveTextContent(
+        "Your Soniox balance or usage limit is used up.",
+      );
+      expect(resizeTo).toHaveBeenLastCalledWith(360, 48 + 76 + 28);
+
+      const cta = within(alert).getByRole("button", {
+        name: "Switch to Local Speech Model",
+      });
+      fireEvent.click(cta);
+      expect(screen.getByTestId("location-full")).toHaveTextContent(
+        "/t/tenant-northstar/settings/voice?tab=local",
+      );
+      expect(showMainWindow).toHaveBeenCalledOnce();
+      expect(focusSpy).toHaveBeenCalledOnce();
+
+      // Clearing the error restores the collapsed island height.
+      voice.session!.state = {
+        ...voice.session!.state,
+        error: undefined,
+        errorCode: undefined,
+        microphoneActive: true,
+        status: "listening",
+      };
+      view.refresh();
+      expect(resizeTo).toHaveBeenLastCalledWith(360, 48 + 28);
+      act(() => fake.pipWindow.close());
+    } finally {
+      focusSpy.mockRestore();
+      fake.remove();
+    }
+  });
+
+  it("expands and restores a frameless desktop capsule via setBounds when an error banner appears", async () => {
+    const fake = installFakeVoicePip();
+    const size = { innerHeight: 48, innerWidth: 360 };
+    const setBounds = vi.fn(
+      async (
+        _frameName: string,
+        bounds: { expanded: boolean; height: number; width: number },
+      ) => {
+        size.innerHeight = bounds.height;
+        size.innerWidth = bounds.width;
+      },
+    );
+    (window as { lingerDesktop?: unknown }).lingerDesktop = {
+      platform: "darwin",
+      voiceWindow: {
+        floats: true,
+        framelessIsland: true,
+        setBounds,
+      },
+    };
+    const policy: TeamHubVoiceMediaPolicy = {
+      active_speech_provider: "cloud",
+      local_speech_available: true,
+      local_speech_enabled: true,
+      local_speech_ready: false,
+      soniox_key: { can_save: true, source: "stored" },
+      voice_available: true,
+      voice_media_supported: true,
+      xai_key: { can_save: true, source: "none" },
+    };
+    try {
+      Object.defineProperties(fake.pipWindow, {
+        innerHeight: { configurable: true, get: () => size.innerHeight },
+        innerWidth: { configurable: true, get: () => size.innerWidth },
+      });
+      const view = renderWindow({ conversation: false, policy });
+      await act(() => openVoicePip("voice-mode"));
+      const floating = within(fake.document.body);
+      await floating.findByRole("region", { name: "Voice Mode window" });
+
+      voice.session!.state = {
+        ...voice.session!.state,
+        error: "Your Soniox balance or usage limit is used up.",
+        errorCode: "asr_balance_exhausted",
+        microphoneActive: false,
+        status: "error",
+      };
+      view.refresh();
+
+      expect(setBounds).toHaveBeenLastCalledWith(
+        expect.stringMatching(/^linger-voice-window-island-\d+$/),
+        { expanded: false, width: 360, height: 48 + 76 },
+      );
+
+      voice.session!.state = {
+        ...voice.session!.state,
+        error: undefined,
+        errorCode: undefined,
+        microphoneActive: true,
+        status: "listening",
+      };
+      view.refresh();
+
+      expect(setBounds).toHaveBeenLastCalledWith(
+        expect.stringMatching(/^linger-voice-window-island-\d+$/),
+        { expanded: false, width: 360, height: 48 },
+      );
+      act(() => fake.pipWindow.close());
+    } finally {
+      fake.remove();
+    }
+  });
+
+  it("shows the visible error banner without the CTA on SaaS, local ASR failure, or mic failure", () => {
+    const cloudPolicy: TeamHubVoiceMediaPolicy = {
+      active_speech_provider: "cloud",
+      local_speech_available: true,
+      local_speech_enabled: true,
+      local_speech_ready: false,
+      soniox_key: { can_save: true, source: "stored" },
+      voice_available: true,
+      voice_media_supported: true,
+      xai_key: { can_save: true, source: "none" },
+    };
+
+    // SaaS (local_speech_enabled: false)
+    voice.session!.state = {
+      ...voice.session!.state,
+      error: "Your Soniox balance or usage limit is used up.",
+      errorCode: "asr_balance_exhausted",
+      microphoneActive: false,
+      status: "error",
+    };
+    const saasView = renderWindow({
+      conversation: false,
+      policy: { ...cloudPolicy, local_speech_enabled: false },
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Your Soniox balance or usage limit is used up.",
+    );
+    expect(
+      screen.queryByRole("button", { name: /Switch to Local Speech/ }),
+    ).toBeNull();
+    saasView.unmount();
+
+    // Local ASR failure
+    voice.session!.state = {
+      ...voice.session!.state,
+      error: "The speech model on this computer failed to load.",
+      errorCode: "local_asr_model_failed",
+      microphoneActive: false,
+      status: "error",
+    };
+    const localView = renderWindow({
+      conversation: false,
+      policy: cloudPolicy,
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "The speech model on this computer failed to load.",
+    );
+    expect(
+      screen.queryByRole("button", { name: /Switch to Local Speech/ }),
+    ).toBeNull();
+    localView.unmount();
+
+    // Microphone permission failure
+    voice.session!.state = {
+      ...voice.session!.state,
+      error: "Microphone permission was denied",
+      errorCode: undefined,
+      microphoneActive: false,
+      status: "error",
+    };
+    renderWindow({ conversation: false, policy: cloudPolicy });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Microphone permission was denied",
+    );
+    expect(
+      screen.queryByRole("button", { name: /Switch to Local Speech/ }),
+    ).toBeNull();
   });
 });

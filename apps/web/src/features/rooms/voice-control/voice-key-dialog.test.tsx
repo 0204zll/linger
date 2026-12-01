@@ -771,4 +771,158 @@ describe("VoiceKeyDialog", () => {
     );
     expect(screen.queryByText("Previous attempt failed")).toBeNull();
   });
+
+  it("renders LocalQuickSetupPanel with preferLocal even when Soniox cloud is already configured", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const computerId = runtime.seed.localComputers[0]!.computer_id;
+    const cloudConfiguredPolicy: TeamHubVoiceMediaPolicy = {
+      active_speech_provider: "cloud",
+      live_supported: false,
+      local_speech_available: true,
+      local_speech_enabled: true,
+      local_speech_ready: true,
+      soniox_key: { can_save: true, source: "stored" },
+      voice_available: true,
+      voice_media_supported: true,
+      xai_key: missing,
+    };
+    const switchedPolicy: TeamHubVoiceMediaPolicy = {
+      ...cloudConfiguredPolicy,
+      active_speech_provider: "local",
+    };
+    const settingsUpdates: unknown[] = [];
+
+    runtime.server
+      .on("GET", "/v0/tenants/{tenantId}/voice-settings", () => ({
+        keep_loaded_seconds: 900,
+        language: "auto",
+        local_computer_id: computerId,
+        silence_timeout_seconds: 0,
+        speech_provider: "auto" as const,
+        use_gpu: true,
+      }))
+      .on(
+        "GET",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech",
+        () => ({
+          available: true,
+          computer: {
+            computer_id: computerId,
+            display_name: "Studio Mac",
+            status: "online" as const,
+          },
+          models: [
+            {
+              active: false,
+              commercial_notice: null,
+              disk_size_bytes: 248_512_512,
+              engine: "sherpa-onnx" as const,
+              gpu_supported: false,
+              id: "sensevoice-small",
+              language_count: 5,
+              languages: ["zh", "en"],
+              license: "MIT",
+              license_url: "https://example.com/license",
+              name: "SenseVoice Small (INT8)",
+              quality_rating: "fast-cjk" as const,
+              ram_estimate_bytes: 629_145_600,
+              state: "idle" as const,
+              vram_estimate_bytes: 0,
+            },
+          ],
+          observed_at: "2026-12-01T10:00:00Z",
+          viewer_is_owner: true,
+        }),
+      )
+      .on("PUT", "/v0/tenants/{tenantId}/voice-settings", ({ body }) => {
+        settingsUpdates.push(body);
+        return {
+          keep_loaded_seconds: 900,
+          language: "auto",
+          local_computer_id: computerId,
+          local_model_id: "sensevoice-small",
+          silence_timeout_seconds: 0,
+          speech_provider: "local" as const,
+          use_gpu: true,
+        };
+      })
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech/actions",
+        ({ body }) =>
+          Response.json(
+            {
+              action: (body as { action: string }).action,
+              computer_id: computerId,
+            },
+            { status: 202 },
+          ),
+      )
+      .on(
+        "GET",
+        "/v0/tenants/{tenantId}/voice-media-policy",
+        () => switchedPolicy,
+      );
+
+    const onReady = vi.fn();
+    renderWithRuntime(
+      runtime,
+      <MemoryRouter>
+        <VoiceKeyDialog
+          onClose={() => undefined}
+          onReady={onReady}
+          policy={cloudConfiguredPolicy}
+          preferLocal
+          providers={["soniox"]}
+          tenantId="tenant-1"
+        />
+      </MemoryRouter>,
+    );
+
+    expect(
+      screen.getByRole("radio", { name: /On this computer/ }),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(
+      screen.getByRole("link", { name: "More voice settings" }),
+    ).toHaveAttribute("href", "/t/tenant-1/settings/voice?tab=local");
+
+    const row = (await screen.findByText("SenseVoice Small (INT8)")).closest(
+      "[data-quick-speech-model]",
+    ) as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: "Use model" }));
+
+    await waitFor(() =>
+      expect(onReady).toHaveBeenCalledWith("soniox", switchedPolicy),
+    );
+    expect(settingsUpdates).toContainEqual({
+      local_computer_id: computerId,
+      local_model_id: "sensevoice-small",
+      speech_provider: "local",
+    });
+  });
+
+  it("falls back to the cloud key form when preferLocal is set but local speech is unavailable", () => {
+    const runtime = createTestTeamHubRuntime();
+    renderWithRuntime(
+      runtime,
+      <MemoryRouter>
+        <VoiceKeyDialog
+          onClose={() => undefined}
+          onReady={() => undefined}
+          policy={{
+            ...sonioxSaved,
+            local_speech_available: false,
+            local_speech_enabled: true,
+          }}
+          preferLocal
+          providers={["soniox"]}
+          tenantId="tenant-1"
+        />
+      </MemoryRouter>,
+    );
+    expect(
+      screen.queryByRole("radio", { name: /On this computer/ }),
+    ).toBeNull();
+    expect(screen.getByLabelText("Soniox API key")).toBeVisible();
+  });
 });

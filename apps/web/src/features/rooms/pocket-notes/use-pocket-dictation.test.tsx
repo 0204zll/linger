@@ -137,6 +137,31 @@ describe("Pocket Note dictation session lifecycle", () => {
     expect(connections[0]!.close).toHaveBeenCalledTimes(1);
     expect(connections[1]!.close).toHaveBeenCalledTimes(1);
   });
+
+  it("propagates structured errorCode alongside error on cloud ASR failure", async () => {
+    const { VoiceModeFailureError } =
+      await import("../chat/voice-mode/voice-mode-errors");
+    transport.open.mockRejectedValueOnce(
+      new VoiceModeFailureError(
+        "Your Soniox balance or usage limit is used up.",
+        "asr_balance_exhausted",
+      ),
+    );
+    const { result } = renderHook(
+      () =>
+        usePocketDictation({
+          roomId: "room-1",
+          tenantId: "tenant-1",
+          onTurn: vi.fn(),
+        }),
+      { wrapper },
+    );
+    await act(async () => result.current.start());
+    expect(result.current.error).toBe(
+      "Your Soniox balance or usage limit is used up.",
+    );
+    expect(result.current.errorCode).toBe("asr_balance_exhausted");
+  });
 });
 
 describe("Pocket Note dictation availability", () => {

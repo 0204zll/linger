@@ -5,7 +5,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router";
+import { Link, useInRouterContext } from "react-router";
 
 import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
@@ -148,6 +148,7 @@ export function VoiceKeyDialog({
   onReady,
   policy,
   preferCloud = false,
+  preferLocal = false,
   providers,
   tenantId,
 }: {
@@ -160,17 +161,21 @@ export function VoiceKeyDialog({
   policy: TeamHubVoiceMediaPolicy | undefined;
   /** Opens directly on the Cloud API key form (e.g. from Settings → Security). */
   preferCloud?: boolean;
+  /** Opens directly on LocalQuickSetupPanel even when cloud speech is configured. */
+  preferLocal?: boolean;
   providers: readonly TeamHubVoiceProvider[];
   tenantId: string;
 }) {
   const t = useT();
   const { client } = useTeamHubRuntime();
+  const localAvailable =
+    policy?.local_speech_enabled === true &&
+    policy.local_speech_available === true;
   const offerLocal =
     !preferCloud &&
     providers.includes("soniox") &&
-    policy?.voice_media_supported === false &&
-    policy.local_speech_enabled === true &&
-    policy.local_speech_available === true;
+    localAvailable &&
+    (preferLocal || policy?.voice_media_supported === false);
 
   const options: readonly DialogSelection[] = offerLocal
     ? ["local", ...providers]
@@ -306,6 +311,7 @@ export function VoiceKeyDialog({
               <LocalQuickSetupPanel
                 onClose={onClose}
                 onEnabled={(nextPolicy) => onReady("soniox", nextPolicy)}
+                preferLocal={preferLocal}
                 tenantId={tenantId}
               />
             ) : status?.source === "environment" ? (
@@ -344,13 +350,16 @@ export function VoiceKeyDialog({
 function LocalQuickSetupPanel({
   onClose,
   onEnabled,
+  preferLocal = false,
   tenantId,
 }: {
   onClose: () => void;
   onEnabled: (policy: TeamHubVoiceMediaPolicy) => void;
+  preferLocal?: boolean;
   tenantId: string;
 }) {
   const t = useT();
+  const inRouter = useInRouterContext();
   const { client } = useTeamHubRuntime();
   const queryClient = useQueryClient();
   const desktop = useDesktopComputer();
@@ -690,13 +699,31 @@ function LocalQuickSetupPanel({
       )}
 
       <div className="flex justify-end pt-1">
-        <Link
-          className="text-xs font-medium text-muted-foreground underline underline-offset-2 hover:text-foreground"
-          onClick={onClose}
-          to={`/t/${tenantId}/settings/voice`}
-        >
-          {t(vs.openVoiceSettings)}
-        </Link>
+        {inRouter ? (
+          <Link
+            className="text-xs font-medium text-muted-foreground underline underline-offset-2 hover:text-foreground"
+            onClick={onClose}
+            to={
+              preferLocal
+                ? `/t/${tenantId}/settings/voice?tab=local`
+                : `/t/${tenantId}/settings/voice`
+            }
+          >
+            {t(vs.openVoiceSettings)}
+          </Link>
+        ) : (
+          <a
+            className="text-xs font-medium text-muted-foreground underline underline-offset-2 hover:text-foreground"
+            href={
+              preferLocal
+                ? `/t/${tenantId}/settings/voice?tab=local`
+                : `/t/${tenantId}/settings/voice`
+            }
+            onClick={onClose}
+          >
+            {t(vs.openVoiceSettings)}
+          </a>
+        )}
       </div>
     </div>
   );

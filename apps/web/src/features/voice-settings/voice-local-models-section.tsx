@@ -576,19 +576,22 @@ export function VoiceLocalModelsSection({
     </div>
   ) : null;
 
-  const fallbackCloudCard =
-    leadingRow || trailingRow ? (
-      <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
-        {leadingRow}
-        {trailingRow}
-      </div>
-    ) : null;
+  const fallbackLeadingCard = leadingRow ? (
+    <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
+      {leadingRow}
+    </div>
+  ) : null;
+  const fallbackTrailingCard = trailingRow ? (
+    <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
+      {trailingRow}
+    </div>
+  ) : null;
 
   if (!computerId) {
     return (
       <div className="space-y-3">
         {compactHeader}
-        {fallbackCloudCard}
+        {fallbackLeadingCard}
         <UnavailableCard
           onSwitchToCloud={onSwitchToCloud}
           tenantId={tenantId}
@@ -605,6 +608,7 @@ export function VoiceLocalModelsSection({
             }}
           />
         </UnavailableCard>
+        {fallbackTrailingCard}
       </div>
     );
   }
@@ -613,7 +617,7 @@ export function VoiceLocalModelsSection({
     return (
       <div className="space-y-3">
         {compactHeader}
-        {fallbackCloudCard}
+        {fallbackLeadingCard}
         <div
           aria-busy="true"
           className="space-y-2.5 rounded-xl border border-border bg-card p-4"
@@ -623,6 +627,7 @@ export function VoiceLocalModelsSection({
           <Skeleton className="h-14 w-full" />
           <Skeleton className="h-14 w-full" />
         </div>
+        {fallbackTrailingCard}
       </div>
     );
   }
@@ -635,7 +640,7 @@ export function VoiceLocalModelsSection({
     return (
       <div className="space-y-3">
         {compactHeader}
-        {fallbackCloudCard}
+        {fallbackLeadingCard}
         <UnavailableCard
           actions={
             <Button onClick={() => void speechQuery.refetch()} size="compact">
@@ -648,6 +653,7 @@ export function VoiceLocalModelsSection({
         >
           {speechActionErrorCopy(errorCode, t)}
         </UnavailableCard>
+        {fallbackTrailingCard}
       </div>
     );
   }
@@ -656,7 +662,7 @@ export function VoiceLocalModelsSection({
     return (
       <div className="space-y-3">
         {compactHeader}
-        {fallbackCloudCard}
+        {fallbackLeadingCard}
         <UnavailableCard
           onSwitchToCloud={onSwitchToCloud}
           tenantId={tenantId}
@@ -676,6 +682,7 @@ export function VoiceLocalModelsSection({
             values={{ name: resolvedComputerName || t(m.tabLocal) }}
           />
         </UnavailableCard>
+        {fallbackTrailingCard}
       </div>
     );
   }
@@ -685,7 +692,7 @@ export function VoiceLocalModelsSection({
     return (
       <div className="space-y-3">
         {compactHeader}
-        {fallbackCloudCard}
+        {fallbackLeadingCard}
         <UnavailableCard
           actions={
             canAct ? (
@@ -714,6 +721,7 @@ export function VoiceLocalModelsSection({
             }}
           />
         </UnavailableCard>
+        {fallbackTrailingCard}
       </div>
     );
   }

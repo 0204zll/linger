@@ -38,6 +38,7 @@ export function useVoiceArming(input: {
   const { autoStart, captureStatus, voice } = input;
   const [status, setStatus] = useState<ArmStatus>("pending");
   const [error, setError] = useState<string>();
+  const [errorCode, setErrorCode] = useState<string>();
   const generationRef = useRef(0);
   useLayoutEffect(
     () => () => {
@@ -51,6 +52,7 @@ export function useVoiceArming(input: {
     const generation = ++generationRef.current;
     setStatus("arming");
     setError(undefined);
+    setErrorCode(undefined);
     // Asking the browser is what raises the native permission prompt; a
     // remembered device skips it until the stored binding stops working.
     let asked = false;
@@ -88,6 +90,9 @@ export function useVoiceArming(input: {
       if (generationRef.current !== generation) return;
       setStatus("blocked");
       setError(describeArmFailure(cause));
+      setErrorCode(
+        cause instanceof VoiceAsrFailureError ? cause.code : undefined,
+      );
     }
   }, [captureStatus, voice]);
 
@@ -129,7 +134,7 @@ export function useVoiceArming(input: {
     await voice.connectDevice(device.deviceId);
   }, [voice]);
 
-  return { arm, autoArming, error, reconnect, status, supersede };
+  return { arm, autoArming, error, errorCode, reconnect, status, supersede };
 }
 
 // One action at a time from the surface's buttons; the failure of the last one

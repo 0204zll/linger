@@ -1,5 +1,6 @@
 import { suppressFollowUpClick } from "@/components/ui/suppress-follow-up-click";
 import {
+  AlertCircleIcon,
   ArrowLeft01Icon,
   Cancel01Icon,
   Delete02Icon,
@@ -43,6 +44,8 @@ import {
   storeTodayPocketNote,
 } from "./pocket-note-queries";
 import { LazyVoiceKeyDialog } from "@/features/rooms/voice-control/lazy-voice-key-dialog";
+import { VoiceLocalSpeechCtaButton } from "@/features/rooms/voice-control/voice-local-speech-cta";
+import { canOfferSwitchToLocalSpeech } from "@/features/rooms/voice-control/voice-speech-switch";
 import { pocketNotesMessages as m } from "./pocket-notes.messages";
 import { usePocketDictation } from "./use-pocket-dictation";
 import {
@@ -62,6 +65,8 @@ type PocketNoteView =
 
 /** Lets the open page finish dictation before Escape or a close acts. */
 interface CloseGuard {
+  /** A nested modal dialog owns Escape until it closes. */
+  dialogOpen?: () => boolean;
   /** Still recording or draining the last words. */
   dictating: () => boolean;
   /** The microphone is still open; Escape stops it before anything else. */
@@ -125,6 +130,7 @@ export default function PocketNotePanel({
     function closeOnEscape(event: KeyboardEvent) {
       if (event.key !== "Escape") return;
       const guard = closeGuard.current;
+      if (guard?.dialogOpen?.()) return;
       if (guard?.listening()) {
         void guard.stop();
         return;
@@ -272,12 +278,18 @@ function TodayPocketNote({
     update(before + fitted + tail);
   }
 
-  const [keyDialogOpen, setKeyDialogOpen] = useState(false);
+  const [keyDialogMode, setKeyDialogMode] = useState<
+    "closed" | "default" | "local"
+  >("closed");
   const dictation = usePocketDictation({
     onTurn: insertSpoken,
     roomId: anotherMeRoomId,
     tenantId,
   });
+  const canSwitchToLocal = Boolean(
+    dictation.error &&
+    canOfferSwitchToLocalSpeech(dictation.policy, dictation.errorCode),
+  );
   // One stop at a time: a second request while the last words drain would
   // otherwise write them twice.
   const stopping = useRef<Promise<void> | undefined>(undefined);
@@ -294,6 +306,7 @@ function TodayPocketNote({
 
   useLayoutEffect(() => {
     closeGuard.current = {
+      dialogOpen: () => keyDialogMode !== "closed",
       dictating: () => dictation.active,
       listening: () => dictation.active && !dictation.stopping,
       stop: stopDictation,
@@ -343,7 +356,7 @@ function TodayPocketNote({
       return;
     }
     if (dictation.needsKey) {
-      setKeyDialogOpen(true);
+      setKeyDialogMode("default");
       return;
     }
     startDictation();
@@ -355,23 +368,21 @@ function TodayPocketNote({
     dictation.start();
   }
 
-  const status = dictation.error
-    ? dictation.error
-    : truncated
-      ? t(m.pageFull, {
-          limit: maximumNoteLength.toLocaleString(formatLocale()),
-        })
-      : dictation.connecting
-        ? t(m.connecting)
-        : dictation.stopping
-          ? t(m.saving)
-          : dictating
-            ? t(m.listening)
-            : save.isError
-              ? t(m.couldNotSave)
-              : save.isPending || text !== savedText.current
-                ? t(m.saving)
-                : t(m.saved);
+  const status = truncated
+    ? t(m.pageFull, {
+        limit: maximumNoteLength.toLocaleString(formatLocale()),
+      })
+    : dictation.connecting
+      ? t(m.connecting)
+      : dictation.stopping
+        ? t(m.saving)
+        : dictating
+          ? t(m.listening)
+          : save.isError
+            ? t(m.couldNotSave)
+            : save.isPending || text !== savedText.current
+              ? t(m.saving)
+              : t(m.saved);
   // While speaking, the words still being recognized sit at the anchor.
   const at = Math.min(anchor.current, text.length);
   const before = text.slice(0, at);
@@ -390,6 +401,32 @@ function TodayPocketNote({
         subtitle={status}
         title={t(m.todayTitle, { date: formatPocketNoteDate(today) })}
       />
+      {dictation.error ? (
+        <div
+          className="mx-3 mb-2 flex shrink-0 flex-col gap-1 rounded-lg border border-app-border bg-app-surface-soft/40 px-2.5 py-1.5 text-xs leading-4 text-app-danger"
+          data-pocket-dictation-error=""
+          role="alert"
+        >
+          <p className="flex items-start gap-1.5">
+            <Icon
+              className="mt-[2px] shrink-0 text-app-danger"
+              icon={AlertCircleIcon}
+              size={12}
+            />
+            <span>{dictation.error}</span>
+          </p>
+          {canSwitchToLocal ? (
+            <div className="pl-[18px]">
+              <VoiceLocalSpeechCtaButton
+                onOpenDialog={() => setKeyDialogMode("local")}
+                policy={dictation.policy}
+                tenantId={tenantId}
+                variant="link"
+              />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       <div className="relative flex min-h-0 flex-1 flex-col">
         {dictating ? (
           // While speaking the page is a read-only view of the note with the
@@ -425,14 +462,15 @@ function TodayPocketNote({
             onClick={toggleDictation}
           />
         ) : null}
-        {keyDialogOpen ? (
+        {keyDialogMode !== "closed" ? (
           <LazyVoiceKeyDialog
-            onClose={() => setKeyDialogOpen(false)}
+            onClose={() => setKeyDialogMode("closed")}
             onReady={() => {
-              setKeyDialogOpen(false);
+              setKeyDialogMode("closed");
               startDictation();
             }}
             policy={dictation.policy}
+            preferLocal={keyDialogMode === "local"}
             providers={["soniox"]}
             tenantId={tenantId}
           />

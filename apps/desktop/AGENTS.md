@@ -803,10 +803,11 @@ Gateway and runs Agents. The daemon exits with the app.
   compositor. Its title is the one
   the page gives it in the interface language (in English, "Meeting"); a blank
   title keeps "Linger". It cannot be minimized, and closing it ends the call or
-  the recording; it has no way back into the page or to the main window, and
-  the app has no in-page voice windows. `lingerDesktop.voiceWindow.floats`
-  tells the SPA the app supports this; an app without `voiceWindow` keeps the
-  in-page windows.
+  the recording. `lingerDesktop.voiceWindow.floats` tells the SPA the app
+  supports floating voice windows (an app without `voiceWindow` keeps in-page
+  windows), and `lingerDesktop.voiceWindow.showMainWindow` (main-frame
+  same-origin IPC) restores and focuses the main window when a floating voice
+  window navigates it (for example to Settings › Voice).
   Stacking (`voiceWindowLevel`, `voiceWindowOptions`): macOS floats it at
   `floating` on every Space and over full-screen apps; Windows and Linux use
   `pop-up-menu`, because Electron moves a Windows window at the levels up to

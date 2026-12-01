@@ -140,7 +140,9 @@ build:assets` to check the initial JS budget.
   `Voice` tab of Settings › Models, and the `Voice model` subsection under
   Settings › Models › Local model. Settings › Voice renders `Soniox Cloud` and
   local speech models in one unified list without provider tabs (configured
-  Soniox Cloud first, unconfigured last), sharing the same 3-part expanded spec
+  Soniox Cloud first, unconfigured last; `?tab=local` prioritizes local speech
+  models above `Soniox Cloud` and scrolls/focuses them into view), sharing the
+  same 3-part expanded spec
   layout (`SpecTile` / `MetaItem`), `Remove from Computer` inside expanded
   local rows, inline Refresh in the heading row, and shared Language + Use GPU
   controls (silence auto-stop and idle-unload TTL are fixed to defaults of `0`
@@ -272,7 +274,18 @@ build:assets` to check the initial JS budget.
   Meeting capture, `observeVoiceRoom` tracks `linger.voice_asr_failure_*` and
   `linger.voice_asr_loading` as structured `asrFailure` / `asrLoading` state and
   `VoiceFocusNotices` surfaces live ASR failures while keeping the microphone
-  published so the separate recorder continues saving meeting audio.
+  published so the separate recorder continues saving meeting audio. When a
+  cloud ASR failure (`isCloudAsrSwitchableFailure`) occurs while
+  `local_speech_enabled` and `local_speech_available` are true and
+  `active_speech_provider !== "local"`, all four voice error surfaces (Meeting
+  `VoiceFocusNotices`, chat `VoiceLiveDraftRow`, floating `VoiceModeMiniWindow`
+  error banner with PiP auto-expand, and `PocketNotePanel`) offer a gated
+  `Switch to Local Speech Model` (`Switch to Local Speech` once ready) CTA:
+  in-page non-recording surfaces open `VoiceKeyDialog` with `preferLocal`, while
+  active Meeting recordings and floating PiP windows navigate the main window to
+  `/t/:tenantId/settings/voice?tab=local` (and restore/focus the main window via
+  `window.lingerDesktop.voiceWindow.showMainWindow` + `window.focus()`) without
+  interrupting active audio capture.
   In the Room the Human's live words fade in phrase by phrase as in the
   window, and leave the moment the turn shows in the outbox. Active microphone
   capture in Voice Mode (Live and dictation) and Meeting recordings monitors

@@ -1,16 +1,25 @@
+import { use, useState } from "react";
+
+import { useOptionalTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
   TeamHubActorRef,
   TeamHubMessage,
 } from "@/features/teamhub/teamhub-types";
+import { LazyVoiceKeyDialog } from "@/features/rooms/voice-control/lazy-voice-key-dialog";
+import { VoiceCapabilitiesContext } from "@/features/rooms/voice-control/voice-control-context";
+import { VoiceLocalSpeechCtaButton } from "@/features/rooms/voice-control/voice-local-speech-cta";
+import { canOfferSwitchToLocalSpeech } from "@/features/rooms/voice-control/voice-speech-switch";
 import { ActorAvatar } from "../../members/actor-avatar";
 import { useT } from "@/i18n/use-translation";
 import type { VoiceLiveLine } from "./live/voice-live-arbiter";
 import { voiceChatMessages as m } from "./voice-chat.messages";
 import { FadingText } from "./fading-text";
+import { useOptionalVoiceModeSession } from "./voice-mode-session";
 
 export interface VoiceLiveDraft {
   actor: TeamHubActorRef;
   error?: string;
+  errorCode?: string;
   /** Epoch ms when this draft first appeared, for conversation-time grouping. */
   startedAt?: number;
   statusLabel: string;
@@ -163,11 +172,23 @@ export function VoiceLiveReplyRow({
 export function VoiceLiveDraftRow({
   draft,
   startsGroup = true,
+  tenantId,
 }: {
   draft: VoiceLiveDraft;
   startsGroup?: boolean;
+  tenantId?: string;
 }) {
   const t = useT();
+  const runtime = useOptionalTeamHubRuntime();
+  const voiceSession = useOptionalVoiceModeSession();
+  const policy = use(VoiceCapabilitiesContext)?.policy;
+  const [localDialogTenantId, setLocalDialogTenantId] = useState<string>();
+  const resolvedTenantId = tenantId ?? draft.actor.tenant_id;
+  const canSwitchToLocal = Boolean(
+    draft.error &&
+    resolvedTenantId &&
+    canOfferSwitchToLocalSpeech(policy, draft.errorCode),
+  );
   if (!draft.text && !draft.error) return null;
   return (
     <article
@@ -203,9 +224,34 @@ export function VoiceLiveDraftRow({
           </div>
         ) : null}
         {draft.error ? (
-          <p className="mt-1 text-xs text-app-danger" role="alert">
-            {draft.error}
-          </p>
+          <div className="mt-1 flex flex-col items-start gap-1">
+            <p className="text-xs text-app-danger" role="alert">
+              {draft.error}
+            </p>
+            {canSwitchToLocal ? (
+              <VoiceLocalSpeechCtaButton
+                onOpenDialog={
+                  runtime ? (id) => setLocalDialogTenantId(id) : undefined
+                }
+                policy={policy}
+                tenantId={resolvedTenantId}
+                variant="link"
+              />
+            ) : null}
+          </div>
+        ) : null}
+        {localDialogTenantId ? (
+          <LazyVoiceKeyDialog
+            onClose={() => setLocalDialogTenantId(undefined)}
+            onReady={() => {
+              setLocalDialogTenantId(undefined);
+              voiceSession?.exit();
+            }}
+            policy={policy}
+            preferLocal
+            providers={["soniox"]}
+            tenantId={localDialogTenantId}
+          />
         ) : null}
       </div>
     </article>

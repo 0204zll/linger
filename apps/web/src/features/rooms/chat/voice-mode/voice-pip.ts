@@ -68,7 +68,7 @@ interface DesktopVoiceWindowBridge {
   framelessIslandInset?: unknown;
   onClosed?: (callback: (frameName: string) => void) => () => void;
   setBounds?: (frameName: string, bounds: VoicePipBounds) => Promise<unknown>;
-  showMainWindow?: unknown;
+  showMainWindow?: () => unknown;
 }
 
 function desktopVoiceWindow(): DesktopVoiceWindowBridge | undefined {
@@ -346,6 +346,24 @@ function mirrorStyles(
     observer.disconnect();
     rootObserver.disconnect();
   };
+}
+
+/**
+ * Brings the main window forward after a floating voice window navigates it
+ * (for example to Settings › Voice). Uses desktop IPC when available so a
+ * minimized or tray-hidden main window restores cleanly, and falls back to
+ * `window.focus()` on older desktop builds and browsers.
+ */
+export function focusMainWindowFromVoicePip() {
+  const showMain = desktopVoiceWindow()?.showMainWindow;
+  if (typeof showMain === "function") {
+    void Promise.resolve(showMain()).catch(() => undefined);
+  }
+  try {
+    window.focus();
+  } catch {
+    // Browsers may ignore programmatic focus outside user activation.
+  }
 }
 
 export function resetVoicePipForTest() {

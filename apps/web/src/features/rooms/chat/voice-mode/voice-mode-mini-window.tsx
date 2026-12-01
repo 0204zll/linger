@@ -12,6 +12,7 @@ import { AutoHeight } from "@/components/ui/auto-height";
 import { Icon, type IconSvgElement } from "@/components/ui/icon";
 import {
   memo,
+  use,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -49,12 +50,16 @@ import {
 import styles from "./voice-mode.module.css";
 import { registerVoiceWindow, type VoiceWindowAction } from "./voice-ui-bridge";
 import {
+  focusMainWindowFromVoicePip,
   onVoicePipClosedByHuman,
   setVoicePipBounds,
   useVoicePip,
   voicePipFramelessIsland,
   voicePipFramelessIslandInset,
 } from "./voice-pip";
+import { VoiceCapabilitiesContext } from "../../voice-control/voice-control-context";
+import { canOfferSwitchToLocalSpeech } from "../../voice-control/voice-speech-switch";
+import { VoiceLocalSpeechCtaButton } from "../../voice-control/voice-local-speech-cta";
 import {
   containedVoiceWindowPosition,
   useKeptInViewport,
@@ -249,6 +254,7 @@ function MiniWindow({
 
   const state = session.state;
   const muted = session.muted;
+  const policy = use(VoiceCapabilitiesContext)?.policy;
   // A live call wakes up until the live model itself is connected, even once
   // the microphone is heard; dictation wakes up until it listens.
   const waking =
@@ -258,14 +264,25 @@ function MiniWindow({
     Boolean(session.live?.waking);
   const listening = Boolean(state.microphoneActive) && !muted && !waking;
   const silentMicWarning = listening && Boolean(session.microphoneSilent);
+  const errorBannerMessage = state.error?.trim() || undefined;
+  const canSwitchToLocal = Boolean(
+    errorBannerMessage && canOfferSwitchToLocalSpeech(policy, state.errorCode),
+  );
   const isMacDesktop = desktopPlatform() === "darwin";
   const desktopPerms = isMacDesktop ? desktopPermissions() : undefined;
   const silentBannerHeight = silentMicWarning ? (desktopPerms ? 76 : 52) : 0;
+  const errorBannerHeight = errorBannerMessage
+    ? canSwitchToLocal
+      ? 76
+      : 52
+    : 0;
+  const bannerEstimateHeight = silentBannerHeight + errorBannerHeight;
   const statusFooterHeight =
     (notice ? statusRowHeight : 0) + (pendingMaterials ? statusRowHeight : 0);
-  const footerHeight = silentBannerHeight + statusFooterHeight;
+  const footerHeight = bannerEstimateHeight + statusFooterHeight;
   const silentBannerRef = useRef<HTMLDivElement>(null);
-  const silentExpandedPipRef = useRef<Window | undefined>(undefined);
+  const errorBannerRef = useRef<HTMLDivElement>(null);
+  const bannerExpandedPipRef = useRef<Window | undefined>(undefined);
   const [restartingDesktop, setRestartingDesktop] = useState(false);
 
   // Every session opens as the island alone. Its arrow opens the
@@ -299,19 +316,18 @@ function MiniWindow({
         }).then((result) => {
           if (!result.applied || boundsRequestSeqRef.current !== requestSeq)
             return;
-          silentExpandedPipRef.current = undefined;
+          bannerExpandedPipRef.current = undefined;
           const measuredHeight = result.bounds?.height ?? height + pad;
           setFloatedBody(Math.max(0, measuredHeight - pad - islandHeight));
           setOpen(true);
         });
       } else {
-        const bannerHeight =
-          silentBannerHeight > 0
-            ? Math.max(
-                silentBannerHeight,
-                silentBannerRef.current?.offsetHeight ?? 0,
-              )
-            : 0;
+        const bannerHeight = measureBannerHeight(
+          silentBannerHeight,
+          silentBannerRef.current,
+          errorBannerHeight,
+          errorBannerRef.current,
+        );
         void setVoicePipBounds("voice-mode", {
           expanded: false,
           height: islandHeight + statusFooterHeight + bannerHeight + pad,
@@ -319,7 +335,7 @@ function MiniWindow({
         }).then((result) => {
           if (!result.applied || boundsRequestSeqRef.current !== requestSeq)
             return;
-          silentExpandedPipRef.current = bannerHeight > 0 ? pip : undefined;
+          bannerExpandedPipRef.current = bannerHeight > 0 ? pip : undefined;
           setOpen(false);
         });
       }
@@ -327,9 +343,11 @@ function MiniWindow({
     }
     const collapsedExtra = next
       ? 0
-      : Math.max(
+      : measureBannerHeight(
           silentBannerHeight,
-          silentBannerRef.current?.offsetHeight ?? 0,
+          silentBannerRef.current,
+          errorBannerHeight,
+          errorBannerRef.current,
         );
     const target = floatedTarget(
       pip,
@@ -339,12 +357,12 @@ function MiniWindow({
     );
     floatedOpenSize.current = target.openSize;
     if (next) {
-      silentExpandedPipRef.current = undefined;
+      bannerExpandedPipRef.current = undefined;
       setFloatedBody(target.body);
       setOpen(true);
       animateFloated(pip, target.height);
     } else {
-      silentExpandedPipRef.current = collapsedExtra > 0 ? pip : undefined;
+      bannerExpandedPipRef.current = collapsedExtra > 0 ? pip : undefined;
       // The window shuts over the conversation, which goes once it is hidden.
       animateFloated(pip, target.height, () => setOpen(false));
     }
@@ -364,23 +382,22 @@ function MiniWindow({
     pip.addEventListener("resize", fit);
     return () => pip.removeEventListener("resize", fit);
   }, [framelessInset, pip]);
-  // Keep a collapsed floating window tall enough for the silent-mic banner and
-  // footer notices, then restore it cleanly once they clear.
+  // Keep a collapsed floating window tall enough for warning or error banners
+  // and footer notices, then restore it cleanly once they clear.
   useLayoutEffect(() => {
     if (!pip || open) return;
     if (framelessPip) {
       const pad = framelessInset * 2;
-      const bannerHeight =
-        silentBannerHeight > 0
-          ? Math.max(
-              silentBannerHeight,
-              silentBannerRef.current?.offsetHeight ?? 0,
-            )
-          : 0;
+      const bannerHeight = measureBannerHeight(
+        silentBannerHeight,
+        silentBannerRef.current,
+        errorBannerHeight,
+        errorBannerRef.current,
+      );
       const targetHeight =
         islandHeight + statusFooterHeight + bannerHeight + pad;
       const targetWidth = islandWidth + pad;
-      silentExpandedPipRef.current = bannerHeight > 0 ? pip : undefined;
+      bannerExpandedPipRef.current = bannerHeight > 0 ? pip : undefined;
       if (pip.innerHeight !== targetHeight || pip.innerWidth !== targetWidth) {
         void setVoicePipBounds("voice-mode", {
           expanded: false,
@@ -397,21 +414,25 @@ function MiniWindow({
     )
       return;
     const chromeHeight = Math.max(0, pip.outerHeight - pip.innerHeight);
-    if (silentBannerHeight > 0) {
-      const bannerHeight = Math.max(
+    if (bannerEstimateHeight > 0) {
+      const bannerHeight = measureBannerHeight(
         silentBannerHeight,
-        silentBannerRef.current?.offsetHeight ?? 0,
+        silentBannerRef.current,
+        errorBannerHeight,
+        errorBannerRef.current,
       );
       const targetHeight = islandHeight + bannerHeight + chromeHeight;
-      silentExpandedPipRef.current = pip;
+      bannerExpandedPipRef.current = pip;
       if (pip.outerHeight < targetHeight) animateFloated(pip, targetHeight);
       return;
     }
-    if (silentExpandedPipRef.current === pip) {
-      silentExpandedPipRef.current = undefined;
+    if (bannerExpandedPipRef.current === pip) {
+      bannerExpandedPipRef.current = undefined;
       animateFloated(pip, islandHeight + chromeHeight);
     }
   }, [
+    bannerEstimateHeight,
+    errorBannerHeight,
     framelessInset,
     framelessPip,
     open,
@@ -802,6 +823,35 @@ function MiniWindow({
             ) : null}
           </div>
         ) : null}
+        {errorBannerMessage ? (
+          <div
+            className="flex shrink-0 flex-col gap-1 border-t border-app-border bg-app-canvas px-3 py-1.5 text-[12px] leading-4 text-app-danger"
+            data-voice-mode-error=""
+            ref={errorBannerRef}
+            role="alert"
+          >
+            <p className="flex items-start gap-1.5">
+              <Icon
+                className="mt-[2px] shrink-0 text-app-danger"
+                icon={AlertCircleIcon}
+                size={12}
+              />
+              <span>{errorBannerMessage}</span>
+            </p>
+            {canSwitchToLocal ? (
+              <div className="flex flex-wrap items-center gap-2 pl-[18px]">
+                <VoiceLocalSpeechCtaButton
+                  onAfterNavigate={
+                    pip ? focusMainWindowFromVoicePip : undefined
+                  }
+                  policy={policy}
+                  tenantId={tenantId}
+                  variant="link"
+                />
+              </div>
+            ) : null}
+          </div>
+        ) : null}
         {/* In the page the conversation slides open and shut under the
             island with the chat's own resize timing; a floated window moves
             itself, with the same timing, over a conversation that holds
@@ -1061,6 +1111,22 @@ function writePosition(position: Position) {
   } catch {
     // Remembering the spot is a convenience only.
   }
+}
+
+function measureBannerHeight(
+  silentEstimate: number,
+  silentElement: HTMLElement | null,
+  errorEstimate: number,
+  errorElement: HTMLElement | null,
+) {
+  return (
+    (silentEstimate > 0
+      ? Math.max(silentEstimate, silentElement?.offsetHeight ?? 0)
+      : 0) +
+    (errorEstimate > 0
+      ? Math.max(errorEstimate, errorElement?.offsetHeight ?? 0)
+      : 0)
+  );
 }
 
 /**

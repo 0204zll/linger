@@ -109,6 +109,7 @@ export interface VoiceControlContextValue {
   stopCapture(): Promise<unknown>;
   targetAgentName?: string;
   targetRoomId?: string;
+  tenantId?: string;
   transcriptItems: VoiceTranscriptItem[];
   transcriptStatus: VoiceTranscriptStatus;
 }

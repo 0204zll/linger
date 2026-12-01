@@ -464,6 +464,55 @@ describe("Voice Mode microphone refusal", () => {
       status: "error",
       error:
         "Linger can't use the microphone. Allow Linger in System Settings › Privacy & Security › Microphone, then try again.",
+      errorCode: undefined,
     });
+  });
+
+  it("propagates structured errorCode from VoiceModeFailureError and clears it on retry", async () => {
+    const { VoiceModeFailureError } = await import("./voice-mode-errors");
+    const f = setup();
+    await f.controller.start();
+    f.fail(
+      new VoiceModeFailureError(
+        "Your Soniox balance or usage limit is used up.",
+        "asr_balance_exhausted",
+      ),
+    );
+    expect(f.controller.getState()).toMatchObject({
+      status: "error",
+      error: "Your Soniox balance or usage limit is used up.",
+      errorCode: "asr_balance_exhausted",
+      canRetry: false,
+    });
+
+    const send = vi
+      .fn<(turn: { id: string; text: string }) => Promise<void>>()
+      .mockRejectedValueOnce(
+        new VoiceModeFailureError("Delivery rejected", "asr_http_503"),
+      )
+      .mockResolvedValue(undefined);
+    const retryFixture = setup(send);
+    await retryFixture.controller.start();
+    retryFixture.receive({
+      kind: "turn",
+      id: "retry-error-code",
+      text: "retry me",
+      endOffsetMs: 100,
+    });
+    await tick();
+    expect(retryFixture.controller.getState()).toMatchObject({
+      status: "error",
+      error: "Delivery rejected",
+      errorCode: "asr_http_503",
+      canRetry: true,
+    });
+    await retryFixture.controller.retry();
+    expect(retryFixture.controller.getState()).toMatchObject({
+      error: undefined,
+      errorCode: undefined,
+      canRetry: false,
+      text: "",
+    });
+    expect(send).toHaveBeenCalledTimes(2);
   });
 });

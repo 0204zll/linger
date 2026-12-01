@@ -1,7 +1,15 @@
-import { render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter, useLocation } from "react-router";
 import { describe, expect, it } from "vitest";
 
-import type { TeamHubMessage } from "@/features/teamhub/teamhub-types";
+import { VoiceCapabilitiesContext } from "@/features/rooms/voice-control/voice-control-context";
+import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
+import type {
+  TeamHubMessage,
+  TeamHubVoiceMediaPolicy,
+} from "@/features/teamhub/teamhub-types";
+import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 
 import {
   resolveRoomLiveReplies,
@@ -94,6 +102,194 @@ describe("VoiceLiveDraftRow", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(
       "Voice Runtime stopped before readiness",
     );
+  });
+
+  it("renders Switch to Local Speech Model CTA on cloud ASR errors and opens LocalQuickSetupPanel", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const computerId = runtime.seed.localComputers[0]!.computer_id;
+    runtime.server
+      .on("GET", "/v0/tenants/{tenantId}/voice-settings", () => ({
+        keep_loaded_seconds: 900,
+        language: "auto",
+        local_computer_id: computerId,
+        silence_timeout_seconds: 0,
+        speech_provider: "auto" as const,
+        use_gpu: true,
+      }))
+      .on(
+        "GET",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech",
+        () => ({
+          available: true,
+          computer: {
+            computer_id: computerId,
+            display_name: "Studio Mac",
+            status: "online" as const,
+          },
+          models: [],
+          observed_at: "2026-12-01T10:00:00Z",
+          viewer_is_owner: true,
+        }),
+      );
+    const policy: TeamHubVoiceMediaPolicy = {
+      active_speech_provider: "cloud",
+      local_speech_available: true,
+      local_speech_enabled: true,
+      local_speech_ready: false,
+      soniox_key: { can_save: true, source: "stored" },
+      voice_available: true,
+      voice_media_supported: true,
+      xai_key: { can_save: true, source: "none" },
+    };
+
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <MemoryRouter>
+            <VoiceCapabilitiesContext
+              value={{ policy, voiceAvailable: true, voiceMedia: true }}
+            >
+              <VoiceLiveDraftRow
+                draft={{
+                  actor,
+                  error: "Your Soniox balance or usage limit is used up.",
+                  errorCode: "asr_balance_exhausted",
+                  statusLabel: "Voice input stopped",
+                  text: "",
+                }}
+              />
+            </VoiceCapabilitiesContext>
+          </MemoryRouter>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+
+    const cta = screen.getByRole("button", {
+      name: "Switch to Local Speech Model",
+    });
+    fireEvent.click(cta);
+    expect(
+      await screen.findByRole("radio", { name: /On this computer/ }),
+    ).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("navigates to ?tab=local without runtime and omits CTA on SaaS, local ASR, or mic errors", () => {
+    function LocationProbe() {
+      const location = useLocation();
+      return (
+        <span data-testid="draft-location">
+          {location.pathname}
+          {location.search}
+        </span>
+      );
+    }
+
+    const basePolicy: TeamHubVoiceMediaPolicy = {
+      active_speech_provider: "cloud",
+      local_speech_available: true,
+      local_speech_enabled: true,
+      local_speech_ready: true,
+      soniox_key: { can_save: true, source: "stored" },
+      voice_available: true,
+      voice_media_supported: true,
+      xai_key: { can_save: true, source: "none" },
+    };
+
+    const view = render(
+      <MemoryRouter initialEntries={["/t/tenant-1/rooms/room-1/chat"]}>
+        <VoiceCapabilitiesContext
+          value={{ policy: basePolicy, voiceAvailable: true, voiceMedia: true }}
+        >
+          <VoiceLiveDraftRow
+            draft={{
+              actor,
+              error: "Cannot reach the voice service.",
+              errorCode: "network_timeout",
+              statusLabel: "Voice input stopped",
+              text: "",
+            }}
+            tenantId="tenant-1"
+          />
+        </VoiceCapabilitiesContext>
+        <LocationProbe />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Switch to Local Speech" }),
+    );
+    expect(screen.getByTestId("draft-location")).toHaveTextContent(
+      "/t/tenant-1/settings/voice?tab=local",
+    );
+
+    // SaaS (local_speech_enabled: false) omits the CTA.
+    view.rerender(
+      <MemoryRouter>
+        <VoiceCapabilitiesContext
+          value={{
+            policy: { ...basePolicy, local_speech_enabled: false },
+            voiceAvailable: true,
+            voiceMedia: true,
+          }}
+        >
+          <VoiceLiveDraftRow
+            draft={{
+              actor,
+              error: "Your Soniox balance or usage limit is used up.",
+              errorCode: "asr_balance_exhausted",
+              statusLabel: "Voice input stopped",
+              text: "",
+            }}
+          />
+        </VoiceCapabilitiesContext>
+      </MemoryRouter>,
+    );
+    expect(
+      screen.queryByRole("button", { name: /Switch to Local Speech/ }),
+    ).toBeNull();
+
+    // Local ASR failure omits the CTA.
+    view.rerender(
+      <MemoryRouter>
+        <VoiceCapabilitiesContext
+          value={{ policy: basePolicy, voiceAvailable: true, voiceMedia: true }}
+        >
+          <VoiceLiveDraftRow
+            draft={{
+              actor,
+              error: "The speech model on this computer failed to load.",
+              errorCode: "local_asr_model_failed",
+              statusLabel: "Voice input stopped",
+              text: "",
+            }}
+          />
+        </VoiceCapabilitiesContext>
+      </MemoryRouter>,
+    );
+    expect(
+      screen.queryByRole("button", { name: /Switch to Local Speech/ }),
+    ).toBeNull();
+
+    // Microphone error (no errorCode) omits the CTA.
+    view.rerender(
+      <MemoryRouter>
+        <VoiceCapabilitiesContext
+          value={{ policy: basePolicy, voiceAvailable: true, voiceMedia: true }}
+        >
+          <VoiceLiveDraftRow
+            draft={{
+              actor,
+              error: "Microphone permission was denied",
+              statusLabel: "Voice input stopped",
+              text: "",
+            }}
+          />
+        </VoiceCapabilitiesContext>
+      </MemoryRouter>,
+    );
+    expect(
+      screen.queryByRole("button", { name: /Switch to Local Speech/ }),
+    ).toBeNull();
   });
 });
 

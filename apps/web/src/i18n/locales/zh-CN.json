@@ -4109,5 +4109,9 @@
     "ttsErrorModelUnknown": "这台电脑未识别该 TTS 模型。",
     "ttsErrorPlatformUnsupported": "这台电脑的平台暂不支持该 TTS 模型。",
     "ttsErrorForbidden": "仅这台电脑的所有者可更改本地 TTS 模型。"
+  },
+  "voiceSpeechSwitch": {
+    "switchToLocalModel": "切换到本地语音模型",
+    "switchToLocal": "切换到本地语音"
   }
 }

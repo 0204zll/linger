@@ -544,5 +544,162 @@ describe("PocketNoteLauncher", () => {
       await act(async () => undefined);
       expect(screen.queryByRole("button", { name: "Dictate" })).toBeNull();
     });
+
+    it("shows Switch to Local Speech Model CTA on cloud ASR error and opens LocalQuickSetupPanel", async () => {
+      const { VoiceModeFailureError } =
+        await import("../chat/voice-mode/voice-mode-errors");
+      voice.open.mockRejectedValueOnce(
+        new VoiceModeFailureError(
+          "Your Soniox balance or usage limit is used up.",
+          "asr_balance_exhausted",
+        ),
+      );
+      const runtime = createTestTeamHubRuntime();
+      const computerId = runtime.seed.localComputers[0]!.computer_id;
+      runtime.server
+        .on("GET", "/v0/tenants/{tenantId}/me/pocket-notes", () => page)
+        .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () => ({
+          active_speech_provider: "cloud",
+          local_speech_available: true,
+          local_speech_enabled: true,
+          local_speech_ready: false,
+          soniox_key: { can_save: true, source: "stored" },
+          voice_available: true,
+          voice_media_supported: true,
+          xai_key: { can_save: true, source: "none" },
+        }))
+        .on("GET", "/v0/tenants/{tenantId}/voice-settings", () => ({
+          keep_loaded_seconds: 900,
+          language: "auto",
+          local_computer_id: computerId,
+          silence_timeout_seconds: 0,
+          speech_provider: "auto" as const,
+          use_gpu: true,
+        }))
+        .on(
+          "GET",
+          "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech",
+          () => ({
+            available: true,
+            computer: {
+              computer_id: computerId,
+              display_name: "Studio Mac",
+              status: "online" as const,
+            },
+            models: [],
+            observed_at: "2026-12-01T10:00:00Z",
+            viewer_is_owner: true,
+          }),
+        );
+
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <TeamHubRuntimeProvider runtime={runtime}>
+            <PocketNoteLauncher
+              anotherMeRoomId="room-another-me"
+              tenantId="tenant-1"
+            />
+          </TeamHubRuntimeProvider>
+        </QueryClientProvider>,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Pocket Notes" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Dictate" }));
+
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveAttribute("data-pocket-dictation-error", "");
+      expect(alert).toHaveTextContent(
+        "Your Soniox balance or usage limit is used up.",
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "Switch to Local Speech Model" }),
+      );
+      expect(
+        await screen.findByRole("radio", { name: /On this computer/ }),
+      ).toHaveAttribute("aria-checked", "true");
+    });
+
+    it("omits Switch to Local Speech CTA on SaaS, local ASR failure, and mic failure", async () => {
+      const { VoiceModeFailureError } =
+        await import("../chat/voice-mode/voice-mode-errors");
+      const localEnabledPolicy = {
+        active_speech_provider: "cloud" as const,
+        local_speech_available: true,
+        local_speech_enabled: true,
+        local_speech_ready: false,
+        soniox_key: { can_save: true, source: "stored" as const },
+        voice_available: true,
+        voice_media_supported: true,
+        xai_key: { can_save: true, source: "none" as const },
+      };
+
+      const scenarios = [
+        {
+          error: new VoiceModeFailureError(
+            "Your Soniox balance or usage limit is used up.",
+            "asr_balance_exhausted",
+          ),
+          expectedText: "Your Soniox balance or usage limit is used up.",
+          policy: {
+            ...localEnabledPolicy,
+            local_speech_available: false,
+            local_speech_enabled: false,
+          },
+        },
+        {
+          error: new VoiceModeFailureError(
+            "The speech model on this computer failed to load.",
+            "local_asr_model_failed",
+          ),
+          expectedText: "The speech model on this computer failed to load.",
+          policy: localEnabledPolicy,
+        },
+        {
+          error: new DOMException("Permission denied", "NotAllowedError"),
+          expectedText: "Microphone permission was denied",
+          policy: localEnabledPolicy,
+        },
+      ];
+
+      for (const scenario of scenarios) {
+        voice.open.mockRejectedValueOnce(scenario.error);
+        const view = render(
+          <QueryClientProvider client={new QueryClient()}>
+            <TeamHubRuntimeProvider
+              runtime={(() => {
+                const runtime = createTestTeamHubRuntime();
+                runtime.server
+                  .on(
+                    "GET",
+                    "/v0/tenants/{tenantId}/me/pocket-notes",
+                    () => page,
+                  )
+                  .on(
+                    "GET",
+                    "/v0/tenants/{tenantId}/voice-media-policy",
+                    () => scenario.policy,
+                  );
+                return runtime;
+              })()}
+            >
+              <PocketNoteLauncher
+                anotherMeRoomId="room-another-me"
+                tenantId="tenant-1"
+              />
+            </TeamHubRuntimeProvider>
+          </QueryClientProvider>,
+        );
+        fireEvent.click(screen.getByRole("button", { name: "Pocket Notes" }));
+        fireEvent.click(await screen.findByRole("button", { name: "Dictate" }));
+
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+          scenario.expectedText,
+        );
+        expect(
+          screen.queryByRole("button", { name: /Switch to Local Speech/ }),
+        ).toBeNull();
+        view.unmount();
+      }
+    });
   });
 });
