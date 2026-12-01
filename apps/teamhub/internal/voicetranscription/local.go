@@ -1,0 +1,317 @@
+package voicetranscription
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"math"
+	"mime/multipart"
+	"net/http"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	agentapi "github.com/simplexai-labs/linger/contracts-go/nodeservicesinternal"
+)
+
+const (
+	localArchiveRequestTimeout = 75 * time.Second
+	maxLocalResponseBytes      = 4 << 20
+)
+
+// LocalConfig configures archive transcription through Node Services' local ASR
+// relay or a direct OpenAI-compatible local speech sidecar.
+type LocalConfig struct {
+	RelayURL   string
+	RelayToken string
+	DirectURL  string
+	HTTPClient *http.Client
+}
+
+// LocalTarget identifies the Computer and local speech model that recorded a
+// VoiceSession.
+type LocalTarget struct {
+	TenantID          string
+	OwnerActorID      string
+	ComputerID        string
+	ModelID           string
+	Language          string
+	UseGPU            *bool
+	KeepLoadedSeconds *int
+}
+
+// LocalTranscriber transcribes bounded 16 kHz mono PCM archive blocks through
+// the owner's Local Computer speech sidecar (relayed via Node Services) or a
+// direct local speech URL.
+type LocalTranscriber struct {
+	relayClient *agentapi.ClientWithResponses
+	directURL   string
+	httpClient  *http.Client
+	target      LocalTarget
+}
+
+// NewLocalTranscriber validates cfg and target and returns an ArchiveTranscriber
+// backed by local speech.
+func NewLocalTranscriber(cfg LocalConfig, target LocalTarget) (*LocalTranscriber, error) {
+	httpClient := cfg.HTTPClient
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: localArchiveRequestTimeout}
+	}
+	var relayClient *agentapi.ClientWithResponses
+	relayURL := strings.TrimSpace(cfg.RelayURL)
+	relayToken := strings.TrimSpace(cfg.RelayToken)
+	if strings.TrimSpace(target.ComputerID) != "" && relayURL != "" && relayToken != "" {
+		if strings.TrimSpace(target.TenantID) == "" || strings.TrimSpace(target.OwnerActorID) == "" {
+			return nil, errors.New("local speech relay target requires tenant_id and owner_actor_id")
+		}
+		if err := validateHTTPOriginURL(relayURL, false); err != nil {
+			return nil, err
+		}
+		authorize := agentapi.WithRequestEditorFn(func(_ context.Context, request *http.Request) error {
+			request.Header.Set("Authorization", "Bearer "+relayToken)
+			return nil
+		})
+		client, err := agentapi.NewClientWithResponses(
+			strings.TrimRight(relayURL, "/"),
+			agentapi.WithHTTPClient(httpClient),
+			authorize,
+		)
+		if err != nil {
+			return nil, err
+		}
+		relayClient = client
+	}
+	directURL := strings.TrimRight(strings.TrimSpace(cfg.DirectURL), "/")
+	if directURL != "" {
+		if err := validateHTTPOriginURL(directURL, true); err != nil {
+			return nil, err
+		}
+	}
+	if relayClient == nil && directURL == "" {
+		return nil, ErrProviderNotConfigured
+	}
+	return &LocalTranscriber{
+		relayClient: relayClient,
+		directURL:   directURL,
+		httpClient:  httpClient,
+		target:      target,
+	}, nil
+}
+
+func validateHTTPOriginURL(raw string, allowPath bool) error {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" ||
+		(parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.User != nil ||
+		parsed.RawQuery != "" || parsed.Fragment != "" {
+		return errors.New("local voice transcription URL must be an absolute HTTP URL without credentials, query, or fragment")
+	}
+	if !allowPath && parsed.Path != "" && parsed.Path != "/" {
+		return errors.New("local voice transcription relay URL must be an origin without a path")
+	}
+	return nil
+}
+
+// TranscribeArchivePCM transcribes one bounded 16 kHz mono PCM block through
+// the configured local speech backend.
+func (t *LocalTranscriber) TranscribeArchivePCM(ctx context.Context, pcm []byte) ([]StreamingResult, error) {
+	if len(pcm) == 0 || len(pcm)%2 != 0 || len(pcm) > 60*16000*2 {
+		return nil, ErrInvalidInput
+	}
+	ctx, cancel := context.WithTimeout(ctx, localArchiveRequestTimeout)
+	defer cancel()
+	wav := wrapPCM16MonoWAV(pcm, 16000)
+	totalMS := int64(len(pcm) / 32)
+	if t.relayClient != nil {
+		return t.transcribeViaRelay(ctx, wav, totalMS)
+	}
+	if t.directURL != "" {
+		return t.transcribeDirect(ctx, wav, totalMS)
+	}
+	return nil, ErrProviderNotConfigured
+}
+
+type localSegment struct {
+	Start float64 `json:"start"`
+	End   float64 `json:"end"`
+	Text  string  `json:"text"`
+}
+
+func (t *LocalTranscriber) transcribeViaRelay(ctx context.Context, wav []byte, totalMS int64) ([]StreamingResult, error) {
+	body := agentapi.LocalAsrTranscribeRequest{
+		TenantId:          t.target.TenantID,
+		OwnerActorId:      t.target.OwnerActorID,
+		ComputerId:        t.target.ComputerID,
+		UseGpu:            t.target.UseGPU,
+		KeepLoadedSeconds: t.target.KeepLoadedSeconds,
+		AudioWavBase64:    base64.StdEncoding.EncodeToString(wav),
+	}
+	if modelID := strings.TrimSpace(t.target.ModelID); modelID != "" {
+		body.ModelId = &modelID
+	}
+	if language := strings.TrimSpace(t.target.Language); language != "" {
+		body.Language = &language
+	}
+	response, err := t.relayClient.TranscribeLocalAsrWithResponse(ctx, body)
+	if err != nil {
+		return nil, mapProviderTransportError(ctx, err)
+	}
+	if statusErr := mapLocalHTTPStatus(response.StatusCode()); statusErr != nil {
+		return nil, statusErr
+	}
+	if response.JSON200 == nil {
+		return nil, ErrInvalidProviderResponse
+	}
+	var segments []localSegment
+	if response.JSON200.Segments != nil {
+		segments = make([]localSegment, 0, len(*response.JSON200.Segments))
+		for _, seg := range *response.JSON200.Segments {
+			segments = append(segments, localSegment{
+				Start: float64(seg.Start),
+				End:   float64(seg.End),
+				Text:  seg.Text,
+			})
+		}
+	}
+	return localSegments(response.JSON200.Text, segments, totalMS), nil
+}
+
+func (t *LocalTranscriber) transcribeDirect(ctx context.Context, wav []byte, totalMS int64) ([]StreamingResult, error) {
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	part, err := writer.CreateFormFile("file", "archive.wav")
+	if err != nil {
+		return nil, ErrProviderFailure
+	}
+	if _, err := part.Write(wav); err != nil {
+		return nil, ErrProviderFailure
+	}
+	model := strings.TrimSpace(t.target.ModelID)
+	if model == "" {
+		model = "default"
+	}
+	_ = writer.WriteField("model", model)
+	_ = writer.WriteField("response_format", "verbose_json")
+	if lang := strings.TrimSpace(t.target.Language); lang != "" && lang != "auto" {
+		_ = writer.WriteField("language", lang)
+	}
+	if t.target.UseGPU != nil {
+		_ = writer.WriteField("use_gpu", strconv.FormatBool(*t.target.UseGPU))
+	}
+	if t.target.KeepLoadedSeconds != nil {
+		_ = writer.WriteField("keep_loaded_seconds", strconv.Itoa(*t.target.KeepLoadedSeconds))
+	}
+	if err := writer.Close(); err != nil {
+		return nil, ErrProviderFailure
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.directURL+"/v1/audio/transcriptions", &body)
+	if err != nil {
+		return nil, ErrProviderFailure
+	}
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	resp, err := t.httpClient.Do(req)
+	if err != nil {
+		return nil, mapProviderTransportError(ctx, err)
+	}
+	defer resp.Body.Close()
+	if statusErr := mapLocalHTTPStatus(resp.StatusCode); statusErr != nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, statusErr
+	}
+	var parsed struct {
+		Text     string         `json:"text"`
+		Segments []localSegment `json:"segments"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxLocalResponseBytes)).Decode(&parsed); err != nil {
+		return nil, ErrInvalidProviderResponse
+	}
+	return localSegments(parsed.Text, parsed.Segments, totalMS), nil
+}
+
+// mapLocalHTTPStatus maps local ASR relay and sidecar statuses to recovery
+// errors. Computer offline (503) and temporary absence (404) stay retryable so
+// recovery resumes once the owner's machine reconnects.
+func mapLocalHTTPStatus(status int) error {
+	switch {
+	case status >= 200 && status < 300:
+		return nil
+	case status == http.StatusTooManyRequests:
+		return ErrProviderRateLimited
+	case status == http.StatusGatewayTimeout:
+		return ErrProviderTimeout
+	case status == http.StatusNotFound:
+		return ErrProviderFailure
+	case status >= 400 && status < 500:
+		return ErrProviderRejected
+	default:
+		return ErrProviderFailure
+	}
+}
+
+func localSegments(text string, raw []localSegment, totalMS int64) []StreamingResult {
+	if totalMS <= 0 {
+		return nil
+	}
+	ordered := make([]localSegment, 0, len(raw))
+	for _, seg := range raw {
+		if strings.TrimSpace(seg.Text) == "" {
+			continue
+		}
+		ordered = append(ordered, seg)
+	}
+	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].Start < ordered[j].Start })
+	out := make([]StreamingResult, 0, len(ordered))
+	var previousEnd int64
+	for _, seg := range ordered {
+		trimmed := strings.TrimSpace(seg.Text)
+		if trimmed == "" {
+			continue
+		}
+		startMS := clampInt64(int64(math.Round(seg.Start*1000)), 0, totalMS)
+		endMS := clampInt64(int64(math.Round(seg.End*1000)), 0, totalMS)
+		if startMS < previousEnd {
+			startMS = previousEnd
+		}
+		if startMS >= totalMS {
+			continue
+		}
+		if endMS <= startMS {
+			endMS = min(totalMS, startMS+1)
+		}
+		out = append(out, StreamingResult{
+			Text:        trimmed,
+			StartMS:     startMS,
+			EndMS:       endMS,
+			ProcessedMS: totalMS,
+			Final:       true,
+		})
+		previousEnd = endMS
+	}
+	if len(out) > 0 {
+		return out
+	}
+	if trimmed := strings.TrimSpace(text); trimmed != "" {
+		return []StreamingResult{{
+			Text:        trimmed,
+			StartMS:     0,
+			EndMS:       totalMS,
+			ProcessedMS: totalMS,
+			Final:       true,
+		}}
+	}
+	return nil
+}
+
+func clampInt64(value, low, high int64) int64 {
+	if value < low {
+		return low
+	}
+	if value > high {
+		return high
+	}
+	return value
+}

@@ -69,6 +69,8 @@ export interface VoiceControlContextValue {
   }): Promise<() => Promise<void>>;
   /** Binds the microphone a voice input actually opened. */
   adoptMicrophone?(deviceId: string | undefined): Promise<void>;
+  /** Applies an updated Capture returned by an out-of-band action such as recovery retry. */
+  applyCapture?(capture: TeamHubVoiceCapture): void;
   boundDevice?: VoiceMicrophoneDevice;
   captureSyncStatus: VoiceCaptureSyncStatus;
   captureState: VoiceCaptureState;

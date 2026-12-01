@@ -184,7 +184,7 @@ func (s *Service) processMaterialization(ctx context.Context, captureID string) 
 		return ErrCaptureConflict
 	}
 	var source store.CaptureMediaOutput
-	ready, err := s.archiveTranscriberReady(ctx)
+	_, _, _, ready, err := s.resolveArchiveRecovery(ctx, captureID)
 	if err != nil {
 		return err
 	}

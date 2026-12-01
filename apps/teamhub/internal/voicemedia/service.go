@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -21,13 +22,14 @@ import (
 var ErrNoActiveCapture = fmt.Errorf("no active Voice Capture: %w", pgx.ErrNoRows)
 
 type Service struct {
-	pool                *pgxpool.Pool
-	queries             *store.Queries
-	provider            provider
-	materializer        materializer
-	documents           *document.Service
-	archiveASR          voicetranscription.ArchiveTranscriber
-	normalizeTranscript func(string) string
+	pool                 *pgxpool.Pool
+	queries              *store.Queries
+	provider             provider
+	materializer         materializer
+	documents            *document.Service
+	archiveASR           voicetranscription.ArchiveTranscriber
+	localArchiveResolver func(SpeechDispatchConfig) (voicetranscription.ArchiveTranscriber, bool)
+	normalizeTranscript  func(string) string
 	// Concurrent provider calls per archive recovery; values below 1 run serially.
 	archiveRecoveryConcurrency int
 }
@@ -37,6 +39,12 @@ type Service struct {
 // transcript checks.
 func (s *Service) SetArchiveTranscriber(asr voicetranscription.ArchiveTranscriber, normalize func(string) string) {
 	s.archiveASR, s.normalizeTranscript = asr, normalize
+}
+
+// SetLocalArchiveTranscriber enables archive transcript recovery for Capture
+// sessions that were recorded with local speech.
+func (s *Service) SetLocalArchiveTranscriber(resolve func(SpeechDispatchConfig) (voicetranscription.ArchiveTranscriber, bool)) {
+	s.localArchiveResolver = resolve
 }
 
 // archiveTranscriberReady reports whether archive recovery can transcribe
@@ -53,6 +61,56 @@ func (s *Service) archiveTranscriberReady(ctx context.Context) (bool, error) {
 		return keyed.Ready(ctx)
 	}
 	return true, nil
+}
+
+func (s *Service) captureSpeechConfig(ctx context.Context, captureID string) (SpeechDispatchConfig, error) {
+	if s.pool == nil || captureID == "" {
+		return SpeechDispatchConfig{}, nil
+	}
+	var raw []byte
+	err := s.pool.QueryRow(ctx, "SELECT voice.speech_config FROM capture_sessions capture JOIN voice_sessions voice ON voice.id=capture.voice_session_id WHERE capture.id=$1", captureID).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) || len(raw) == 0 {
+		return SpeechDispatchConfig{}, nil
+	}
+	if err != nil {
+		return SpeechDispatchConfig{}, err
+	}
+	var cfg SpeechDispatchConfig
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return SpeechDispatchConfig{}, fmt.Errorf("decode voice session speech_config: %w", err)
+	}
+	return cfg, nil
+}
+
+// resolveArchiveRecovery selects the archive transcriber, block windowing, and
+// concurrency for one Capture based on its session's persisted speech_config.
+func (s *Service) resolveArchiveRecovery(ctx context.Context, captureID string) (voicetranscription.ArchiveTranscriber, recoveryBlockOptions, int, bool, error) {
+	speechCfg, err := s.captureSpeechConfig(ctx, captureID)
+	if err != nil {
+		return nil, defaultRecoveryBlockOptions, 0, false, err
+	}
+	return s.resolveArchiveRecoveryForSpeech(ctx, speechCfg)
+}
+
+func (s *Service) resolveArchiveRecoveryForSpeech(ctx context.Context, speechCfg SpeechDispatchConfig) (voicetranscription.ArchiveTranscriber, recoveryBlockOptions, int, bool, error) {
+	if speechCfg.Provider == "local" {
+		if s.localArchiveResolver == nil {
+			return nil, localRecoveryBlockOptions, 1, false, nil
+		}
+		asr, ok := s.localArchiveResolver(speechCfg)
+		if !ok || asr == nil {
+			return nil, localRecoveryBlockOptions, 1, false, nil
+		}
+		// Local speech sidecars decode one request at a time and omit word
+		// timestamps, so archive recovery runs serially on shorter non-overlapping
+		// quiet-cut blocks.
+		return asr, localRecoveryBlockOptions, 1, true, nil
+	}
+	ready, err := s.archiveTranscriberReady(ctx)
+	if err != nil || !ready {
+		return nil, defaultRecoveryBlockOptions, s.archiveRecoveryConcurrency, false, err
+	}
+	return s.archiveASR, defaultRecoveryBlockOptions, s.archiveRecoveryConcurrency, true, nil
 }
 
 func (s *Service) SetArchiveRecoveryConcurrency(limit int) {

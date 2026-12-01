@@ -289,6 +289,11 @@ func runFakeSpeechTool(state string, args []string) int {
 	switch verb {
 	case "download", "load":
 		fmt.Println(`{"schema":"localmodels.speech-event/v1","event":"progress","done_bytes":10,"total_bytes":100}`)
+		if verb == "load" {
+			if hold, err := os.ReadFile(filepath.Join(state, "speech-load-hold-model")); err == nil && len(args) >= 2 && strings.TrimSpace(string(hold)) == args[1] {
+				time.Sleep(10 * time.Second)
+			}
+		}
 		return 0
 	case "configure":
 		fmt.Println(`{"schema":"localmodels.speech-config/v1","config":{"language":"zh"}}`)

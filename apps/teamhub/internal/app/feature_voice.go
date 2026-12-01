@@ -36,8 +36,9 @@ func (e voiceReconcileStatusError) Error() string {
 // with voice off. Whether a provider can be used is decided at each
 // use from the configuration in effect then: an enrolled Computer with ready
 // local speech (or VOICE_LOCAL_ASR_URL) while LINGER_LOCAL_SPEECH is on, or a
-// Soniox key (environment, else saved in the product) enables transcription (Recording, dictation and Pocket
-// Notes), with Soniox also backing archive recovery; xAI enables Live alone.
+// Soniox key (environment, else saved in the product) enables transcription
+// (Recording, dictation and Pocket Notes) and archive recovery for sessions
+// recorded on that provider; xAI enables Live alone.
 // With voice media off voice stays off: the Voice Runtime callbacks answer not
 // found, the Voice media policy reports nothing available, and no voice
 // retention rule or job exists. With voice on and neither local speech nor any
@@ -104,6 +105,28 @@ func (a *App) buildVoiceMedia(cfg config.Config, injected voicemedia.Plane, obje
 	}
 	if err != nil {
 		return nil, err
+	}
+	if cfg.Voice.LocalSpeechEnabled {
+		localCfg := voicetranscription.LocalConfig{
+			RelayURL:   cfg.NodeServicesURL,
+			RelayToken: cfg.NodeServicesInternalToken,
+			DirectURL:  cfg.Voice.LocalASRURL,
+		}
+		service.SetLocalArchiveTranscriber(func(speech voicemedia.SpeechDispatchConfig) (voicetranscription.ArchiveTranscriber, bool) {
+			transcriber, buildErr := voicetranscription.NewLocalTranscriber(localCfg, voicetranscription.LocalTarget{
+				TenantID:          speech.TenantID,
+				OwnerActorID:      speech.OwnerActorID,
+				ComputerID:        speech.ComputerID,
+				ModelID:           speech.ModelID,
+				Language:          speech.Language,
+				UseGPU:            speech.UseGPU,
+				KeepLoadedSeconds: speech.KeepLoadedSeconds,
+			})
+			if buildErr != nil {
+				return nil, false
+			}
+			return transcriber, true
+		})
 	}
 	a.voiceRecordings = recordings
 	return service, nil

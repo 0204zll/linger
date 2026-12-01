@@ -1924,4 +1924,85 @@ describe("LiveKit voice input lifecycle", () => {
       runtime.server.requestsTo("POST", "/v0/rooms/{roomId}/voice-sessions"),
     ).toHaveLength(sessionsAfterUnmount);
   });
+
+  it("stops polling a paused transcript recovery and resumes polling after Retry", async () => {
+    const runtime = createTestTeamHubRuntime();
+    acceptVoice(runtime);
+    let currentCapture: TeamHubVoiceCapture = {
+      id: "capture_paused",
+      room_id: "room-another-me",
+      voice_session_id: "voice_session_paused",
+      status: "recovering",
+      transcript_recovery_status: "failed",
+      requested_start_offset_ms: 0,
+      gap_count: 0,
+      gap_duration_ms: 0,
+      created_at: "2026-09-19T00:00:00Z",
+      updated_at: "2026-09-19T00:00:01Z",
+    };
+    runtime.server.on(
+      "GET",
+      "/v0/rooms/{roomId}/active-voice-capture",
+      () => currentCapture,
+    );
+    const getCapture = vi.fn(() => {
+      if (currentCapture.transcript_recovery_status === "pending") {
+        currentCapture = {
+          ...currentCapture,
+          status: "finalized",
+          transcript_recovery_status: "succeeded",
+        };
+      }
+      return currentCapture;
+    });
+    runtime.server.on(
+      "GET",
+      "/v0/voice-captures/{captureSessionId}",
+      getCapture,
+    );
+    runtime.server.on(
+      "POST",
+      "/v0/voice-captures/{captureSessionId}/transcript-recovery/retry",
+      () => {
+        currentCapture = {
+          ...currentCapture,
+          transcript_recovery_status: "pending",
+        };
+        return currentCapture;
+      },
+    );
+
+    const view = render(
+      <TeamHubRuntimeProvider runtime={runtime}>
+        <MemoryRouter>
+          <LiveKitVoiceControlProvider tenantId="tenant-northstar">
+            <ListenerState />
+            <VoiceFocusSurface onExit={vi.fn()} />
+          </LiveKitVoiceControlProvider>
+        </MemoryRouter>
+      </TeamHubRuntimeProvider>,
+    );
+    try {
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: "Retry transcription" }),
+        ).toBeVisible(),
+      );
+      const readsWhilePaused = getCapture.mock.calls.length;
+      await new Promise((resolve) => setTimeout(resolve, 1_100));
+      expect(getCapture).toHaveBeenCalledTimes(readsWhilePaused);
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Retry transcription" }),
+      );
+      await waitFor(() =>
+        expect(screen.getByLabelText("capture")).toHaveTextContent(
+          "completed:capture_paused",
+        ),
+      );
+      expect(getCapture.mock.calls.length).toBeGreaterThan(readsWhilePaused);
+    } finally {
+      view.unmount();
+    }
+  });
 });

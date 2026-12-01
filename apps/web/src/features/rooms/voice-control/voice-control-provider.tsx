@@ -75,6 +75,7 @@ function useVoiceControlProviderValue(
     microphoneSilent,
     partialTranscript,
     selectedDeviceId,
+    setCapture,
     stopFailure,
     targetAgentName,
     targetRoomId,
@@ -281,6 +282,7 @@ function useVoiceControlProviderValue(
     () => ({
       acquireComposerMicrophone,
       adoptMicrophone,
+      applyCapture: setCapture,
       boundDevice,
       captureSyncStatus,
       captureState,
@@ -314,6 +316,7 @@ function useVoiceControlProviderValue(
     [
       acquireComposerMicrophone,
       adoptMicrophone,
+      setCapture,
       boundDevice,
       captureSyncStatus,
       captureState,

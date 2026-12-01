@@ -31,7 +31,11 @@
   relaying `execute:local_asr_transcribe` to the local loopback speech sidecar.
   A download or load is answered once the kit prints its first line; one that
   misses the answer deadline keeps running and is still supervised, so its
-  progress snapshots are published.
+  progress snapshots are published. `SpeechLibrary` serializes `load`, `unload`,
+  `configure`, and sidecar startup (`ensureSidecar`), terminates any superseded
+  in-flight `load` subprocess, and unloads a previously loaded distinct model
+  before loading the next one so switching speech models does not spawn
+  duplicate sidecars.
   A runtime in state `error` has its detail (the kit's `runtime.error`, else a
   generic `RUNTIME_ERROR`) copied onto the active or configured model's
   `error` without changing that model's state, and the first sidecar

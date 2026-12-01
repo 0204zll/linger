@@ -414,7 +414,11 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   `POST /v0/agent-runtime/local-computers/local-speech` publishing
   `local-speech` invalidations). `voice_sessions.speech_config` persists the
   resolved `SpeechDispatchConfig` for a session so LiveKit dispatch metadata
-  stays identical across reconnects and reconciles. `VoiceMediaPolicy` keeps
+  stays identical across reconnects and reconciles, and archive transcript
+  recovery routes `provider: "local"` sessions back to local ASR (via Node
+  Services `/internal/v1/voice/local-asr/transcribe` or `VOICE_LOCAL_ASR_URL`,
+  serially on 25 s non-overlapping quiet-cut blocks without requiring a Soniox
+  key) while cloud sessions continue recovering through Soniox. `VoiceMediaPolicy` keeps
   `voice_media_supported` as the unified boolean while adding optional
   `active_speech_provider`, `local_speech_enabled`, `local_speech_available`,
   and `local_speech_ready`.

@@ -185,6 +185,8 @@ type SpeechLibrary struct {
 	probedToolVersion string
 	sidecarBaseURL    string
 	sidecarKeyFile    string
+	lastLoadedModel   string
+	activeLoad        *runningSpeechLoad
 	lastEffectiveDev  string
 	lastFallbackRsn   string
 	// transcribeFailing is true from a sidecar transcription failure until
@@ -205,6 +207,12 @@ func newLoopbackSpeechHTTPClient() *http.Client {
 		Timeout:   defaultSpeechHTTPTimeout,
 		Transport: transport,
 	}
+}
+
+type runningSpeechLoad struct {
+	model string
+	cmd   *exec.Cmd
+	done  <-chan struct{}
 }
 
 // NewSpeech returns a SpeechLibrary. Close stops supervision goroutines.
@@ -353,6 +361,11 @@ func (s *SpeechLibrary) Refresh(ctx context.Context) wire.LocalSpeechSnapshot {
 	if snap.Runtime != nil {
 		s.lastEffectiveDev = snap.Runtime.EffectiveDevice
 		s.lastFallbackRsn = snap.Runtime.FallbackReason
+		if snap.Runtime.ActiveModel != "" {
+			s.lastLoadedModel = snap.Runtime.ActiveModel
+		} else if s.activeLoad == nil && (snap.Runtime.State == "stopped" || snap.Runtime.State == "standby") {
+			s.lastLoadedModel = ""
+		}
 	}
 	s.mu.Unlock()
 	s.ensureSpeechPlatformPreload()
@@ -420,8 +433,20 @@ func (s *SpeechLibrary) Act(ctx context.Context, action SpeechAction, deadline t
 	if detail, unsupported := s.cachedSpeechUnsupported(); unsupported {
 		return &wire.LocalSpeechActionRefusal{Code: CodeSpeechUnsupported, Detail: clip(detail, 4000)}, true
 	}
-	if action.Name == SpeechActionDownload || action.Name == SpeechActionLoad {
+	if action.Name == SpeechActionDownload {
 		return s.startStreamingAction(ctx, action, deadline)
+	}
+	if action.Name == SpeechActionLoad {
+		return s.loadSpeechModel(ctx, action, deadline)
+	}
+	if action.Name == SpeechActionUnload || action.Name == SpeechActionConfigure {
+		s.startMu.Lock()
+		defer s.startMu.Unlock()
+		if action.Name == SpeechActionUnload {
+			if !s.stopSupersededLoad(ctx, deadline) {
+				return nil, false
+			}
+		}
 	}
 	runCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
@@ -444,6 +469,13 @@ func (s *SpeechLibrary) Act(ctx context.Context, action SpeechAction, deadline t
 		return &wire.LocalSpeechActionRefusal{Code: CodeToolFailed, Detail: clip(detail, 4000)}, true
 	}
 	s.setSpeechSupport(speechSupportYes, "")
+	if action.Name == SpeechActionUnload {
+		s.mu.Lock()
+		s.sidecarBaseURL = ""
+		s.sidecarKeyFile = ""
+		s.lastLoadedModel = ""
+		s.mu.Unlock()
+	}
 	// Refresh immediately so callers read the updated snapshot right away, but
 	// run on a tracked goroutine and bound waiting to deadline-500ms so
 	// contention on refreshMu never causes Act to answer after expiresAt.
@@ -466,6 +498,101 @@ func (s *SpeechLibrary) Act(ctx context.Context, action SpeechAction, deadline t
 		}
 	}
 	return nil, true
+}
+
+// loadSpeechModel serializes speech model switches, cancels any superseded
+// in-flight load, and unloads a previously loaded different model before
+// starting the new load so switching engines cannot leave duplicate sidecars.
+func (s *SpeechLibrary) loadSpeechModel(ctx context.Context, action SpeechAction, deadline time.Time) (*wire.LocalSpeechActionRefusal, bool) {
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+	if !s.stopSupersededLoad(ctx, deadline) {
+		return nil, false
+	}
+	s.unloadBeforeModelSwitch(ctx, action.Model, deadline)
+	refusal, answered := s.startStreamingAction(ctx, action, deadline)
+	if answered && refusal == nil {
+		s.mu.Lock()
+		s.lastLoadedModel = action.Model
+		s.mu.Unlock()
+	}
+	return refusal, answered
+}
+
+func (s *SpeechLibrary) stopSupersededLoad(ctx context.Context, deadline time.Time) bool {
+	s.mu.Lock()
+	active := s.activeLoad
+	s.mu.Unlock()
+	if active == nil {
+		return true
+	}
+	select {
+	case <-active.done:
+		return true
+	default:
+	}
+	if active.cmd != nil && active.cmd.Process != nil {
+		_ = active.cmd.Process.Kill()
+	}
+	waitTime := time.Until(deadline)
+	if waitTime <= 0 {
+		return false
+	}
+	timer := time.NewTimer(waitTime)
+	defer timer.Stop()
+	select {
+	case <-active.done:
+		return true
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return false
+	}
+}
+
+func (s *SpeechLibrary) waitForActiveLoad(ctx context.Context) error {
+	s.mu.Lock()
+	active := s.activeLoad
+	s.mu.Unlock()
+	if active == nil {
+		return nil
+	}
+	select {
+	case <-active.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *SpeechLibrary) unloadBeforeModelSwitch(ctx context.Context, targetModel string, deadline time.Time) {
+	s.mu.Lock()
+	previous := s.lastLoadedModel
+	if previous == "" && s.current != nil && s.current.Runtime != nil {
+		previous = s.current.Runtime.ActiveModel
+	}
+	s.mu.Unlock()
+	if previous == "" || previous == targetModel {
+		return
+	}
+	unloadDeadline := s.now().Add(10 * time.Second)
+	if deadline.Before(unloadDeadline) {
+		unloadDeadline = deadline
+	}
+	if !unloadDeadline.After(s.now()) {
+		return
+	}
+	unloadCtx, cancel := context.WithDeadline(ctx, unloadDeadline)
+	defer cancel()
+	_, _, err := s.runTool(unloadCtx, s.speechActionArgs(SpeechAction{Name: SpeechActionUnload}))
+	if err != nil {
+		slog.Warn("local_speech.unload_before_switch_failed", "previous_model", previous, "target_model", targetModel, "error", err)
+	}
+	s.mu.Lock()
+	s.sidecarBaseURL = ""
+	s.sidecarKeyFile = ""
+	s.lastLoadedModel = ""
+	s.mu.Unlock()
 }
 
 func (s *SpeechLibrary) speechActionArgs(action SpeechAction) []string {
@@ -548,8 +675,29 @@ func (s *SpeechLibrary) startStreamingAction(ctx context.Context, action SpeechA
 	_ = errFile.Close()
 
 	doneCh := make(chan error, 1)
+	closedCh := make(chan struct{})
+	var trackedLoad *runningSpeechLoad
+	if action.Name == SpeechActionLoad {
+		trackedLoad = &runningSpeechLoad{
+			model: action.Model,
+			cmd:   cmd,
+			done:  closedCh,
+		}
+		s.mu.Lock()
+		s.activeLoad = trackedLoad
+		s.mu.Unlock()
+	}
 	go func() {
-		doneCh <- cmd.Wait()
+		err := cmd.Wait()
+		if trackedLoad != nil {
+			s.mu.Lock()
+			if s.activeLoad == trackedLoad {
+				s.activeLoad = nil
+			}
+			s.mu.Unlock()
+		}
+		close(closedCh)
+		doneCh <- err
 	}()
 
 	// Wait for the first JSONL line or process exit before the deadline to decide accepted vs refused.
@@ -781,6 +929,9 @@ func (s *SpeechLibrary) ensureSidecar(ctx context.Context, forceRestart bool) (b
 	defer s.startMu.Unlock()
 
 	s.ensureSpeechPlatformPreload()
+	if err := s.waitForActiveLoad(ctx); err != nil {
+		return "", "", err
+	}
 
 	if !forceRestart {
 		s.mu.Lock()
@@ -1082,6 +1233,30 @@ type speechStatusDoc struct {
 			Message string `json:"message"`
 		} `json:"error"`
 	} `json:"models"`
+}
+
+func decodeFallbackDetail(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err == nil {
+		return strings.TrimSpace(text)
+	}
+	var obj struct {
+		Message string `json:"message"`
+		Detail  string `json:"detail"`
+	}
+	if err := json.Unmarshal(raw, &obj); err == nil {
+		if msg := strings.TrimSpace(obj.Message); msg != "" {
+			return msg
+		}
+		if detail := strings.TrimSpace(obj.Detail); detail != "" {
+			return detail
+		}
+	}
+	return trimmed
 }
 
 func mapSpeechStatus(raw string, now time.Time) (snap wire.LocalSpeechSnapshot, baseURL, keyFile string, err error) {

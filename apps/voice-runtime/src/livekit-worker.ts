@@ -27,7 +27,12 @@ import { VoiceFailure } from "./voice-failure.js";
 import { isLocalModelFailure } from "./local-asr.js";
 
 const defaultAsrFlushTimeoutMs = 5_000;
-export const localAsrFlushTimeoutMs = 20_000;
+/**
+ * Local speech decodes queued segments serially on the owner's machine.
+ * Give recording stop enough room to drain backlog while reserving shutdown
+ * budget for draining remaining callbacks and track_ended.
+ */
+export const localAsrFlushTimeoutMs = 45_000;
 const dictationOuterFlushFloorMs = 20_000;
 const dictationOuterFlushHeadroomMs = 2_000;
 const teamHubCallbackBudgetMs = 8_000;

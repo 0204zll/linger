@@ -14,6 +14,10 @@ import {
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubVoiceCapture } from "@/features/teamhub/teamhub-types";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
+import {
+  VoiceControlContext,
+  type VoiceControlContextValue,
+} from "./voice-control-context";
 import { VoiceRecoveryPanel } from "./voice-recovery-panel";
 
 let client: TeamHubClient;
@@ -142,5 +146,33 @@ describe("transcript recovery progress", () => {
       "Recovering transcript 25%",
     );
     expect(screen.getByRole("status")).toHaveTextContent("Attempt 3 of 8");
+  });
+
+  it("applies the updated capture to voice control when retry succeeds", async () => {
+    const retried: TeamHubVoiceCapture = {
+      ...capture(),
+      transcript_recovery_status: "pending",
+    };
+    const applyCapture = vi.fn();
+    transport.mockResolvedValueOnce(
+      new Response(JSON.stringify(retried), {
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    const runtime = { ...createTestTeamHubRuntime(), client };
+    renderUi(
+      <TeamHubRuntimeProvider runtime={runtime}>
+        <VoiceControlContext
+          value={{ applyCapture } as unknown as VoiceControlContextValue}
+        >
+          <VoiceRecoveryPanel capture={capture()} />
+        </VoiceControlContext>
+      </TeamHubRuntimeProvider>,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Retry transcription" }),
+    );
+    await advance();
+    expect(applyCapture).toHaveBeenCalledWith(retried);
   });
 });
