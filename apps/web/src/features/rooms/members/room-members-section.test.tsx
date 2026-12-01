@@ -28,6 +28,38 @@ import { RoomMembersSection } from "./room-members-section";
 describe("RoomMembersSection", () => {
   afterEach(() => onlineManager.setOnline(true));
 
+  it("shows the Agent's configured runtime, model, and reasoning in its member row", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const agent = runtime.seed.tenantAgents.find(
+      ({ actor }) => actor.id === "actor-codex",
+    )!;
+    agent.runtime = {
+      placement: { ...agent.runtime.placement!, runtime_type: "claude" },
+      model: "anthropic/claude-sonnet-4-6",
+      reasoning_effort: "high",
+    };
+    runtime.seed.tenantAgents = runtime.seed.tenantAgents.filter(
+      ({ actor }) => actor.id !== "actor-lev8",
+    );
+
+    await renderPanel(runtime);
+
+    const row = await screen.findByRole("button", {
+      name: "Open Codex profile",
+    });
+    const summary = "Claude Code · anthropic/claude-sonnet-4-6 · High";
+    expect(await within(row).findByText(summary)).toBeVisible();
+    await waitFor(() =>
+      expect(row).toHaveAccessibleDescription(`Online ${summary}`),
+    );
+    expect(
+      screen.getByRole("button", { name: "Open Lev8 GTM profile" }),
+    ).not.toHaveAccessibleDescription();
+    expect(
+      screen.getByRole("button", { name: "Open Jenny Bin profile" }),
+    ).not.toHaveAccessibleDescription();
+  });
+
   it("issues Add member when the browser connectivity manager reports offline", async () => {
     const runtime = await runtimeWithOnlyCurrentMember();
 

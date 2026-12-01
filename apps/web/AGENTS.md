@@ -396,6 +396,9 @@ build:assets` to check the initial JS budget.
   editing a recalled message makes it the draft.
 - Room avatar stacks give each tile an opaque surface behind the member's
   portrait or initials so overlapping members never show through one another.
+- Room settings shows each Agent member's configured Runtime, model and
+  reasoning effort from the existing Agent directory read. A member outside
+  that directory still has a profile row.
 - Compose conditional class names with `cn` from `src/lib/cn.ts`.
 - Do not add CSS Modules or feature-level `.css` files, and do not add new hex
   colors in TSX. Use inline `style` only for runtime-computed values.

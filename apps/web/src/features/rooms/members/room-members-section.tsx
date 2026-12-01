@@ -14,6 +14,7 @@ import { useMemo, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { ModalDialog } from "@/components/ui/modal-dialog";
+import { appNames } from "@/features/local-computer/computer-readiness";
 import { teamHubData, teamHubDone } from "@/features/teamhub/teamhub-api";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
@@ -38,6 +39,7 @@ import { ActorAvatar } from "./actor-avatar";
 import { agentInfoMessages } from "./agent-info.messages";
 import { availabilityLabel } from "./agent-availability-text";
 import { AgentStatus, AgentStatusDot } from "./agent-status";
+import { reasoningEffortLabel } from "./use-agent-model-selection";
 
 type AgentAvailability = TeamHubTenantAgentAvailabilitySnapshot["availability"];
 
@@ -154,22 +156,43 @@ export function RoomMembersSection({
         meta={members.items.length}
       >
         {members.items.map((member) => {
-          const agent = agentDirectory.data?.items.find(
-            (candidate) => candidate.actor.id === member.actor.id,
-          );
-          const role = ROLE_LABELS[member.role];
-          const status =
-            member.actor.kind === "agent" && agent
-              ? availabilityByActorId.get(member.actor.id)
+          const agent =
+            member.actor.kind === "agent"
+              ? agentDirectory.data?.items.find(
+                  (candidate) => candidate.actor.id === member.actor.id,
+                )
               : undefined;
+          const role = ROLE_LABELS[member.role];
+          const status = agent
+            ? availabilityByActorId.get(member.actor.id)
+            : undefined;
+          const runtime = agent?.runtime;
+          const runtimeType = runtime?.placement?.runtime_type;
+          const runtimeName =
+            runtimeType &&
+            (Object.hasOwn(appNames, runtimeType)
+              ? appNames[runtimeType]
+              : runtimeType);
+          const effort = runtime?.reasoning_effort;
+          const runtimeSummary = [
+            runtimeName,
+            runtime?.model,
+            effort && reasoningEffortLabel(effort, t),
+          ]
+            .filter(Boolean)
+            .join(" · ");
           const statusId = `room-member-status-${member.actor.id}`;
+          const runtimeId = `room-member-runtime-${member.actor.id}`;
+          const description = [status && statusId, runtimeSummary && runtimeId]
+            .filter(Boolean)
+            .join(" ");
           return (
             <div
               className="group flex w-full items-center transition-colors duration-150 hover:bg-accent/60"
               key={member.actor.id}
             >
               <button
-                aria-describedby={status ? statusId : undefined}
+                aria-describedby={description || undefined}
                 aria-label={t(agentInfoMessages.openProfile, {
                   name: member.actor.display_name,
                 })}
@@ -198,20 +221,28 @@ export function RoomMembersSection({
                     {availabilityLabel(status, t)}
                   </span>
                 ) : null}
-                {/* One line per member: the name and its tags; only a
-                    non-member role is named. */}
-                <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                  <span className="truncate text-[14px] font-medium leading-[18px]">
-                    {member.actor.display_name}
-                  </span>
-                  {member.role !== "member" ? (
-                    <span className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
-                      {role ? t(role) : member.role}
+                <span className="min-w-0 flex-1">
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <span className="truncate text-[14px] font-medium leading-[18px]">
+                      {member.actor.display_name}
                     </span>
-                  ) : null}
-                  {member.actor.kind === "agent" ? (
-                    <span className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
-                      {t(agentInfoMessages.agent)}
+                    {member.role !== "member" ? (
+                      <span className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
+                        {role ? t(role) : member.role}
+                      </span>
+                    ) : null}
+                    {member.actor.kind === "agent" ? (
+                      <span className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
+                        {t(agentInfoMessages.agent)}
+                      </span>
+                    ) : null}
+                  </span>
+                  {runtimeSummary ? (
+                    <span
+                      className="mt-0.5 block text-xs text-muted-foreground [overflow-wrap:anywhere]"
+                      id={runtimeId}
+                    >
+                      {runtimeSummary}
                     </span>
                   ) : null}
                 </span>
