@@ -105,7 +105,7 @@ export async function runDailyCli(argv: string[]): Promise<DailyRunResult> {
         processedSubjectCount += 1;
     } catch (error) {
       const failure = describeSubjectFailure(
-        subjectOptionsItem.memorySubjectKey,
+        subjectOptionsItem.subject.memorySubjectKey,
         error,
       );
       failures.push(`${failure.memory_subject_key}: ${failure.error}`);
