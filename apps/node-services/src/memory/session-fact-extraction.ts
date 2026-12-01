@@ -17,6 +17,7 @@ import {
 import { runMemoryModelChain, type MemoryModelChainRunner } from "./llm.js";
 import { localIsoString, localTimeZone } from "./date.js";
 import { promptRoot } from "./paths.js";
+import { memoryLogger } from "./run-telemetry.js";
 import type { SourceChunk } from "./search/chunks.js";
 
 /** Hindsight's DEFAULT_RETAIN_CHUNK_SIZE in characters. */
@@ -24,11 +25,22 @@ export const FACT_WINDOW_CHARS = 3_000;
 /** Contract limit for one entity name. */
 const MAX_ENTITY_CHARS = 80;
 /**
- * Minimum share of a fact's words that occur in its window. Facts that keep the
- * window's language reuse its names and words (median 0.76 on LoCoMo); facts
- * the model translated despite the prompt's LANGUAGE rule share almost none.
+ * Minimum share of lexical units a secondary script must hold in a mixed-script
+ * window to accept facts written in that script without flagging translation.
  */
-const MIN_SOURCE_WORD_SHARE = 0.35;
+const MIN_SECONDARY_SCRIPT_SHARE = 0.2;
+/** Minimum lexical units in a fact before enforcing cross-script drift detection. */
+const MIN_SCRIPT_CHECK_UNITS = 2;
+const UNSPACED_SCRIPTS = new Set([
+  "Han",
+  "Hiragana",
+  "Katakana",
+  "Hangul",
+  "Thai",
+]);
+const SESSION_HEADER_LINE = /^##\s+\d{4}-\d{2}-\d{2}T[^\n]*$/gmu;
+const LANGUAGE_DRIFT_CORRECTION =
+  "CORRECTION: The previous extraction translated one or more facts into a different script than the chunk's source text. Re-extract these chunks strictly in each chunk's original language and script. Never translate.";
 const SCRIPTS = [
   "Latin",
   "Cyrillic",
@@ -210,37 +222,58 @@ export function normalizeExtractedFacts(output: unknown): ExtractedFact[] {
   });
 }
 
-function dominantScript(text: string): string | undefined {
+/**
+ * Counts approximate lexical units per Unicode script: one unit per word for
+ * spaced scripts and one unit per two characters for unspaced scripts, so long
+ * Latin identifiers or stack traces do not drown out surrounding non-Latin text.
+ */
+function scriptUnits(text: string): {
+  counts: Map<string, number>;
+  total: number;
+  dominant: string | undefined;
+} {
   const counts = new Map<string, number>();
-  for (const letter of text.match(/\p{L}/gu) ?? []) {
-    const script = SCRIPTS.find(([, pattern]) => pattern.test(letter))?.[0];
-    if (script) counts.set(script, (counts.get(script) ?? 0) + 1);
+  let total = 0;
+  for (const run of text.match(/[\p{L}\p{M}]+/gu) ?? []) {
+    let previousScript: string | undefined;
+    let segmentChars = 0;
+    const flush = () => {
+      if (!previousScript || segmentChars === 0) return;
+      const units = UNSPACED_SCRIPTS.has(previousScript) ? segmentChars / 2 : 1;
+      counts.set(previousScript, (counts.get(previousScript) ?? 0) + units);
+      total += units;
+      segmentChars = 0;
+    };
+    for (const letter of run.match(/\p{L}/gu) ?? []) {
+      const script = SCRIPTS.find(([, pattern]) => pattern.test(letter))?.[0];
+      if (!script) continue;
+      if (script !== previousScript) {
+        flush();
+        previousScript = script;
+      }
+      segmentChars += 1;
+    }
+    flush();
   }
-  return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0];
+  const dominant = [...counts].sort((a, b) => b[1] - a[1])[0]?.[0];
+  return { counts, total, dominant };
 }
 
-/** Words of three or more letters; unspaced Han and kana runs become character pairs. */
-function words(text: string): string[] {
-  return (text.toLowerCase().match(/[\p{L}\p{M}]+/gu) ?? []).flatMap((run) => {
-    const chars = [...run];
-    if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(run))
-      return chars.slice(1).map((char, index) => chars[index] + char);
-    return chars.length >= 3 ? [run] : [];
-  });
-}
-
-/** Whether a fact keeps its window's language instead of translating it. */
+/**
+ * Whether a fact stays in a script genuinely used by its source window
+ * instead of translating across scripts. Same-script paraphrasing and
+ * summarization are allowed without a literal n-gram overlap threshold.
+ */
 export function writtenLikeSource(fact: string, source: string): boolean {
-  const script = dominantScript(fact);
-  if (script && script !== dominantScript(source)) return false;
-  const factWords = words(fact);
-  if (factWords.length < 4) return true;
-  const vocabulary = new Set(words(source));
-  return (
-    factWords.filter((word) => vocabulary.has(word)).length /
-      factWords.length >=
-    MIN_SOURCE_WORD_SHARE
-  );
+  const factScripts = scriptUnits(fact);
+  if (!factScripts.dominant || factScripts.total < MIN_SCRIPT_CHECK_UNITS)
+    return true;
+  const body = source.replace(SESSION_HEADER_LINE, "");
+  const sourceScripts = scriptUnits(body.trim() ? body : source);
+  if (!sourceScripts.dominant || sourceScripts.total === 0) return true;
+  if (factScripts.dominant === sourceScripts.dominant) return true;
+  const sourceCount = sourceScripts.counts.get(factScripts.dominant) ?? 0;
+  return sourceCount / sourceScripts.total >= MIN_SECONDARY_SCRIPT_SHARE;
 }
 
 /** A window with what its user message names besides its text. */
@@ -296,6 +329,7 @@ async function requestBatchFacts(
   batch: readonly FactBatchWindow[],
   chain: ModelChain,
   step: string,
+  correction?: string,
 ): Promise<Map<string, ExtractedFact[]>> {
   // Sessions can repeat a window word for word; the answer is keyed by
   // window_sha256, so each distinct window is asked once and its schema enum
@@ -304,10 +338,11 @@ async function requestBatchFacts(
     ...new Map(batch.map((item) => [item.window.sha256, item])).values(),
   ];
   const shas = distinct.map((item) => item.window.sha256);
+  const batchMessage = factBatchMessage(distinct);
   const { output } = await chain.call({
     step,
     instructions: await loadSystemPrompt(),
-    input: factBatchMessage(distinct),
+    input: correction ? `${correction}\n\n${batchMessage}` : batchMessage,
     schemaName: "fact_extraction",
     outputSchema: batchSchema(shas),
     // Hindsight's evaluated retain runs at low reasoning effort.
@@ -387,17 +422,37 @@ async function extractInChain(
     return extracted && kept(item, extracted).length !== extracted.length;
   });
   if (drifted.length === 0) return facts;
+  const droppedBeforeRetry = drifted.reduce((count, item) => {
+    const extracted = facts.get(item.window.sha256) ?? [];
+    return count + (extracted.length - kept(item, extracted).length);
+  }, 0);
   let retried = new Map<string, ExtractedFact[]>();
   try {
-    retried = await requestBatchFacts(drifted, chain, `${step}-drift`);
+    retried = await requestBatchFacts(
+      drifted,
+      chain,
+      `${step}-drift`,
+      LANGUAGE_DRIFT_CORRECTION,
+    );
   } catch (error) {
     // Waiting for the Computer keeps every window for the next sync; any other
     // failure keeps the first answer's facts that stayed in their language.
     if (isComputerOffline(error)) throw error;
   }
+  let droppedAfterRetry = 0;
   for (const item of drifted) {
     const sha = item.window.sha256;
-    facts.set(sha, kept(item, retried.get(sha) ?? facts.get(sha)!));
+    const candidate = retried.get(sha) ?? facts.get(sha)!;
+    const filtered = kept(item, candidate);
+    droppedAfterRetry += candidate.length - filtered.length;
+    facts.set(sha, filtered);
   }
+  memoryLogger().log("info", "memory.session_facts_language_drift", {
+    step,
+    batch_windows: batch.length,
+    drifted_windows: drifted.length,
+    dropped_before_retry: droppedBeforeRetry,
+    dropped_after_retry: droppedAfterRetry,
+  });
   return facts;
 }

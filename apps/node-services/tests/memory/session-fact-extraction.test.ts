@@ -27,6 +27,9 @@ const HAN_SOURCE =
   "\u5468\u4e09\u548c\u5ba2\u6237\u786e\u8ba4\u4e86\u5408\u540c\uff0c\u4e0b\u5468\u4e00\u5f00\u59cb\u90e8\u7f72\u65b0\u7684\u8bb0\u5fc6\u68c0\u7d22\u670d\u52a1\u3002";
 const HAN_FACT =
   "\u4e0b\u5468\u4e00\u5f00\u59cb\u90e8\u7f72\u8bb0\u5fc6\u68c0\u7d22\u670d\u52a1";
+// Paraphrased Han summary sharing zero bigrams with HAN_SOURCE.
+const HAN_PARAPHRASED_FACT =
+  "\u56e2\u961f\u51b3\u5b9a\u4e8e\u4e8c\u96f6\u4e8c\u516d\u5e74\u5341\u4e8c\u6708\u4e0a\u7ebf\u5168\u65b0\u641c\u7d22\u7ec4\u4ef6";
 
 describe("Session fact extraction", () => {
   it("uses Hindsight's concise prompt with an invented first example", async () => {
@@ -148,7 +151,7 @@ describe("Session fact extraction", () => {
     ).not.toHaveProperty("occurred_start");
   });
 
-  it("recognizes facts translated out of their window's language", () => {
+  it("recognizes cross-script translations while allowing same-script paraphrasing and mixed-script sources", () => {
     const english =
       "Caroline keeps volunteering at the youth center, where she built strong bonds with the kids.";
     expect(
@@ -159,21 +162,34 @@ describe("Session fact extraction", () => {
     ).toBe(true);
     expect(
       writtenLikeSource(
-        "Caroline continúa haciendo voluntariado en el centro juvenil",
+        "She dedicates weekends to mentoring local teenagers",
         english,
       ),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       writtenLikeSource(
         "Caroline продолжает волонтёрство в молодёжном центре",
         english,
       ),
     ).toBe(false);
+    expect(writtenLikeSource(HAN_FACT, english)).toBe(false);
     expect(writtenLikeSource(HAN_FACT, HAN_SOURCE)).toBe(true);
+    expect(writtenLikeSource(HAN_PARAPHRASED_FACT, HAN_SOURCE)).toBe(true);
     expect(
       writtenLikeSource(
         "Deployment of the memory retrieval service starts next Monday",
         HAN_SOURCE,
+      ),
+    ).toBe(false);
+    // Mixed-script technical window: Han summary passes when Han is meaningfully present,
+    // while incidental Latin identifiers in a Han window still flag an English translation.
+    const mixedHanAndCode = `${HAN_SOURCE} TypeError: Cannot read properties of undefined (reading 'reconcile') at updateTrackingItems`;
+    expect(writtenLikeSource(HAN_PARAPHRASED_FACT, mixedHanAndCode)).toBe(true);
+    const hanWithMetadata = `## 2026-12-01T02:00:00.000Z · Alice\n\n${HAN_SOURCE} AWS`;
+    expect(
+      writtenLikeSource(
+        "Alice confirmed the contract and will deploy the service on AWS",
+        hanWithMetadata,
       ),
     ).toBe(false);
     expect(
@@ -182,7 +198,7 @@ describe("Session fact extraction", () => {
         "らいしゅうのげつようびにデプロイをかいしします。",
       ),
     ).toBe(true);
-    expect(writtenLikeSource("Likes tea", english)).toBe(true);
+    expect(writtenLikeSource("OK", HAN_SOURCE)).toBe(true);
   });
 
   const fact = (what: string) => ({
@@ -333,7 +349,7 @@ describe("Session fact extraction", () => {
     expect(facts.has(batch[2]!.window.sha256)).toBe(false);
   });
 
-  it("extracts drifted windows once more together and drops facts still translated", async () => {
+  it("retries cross-script drifted windows once with corrective feedback and drops facts still translated", async () => {
     const batch = batchOf(
       "Ann volunteers at the youth center every weekend.",
       "Ann adopted a Golden Retriever named Max.",
@@ -345,7 +361,7 @@ describe("Session fact extraction", () => {
           window_sha256: drifting,
           facts: [
             fact("Ann volunteers at the youth center every weekend"),
-            fact("Ann es voluntaria en el centro juvenil cada fin de semana"),
+            fact("Ann продолжает волонтёрство в молодёжном центре"),
           ],
         },
         {
@@ -358,9 +374,7 @@ describe("Session fact extraction", () => {
           window_sha256: drifting,
           facts: [
             fact("Ann volunteers at the youth center every weekend"),
-            fact(
-              "Ann ist jedes Wochenende ehrenamtlich im Jugendzentrum tätig",
-            ),
+            fact(HAN_FACT),
           ],
         },
       ],
@@ -375,12 +389,30 @@ describe("Session fact extraction", () => {
     const facts = await extractWindowBatch(batch, owner, chainOf(request));
     expect(users).toHaveLength(2);
     expect(steps).toEqual(["first", "first-drift"]);
+    expect(users[1]).toContain("CORRECTION:");
     expect(users[1]).toContain(drifting);
     expect(users[1]).not.toContain(steady);
     expect(facts.get(drifting!)?.map(({ what }) => what)).toEqual([
       "Ann volunteers at the youth center every weekend",
     ]);
     expect(facts.get(steady!)).toHaveLength(1);
+  });
+
+  it("does not trigger drift retry on paraphrased Han summaries", async () => {
+    const batch = batchOf(HAN_SOURCE);
+    const sha = batch[0]!.window.sha256;
+    const steps: string[] = [];
+    const request = async ({ step }: RequestArgs) => {
+      steps.push(step);
+      return {
+        windows: [{ window_sha256: sha, facts: [fact(HAN_PARAPHRASED_FACT)] }],
+      };
+    };
+    const facts = await extractWindowBatch(batch, owner, chainOf(request));
+    expect(steps).toEqual(["first"]);
+    expect(facts.get(sha)?.map(({ what }) => what)).toEqual([
+      HAN_PARAPHRASED_FACT,
+    ]);
   });
 
   it("retries a batch whose answer stays invalid as two halves", async () => {
