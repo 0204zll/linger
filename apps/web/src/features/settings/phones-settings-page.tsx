@@ -40,8 +40,7 @@ export function PhonesSettingsPage() {
   const { client } = useTeamHubRuntime();
   const queryClient = useQueryClient();
   const session = useQuery(teamHubSessionQueryOptions(client));
-  const mobileEnabled =
-    session.data !== undefined && session.data.mobile_enabled !== false;
+  const mobileEnabled = session.data?.mobile_enabled === true;
   const phones = useQuery({
     ...pairedPhonesQueryOptions(client),
     enabled: mobileEnabled,
@@ -57,7 +56,7 @@ export function PhonesSettingsPage() {
   }, [pairedName]);
 
   const mobileDisabled =
-    session.data?.mobile_enabled === false ||
+    (session.data !== undefined && !mobileEnabled) ||
     (phones.isError &&
       phones.error instanceof TeamHubError &&
       phones.error.code === "MOBILE_NOT_AVAILABLE");

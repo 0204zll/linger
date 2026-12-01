@@ -31,6 +31,8 @@ export const phonesMessages = defineMessages("phones", {
   mobileUnavailable: "Phones need a private secret seed on this server.",
   copyLink: "Copy pairing link",
   linkCopied: "Link copied",
+  copyLinkFallback:
+    "Clipboard access was blocked. Copy the pairing link below manually:",
   confirmTitle: "Is this your phone?",
   confirmHint:
     "Approve only if your phone shows the same code. Until then it can do nothing.",

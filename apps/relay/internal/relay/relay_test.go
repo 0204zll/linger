@@ -534,3 +534,20 @@ func TestHostWithoutSparesGetsNone(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 	}
 }
+
+func TestPendingQueueCapsEmptyMessageCount(t *testing.T) {
+	_, base := newTestServer(t, nil)
+	h := connectHost(t, base, newHostKey(t))
+	phone := dialPhone(t, base, h.id)
+	select {
+	case <-h.opens:
+	case <-time.After(5 * time.Second):
+		t.Fatal("host was not notified of phone")
+	}
+	for i := 0; i <= MaxPendingMessages; i++ {
+		if err := phone.WriteMessage(websocket.BinaryMessage, nil); err != nil {
+			break
+		}
+	}
+	expectClose(t, phone, CloseTooLarge)
+}

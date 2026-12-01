@@ -10,22 +10,28 @@ import (
 )
 
 const createMobileRelayNode = `-- name: CreateMobileRelayNode :one
-INSERT INTO mobile_relay_nodes (id, url, label, kind, position)
-SELECT $1, $2, $3, 'custom', COALESCE(MAX(position), 0) + 1 FROM mobile_relay_nodes
+INSERT INTO mobile_relay_nodes (id, url, label, kind, position, public_only)
+SELECT $1, $2, $3, 'custom', COALESCE(MAX(position), 0) + 1, $4 FROM mobile_relay_nodes
 ON CONFLICT (url) DO NOTHING
-RETURNING id, url, label, kind, enabled, position, created_at
+RETURNING id, url, label, kind, enabled, position, created_at, public_only
 `
 
 type CreateMobileRelayNodeParams struct {
-	ID    string `json:"id"`
-	Url   string `json:"url"`
-	Label string `json:"label"`
+	ID         string `json:"id"`
+	Url        string `json:"url"`
+	Label      string `json:"label"`
+	PublicOnly bool   `json:"public_only"`
 }
 
 // A custom node goes after every node already listed. A URL already in the
 // list returns no row.
 func (q *Queries) CreateMobileRelayNode(ctx context.Context, arg CreateMobileRelayNodeParams) (MobileRelayNode, error) {
-	row := q.db.QueryRow(ctx, createMobileRelayNode, arg.ID, arg.Url, arg.Label)
+	row := q.db.QueryRow(ctx, createMobileRelayNode,
+		arg.ID,
+		arg.Url,
+		arg.Label,
+		arg.PublicOnly,
+	)
 	var i MobileRelayNode
 	err := row.Scan(
 		&i.ID,
@@ -35,6 +41,7 @@ func (q *Queries) CreateMobileRelayNode(ctx context.Context, arg CreateMobileRel
 		&i.Enabled,
 		&i.Position,
 		&i.CreatedAt,
+		&i.PublicOnly,
 	)
 	return i, err
 }
@@ -97,7 +104,7 @@ func (q *Queries) GetMobileRelayNodeKind(ctx context.Context, id string) (string
 }
 
 const listMobileRelayNodes = `-- name: ListMobileRelayNodes :many
-SELECT id, url, label, kind, enabled, position, created_at
+SELECT id, url, label, kind, enabled, position, created_at, public_only
 FROM mobile_relay_nodes
 ORDER BY position, created_at
 `
@@ -119,6 +126,7 @@ func (q *Queries) ListMobileRelayNodes(ctx context.Context) ([]MobileRelayNode, 
 			&i.Enabled,
 			&i.Position,
 			&i.CreatedAt,
+			&i.PublicOnly,
 		); err != nil {
 			return nil, err
 		}
@@ -132,7 +140,7 @@ func (q *Queries) ListMobileRelayNodes(ctx context.Context) ([]MobileRelayNode, 
 
 const setMobileRelayNodeEnabled = `-- name: SetMobileRelayNodeEnabled :one
 UPDATE mobile_relay_nodes SET enabled = $2 WHERE id = $1
-RETURNING id, url, label, kind, enabled, position, created_at
+RETURNING id, url, label, kind, enabled, position, created_at, public_only
 `
 
 type SetMobileRelayNodeEnabledParams struct {
@@ -151,6 +159,7 @@ func (q *Queries) SetMobileRelayNodeEnabled(ctx context.Context, arg SetMobileRe
 		&i.Enabled,
 		&i.Position,
 		&i.CreatedAt,
+		&i.PublicOnly,
 	)
 	return i, err
 }

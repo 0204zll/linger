@@ -1,9 +1,16 @@
 package mobilegateway
 
 import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
 	"net"
+	"net/http"
 	"slices"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestDirectURLsFromAddrs(t *testing.T) {
@@ -49,4 +56,78 @@ func TestDirectURLsFromAddrs(t *testing.T) {
 	if empty := directURLsFromAddrs(nil, 39081); empty == nil || len(empty) != 0 {
 		t.Fatalf("directURLsFromAddrs(nil) = %#v, want non-nil empty slice", empty)
 	}
+}
+
+func TestCheckRelayDialAddressEnforcesPublicOnly(t *testing.T) {
+	t.Parallel()
+
+	for _, addr := range []string{
+		"127.0.0.1:7787",
+		"[::1]:7787",
+		"10.0.0.8:7787",
+		"192.168.1.20:7787",
+		"100.64.0.1:7787",
+		"[::ffff:100.101.2.3]:7787",
+	} {
+		if err := checkRelayDialAddress(addr, true); !errors.Is(err, errRelayAddress) {
+			t.Errorf("checkRelayDialAddress(%q, true) = %v, want errRelayAddress", addr, err)
+		}
+		if err := checkRelayDialAddress(addr, false); err != nil {
+			t.Errorf("checkRelayDialAddress(%q, false) = %v, want nil", addr, err)
+		}
+	}
+	for _, addr := range []string{"169.254.169.254:80", "0.0.0.0:7787", "224.0.0.1:7787"} {
+		if err := checkRelayDialAddress(addr, false); !errors.Is(err, errRelayAddress) {
+			t.Errorf("checkRelayDialAddress(%q, false) = %v, want errRelayAddress", addr, err)
+		}
+		if err := checkRelayDialAddress(addr, true); !errors.Is(err, errRelayAddress) {
+			t.Errorf("checkRelayDialAddress(%q, true) = %v, want errRelayAddress", addr, err)
+		}
+	}
+	if err := checkRelayDialAddress("120.26.232.218:7787", true); err != nil {
+		t.Errorf("public address rejected: %v", err)
+	}
+}
+
+func TestGatewaySetRelaysConcurrentWithShutdown(t *testing.T) {
+	t.Parallel()
+
+	key, err := NewStaticKey(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := New(Config{Key: key, ComputerName: "Test"}, http.NotFoundHandler(), nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ctx, cancel := context.WithCancel(context.Background())
+
+	var runDone sync.WaitGroup
+	runDone.Add(1)
+	go func() {
+		defer runDone.Done()
+		gw.Run(ctx)
+	}()
+
+	stopWriters := make(chan struct{})
+	var writers sync.WaitGroup
+	writers.Add(1)
+	go func() {
+		defer writers.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stopWriters:
+				return
+			default:
+				if i%2 == 0 {
+					gw.SetRelays([]Relay{{ID: "r1", URL: "ws://127.0.0.1:1", Label: "Closed"}})
+				} else {
+					gw.SetRelays(nil)
+				}
+			}
+		}
+	}()
+
+	time.Sleep(15 * time.Millisecond)
+	cancel()
+	runDone.Wait()
+	close(stopWriters)
+	writers.Wait()
 }

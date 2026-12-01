@@ -9,8 +9,10 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -277,6 +279,42 @@ func TestMobilePhonePairsActsAndIsRemoved(t *testing.T) {
 	private := map[string]any{"url": "ws://127.0.0.1:7787"}
 	if status, body, _ := phone.do(http.MethodPost, "/v0/mobile/relays", private); status != http.StatusForbidden || !strings.Contains(string(body), "RELAY_PRIVATE_FROM_PHONE") {
 		t.Fatalf("private relay from the phone = %d %s", status, body)
+	}
+	// A public relay added from a phone persists public_only=true; one added
+	// from the computer allows private addresses with public_only=false.
+	phoneRelayURL := "ws://120.26.232.219:7787"
+	if status, body, _ := phone.do(http.MethodPost, "/v0/mobile/relays", map[string]any{"url": phoneRelayURL}); status != http.StatusCreated {
+		t.Fatalf("public relay from phone = %d %s", status, body)
+	}
+	computerRelayURL := "ws://192.168.1.50:7787"
+	if status, _, body := env.request(alice, http.MethodPost, "/v0/mobile/relays", map[string]any{"url": computerRelayURL}, ""); status != http.StatusCreated {
+		t.Fatalf("private relay from computer = %d %s", status, body)
+	}
+	var phonePublicOnly, computerPublicOnly bool
+	if err := env.pool.QueryRow(context.Background(), `select public_only from mobile_relay_nodes where url = $1`, phoneRelayURL).Scan(&phonePublicOnly); err != nil || !phonePublicOnly {
+		t.Fatalf("phone relay public_only = %v, err = %v; want true", phonePublicOnly, err)
+	}
+	if err := env.pool.QueryRow(context.Background(), `select public_only from mobile_relay_nodes where url = $1`, computerRelayURL).Scan(&computerPublicOnly); err != nil || computerPublicOnly {
+		t.Fatalf("computer relay public_only = %v, err = %v; want false", computerPublicOnly, err)
+	}
+	// Concurrent custom relay creates cannot bypass MaxCustom (8).
+	var relayWG sync.WaitGroup
+	for i := 0; i < 10; i++ {
+		relayWG.Add(1)
+		go func(idx int) {
+			defer relayWG.Done()
+			_, _, _ = env.request(alice, http.MethodPost, "/v0/mobile/relays", map[string]any{
+				"url": fmt.Sprintf("ws://198.51.100.%d:7787", idx+10),
+			}, "")
+		}(i)
+	}
+	relayWG.Wait()
+	var customCount int
+	if err := env.pool.QueryRow(context.Background(), `select count(*) from mobile_relay_nodes where kind = 'custom'`).Scan(&customCount); err != nil {
+		t.Fatal(err)
+	}
+	if customCount != 8 {
+		t.Fatalf("custom relay count after concurrent creates = %d, want 8", customCount)
 	}
 	elsewhere := map[string]any{"grant": "sealed-grant", "service_url": "https://push.attacker.example"}
 	if status, body, _ := phone.do(http.MethodPut, "/v0/me/phone/push-grant", elsewhere); status != http.StatusBadRequest || !strings.Contains(string(body), "PUSH_SERVICE_NOT_ALLOWED") {

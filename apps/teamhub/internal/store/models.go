@@ -1226,13 +1226,14 @@ type MobilePairingInvite struct {
 }
 
 type MobileRelayNode struct {
-	ID        string             `json:"id"`
-	Url       string             `json:"url"`
-	Label     string             `json:"label"`
-	Kind      string             `json:"kind"`
-	Enabled   bool               `json:"enabled"`
-	Position  int32              `json:"position"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	ID         string             `json:"id"`
+	Url        string             `json:"url"`
+	Label      string             `json:"label"`
+	Kind       string             `json:"kind"`
+	Enabled    bool               `json:"enabled"`
+	Position   int32              `json:"position"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+	PublicOnly bool               `json:"public_only"`
 }
 
 type PairedPhone struct {

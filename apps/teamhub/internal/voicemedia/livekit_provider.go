@@ -199,8 +199,25 @@ func (p *LiveKitProvider) CommitDictationTurn(ctx context.Context, session provi
 	return err
 }
 
+type publisherPhoneIDKey struct{}
+
+// WithPublisherPhoneID binds a Paired Phone ID into the context so publisher
+// LiveKit grants issued for a phone carry that device identity to the Voice
+// Bridge.
+func WithPublisherPhoneID(ctx context.Context, phoneID string) context.Context {
+	if phoneID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, publisherPhoneIDKey{}, phoneID)
+}
+
+func publisherPhoneID(ctx context.Context) string {
+	id, _ := ctx.Value(publisherPhoneIDKey{}).(string)
+	return id
+}
+
 func (p *LiveKitProvider) IssuePublisherGrant(
-	_ context.Context,
+	ctx context.Context,
 	session providerSession,
 	generation int64,
 ) (PublisherGrant, error) {
@@ -210,10 +227,17 @@ func (p *LiveKitProvider) IssuePublisherGrant(
 		CanPublish: &canPublish, CanSubscribe: &canSubscribe, CanPublishData: &canPublishData,
 		CanPublishSources: []string{"microphone"},
 	}
+	attributes := map[string]string{
+		"linger.voice_generation": strconv.FormatInt(generation, 10),
+		"linger.voice_purpose":    session.Purpose,
+	}
+	if phoneID := publisherPhoneID(ctx); phoneID != "" {
+		attributes["linger.voice_phone_id"] = phoneID
+	}
 	token, err := auth.NewAccessToken(p.cfg.APIKey, p.cfg.APISecret).
 		SetIdentity(session.ParticipantIdentity).
 		SetValidFor(p.cfg.CredentialTTL).
-		SetAttributes(map[string]string{"linger.voice_generation": strconv.FormatInt(generation, 10)}).
+		SetAttributes(attributes).
 		SetVideoGrant(grant).
 		ToJWT()
 	if err != nil {

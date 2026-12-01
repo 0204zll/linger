@@ -74,7 +74,7 @@ func (a *App) syncMobileRelays(ctx context.Context) {
 	relays := make([]mobilegateway.Relay, 0, len(nodes))
 	for _, node := range nodes {
 		if node.Enabled {
-			relays = append(relays, mobilegateway.Relay{ID: node.ID, URL: node.URL, Label: node.Label})
+			relays = append(relays, mobilegateway.Relay{ID: node.ID, URL: node.URL, Label: node.Label, PublicOnly: node.PublicOnly})
 		}
 	}
 	a.mobileGateway.SetRelays(relays)

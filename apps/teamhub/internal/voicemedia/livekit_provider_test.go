@@ -79,8 +79,8 @@ func TestLiveKitPublisherGrantIsShortLivedAndPublishOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	provider.now = func() time.Time { return time.Unix(1_800_000_000, 0) }
-	grant, err := provider.IssuePublisherGrant(context.Background(), providerSession{
-		RoomName: "voice-room", ParticipantIdentity: "voice-publisher",
+	grant, err := provider.IssuePublisherGrant(WithPublisherPhoneID(context.Background(), "phone_1"), providerSession{
+		RoomName: "voice-room", ParticipantIdentity: "voice-publisher", Purpose: PurposeChatDictation,
 	}, 7)
 	if err != nil {
 		t.Fatal(err)
@@ -104,6 +104,12 @@ func TestLiveKitPublisherGrantIsShortLivedAndPublishOnly(t *testing.T) {
 	}
 	if claims.Attributes["linger.voice_generation"] != "7" {
 		t.Fatal("publisher generation is not bound to the signed grant")
+	}
+	if claims.Attributes["linger.voice_purpose"] != PurposeChatDictation {
+		t.Fatalf("linger.voice_purpose = %q, want %q", claims.Attributes["linger.voice_purpose"], PurposeChatDictation)
+	}
+	if claims.Attributes["linger.voice_phone_id"] != "phone_1" {
+		t.Fatalf("linger.voice_phone_id = %q, want phone_1", claims.Attributes["linger.voice_phone_id"])
 	}
 }
 

@@ -75,7 +75,7 @@ func TestMobileMigrationsUpgradeEarlierVersionHistories(t *testing.T) {
 				`SELECT count(*) FROM room_handoff_reports`,
 				`SELECT count(*) FROM paired_phones WHERE push_replies`,
 				`SELECT count(*) FROM voice_sessions WHERE client = 'mobile'`,
-				`SELECT count(*) FROM mobile_relay_nodes`,
+				`SELECT count(*) FROM mobile_relay_nodes WHERE public_only`,
 				`SELECT count(*) FROM voice_settings`,
 				`SELECT count(*) FROM local_computer_speech_snapshots`,
 				`SELECT count(*) FROM voice_sessions WHERE speech_config IS NOT NULL`,

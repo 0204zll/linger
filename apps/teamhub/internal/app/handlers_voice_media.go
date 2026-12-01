@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/collaboration"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/idempotency"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/mobilegateway"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/voice"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/voicekey"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/voicemedia"
@@ -57,6 +58,16 @@ func (a *App) createVoiceSession(c *gin.Context) {
 	if client != voicemedia.ClientWeb && client != voicemedia.ClientMobile {
 		a.writeError(c, http.StatusBadRequest, "INVALID_VOICE_CLIENT", "Voice session client is invalid")
 		return
+	}
+	if client == voicemedia.ClientMobile {
+		a.requireMobileEnabled(c)
+		if c.IsAborted() {
+			return
+		}
+		if _, ok := mobilegateway.PhoneSession(c.Request.Context()); !ok {
+			a.writeError(c, http.StatusForbidden, "MOBILE_SESSION_REQUIRED", "Mobile voice sessions require a paired phone session")
+			return
+		}
 	}
 	roomID := c.Param("roomId")
 	var speechConfig json.RawMessage
@@ -187,8 +198,12 @@ func (a *App) createVoiceSessionCredential(c *gin.Context) {
 	if !a.requireVoiceMedia(c) || !a.ownVoiceSession(c, c.Param("voiceSessionId")) {
 		return
 	}
+	ctx := c.Request.Context()
+	if phoneID, ok := mobilegateway.PhoneID(ctx); ok {
+		ctx = voicemedia.WithPublisherPhoneID(ctx, phoneID)
+	}
 	grant, err := a.voiceMedia.IssuePublisherGrant(
-		c.Request.Context(), currentPrincipal(c).Session.AccountID, c.Param("voiceSessionId"),
+		ctx, currentPrincipal(c).Session.AccountID, c.Param("voiceSessionId"),
 	)
 	if a.writeVoiceMediaError(c, "issue VoiceSession credential", err) {
 		return

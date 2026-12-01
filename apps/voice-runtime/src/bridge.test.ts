@@ -16,7 +16,12 @@ const livekitUrl = "ws://127.0.0.1:17880";
 function grant(
   voiceSessionId: string,
   generation = 1,
-  options: { secret?: string; expiresInSeconds?: number } = {},
+  options: {
+    secret?: string;
+    expiresInSeconds?: number;
+    purpose?: string;
+    phoneId?: string;
+  } = {},
 ) {
   const encode = (value: unknown) =>
     Buffer.from(JSON.stringify(value)).toString("base64url");
@@ -26,7 +31,11 @@ function grant(
     sub: `publisher-${voiceSessionId}`,
     exp: Math.floor(Date.now() / 1_000) + (options.expiresInSeconds ?? 600),
     video: { room: `voice-${voiceSessionId}`, roomJoin: true },
-    attributes: { "linger.voice_generation": String(generation) },
+    attributes: {
+      "linger.voice_generation": String(generation),
+      ...(options.purpose ? { "linger.voice_purpose": options.purpose } : {}),
+      ...(options.phoneId ? { "linger.voice_phone_id": options.phoneId } : {}),
+    },
   });
   const signature = createHmac("sha256", options.secret ?? apiSecret)
     .update(`${head}.${body}`)
@@ -475,5 +484,103 @@ describe("Voice Bridge", () => {
       purpose: "chat_dictation",
     });
     expect((await second.text("error")).code).toBe("TOO_MANY_SESSIONS");
+  });
+
+  it("refuses a start without resume_from from a different phone or purpose without closing the active session", async () => {
+    const test = await bridge();
+    const owner = await test.open("phone_owner");
+    owner.start({
+      voice_session_id: id,
+      credential: grant(id),
+      purpose: "chat_dictation",
+    });
+    await owner.text("published");
+
+    const intruder = await test.open("phone_other");
+    intruder.start({
+      voice_session_id: id,
+      credential: grant(id),
+      purpose: "chat_dictation",
+    });
+    expect((await intruder.text("error")).code).toBe("SESSION_MISMATCH");
+
+    const wrongPurpose = await test.open("phone_owner");
+    wrongPurpose.start({
+      voice_session_id: id,
+      credential: grant(id),
+      purpose: "chat_live",
+    });
+    expect((await wrongPurpose.text("error")).code).toBe("SESSION_MISMATCH");
+
+    expect(test.media).toHaveLength(1);
+    expect(test.media[0]!.closed).toBe(false);
+    expect(owner.closed()).toBeUndefined();
+  });
+
+  it("enforces grant-bound phone_id and purpose on initial start", async () => {
+    const test = await bridge();
+    const wrongPhone = await test.open("phone_b");
+    wrongPhone.start({
+      voice_session_id: id,
+      credential: grant(id, 1, {
+        phoneId: "phone_a",
+        purpose: "chat_dictation",
+      }),
+      purpose: "chat_dictation",
+    });
+    expect((await wrongPhone.text("error")).code).toBe("SESSION_MISMATCH");
+
+    const wrongPurpose = await test.open("phone_a");
+    wrongPurpose.start({
+      voice_session_id: id,
+      credential: grant(id, 1, {
+        phoneId: "phone_a",
+        purpose: "chat_dictation",
+      }),
+      purpose: "chat_live",
+    });
+    expect((await wrongPurpose.text("error")).code).toBe("SESSION_MISMATCH");
+    expect(test.server.bridge.sessionCount).toBe(0);
+  });
+
+  it("serializes concurrent reconnect replacements so bridge.close leaves no orphaned media", async () => {
+    const test = await bridge();
+    const first = await test.open("phone_1");
+    first.start({
+      voice_session_id: id,
+      credential: grant(id, 1),
+      purpose: "chat_dictation",
+    });
+    await first.text("published");
+
+    let releaseFirstClose!: () => void;
+    const firstMedia = test.media[0]!;
+    const origClose = firstMedia.close.bind(firstMedia);
+    firstMedia.close = async () => {
+      await new Promise<void>((resolve) => {
+        releaseFirstClose = resolve;
+      });
+      await origClose();
+    };
+
+    const second = await test.open("phone_1");
+    const third = await test.open("phone_1");
+    second.start({
+      voice_session_id: id,
+      credential: grant(id, 2),
+      purpose: "chat_dictation",
+    });
+    third.start({
+      voice_session_id: id,
+      credential: grant(id, 3),
+      purpose: "chat_dictation",
+    });
+
+    await vi.waitFor(() => expect(releaseFirstClose).toBeDefined());
+    releaseFirstClose();
+    await third.text("published");
+    await test.server.close();
+    expect(test.media.every((entry) => entry.closed)).toBe(true);
+    expect(test.server.bridge.sessionCount).toBe(0);
   });
 });

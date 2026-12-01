@@ -57,10 +57,18 @@ var (
 // and a phone ranks every one.
 const MaxCustom = 8
 
+// relayNodesLockKey serializes custom Relay node mutations in PostgreSQL so
+// concurrent creates cannot bypass MaxCustom.
+const relayNodesLockKey int64 = 0x6d6f6272656c6179
+
 // Node is one listed Relay node.
 type Node struct {
 	ID, URL, Label, Kind string
 	Enabled              bool
+	// PublicOnly is true for custom nodes added from a phone; the Gateway
+	// enforces public-only addresses on every dial so DNS rebinding cannot
+	// redirect the computer to a private network.
+	PublicOnly bool
 }
 
 // Service stores the node list.
@@ -125,6 +133,9 @@ func CheckPublic(ctx context.Context, rawURL string) error {
 // undo them.
 func (s *Service) Prepare(ctx context.Context, environmentURL string) error {
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, relayNodesLockKey); err != nil {
+			return err
+		}
 		queries := s.queries.WithTx(tx)
 		rows, err := queries.ListMobileRelayNodes(ctx)
 		if err != nil {
@@ -182,38 +193,51 @@ func (s *Service) List(ctx context.Context) ([]Node, error) {
 	return nodes, nil
 }
 
-// Create adds an enabled custom node.
-func (s *Service) Create(ctx context.Context, rawURL, label string) (Node, error) {
+// Create adds an enabled custom node. Serialized with a transaction-scoped
+// advisory lock so concurrent requests cannot exceed MaxCustom.
+func (s *Service) Create(ctx context.Context, rawURL, label string, publicOnly bool) (Node, error) {
 	normalized, err := NormalizeURL(rawURL)
 	if err != nil {
 		return Node{}, err
 	}
-	rows, err := s.queries.ListMobileRelayNodes(ctx)
-	if err != nil {
-		return Node{}, err
-	}
-	custom := 0
-	for _, row := range rows {
-		if row.Url == normalized {
-			return Node{}, ErrExists
+	var created store.MobileRelayNode
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, relayNodesLockKey); err != nil {
+			return err
 		}
-		if row.Kind != KindOfficial {
-			custom++
+		queries := s.queries.WithTx(tx)
+		rows, err := queries.ListMobileRelayNodes(ctx)
+		if err != nil {
+			return err
 		}
-	}
-	if custom >= MaxCustom {
-		return Node{}, ErrTooMany
-	}
-	row, err := s.queries.CreateMobileRelayNode(ctx, store.CreateMobileRelayNodeParams{
-		ID: idgen.New("relay"), Url: normalized, Label: labelFor(label, normalized),
+		custom := 0
+		for _, row := range rows {
+			if row.Url == normalized {
+				return ErrExists
+			}
+			if row.Kind != KindOfficial {
+				custom++
+			}
+		}
+		if custom >= MaxCustom {
+			return ErrTooMany
+		}
+		row, err := queries.CreateMobileRelayNode(ctx, store.CreateMobileRelayNodeParams{
+			ID: idgen.New("relay"), Url: normalized, Label: labelFor(label, normalized), PublicOnly: publicOnly,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrExists
+		}
+		if err != nil {
+			return err
+		}
+		created = row
+		return nil
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Node{}, ErrExists
-	}
 	if err != nil {
 		return Node{}, err
 	}
-	return fromRow(row), nil
+	return fromRow(created), nil
 }
 
 // SetEnabled turns a node on or off.
@@ -248,7 +272,7 @@ func (s *Service) Remove(ctx context.Context, id string) error {
 }
 
 func fromRow(row store.MobileRelayNode) Node {
-	return Node{ID: row.ID, URL: row.Url, Label: row.Label, Kind: row.Kind, Enabled: row.Enabled}
+	return Node{ID: row.ID, URL: row.Url, Label: row.Label, Kind: row.Kind, Enabled: row.Enabled, PublicOnly: row.PublicOnly}
 }
 
 // labelFor is the Human's label, or the node's host when they gave none.

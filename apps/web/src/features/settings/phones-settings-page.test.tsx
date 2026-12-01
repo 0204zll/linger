@@ -74,6 +74,14 @@ function renderPage(
   relays: () => RelayNode[] = () => officialNodes,
 ) {
   const runtime = createTestTeamHubRuntime();
+  runtime.server.on("GET", "/v0/session", () => ({
+    account_id: runtime.seed.identity.account.id,
+    created_at: "2026-10-15T00:00:00Z",
+    expires_at: "2026-10-16T00:00:00Z",
+    id: "session-test",
+    identity: runtime.seed.identity,
+    mobile_enabled: true,
+  }));
   runtime.server.on("GET", "/v0/me/phones", () => ({ items: phones() }));
   runtime.server.on("GET", "/v0/mobile/relays", () => ({
     items: relays(),
@@ -347,8 +355,63 @@ describe("Settings › Phones", () => {
     expect(listRelays).not.toHaveBeenCalled();
   });
 
+  it("shows coming soon without querying mobile APIs when older TeamHub omits mobile_enabled", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const listPhones = vi.fn(() => ({ items: [] }));
+    const listRelays = vi.fn(() => ({
+      items: officialNodes,
+      links_off: false,
+    }));
+    runtime.server.on("GET", "/v0/me/phones", listPhones);
+    runtime.server.on("GET", "/v0/mobile/relays", listRelays);
+
+    render(
+      <QueryClientProvider
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
+      >
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <PhonesSettingsPage />
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("Mobile app coming soon")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Pair a phone" })).toBeNull();
+    expect(listPhones).not.toHaveBeenCalled();
+    expect(listRelays).not.toHaveBeenCalled();
+  });
+
+  it("falls back to a manual copy input when clipboard writeText is denied", async () => {
+    const writeText = vi.fn(() => Promise.reject(new Error("denied")));
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const runtime = renderPage(() => []);
+    runtime.server.on("POST", "/v0/me/phone-pairings", () => pairingCode());
+    const dialog = await openPairing();
+    const copyBtn = await within(dialog).findByRole("button", {
+      name: "Copy pairing link",
+    });
+    fireEvent.click(copyBtn);
+    const fallback = await within(dialog).findByRole("textbox", {
+      name: "Copy pairing link",
+    });
+    expect(fallback).toHaveValue("linger://pair?d=eyJ2IjoxfQ");
+  });
+
   it("falls back to coming soon when /v0/me/phones answers MOBILE_NOT_AVAILABLE", async () => {
     const runtime = createTestTeamHubRuntime();
+    runtime.server.on("GET", "/v0/session", () => ({
+      account_id: runtime.seed.identity.account.id,
+      created_at: "2026-10-15T00:00:00Z",
+      expires_at: "2026-10-16T00:00:00Z",
+      id: "session-test",
+      identity: runtime.seed.identity,
+      mobile_enabled: true,
+    }));
     runtime.server.on("GET", "/v0/me/phones", () =>
       teamHubErrorResponse(
         503,

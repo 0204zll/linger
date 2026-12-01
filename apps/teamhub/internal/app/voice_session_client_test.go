@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/mobilegateway"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/voicekey"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/voicemedia"
 )
@@ -23,27 +24,76 @@ func (p *recordingVoicePlane) CreateVoiceSession(_ context.Context, request voic
 }
 
 // The Mobile App names itself so its Live session gets no page tools; a
-// request without a client is the browser's.
+// request without a client is the browser's. Mobile voice sessions require
+// TEAMHUB_MOBILE_ENABLED and a paired phone session from the Mobile Gateway.
 func TestVoiceSessionCreateCarriesItsClient(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, tc := range []struct {
-		body, want string
-		status     int
+		name          string
+		body, want    string
+		mobileEnabled bool
+		fromPhone     bool
+		status        int
 	}{
-		{`{"purpose":"chat_live","client":"mobile"}`, voicemedia.ClientMobile, http.StatusCreated},
-		{`{"purpose":"chat_live","client":"web"}`, voicemedia.ClientWeb, http.StatusCreated},
-		{`{"purpose":"chat_live"}`, voicemedia.ClientWeb, http.StatusCreated},
-		{`{"purpose":"chat_live","client":"watch"}`, "", http.StatusBadRequest},
+		{
+			name:          "mobile via paired phone when enabled",
+			body:          `{"purpose":"chat_live","client":"mobile"}`,
+			want:          voicemedia.ClientMobile,
+			mobileEnabled: true,
+			fromPhone:     true,
+			status:        http.StatusCreated,
+		},
+		{
+			name:          "mobile rejected when feature disabled",
+			body:          `{"purpose":"chat_live","client":"mobile"}`,
+			mobileEnabled: false,
+			fromPhone:     true,
+			status:        http.StatusServiceUnavailable,
+		},
+		{
+			name:          "mobile rejected without paired phone session",
+			body:          `{"purpose":"chat_live","client":"mobile"}`,
+			mobileEnabled: true,
+			fromPhone:     false,
+			status:        http.StatusForbidden,
+		},
+		{
+			name:          "web explicit client works when mobile disabled",
+			body:          `{"purpose":"chat_live","client":"web"}`,
+			want:          voicemedia.ClientWeb,
+			mobileEnabled: false,
+			status:        http.StatusCreated,
+		},
+		{
+			name:          "web default client works when mobile disabled",
+			body:          `{"purpose":"chat_live"}`,
+			want:          voicemedia.ClientWeb,
+			mobileEnabled: false,
+			status:        http.StatusCreated,
+		},
+		{
+			name:          "invalid client rejected",
+			body:          `{"purpose":"chat_live","client":"watch"}`,
+			mobileEnabled: true,
+			status:        http.StatusBadRequest,
+		},
 	} {
-		t.Run(tc.body, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			plane := &recordingVoicePlane{}
-			a := &App{voiceMedia: plane, voiceKeys: voicekey.New(nil, nil, voicekey.Config{
-				Enabled: true, Environment: map[voicekey.Provider]string{voicekey.XAI: "xai-key"},
-			}, nil)}
+			a := &App{
+				mobileEnabled: tc.mobileEnabled,
+				voiceMedia:    plane,
+				voiceKeys: voicekey.New(nil, nil, voicekey.Config{
+					Enabled: true, Environment: map[voicekey.Provider]string{voicekey.XAI: "xai-key"},
+				}, nil),
+			}
 			engine := gin.New()
 			engine.POST("/v0/rooms/:roomId/voice-sessions", func(c *gin.Context) {
 				c.Set("request_id", "request")
 				c.Set(principalKey, principal{})
+				if tc.fromPhone {
+					c.Request = c.Request.WithContext(mobilegateway.WithPhoneSession(c.Request.Context(), []byte("digest")))
+				}
 				a.createVoiceSession(c)
 			})
 			response := httptest.NewRecorder()
@@ -53,7 +103,7 @@ func TestVoiceSessionCreateCarriesItsClient(t *testing.T) {
 			}
 			if tc.want == "" {
 				if len(plane.created) != 0 {
-					t.Fatalf("created %v for an invalid client", plane.created)
+					t.Fatalf("created %v for rejected client", plane.created)
 				}
 				return
 			}

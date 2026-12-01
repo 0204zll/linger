@@ -31,6 +31,10 @@ const (
 	// MaxPendingBytes caps what a phone may send before its host data socket
 	// arrives.
 	MaxPendingBytes = 256 * 1024
+	// MaxPendingMessages caps the number of early frames held before the host
+	// data socket arrives, so empty binary frames cannot grow the queue without
+	// bound.
+	MaxPendingMessages = 256
 	// MaxLinksPerHost caps phone links, waiting or spliced, per Host ID.
 	MaxLinksPerHost = 16
 	// PhoneDialsPerMinute and HostDialsPerMinute are per client address.
@@ -482,7 +486,7 @@ func (s *Server) awaitData(h *host, phone *socket, connID string, link *pendingL
 				return nil, nil
 			}
 			heldBytes += len(m.data)
-			if heldBytes > MaxPendingBytes {
+			if len(held) >= MaxPendingMessages || heldBytes > MaxPendingBytes {
 				phone.close(CloseTooLarge)
 				return nil, nil
 			}

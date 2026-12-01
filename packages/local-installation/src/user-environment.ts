@@ -20,6 +20,13 @@ export const USER_ENVIRONMENT_KEYS = [
 export type UserEnvironmentKey = (typeof USER_ENVIRONMENT_KEYS)[number];
 export type UserEnvironment = Partial<Record<UserEnvironmentKey, string>>;
 
+// Keys where an explicit empty assignment carries meaning (for example
+// TEAMHUB_MOBILE_RELAY_URL= turns off Relay links for LAN-only mode) and must
+// stay distinct from leaving the variable unset.
+const KEEP_EMPTY_KEYS = new Set<UserEnvironmentKey>([
+  "TEAMHUB_MOBILE_RELAY_URL",
+]);
+
 const TEMPLATE = `# Your own keys for this Linger instance. Linger reads only the names below
 # and keeps this file through upgrades and reinstalls. After a change, quit
 # and reopen the Linger app. Keep it private (chmod 600).
@@ -34,7 +41,8 @@ SONIOX_API_KEY=
 XAI_API_KEY=
 # A Relay node you run yourself for paired phones away from your network,
 # added beside the official nodes, for example wss://relay.example.com.
-TEAMHUB_MOBILE_RELAY_URL=
+# Uncomment as empty (TEAMHUB_MOBILE_RELAY_URL=) to turn off Relay links.
+# TEAMHUB_MOBILE_RELAY_URL=
 # Time zone of the services, for example America/New_York.
 TZ=
 `;
@@ -111,7 +119,10 @@ export async function readUserEnvironment(
       continue;
     }
     const value = (raw ?? "").trim();
-    if (!value) continue;
+    if (!value) {
+      if (KEEP_EMPTY_KEYS.has(name)) values[name] = "";
+      continue;
+    }
     if (/[\r\n\0']/.test(value))
       throw invalid(
         `${name} in ${userEnvironmentFile(root)} contains a newline or a single quote.`,
@@ -132,9 +143,15 @@ export async function userEnvironmentPending(
   if (generated === undefined) return true;
   const applied = parseEnv(generated);
   const wanted = await readUserEnvironment(instance.root);
-  return USER_ENVIRONMENT_KEYS.some(
-    (key) => (wanted[key] ?? "") !== (applied[key]?.trim() ?? ""),
-  );
+  return USER_ENVIRONMENT_KEYS.some((key) => {
+    if (KEEP_EMPTY_KEYS.has(key)) {
+      const wantSet = Object.hasOwn(wanted, key);
+      const appliedSet = Object.hasOwn(applied, key);
+      if (wantSet !== appliedSet) return true;
+      return (wanted[key] ?? "") !== (applied[key]?.trim() ?? "");
+    }
+    return (wanted[key] ?? "") !== (applied[key]?.trim() ?? "");
+  });
 }
 
 /**

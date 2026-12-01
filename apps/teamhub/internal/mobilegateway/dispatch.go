@@ -60,7 +60,7 @@ func (s *session) dispatchRequest(st *stream, raw []byte) {
 	}
 	phone := s.currentPhone()
 	request, err := http.NewRequestWithContext(
-		WithPhoneSession(st.ctx, phone.SessionDigest),
+		WithPhoneID(WithPhoneSession(st.ctx, phone.SessionDigest), phone.ID),
 		method, "http://mobile.invalid"+target.RequestURI(), &bodyReader{stream: st},
 	)
 	if err != nil {

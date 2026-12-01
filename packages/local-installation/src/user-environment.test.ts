@@ -31,9 +31,9 @@ describe("readUserEnvironment", () => {
       COMPOSIO_API_KEY: "",
       SONIOX_API_KEY: "",
       XAI_API_KEY: "",
-      TEAMHUB_MOBILE_RELAY_URL: "",
       TZ: "",
     });
+    expect(template).toContain("# TEAMHUB_MOBILE_RELAY_URL=");
     if (process.platform !== "win32")
       expect((await stat(file)).mode & 0o777).toBe(0o600);
     await writeFile(file, "SONIOX_API_KEY=' soniox '\n");
@@ -103,6 +103,29 @@ describe("userEnvironmentPending", () => {
     await writeFile(userEnvironmentFile(directory), "TZ=UTC\n", {
       mode: 0o600,
     });
+    expect(await userEnvironmentPending(instance)).toBe(false);
+  });
+
+  it("preserves explicit empty TEAMHUB_MOBILE_RELAY_URL and detects unset vs empty", async () => {
+    const directory = await root();
+    const instance = { root: directory, mode: "source-native" } as Instance;
+    await writeFile(
+      userEnvironmentFile(directory),
+      "TEAMHUB_MOBILE_RELAY_URL=\n",
+      { mode: 0o600 },
+    );
+    expect(await readUserEnvironment(directory)).toEqual({
+      TEAMHUB_MOBILE_RELAY_URL: "",
+    });
+    await writeFile(path.join(directory, "native.env"), "TZ='UTC'\n", {
+      mode: 0o600,
+    });
+    expect(await userEnvironmentPending(instance)).toBe(true);
+    await writeFile(
+      path.join(directory, "native.env"),
+      "TEAMHUB_MOBILE_RELAY_URL=''\n",
+      { mode: 0o600 },
+    );
     expect(await userEnvironmentPending(instance)).toBe(false);
   });
 });

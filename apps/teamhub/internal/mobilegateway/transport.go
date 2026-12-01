@@ -280,7 +280,7 @@ func (g *Gateway) relayControl(ctx context.Context, link *relayLink) error {
 	if err != nil {
 		return err
 	}
-	dialer := relayDialer()
+	dialer := relayDialer(link.publicOnly)
 	conn, response, err := dialer.DialContext(ctx, endpoint, nil)
 	if response != nil && response.Body != nil {
 		_ = response.Body.Close()
@@ -352,21 +352,21 @@ func (g *Gateway) relayControl(ctx context.Context, link *relayLink) error {
 			link.ready.Store(true)
 			g.logger.Info("mobile.relay_connected", "relay", base, "host_id", g.HostID())
 		case "open":
-			withSlot(func() { g.dialRelayData(ctx, base, message.Conn, message.Ticket) })
+			withSlot(func() { g.dialRelayData(ctx, base, link.publicOnly, message.Conn, message.Ticket) })
 		case "spare":
 			// One spare at a time; a Relay asking for more is ignored.
 			if !spareHeld.CompareAndSwap(false, true) {
 				continue
 			}
-			withSlot(func() { g.holdRelaySpare(ctx, base, message.Conn, message.Ticket, &spareHeld) })
+			withSlot(func() { g.holdRelaySpare(ctx, base, link.publicOnly, message.Conn, message.Ticket, &spareHeld) })
 		case "error":
 			return fmt.Errorf("relay refused the host: %s", message.Code)
 		}
 	}
 }
 
-func (g *Gateway) dialRelayData(ctx context.Context, base, connID, ticket string) {
-	wire := g.dialRelaySocket(ctx, base, connID, ticket)
+func (g *Gateway) dialRelayData(ctx context.Context, base string, publicOnly bool, connID, ticket string) {
+	wire := g.dialRelaySocket(ctx, base, publicOnly, connID, ticket)
 	if wire == nil {
 		return
 	}
@@ -376,8 +376,8 @@ func (g *Gateway) dialRelayData(ctx context.Context, base, connID, ticket string
 // holdRelaySpare dials a data socket before any phone needs it and waits,
 // without a deadline, for the Relay to splice a phone onto it; the handshake
 // clock starts with the phone's first message. The Relay pings it while idle.
-func (g *Gateway) holdRelaySpare(ctx context.Context, base, connID, ticket string, held *atomic.Bool) {
-	wire := g.dialRelaySocket(ctx, base, connID, ticket)
+func (g *Gateway) holdRelaySpare(ctx context.Context, base string, publicOnly bool, connID, ticket string, held *atomic.Bool) {
+	wire := g.dialRelaySocket(ctx, base, publicOnly, connID, ticket)
 	if wire == nil {
 		held.Store(false)
 		return
@@ -391,7 +391,7 @@ func (g *Gateway) holdRelaySpare(ctx context.Context, base, connID, ticket strin
 	g.serve(ctx, &primedWire{wire: wire, first: first}, "relay")
 }
 
-func (g *Gateway) dialRelaySocket(ctx context.Context, base, connID, ticket string) *wsWire {
+func (g *Gateway) dialRelaySocket(ctx context.Context, base string, publicOnly bool, connID, ticket string) *wsWire {
 	if connID == "" || ticket == "" || strings.ContainsAny(connID, "/?#") {
 		return nil
 	}
@@ -399,7 +399,7 @@ func (g *Gateway) dialRelaySocket(ctx context.Context, base, connID, ticket stri
 	if err != nil {
 		return nil
 	}
-	dialer := relayDialer()
+	dialer := relayDialer(publicOnly)
 	conn, response, err := dialer.DialContext(ctx, endpoint, nil)
 	if response != nil && response.Body != nil {
 		_ = response.Body.Close()
@@ -415,31 +415,42 @@ func (g *Gateway) dialRelaySocket(ctx context.Context, base, connID, ticket stri
 // dialed or open at once, spares included.
 const maxRelayDataSockets = 32
 
-// errRelayAddress refuses a Relay that resolves to an address no Relay can
-// legitimately have.
-var errRelayAddress = errors.New("relay resolves to a link-local, multicast or unspecified address")
+// errRelayAddress refuses a Relay that resolves to an address disallowed for
+// its policy.
+var errRelayAddress = errors.New("relay resolves to a disallowed address")
+
+// sharedAddressSpace is RFC 6598's 100.64.0.0/10 (carrier NAT / Tailscale).
+var sharedAddressSpace = &net.IPNet{IP: net.IPv4(100, 64, 0, 0).To4(), Mask: net.CIDRMask(10, 32)}
 
 // relayDialer dials Relay nodes and checks the address actually dialed, after
 // DNS, so a node URL cannot aim the computer at cloud metadata or a link-local
-// device. Loopback and private addresses stay allowed for local and LAN
-// Relays.
-func relayDialer() *websocket.Dialer {
+// device. When publicOnly is true (nodes added from a phone), loopback,
+// private and shared address space targets are also refused on every dial so
+// DNS rebinding cannot pivot into the computer's network.
+func relayDialer(publicOnly bool) *websocket.Dialer {
 	dialer := &net.Dialer{
 		Timeout: handshakeTimeout,
 		Control: func(_, address string, _ syscall.RawConn) error {
-			host, _, err := net.SplitHostPort(address)
-			if err != nil {
-				return err
-			}
-			ip := net.ParseIP(host)
-			if ip == nil || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-				ip.IsInterfaceLocalMulticast() || ip.IsMulticast() {
-				return errRelayAddress
-			}
-			return nil
+			return checkRelayDialAddress(address, publicOnly)
 		},
 	}
 	return &websocket.Dialer{HandshakeTimeout: handshakeTimeout, NetDialContext: dialer.DialContext}
+}
+
+func checkRelayDialAddress(address string, publicOnly bool) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return err
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
+		ip.IsInterfaceLocalMulticast() || ip.IsMulticast() {
+		return errRelayAddress
+	}
+	if publicOnly && (ip.IsLoopback() || ip.IsPrivate() || sharedAddressSpace.Contains(ip)) {
+		return errRelayAddress
+	}
+	return nil
 }
 
 // primedWire hands out a message already read from the wire before reading

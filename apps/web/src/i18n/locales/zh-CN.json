@@ -937,6 +937,7 @@
     "mobileUnavailable": "服务器需要配置私密的 secret seed 才能使用手机功能。",
     "copyLink": "复制配对链接",
     "linkCopied": "已复制链接",
+    "copyLinkFallback": "无法访问剪贴板，请手动复制下方配对链接：",
     "confirmTitle": "这是你的手机吗？",
     "confirmHint": "只有手机上显示同一个码时才批准。批准之前，它什么也做不了。",
     "confirmCodeLabel": "确认码",

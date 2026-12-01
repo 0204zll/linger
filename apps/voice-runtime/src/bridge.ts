@@ -107,6 +107,8 @@ interface StartMessage {
 interface Grant {
   readonly generation: number;
   readonly expiresAtMs: number;
+  readonly purpose?: string;
+  readonly phoneId?: string;
 }
 
 type ErrorCode =
@@ -128,6 +130,7 @@ export class VoiceBridge {
   readonly #options: BridgeOptions;
   readonly #limits: BridgeLimits;
   readonly #sessions = new Map<string, BridgeSession>();
+  readonly #sessionLocks = new Map<string, Promise<void>>();
   #closing = false;
 
   constructor(options: BridgeOptions) {
@@ -137,6 +140,24 @@ export class VoiceBridge {
 
   get sessionCount() {
     return this.#sessions.size;
+  }
+
+  async #withSessionLock(
+    voiceSessionId: string,
+    operation: () => Promise<void>,
+  ) {
+    const previous =
+      this.#sessionLocks.get(voiceSessionId) ?? Promise.resolve();
+    const run = previous.catch(() => undefined).then(operation);
+    const tail = run.catch(() => undefined);
+    this.#sessionLocks.set(voiceSessionId, tail);
+    try {
+      await run;
+    } finally {
+      if (this.#sessionLocks.get(voiceSessionId) === tail) {
+        this.#sessionLocks.delete(voiceSessionId);
+      }
+    }
   }
 
   /** Serves one phone socket: its first text message must be `start`. */
@@ -169,70 +190,90 @@ export class VoiceBridge {
 
   async close() {
     this.#closing = true;
-    await Promise.all(
-      [...this.#sessions.values()].map((session) =>
-        session.close("SHUTTING_DOWN"),
-      ),
-    );
+    await Promise.all([...this.#sessionLocks.values()]);
+    while (this.#sessions.size > 0) {
+      await Promise.all(
+        [...this.#sessions.values()].map((session) =>
+          session.close("SHUTTING_DOWN"),
+        ),
+      );
+      await Promise.all([...this.#sessionLocks.values()]);
+    }
   }
 
   async #start(phone: PhoneSocket, phoneId: string, start: StartMessage) {
-    const socket = phone.socket;
-    if (this.#closing) {
-      sendError(socket, "SHUTTING_DOWN");
-      socket.close(1001, "shutting down");
-      return;
-    }
-    const grant = verifyGrant(
-      start.credential,
-      start.voiceSessionId,
-      this.#options.livekitApiKey,
-      this.#options.livekitApiSecret,
-    );
-    let session = this.#sessions.get(start.voiceSessionId);
-    const now = (this.#options.now ?? Date.now)();
-    // A held session accepts the very grant it joined with even after it
-    // expired: the Room connection outlives the grant, and a fresh grant
-    // would advance the publisher generation.
-    const sameGrant = session?.credential === start.credential;
-    if (!grant || (!sameGrant && grant.expiresAtMs <= now)) {
-      sendError(socket, "CREDENTIAL_INVALID");
-      socket.close(errorClose, "credential invalid");
-      return;
-    }
-    if (session && start.resumeFrom === undefined) {
-      // A start without resume_from begins again: the phone holds nothing
-      // the old session still has to play.
-      await session.close();
-      session = undefined;
-    }
-    if (session) {
-      if (session.phoneId !== phoneId || session.purpose !== start.purpose) {
+    await this.#withSessionLock(start.voiceSessionId, async () => {
+      const socket = phone.socket;
+      if (this.#closing) {
+        sendError(socket, "SHUTTING_DOWN");
+        socket.close(1001, "shutting down");
+        return;
+      }
+      if (socket.readyState !== WebSocket.OPEN) return;
+      const grant = verifyGrant(
+        start.credential,
+        start.voiceSessionId,
+        this.#options.livekitApiKey,
+        this.#options.livekitApiSecret,
+      );
+      let session = this.#sessions.get(start.voiceSessionId);
+      const now = (this.#options.now ?? Date.now)();
+      // A held session accepts the very grant it joined with even after it
+      // expired: the Room connection outlives the grant, and a fresh grant
+      // would advance the publisher generation.
+      const sameGrant = session?.credential === start.credential;
+      if (!grant || (!sameGrant && grant.expiresAtMs <= now)) {
+        sendError(socket, "CREDENTIAL_INVALID");
+        socket.close(errorClose, "credential invalid");
+        return;
+      }
+      // Enforce grant-bound and session-bound phone/purpose identity BEFORE
+      // closing or replacing any existing session.
+      if (
+        (grant.phoneId !== undefined && grant.phoneId !== phoneId) ||
+        (grant.purpose !== undefined && grant.purpose !== start.purpose) ||
+        (session &&
+          (session.phoneId !== phoneId || session.purpose !== start.purpose))
+      ) {
         sendError(socket, "SESSION_MISMATCH");
         socket.close(errorClose, "session mismatch");
         return;
       }
-      await session.attach(phone, start.credential, grant);
-      return;
-    }
-    if (this.#sessions.size >= this.#limits.maxSessions) {
-      sendError(socket, "TOO_MANY_SESSIONS");
-      socket.close(errorClose, "too many sessions");
-      return;
-    }
-    const created = new BridgeSession({
-      id: start.voiceSessionId,
-      phoneId,
-      purpose: start.purpose,
-      bridge: this.#options,
-      limits: this.#limits,
-      removed: () => {
-        if (this.#sessions.get(created.id) === created)
-          this.#sessions.delete(created.id);
-      },
+      if (session && start.resumeFrom === undefined) {
+        // A start without resume_from begins again: the phone holds nothing
+        // the old session still has to play.
+        await session.close();
+        session = undefined;
+      }
+      if (this.#closing) {
+        sendError(socket, "SHUTTING_DOWN");
+        socket.close(1001, "shutting down");
+        return;
+      }
+      if (socket.readyState !== WebSocket.OPEN) return;
+      if (session) {
+        await session.attach(phone, start.credential, grant);
+        return;
+      }
+      if (this.#sessions.size >= this.#limits.maxSessions) {
+        sendError(socket, "TOO_MANY_SESSIONS");
+        socket.close(errorClose, "too many sessions");
+        return;
+      }
+      const created = new BridgeSession({
+        id: start.voiceSessionId,
+        phoneId,
+        purpose: start.purpose,
+        bridge: this.#options,
+        limits: this.#limits,
+        removed: () => {
+          if (this.#sessions.get(created.id) === created)
+            this.#sessions.delete(created.id);
+        },
+      });
+      this.#sessions.set(created.id, created);
+      await created.attach(phone, start.credential, grant);
     });
-    this.#sessions.set(created.id, created);
-    await created.attach(phone, start.credential, grant);
   }
 }
 
@@ -618,24 +659,27 @@ class BridgeSession {
 
   close(code?: ErrorCode) {
     this.#closing ??= (async () => {
-      this.#closed = true;
-      this.#removed();
-      this.#wake?.();
-      clearTimeout(this.#hold);
-      const phone = this.#phone;
-      if (phone) {
-        this.#detach(phone);
-        if (code) sendError(phone.socket, code);
-        phone.socket.close(code === "SHUTTING_DOWN" ? 1001 : 1000, "closed");
+      try {
+        this.#closed = true;
+        this.#wake?.();
+        clearTimeout(this.#hold);
+        const phone = this.#phone;
+        if (phone) {
+          this.#detach(phone);
+          if (code) sendError(phone.socket, code);
+          phone.socket.close(code === "SHUTTING_DOWN" ? 1001 : 1000, "closed");
+        }
+        this.#queue.length = 0;
+        this.#queuedSamples = 0;
+        const media = await this.#media?.catch(() => undefined);
+        await media?.close().catch(() => undefined);
+        this.#bridge.logger.log("info", "voice_bridge.closed", {
+          voice_session_id: this.id,
+          ...(code ? { code } : {}),
+        });
+      } finally {
+        this.#removed();
       }
-      this.#queue.length = 0;
-      this.#queuedSamples = 0;
-      const media = await this.#media?.catch(() => undefined);
-      await media?.close().catch(() => undefined);
-      this.#bridge.logger.log("info", "voice_bridge.closed", {
-        voice_session_id: this.id,
-        ...(code ? { code } : {}),
-      });
     })();
     return this.#closing;
   }
@@ -714,6 +758,16 @@ export function verifyGrant(
   const generation = Number(
     isRecord(attributes) ? attributes["linger.voice_generation"] : undefined,
   );
+  const purpose =
+    isRecord(attributes) &&
+    typeof attributes["linger.voice_purpose"] === "string"
+      ? attributes["linger.voice_purpose"]
+      : undefined;
+  const phoneId =
+    isRecord(attributes) &&
+    typeof attributes["linger.voice_phone_id"] === "string"
+      ? attributes["linger.voice_phone_id"]
+      : undefined;
   if (
     claims.iss !== apiKey ||
     claims.sub !== `publisher-${voiceSessionId}` ||
@@ -725,7 +779,12 @@ export function verifyGrant(
     generation <= 0
   )
     return;
-  return { generation, expiresAtMs: claims.exp * 1_000 };
+  return {
+    generation,
+    expiresAtMs: claims.exp * 1_000,
+    ...(purpose ? { purpose } : {}),
+    ...(phoneId ? { phoneId } : {}),
+  };
 }
 
 function rawBytes(data: RawData): Buffer {

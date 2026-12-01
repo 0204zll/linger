@@ -222,15 +222,47 @@ function PhoneApproval({ phone }: { phone: PairedPhone }) {
 function CopyPairingLink({ value }: { value: string }) {
   const t = useT();
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   return (
-    <Button
-      onClick={() => {
-        void navigator.clipboard.writeText(value).then(() => setCopied(true));
-      }}
-      size="compact"
-    >
-      {copied ? t(m.linkCopied) : t(m.copyLink)}
-    </Button>
+    <div className="flex w-full flex-col items-center gap-2">
+      <Button
+        onClick={() => {
+          const write = navigator.clipboard?.writeText;
+          if (!write) {
+            setCopyFailed(true);
+            return;
+          }
+          void write.call(navigator.clipboard, value).then(
+            () => {
+              setCopied(true);
+              setCopyFailed(false);
+            },
+            () => {
+              setCopied(false);
+              setCopyFailed(true);
+            },
+          );
+        }}
+        size="compact"
+      >
+        {copied ? t(m.linkCopied) : t(m.copyLink)}
+      </Button>
+      {copyFailed ? (
+        <div className="flex w-full flex-col gap-1 text-center">
+          <p className="text-xs text-muted-foreground">
+            {t(m.copyLinkFallback)}
+          </p>
+          <input
+            aria-label={t(m.copyLink)}
+            className="w-full rounded-md border border-border bg-muted/40 px-2.5 py-1.5 font-mono text-xs text-foreground select-all"
+            onFocus={(event) => event.currentTarget.select()}
+            readOnly
+            type="text"
+            value={value}
+          />
+        </div>
+      ) : null}
+    </div>
   );
 }
 

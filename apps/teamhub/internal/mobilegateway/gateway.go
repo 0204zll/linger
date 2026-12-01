@@ -60,14 +60,18 @@ type Relay struct {
 	ID    string `json:"id"`
 	URL   string `json:"url"`
 	Label string `json:"label"`
+	// PublicOnly restricts dials for this node to public IPs after DNS,
+	// preventing DNS rebinding on phone-added custom Relay nodes.
+	PublicOnly bool `json:"-"`
 }
 
 // relayLink is the Gateway's control link to one Relay node.
 type relayLink struct {
 	// url never changes: a node with a new URL is a new link.
-	url    string
-	cancel context.CancelFunc
-	ready  atomic.Bool
+	url        string
+	publicOnly bool
+	cancel     context.CancelFunc
+	ready      atomic.Bool
 }
 
 // Config is everything the Gateway needs; the app builds it from config.
@@ -163,7 +167,8 @@ func (g *Gateway) reconcileRelaysLocked() {
 		wanted[relay.URL] = relay
 	}
 	for url, link := range g.links {
-		if _, ok := wanted[url]; !ok {
+		relay, ok := wanted[url]
+		if !ok || link.publicOnly != relay.PublicOnly {
 			link.cancel()
 			delete(g.links, url)
 		}
@@ -173,7 +178,7 @@ func (g *Gateway) reconcileRelaysLocked() {
 			continue
 		}
 		ctx, cancel := context.WithCancel(g.runCtx)
-		link := &relayLink{url: relay.URL, cancel: cancel}
+		link := &relayLink{url: relay.URL, publicOnly: relay.PublicOnly, cancel: cancel}
 		g.links[url] = link
 		g.relayWG.Add(1)
 		go func() {
@@ -193,7 +198,16 @@ func (g *Gateway) Run(ctx context.Context) {
 	g.runCtx = ctx
 	g.reconcileRelaysLocked()
 	g.mu.Unlock()
-	defer g.relayWG.Wait()
+	defer func() {
+		g.mu.Lock()
+		g.runCtx = nil
+		for url, link := range g.links {
+			link.cancel()
+			delete(g.links, url)
+		}
+		g.mu.Unlock()
+		g.relayWG.Wait()
+	}()
 	var wg sync.WaitGroup
 	if g.lanAddress != "" {
 		wg.Add(1)
@@ -281,6 +295,7 @@ func (g *Gateway) setLANPort(port int) {
 func deadline(d time.Duration) time.Time { return time.Now().Add(d) }
 
 type phoneSessionKey struct{}
+type phoneIDKey struct{}
 
 // WithPhoneSession marks a request the Gateway dispatches for a Paired Phone.
 // Only in-process code can set it, so no network request can claim it.
@@ -292,6 +307,17 @@ func WithPhoneSession(ctx context.Context, digest []byte) context.Context {
 func PhoneSession(ctx context.Context) ([]byte, bool) {
 	digest, ok := ctx.Value(phoneSessionKey{}).([]byte)
 	return digest, ok && len(digest) > 0
+}
+
+// WithPhoneID marks a request dispatched for a specific Paired Phone ID.
+func WithPhoneID(ctx context.Context, phoneID string) context.Context {
+	return context.WithValue(ctx, phoneIDKey{}, phoneID)
+}
+
+// PhoneID returns the Paired Phone ID of a dispatched request, if any.
+func PhoneID(ctx context.Context) (string, bool) {
+	id, ok := ctx.Value(phoneIDKey{}).(string)
+	return id, ok && id != ""
 }
 
 // Connected reports which phones hold a live session now.

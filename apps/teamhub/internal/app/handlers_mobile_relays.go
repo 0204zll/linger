@@ -61,12 +61,13 @@ func (a *App) createMobileRelayNode(c *gin.Context) {
 		label = *request.Label
 	}
 	var err error
-	if _, phone := mobilegateway.PhoneSession(c.Request.Context()); phone {
+	_, fromPhone := mobilegateway.PhoneSession(c.Request.Context())
+	if fromPhone {
 		err = mobilerelay.CheckPublic(c.Request.Context(), request.Url)
 	}
 	var node mobilerelay.Node
 	if err == nil {
-		node, err = a.mobileRelays.Create(c.Request.Context(), request.Url, label)
+		node, err = a.mobileRelays.Create(c.Request.Context(), request.Url, label, fromPhone)
 	}
 	switch {
 	case errors.Is(err, mobilerelay.ErrPrivate):
