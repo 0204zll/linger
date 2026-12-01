@@ -2,10 +2,14 @@ package provider
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
@@ -474,4 +478,170 @@ func TestExportPreviousContextRejectsSymlinkAndFileTargets(t *testing.T) {
 			t.Fatalf("expected outside directory untouched, entries=%v err=%v", entries, err)
 		}
 	})
+
+	t.Run("context_dir_is_in_workspace_symlink", func(t *testing.T) {
+		workspace := t.TempDir()
+		insideTarget := filepath.Join(workspace, "target-inside")
+		if err := os.MkdirAll(insideTarget, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		playgroundDir := filepath.Join(workspace, "playground")
+		if err := os.MkdirAll(playgroundDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("../target-inside", filepath.Join(playgroundDir, ".previous-context")); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("symlink unavailable on Windows: %v", err)
+			}
+			t.Fatal(err)
+		}
+		spec := writeCodexPreviousContextFixture(t, runtimeHomeRoot, workspace, "thread-sym-in-ws", "Blocked in-workspace symlink")
+		if relPath, ok := exportPreviousContext(context.Background(), runtimeHomeRoot, spec); ok || relPath != "" {
+			t.Fatalf("expected in-workspace symlinked .previous-context to be rejected, got (%q, %v)", relPath, ok)
+		}
+		if entries, err := os.ReadDir(insideTarget); err != nil || len(entries) != 0 {
+			t.Fatalf("expected insideTarget directory untouched, entries=%v err=%v", entries, err)
+		}
+	})
+}
+
+func TestExportPreviousContextAtomicPublishLeavesNoTempFilesAndIgnoresStaleTmp(t *testing.T) {
+	runtimeHomeRoot := t.TempDir()
+	workspace := t.TempDir()
+	spec := writeCodexPreviousContextFixture(t, runtimeHomeRoot, workspace, "thread-atomic-1", "Atomic publish check")
+
+	contextDir := filepath.Join(workspace, "playground", ".previous-context")
+	if err := os.MkdirAll(contextDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	staleTmp := ".previous-context-stale.tmp"
+	if err := os.WriteFile(filepath.Join(contextDir, staleTmp), []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	relPath, ok := exportPreviousContext(context.Background(), runtimeHomeRoot, spec)
+	wantRel := "./playground/.previous-context/1.md"
+	if !ok || relPath != wantRel {
+		t.Fatalf("exportPreviousContext() = (%q, %v), want (%q, true)", relPath, ok, wantRel)
+	}
+	entries, err := os.ReadDir(contextDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	sort.Strings(names)
+	wantNames := []string{staleTmp, "1.md"}
+	if len(names) != len(wantNames) || names[0] != wantNames[0] || names[1] != wantNames[1] {
+		t.Fatalf("entries = %v, want %v", names, wantNames)
+	}
+}
+
+func TestWritePreviousContextFileHonorsCanceledContext(t *testing.T) {
+	t.Run("fresh_workspace", func(t *testing.T) {
+		workspace := t.TempDir()
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		relPath, err := writePreviousContextFile(ctx, workspace, "canceled payload")
+		if !errors.Is(err, context.Canceled) || relPath != "" {
+			t.Fatalf("writePreviousContextFile() = (%q, %v), want (\"\", context.Canceled)", relPath, err)
+		}
+		if _, statErr := os.Stat(filepath.Join(workspace, "playground", ".previous-context")); !os.IsNotExist(statErr) {
+			t.Fatalf("expected .previous-context directory not created, err=%v", statErr)
+		}
+	})
+
+	t.Run("existing_snapshot_dir", func(t *testing.T) {
+		workspace := t.TempDir()
+		contextDir := filepath.Join(workspace, "playground", ".previous-context")
+		if err := os.MkdirAll(contextDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(contextDir, "1.md"), []byte("keep-1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		relPath, err := writePreviousContextFile(ctx, workspace, "canceled payload")
+		if !errors.Is(err, context.Canceled) || relPath != "" {
+			t.Fatalf("writePreviousContextFile() = (%q, %v), want (\"\", context.Canceled)", relPath, err)
+		}
+		entries, readErr := os.ReadDir(contextDir)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if len(entries) != 1 || entries[0].Name() != "1.md" {
+			t.Fatalf("expected only 1.md after canceled write, entries=%v", entries)
+		}
+	})
+}
+
+func TestWritePreviousContextFileConcurrentNoOverwrite(t *testing.T) {
+	workspace := t.TempDir()
+	const workers = 8
+
+	var wg sync.WaitGroup
+	paths := make(chan string, workers)
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			relPath, err := writePreviousContextFile(context.Background(), workspace, fmt.Sprintf("snapshot-%d", id))
+			if err != nil {
+				errs <- err
+				return
+			}
+			paths <- relPath
+		}(i)
+	}
+	wg.Wait()
+	close(paths)
+	close(errs)
+
+	for err := range errs {
+		t.Fatalf("concurrent writePreviousContextFile failed: %v", err)
+	}
+	seenPaths := make(map[string]bool)
+	for p := range paths {
+		if seenPaths[p] {
+			t.Fatalf("duplicate relPath returned: %q", p)
+		}
+		seenPaths[p] = true
+	}
+	for i := 1; i <= workers; i++ {
+		wantPath := fmt.Sprintf("./playground/.previous-context/%d.md", i)
+		if !seenPaths[wantPath] {
+			t.Fatalf("missing expected snapshot path %q in %v", wantPath, seenPaths)
+		}
+	}
+
+	contextDir := filepath.Join(workspace, "playground", ".previous-context")
+	entries, err := os.ReadDir(contextDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != workers {
+		t.Fatalf("expected %d files in %s, got %d", workers, contextDir, len(entries))
+	}
+	seenPayloads := make(map[string]bool)
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".md") {
+			t.Fatalf("unexpected non-markdown entry left behind: %q", name)
+		}
+		raw, readErr := os.ReadFile(filepath.Join(contextDir, name))
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		body := string(raw)
+		if !strings.HasPrefix(body, "snapshot-") || seenPayloads[body] {
+			t.Fatalf("unexpected or duplicated payload in %s: %q", name, body)
+		}
+		seenPayloads[body] = true
+	}
 }

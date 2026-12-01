@@ -2,12 +2,14 @@ package provider
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +23,7 @@ const (
 	previousContextDirName       = ".previous-context"
 	previousContextRelDir        = "./playground/.previous-context"
 	previousContextExportTimeout = 2 * time.Second
+	previousContextReadBatch     = 256
 	previousContextHistoryLimit  = 500
 	previousContextMaxBytes      = 200 * 1024
 	previousContextToolArgRunes  = 500
@@ -89,7 +92,7 @@ func exportPreviousContext(ctx context.Context, runtimeHomeRoot string, spec Ope
 	if !ok {
 		return "", false
 	}
-	relPath, err := writePreviousContextFile(spec.WorkingDirectory, markdown)
+	relPath, err := writePreviousContextFile(ctx, spec.WorkingDirectory, markdown)
 	if err != nil {
 		return "", false
 	}
@@ -152,42 +155,88 @@ func injectPreviousContextHint(prompt, relPath string) string {
 	return block + "\n\n" + prompt
 }
 
-func ensureRealDirectory(path, label string) error {
-	info, err := os.Lstat(path)
-	if err == nil {
-		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%s is not a real directory", label)
-		}
-		return nil
+func openRealWorkspaceRoot(workspace string) (*os.Root, error) {
+	named, err := os.Lstat(workspace)
+	if err != nil {
+		return nil, err
 	}
-	if !os.IsNotExist(err) {
-		return err
+	if !named.IsDir() || named.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("workspace is not a real directory")
 	}
-	if mkErr := os.Mkdir(path, 0o700); mkErr != nil {
-		if !errors.Is(mkErr, os.ErrExist) {
-			return mkErr
-		}
-		info, lstatErr := os.Lstat(path)
-		if lstatErr != nil {
-			return lstatErr
-		}
-		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%s is not a real directory", label)
-		}
+	root, err := os.OpenRoot(workspace)
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	opened, err := root.Stat(".")
+	if err != nil {
+		_ = root.Close()
+		return nil, err
+	}
+	if !opened.IsDir() || !os.SameFile(opened, named) {
+		_ = root.Close()
+		return nil, fmt.Errorf("workspace is not a real directory")
+	}
+	return root, nil
 }
 
-func nextPreviousContextIndex(dir string) (int, error) {
-	entries, err := os.ReadDir(dir)
+func openChildRealDirectoryRoot(parent *os.Root, name, label string) (*os.Root, error) {
+	info, err := parent.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		if mkErr := parent.Mkdir(name, 0o700); mkErr != nil && !errors.Is(mkErr, os.ErrExist) {
+			return nil, mkErr
+		}
+		info, err = parent.Lstat(name)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("%s is not a real directory", label)
+	}
+	child, err := parent.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := child.Stat(".")
+	if err != nil {
+		_ = child.Close()
+		return nil, err
+	}
+	if !opened.IsDir() || !os.SameFile(opened, info) {
+		_ = child.Close()
+		return nil, fmt.Errorf("%s is not a real directory", label)
+	}
+	return child, nil
+}
+
+func nextPreviousContextIndex(ctx context.Context, root *os.Root) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	dirFile, err := root.Open(".")
 	if err != nil {
 		return 0, err
 	}
+	defer func() {
+		_ = dirFile.Close()
+	}()
 	maxIdx := 0
-	for _, entry := range entries {
-		idx, ok := parsePreviousContextIndex(entry.Name())
-		if ok && idx > maxIdx {
-			maxIdx = idx
+	for {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		names, readErr := dirFile.Readdirnames(previousContextReadBatch)
+		for _, name := range names {
+			idx, ok := parsePreviousContextIndex(name)
+			if ok && idx > maxIdx {
+				maxIdx = idx
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil {
+			return 0, readErr
 		}
 	}
 	if maxIdx == math.MaxInt {
@@ -208,49 +257,97 @@ func parsePreviousContextIndex(name string) (int, bool) {
 	return idx, true
 }
 
-func writeExclusivePreviousContextFile(target, content string) error {
-	file, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
+func createPreviousContextTempFile(root *os.Root, content string) (string, error) {
+	var (
+		buf     [8]byte
+		tmpName string
+		file    *os.File
+	)
+	for attempt := 0; attempt < 16; attempt++ {
+		if _, err := rand.Read(buf[:]); err != nil {
+			return "", err
+		}
+		candidate := ".previous-context-" + hex.EncodeToString(buf[:]) + ".tmp"
+		opened, err := root.OpenFile(candidate, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		tmpName = candidate
+		file = opened
+		break
+	}
+	if file == nil {
+		return "", fmt.Errorf("previous context temp filename conflict")
 	}
 	cleanup := true
 	defer func() {
 		if cleanup {
-			_ = os.Remove(target)
+			_ = root.Remove(tmpName)
 		}
 	}()
 	if err := file.Chmod(0o600); err != nil {
 		_ = file.Close()
-		return err
+		return "", err
 	}
 	if _, err := file.WriteString(content); err != nil {
 		_ = file.Close()
-		return err
+		return "", err
 	}
 	if err := file.Close(); err != nil {
-		return err
+		return "", err
 	}
 	cleanup = false
-	return nil
+	return tmpName, nil
 }
 
-func writePreviousContextFile(workspace, content string) (string, error) {
-	playground := filepath.Join(workspace, "playground")
-	if err := ensureRealDirectory(playground, "playground"); err != nil {
+func writePreviousContextFile(ctx context.Context, workspace, content string) (string, error) {
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	dir := filepath.Join(playground, previousContextDirName)
-	if err := ensureRealDirectory(dir, "previous context directory"); err != nil {
-		return "", err
-	}
-	idx, err := nextPreviousContextIndex(dir)
+	workspaceRoot, err := openRealWorkspaceRoot(workspace)
 	if err != nil {
 		return "", err
 	}
+	defer func() {
+		_ = workspaceRoot.Close()
+	}()
+	playgroundRoot, err := openChildRealDirectoryRoot(workspaceRoot, "playground", "playground")
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		_ = playgroundRoot.Close()
+	}()
+	contextRoot, err := openChildRealDirectoryRoot(playgroundRoot, previousContextDirName, "previous context directory")
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		_ = contextRoot.Close()
+	}()
+	idx, err := nextPreviousContextIndex(ctx, contextRoot)
+	if err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	tmpName, err := createPreviousContextTempFile(contextRoot, content)
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		_ = contextRoot.Remove(tmpName)
+	}()
 	for attempt := 0; attempt < 64; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		fileName := fmt.Sprintf("%d.md", idx)
-		target := filepath.Join(dir, fileName)
-		if err := writeExclusivePreviousContextFile(target, content); err != nil {
+		if err := contextRoot.Link(tmpName, fileName); err != nil {
 			if errors.Is(err, os.ErrExist) {
 				if idx == math.MaxInt {
 					return "", fmt.Errorf("previous context index overflow")

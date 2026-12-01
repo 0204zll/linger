@@ -5130,7 +5130,7 @@ export const runnerGatewayEnvelopeSchema = {
       type: "object",
       additionalProperties: false,
       description:
-        "Identifies the superseded native session of this Context so a fresh run.start can export its local transcript into ./playground/.previous-context.md.",
+        "Identifies the superseded native session of this Context so a fresh run.start can export its local transcript (current Daemon builds write ./playground/.previous-context/<idx>.md) and inject the exported path into the turn's <system-reminder>.",
       required: ["provider_type", "session_id"],
       properties: {
         provider_type: {

@@ -323,8 +323,9 @@ take precedence.
   unknown envelope fields and close the connection. On `session_not_found` or
   `context_too_long`, `RunLoop` requeues the Run once, clears the persisted
   Runtime Session with `recovery_reason`, and reactivates in a fresh native
-  session so the Run resumes with inlined recent messages and (on Computer
-  0.63.0+) an exported `./playground/.previous-context/<idx>.md` transcript.
+  session so the Run resumes with inlined recent messages and an exported
+  transcript referenced in `<system-reminder>` (wire field gated on Computer
+  0.63.0+; current Daemon builds write `./playground/.previous-context/<idx>.md`).
 - Pi idle session compaction (`execute` `session_compact` with
   `runtime_type: "pi"`) goes only to Computer 0.65.0 or later
   (`FIRST_PI_SESSION_COMPACTION_COMPUTER_VERSION`), because older Computers

@@ -1309,7 +1309,7 @@ export interface ContextRunStartRequest {
   run_resources: LocalRunResources;
 }
 /**
- * Identifies the superseded native session of this Context so a fresh run.start can export its local transcript into ./playground/.previous-context.md.
+ * Identifies the superseded native session of this Context so a fresh run.start can export its local transcript (current Daemon builds write ./playground/.previous-context/<idx>.md) and inject the exported path into the turn's <system-reminder>.
  */
 export interface PreviousRuntimeSession {
   provider_type: "codex" | "claude" | "pi" | "antigravity";

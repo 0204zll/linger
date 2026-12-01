@@ -785,13 +785,14 @@ for a browser sign-in when signed out.
   persisted session and restart cleanly in a fresh native session with recent
   messages. A resumed Run still reports its turn-started event before session
   restore, and a Run yields to the scheduler only after native work.
-- On a fresh `run.start` that names `previous_session` (Computer 0.63.0 or
-  later), the provider executor reads the superseded native session through
-  `runtimehistory`, writes a bounded, redacted Markdown tail to
-  `./playground/.previous-context/<idx>.md` (1-based numbered snapshots `1.md`,
-  `2.md`, ... preserving prior snapshots across restarts and when no transcript
-  is available), and appends that path to the turn's `<system-reminder>` only
-  when the file was written.
+- On a fresh `run.start` that names `previous_session` (wire field gated on
+  Computer `0.63.0` or later; pre-numbered Daemon builds wrote
+  `./playground/.previous-context.md`), the provider executor reads the
+  superseded native session through `runtimehistory`, writes a bounded, redacted
+  Markdown tail to `./playground/.previous-context/<idx>.md` (1-based numbered
+  snapshots `1.md`, `2.md`, ... preserving prior snapshots across restarts and
+  when no transcript is available), and appends the actual exported path to the
+  turn's `<system-reminder>` only when the file was written.
 - A tool call is named by Antigravity's own tool name, such as
   `run_command`; its title is the whole command line, which the call's
   redacted input already shows.
