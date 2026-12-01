@@ -952,8 +952,10 @@ func (m *Manager) Close() error {
 	return errors.Join(errs...)
 }
 
+var cleanupTimeout = 10 * time.Second
+
 func cleanupContext() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), 10*time.Second)
+	return context.WithTimeout(context.Background(), cleanupTimeout)
 }
 
 // browserTools comes from the pinned official catalog. Do not grant new tools

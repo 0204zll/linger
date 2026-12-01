@@ -5,7 +5,7 @@ import Darwin
 import Foundation
 import ScreenCaptureKit
 
-// Multi-window macOS 14+ ScreenCaptureKit capture watcher and visual overlay helper.
+// Multi-window macOS 14+ ScreenCaptureKit capture watcher.
 //
 // Reads JSON-line commands from stdin:
 //   {"watch": 12345, "pid": 420, "app_name": "Notes", "bundle_id": "com.apple.Notes"}
@@ -19,17 +19,11 @@ import ScreenCaptureKit
 //   {"stopped": 12345, "pid": 420, "bundle_id": "com.apple.Notes"}
 //
 // Holding an SCStream per controlled window displays macOS's native multi-window
-// ScreenCaptureKit popover with left/right switching, crisp previews, per-window
-// native sharing indicator pill, and native "Stop Sharing" (delivering
-// SCStreamError.userStopped / -3817), while rendering a lightweight click-through
-// Linger purple glowing border tracked directly above each controlled window.
+// ScreenCaptureKit indicator logo, popover previews, and native "Stop Sharing"
+// control (delivering SCStreamError.userStopped / -3817) without drawing any
+// custom floating border overlay.
 
 private let userStoppedCode = -3817
-private let overlayTrackInterval: TimeInterval = 0.12
-private let occlusionThreshold: CGFloat = 0.85
-private let minOccludingWidth: CGFloat = 80.0
-private let minOccludingHeight: CGFloat = 40.0
-private let minOccludingAlpha: Double = 0.8
 
 private func emitJSON(_ payload: [String: Any]) {
     guard let data = try? JSONSerialization.data(withJSONObject: payload),
@@ -38,316 +32,6 @@ private func emitJSON(_ payload: [String: Any]) {
     }
     line.append("\n")
     try? FileHandle.standardOutput.write(contentsOf: Data(line.utf8))
-}
-
-private struct OverlayPalette {
-    let primary: NSColor
-    let glow: NSColor
-    let halo: NSColor
-
-    static func forAppearance(_ appearance: NSAppearance) -> OverlayPalette {
-        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        if isDark {
-            // Exact dark-mode Linger purple tokens from tab-overlay.ts:
-            // #B98EFF primary, rgba(185, 142, 255, 0.34) glow.
-            return OverlayPalette(
-                primary: NSColor(srgbRed: 185.0 / 255.0, green: 142.0 / 255.0, blue: 255.0 / 255.0, alpha: 1.0),
-                glow: NSColor(srgbRed: 185.0 / 255.0, green: 142.0 / 255.0, blue: 255.0 / 255.0, alpha: 0.34),
-                halo: NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
-            )
-        }
-        // Exact light-mode Linger purple tokens from tab-overlay.ts:
-        // #8A56D6 primary, rgba(138, 86, 214, 0.40) glow.
-        return OverlayPalette(
-            primary: NSColor(srgbRed: 138.0 / 255.0, green: 86.0 / 255.0, blue: 214.0 / 255.0, alpha: 1.0),
-            glow: NSColor(srgbRed: 138.0 / 255.0, green: 86.0 / 255.0, blue: 214.0 / 255.0, alpha: 0.40),
-            halo: NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
-        )
-    }
-}
-
-private final class LingerWindowOverlayView: NSView {
-    static let padding: CGFloat = 14.0
-    private static let cornerRadius: CGFloat = 10.0
-    private static let borderWidth: CGFloat = 2.5
-
-    override var isOpaque: Bool { false }
-
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        NSColor.clear.setFill()
-        dirtyRect.fill()
-
-        let pad = Self.padding
-        let targetRect = bounds.insetBy(dx: pad, dy: pad)
-        guard targetRect.width >= 10, targetRect.height >= 10 else { return }
-
-        let palette = OverlayPalette.forAppearance(effectiveAppearance)
-
-        // Linger purple glowing border matching macOS 10pt window corner radius.
-        // The top-left sharing indicator pill is rendered natively by ScreenCaptureKit.
-        let borderRect = targetRect.insetBy(dx: 0.5, dy: 0.5)
-        let borderPath = NSBezierPath(
-            roundedRect: borderRect,
-            xRadius: Self.cornerRadius,
-            yRadius: Self.cornerRadius
-        )
-        borderPath.lineWidth = Self.borderWidth
-
-        NSGraphicsContext.saveGraphicsState()
-        let glowShadow = NSShadow()
-        glowShadow.shadowColor = palette.glow
-        glowShadow.shadowBlurRadius = 9.0
-        glowShadow.shadowOffset = .zero
-        glowShadow.set()
-        palette.primary.setStroke()
-        borderPath.stroke()
-        NSGraphicsContext.restoreGraphicsState()
-
-        palette.primary.setStroke()
-        borderPath.stroke()
-
-        // Delicate inner luminous rim for crisp legibility against dark or bright chrome.
-        let innerRect = borderRect.insetBy(dx: 1.5, dy: 1.5)
-        if innerRect.width > 8 && innerRect.height > 8 {
-            let innerPath = NSBezierPath(
-                roundedRect: innerRect,
-                xRadius: max(2.0, Self.cornerRadius - 1.5),
-                yRadius: max(2.0, Self.cornerRadius - 1.5)
-            )
-            innerPath.lineWidth = 0.75
-            palette.halo.withAlphaComponent(0.24).setStroke()
-            innerPath.stroke()
-        }
-    }
-}
-
-private final class BorderOverlayWindow: NSWindow {
-    // Prevent macOS from shifting padded frames downward when a tracked window
-    // touches the top menu bar.
-    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
-        frameRect
-    }
-}
-
-private struct TrackedWindowGeometry {
-    let appKitFrame: NSRect
-    let layer: Int
-    let isOccluded: Bool
-}
-
-private func unionCoverageRatio(of coveringRects: [CGRect], over targetRect: CGRect) -> CGFloat {
-    let targetArea = targetRect.width * targetRect.height
-    guard targetArea > 0 else { return 0 }
-
-    var clipped: [CGRect] = []
-    clipped.reserveCapacity(coveringRects.count)
-    for rect in coveringRects {
-        let overlap = targetRect.intersection(rect)
-        if overlap.isNull || overlap.isEmpty {
-            continue
-        }
-        let overlapRatio = (overlap.width * overlap.height) / targetArea
-        if overlapRatio >= occlusionThreshold {
-            return overlapRatio
-        }
-        clipped.append(overlap)
-    }
-    guard !clipped.isEmpty else { return 0 }
-
-    var xs: [CGFloat] = []
-    xs.reserveCapacity(clipped.count * 2)
-    for rect in clipped {
-        xs.append(rect.minX)
-        xs.append(rect.maxX)
-    }
-    xs.sort()
-
-    var coveredArea: CGFloat = 0
-    for i in 0..<(xs.count - 1) {
-        let x0 = xs[i]
-        let x1 = xs[i + 1]
-        let dx = x1 - x0
-        if dx <= 0 { continue }
-
-        var yIntervals: [(CGFloat, CGFloat)] = []
-        for rect in clipped where rect.minX <= x0 && rect.maxX >= x1 {
-            yIntervals.append((rect.minY, rect.maxY))
-        }
-        if yIntervals.isEmpty { continue }
-        yIntervals.sort { $0.0 < $1.0 }
-
-        var curStart = yIntervals[0].0
-        var curEnd = yIntervals[0].1
-        for j in 1..<yIntervals.count {
-            let (start, end) = yIntervals[j]
-            if start <= curEnd {
-                if end > curEnd { curEnd = end }
-            } else {
-                coveredArea += dx * (curEnd - curStart)
-                curStart = start
-                curEnd = end
-            }
-        }
-        coveredArea += dx * (curEnd - curStart)
-    }
-
-    return coveredArea / targetArea
-}
-
-private func isWindowOccluded(
-    windowID: UInt32,
-    targetRect: CGRect,
-    targetOwnerPID: Int32
-) -> Bool {
-    guard let aboveList = CGWindowListCopyWindowInfo(
-        [.optionOnScreenAboveWindow, .excludeDesktopElements],
-        CGWindowID(windowID)
-    ) as? [[String: Any]], !aboveList.isEmpty else {
-        return false
-    }
-
-    let selfPID = ProcessInfo.processInfo.processIdentifier
-    var coveringRects: [CGRect] = []
-    for info in aboveList {
-        if (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value == windowID {
-            continue
-        }
-        let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
-        guard layer == 0 else { continue }
-
-        let ownerPID = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? 0
-        if ownerPID == selfPID { continue }
-        if targetOwnerPID > 0 && ownerPID == targetOwnerPID { continue }
-
-        let isOnScreen = (info[kCGWindowIsOnscreen as String] as? Bool) ?? true
-        if !isOnScreen { continue }
-
-        let alpha = (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
-        if alpha < minOccludingAlpha { continue }
-
-        guard let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
-              let rect = CGRect(dictionaryRepresentation: boundsDict),
-              rect.width >= minOccludingWidth,
-              rect.height >= minOccludingHeight else {
-            continue
-        }
-        coveringRects.append(rect)
-    }
-    guard !coveringRects.isEmpty else { return false }
-    return unionCoverageRatio(of: coveringRects, over: targetRect) >= occlusionThreshold
-}
-
-private func queryWindowGeometry(windowID: UInt32) -> TrackedWindowGeometry? {
-    guard let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(windowID)) as? [[String: Any]],
-          let info = list.first else {
-        return nil
-    }
-    let isOnScreen = (info[kCGWindowIsOnscreen as String] as? Bool) ?? false
-    if !isOnScreen {
-        return nil
-    }
-    let alpha = (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
-    if alpha <= 0.01 {
-        return nil
-    }
-    guard let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
-          let cgRect = CGRect(dictionaryRepresentation: boundsDict),
-          cgRect.width >= 10.0,
-          cgRect.height >= 10.0 else {
-        return nil
-    }
-    // Quartz bounds use a top-left origin on the primary display; AppKit uses bottom-left.
-    let primaryHeight = CGDisplayBounds(CGMainDisplayID()).height
-    let appKitY = primaryHeight - cgRect.origin.y - cgRect.size.height
-    let frame = NSRect(
-        x: cgRect.origin.x,
-        y: appKitY,
-        width: cgRect.size.width,
-        height: cgRect.size.height
-    )
-    let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
-    let targetOwnerPID = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? 0
-    let isOccluded = layer == 0 && isWindowOccluded(
-        windowID: windowID,
-        targetRect: cgRect,
-        targetOwnerPID: targetOwnerPID
-    )
-    return TrackedWindowGeometry(appKitFrame: frame, layer: layer, isOccluded: isOccluded)
-}
-
-@MainActor
-private final class LingerWindowOverlay {
-    private let windowID: UInt32
-    private let window: BorderOverlayWindow
-    private let overlayView: LingerWindowOverlayView
-    private var timer: Timer?
-    private var lastFrame: NSRect = .zero
-    private var closed = false
-
-    init(windowID: UInt32) {
-        self.windowID = windowID
-        self.overlayView = LingerWindowOverlayView(frame: .zero)
-        let overlayWindow = BorderOverlayWindow(
-            contentRect: .zero,
-            styleMask: .borderless,
-            backing: .buffered,
-            defer: false
-        )
-        overlayWindow.ignoresMouseEvents = true
-        overlayWindow.backgroundColor = .clear
-        overlayWindow.isOpaque = false
-        overlayWindow.hasShadow = false
-        overlayWindow.isReleasedWhenClosed = false
-        overlayWindow.sharingType = .readOnly
-        overlayWindow.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle]
-        overlayWindow.level = .floating
-        overlayWindow.contentView = overlayView
-        self.window = overlayWindow
-
-        syncFrame()
-        let scheduled = Timer(timeInterval: overlayTrackInterval, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.syncFrame()
-            }
-        }
-        RunLoop.main.add(scheduled, forMode: .common)
-        self.timer = scheduled
-    }
-
-    private func syncFrame() {
-        guard !closed else { return }
-        guard let geometry = queryWindowGeometry(windowID: windowID), !geometry.isOccluded else {
-            if window.isVisible {
-                window.orderOut(nil)
-            }
-            return
-        }
-        let pad = LingerWindowOverlayView.padding
-        let paddedFrame = geometry.appKitFrame.insetBy(dx: -pad, dy: -pad)
-        if !lastFrame.equalTo(paddedFrame) {
-            lastFrame = paddedFrame
-            window.setFrame(paddedFrame, display: true)
-            overlayView.frame = NSRect(origin: .zero, size: paddedFrame.size)
-            overlayView.needsDisplay = true
-        }
-        let targetLevel: NSWindow.Level = geometry.layer > 0
-            ? NSWindow.Level(rawValue: geometry.layer + 1)
-            : .floating
-        if window.level != targetLevel {
-            window.level = targetLevel
-        }
-        window.orderFrontRegardless()
-    }
-
-    func close() {
-        guard !closed else { return }
-        closed = true
-        timer?.invalidate()
-        timer = nil
-        window.orderOut(nil)
-        window.close()
-    }
 }
 
 @available(macOS 14.0, *)
@@ -374,7 +58,7 @@ private final class WindowStreamDelegate: NSObject, SCStreamDelegate, SCStreamOu
         of type: SCStreamOutputType
     ) {
         // No-op consumer prevents ScreenCaptureKit dropped-frame warnings while
-        // keeping the per-window preview and sharing indicator alive.
+        // keeping the native per-window preview and sharing indicator alive.
     }
 }
 
@@ -387,7 +71,6 @@ private struct ActiveWindow {
     var bundleID: String
     var stream: SCStream?
     var delegate: WindowStreamDelegate?
-    var overlay: LingerWindowOverlay?
 }
 
 @available(macOS 14.0, *)
@@ -440,25 +123,9 @@ private final class WindowShareManager: @unchecked Sendable {
                 appName: appName,
                 bundleID: bundleID,
                 stream: nil,
-                delegate: nil,
-                overlay: nil
+                delegate: nil
             )
             self.streamsByWindowID[windowID] = entry
-
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                let overlay = LingerWindowOverlay(windowID: windowID)
-                self.queue.async { [weak self] in
-                    guard let self,
-                          var current = self.streamsByWindowID[windowID],
-                          current.token == token else {
-                        DispatchQueue.main.async { overlay.close() }
-                        return
-                    }
-                    current.overlay = overlay
-                    self.streamsByWindowID[windowID] = current
-                }
-            }
 
             Task { [weak self] in
                 guard let self else { return }
@@ -555,14 +222,6 @@ private final class WindowShareManager: @unchecked Sendable {
     }
 
     private func teardown(entries: [ActiveWindow], wait: Bool) {
-        let overlays = entries.compactMap(\.overlay)
-        if !overlays.isEmpty {
-            DispatchQueue.main.async {
-                for overlay in overlays {
-                    overlay.close()
-                }
-            }
-        }
         let streams = entries.compactMap(\.stream)
         guard !streams.isEmpty else { return }
         if wait {
@@ -592,9 +251,6 @@ private final class WindowShareManager: @unchecked Sendable {
                 return
             }
             self.streamsByWindowID.removeValue(forKey: windowID)
-            if let overlay = current.overlay {
-                DispatchQueue.main.async { overlay.close() }
-            }
             emitJSON([
                 "stopped": windowID,
                 "pid": current.pid,
@@ -613,9 +269,6 @@ private final class WindowShareManager: @unchecked Sendable {
             let pid = current.pid
             let bundleID = current.bundleID
             self.streamsByWindowID.removeValue(forKey: windowID)
-            if let overlay = current.overlay {
-                DispatchQueue.main.async { overlay.close() }
-            }
             emitJSON([
                 byUser ? "stopped_by_user" : "stopped": windowID,
                 "pid": pid,

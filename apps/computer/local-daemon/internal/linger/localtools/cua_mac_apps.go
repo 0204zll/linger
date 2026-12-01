@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -190,9 +191,17 @@ func isModalPanel(ctx context.Context, pid, window any) bool {
 // beside an already-addressed modal dialog are omitted so they do not mislead
 // the Agent into thinking a non-blocking overlay is holding input.
 func modalPanelNote(ctx context.Context, pid, window any) string {
+	note, _ := modalPanelInfo(ctx, pid, window)
+	return note
+}
+
+// modalPanelInfo returns both the human-readable open-dialog note and the
+// structured list of open modal window IDs so callers such as ui.app() never
+// parse English prose from untrusted AX output.
+func modalPanelInfo(ctx context.Context, pid, window any) (string, []uint32) {
 	number, ok := pid.(float64)
 	if !ok {
-		return ""
+		return "", nil
 	}
 	panels := modalPanels(ctx, int(number))
 	addressingModal := false
@@ -203,12 +212,16 @@ func modalPanelNote(ctx context.Context, pid, window any) string {
 		}
 	}
 	var open []string
+	var ids []uint32
 	for _, panel := range panels {
 		if panel.WindowID == window || !panelVisible(panel) || !panelIsModal(panel) {
 			continue
 		}
 		if addressingModal && strings.TrimSpace(panel.Title) == "" {
 			continue
+		}
+		if panel.WindowID > 0 {
+			ids = append(ids, uint32(panel.WindowID))
 		}
 		entry := fmt.Sprintf("window_id %v %q", panel.WindowID, panel.Title)
 		if panel.Width > 0 && panel.Height > 0 {
@@ -217,10 +230,11 @@ func modalPanelNote(ctx context.Context, pid, window any) string {
 		open = append(open, entry)
 	}
 	if len(open) == 0 {
-		return ""
+		return "", nil
 	}
-	return "This app has an open dialog: " + strings.Join(open, ", ") +
+	note := "This app has an open dialog: " + strings.Join(open, ", ") +
 		". list_windows and a screenshot of another window do not show it. If your target did not respond or you expect a dialog, read it with get_window_state and that window_id; if it is an empty or non-interactive overlay, ignore it and continue with the target window."
+	return note, ids
 }
 
 // lsappListPID finds a running app in `lsappinfo list` output by its bundle
@@ -281,4 +295,142 @@ var appPathByName = func(ctx context.Context, name string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+const activatePIDScript = `ObjC.import('AppKit');
+function run(argv) {
+	const pid = Number(argv[0]);
+	if (!Number.isFinite(pid) || pid <= 0) return '';
+	const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
+	if (app.isNil()) return '';
+	app.activateWithOptions($.NSApplicationActivateIgnoringOtherApps);
+	return 'ok';
+}`
+
+// activateAppPID silently restores focus to a previously frontmost macOS app
+// when a background launch or background click caused the target app to
+// self-activate (as wxWidgets/AppKit dialogs often do).
+var activateAppPID = func(ctx context.Context, pid int) {
+	if runtime.GOOS != "darwin" || pid <= 0 {
+		return
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, macLookupTimeout)
+	defer cancel()
+	_ = exec.CommandContext(lookupCtx, "/usr/bin/osascript", "-l", "JavaScript", "-e", activatePIDScript, strconv.Itoa(pid)).Run()
+}
+
+// isHelperMacWindow identifies internal driver, window-share, and macOS
+// ScreenCaptureKit/WindowServer helper windows that should never be exposed to
+// the model as controllable app windows.
+func isHelperMacWindow(item listedWindow) bool {
+	app := strings.ToLower(strings.TrimSpace(item.AppName))
+	switch app {
+	case "cua-driver", "linger-window-share", "window server", "windowserver", "screencapturekit":
+		return true
+	}
+	if strings.TrimSpace(item.Title) == "Window" && (item.Layer != 0 || app == "" || app == "control center" || app == "systemuiserver") {
+		return true
+	}
+	return false
+}
+
+// filterMacListWindows strips internal driver/ScreenCaptureKit helper windows,
+// sorts visible on-screen windows ahead of off-screen ones by z_index, and
+// hides off-screen ghost windows by default unless on_screen_only is explicitly
+// false or every matching window for an explicit app/pid filter is off-screen.
+func filterMacListWindows(result json.RawMessage, arguments map[string]any) (json.RawMessage, map[uint32]bool) {
+	var reply map[string]json.RawMessage
+	if json.Unmarshal(result, &reply) != nil {
+		return result, nil
+	}
+	var isErr bool
+	if json.Unmarshal(reply["isError"], &isErr) == nil && isErr {
+		return result, nil
+	}
+	var sc map[string]json.RawMessage
+	if json.Unmarshal(reply["structuredContent"], &sc) != nil {
+		return result, nil
+	}
+	var rawWindows []json.RawMessage
+	if json.Unmarshal(sc["windows"], &rawWindows) != nil {
+		return result, nil
+	}
+	type windowEntry struct {
+		meta listedWindow
+		raw  json.RawMessage
+	}
+	offscreen := make(map[uint32]bool)
+	entries := make([]windowEntry, 0, len(rawWindows))
+	visibleCount := 0
+	for _, raw := range rawWindows {
+		var meta listedWindow
+		if json.Unmarshal(raw, &meta) != nil {
+			continue
+		}
+		if isHelperMacWindow(meta) {
+			continue
+		}
+		if meta.WindowID > 0 {
+			offscreen[uint32(meta.WindowID)] = !meta.IsOnScreen
+		}
+		if meta.IsOnScreen {
+			visibleCount++
+		}
+		entries = append(entries, windowEntry{meta: meta, raw: raw})
+	}
+	slices.SortStableFunc(entries, func(a, b windowEntry) int {
+		if a.meta.IsOnScreen != b.meta.IsOnScreen {
+			if a.meta.IsOnScreen {
+				return -1
+			}
+			return 1
+		}
+		return b.meta.ZIndex - a.meta.ZIndex
+	})
+	explicitIncludeOffscreen := false
+	if v, ok := arguments["on_screen_only"].(bool); ok && !v {
+		explicitIncludeOffscreen = true
+	}
+	hasFilter := arguments["pid"] != nil
+	if app, _ := arguments["app"].(string); strings.TrimSpace(app) != "" {
+		hasFilter = true
+	}
+	kept := entries
+	droppedOffscreen := 0
+	if !explicitIncludeOffscreen && (visibleCount > 0 || !hasFilter) {
+		filtered := make([]windowEntry, 0, visibleCount)
+		for _, entry := range entries {
+			if entry.meta.IsOnScreen {
+				filtered = append(filtered, entry)
+			} else {
+				droppedOffscreen++
+			}
+		}
+		kept = filtered
+	}
+	outWindows := make([]json.RawMessage, len(kept))
+	for i, entry := range kept {
+		outWindows[i] = entry.raw
+	}
+	sc["windows"], _ = json.Marshal(outWindows)
+	reply["structuredContent"], _ = json.Marshal(sc)
+	var content []json.RawMessage
+	if json.Unmarshal(reply["content"], &content) == nil && len(content) > 0 {
+		summary := fmt.Sprintf("Listed %d visible window(s).", len(kept))
+		if len(kept) == 0 && droppedOffscreen > 0 {
+			summary = fmt.Sprintf("Listed 0 visible windows (%d off-screen window(s) omitted; pass on_screen_only: false to inspect hidden windows).", droppedOffscreen)
+		} else if droppedOffscreen > 0 {
+			summary = fmt.Sprintf("Listed %d visible window(s) (%d off-screen ghost/hidden window(s) omitted).", len(kept), droppedOffscreen)
+		} else if len(kept) > 0 && visibleCount == 0 {
+			summary = fmt.Sprintf("Listed %d window(s), all currently off-screen (hidden or minimized).", len(kept))
+		}
+		if textPart, err := json.Marshal(map[string]string{"type": "text", "text": summary}); err == nil {
+			content[0] = textPart
+			reply["content"], _ = json.Marshal(content)
+		}
+	}
+	if encoded, err := json.Marshal(reply); err == nil {
+		return encoded, offscreen
+	}
+	return result, offscreen
 }

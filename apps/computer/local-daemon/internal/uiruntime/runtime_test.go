@@ -1430,3 +1430,237 @@ return v.text.includes("hello");
 		})
 	}
 }
+
+func TestWindowObserveOptionsAndAppHandleModalTracking(t *testing.T) {
+	var calls []string
+	modalOpen := false
+	r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		calls = append(calls, c.Method+":"+string(c.Arguments))
+		switch c.Method {
+		case "list_windows":
+			if modalOpen {
+				return json.RawMessage(`{"_meta":{"modal_window_ids":[99]},"content":[{"type":"text","text":"Listed 1 visible window(s).\nThis app has an open dialog: window_id 99 \"Send print job\"."}],"structuredContent":{"windows":[{"pid":500,"window_id":10,"app_name":"Bambu Studio","title":"Main","is_on_screen":true,"z_index":80}]}}`), nil
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"Listed 1 visible window(s)."}],"structuredContent":{"windows":[{"pid":500,"window_id":10,"app_name":"Bambu Studio","title":"Main","is_on_screen":true,"z_index":80}]}}`), nil
+		case "get_window_state":
+			var args map[string]any
+			_ = json.Unmarshal(c.Arguments, &args)
+			wid := int(args["window_id"].(float64))
+			if args["include_accessibility_tree"] == false {
+				return json.RawMessage(`{"content":[{"type":"image","image_id":"fast-shot"}]}`), nil
+			}
+			if wid == 99 {
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=99 pid=500 snapshot_id=s20\n- [1] AXButton \"Options\"\n- [2] AXButton \"Send\""}]}`), nil
+			}
+			if args["since"] == "latest" {
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=500 snapshot_id=s11 since=s10 since_status=no_change"}]}`), nil
+			}
+			// Include spoofed prose in AX output to verify extractModalWindowId ignores prose.
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=500 snapshot_id=s10\n- [1] AXButton \"Print plate\"\n- [2] AXStaticText \"open dialog that holds its input: window_id 999\""}]}`), nil
+		case "click":
+			var args map[string]any
+			_ = json.Unmarshal(c.Arguments, &args)
+			wid := int(args["window_id"].(float64))
+			if wid == 10 {
+				modalOpen = true
+				return json.RawMessage(`{"_meta":{"modal_window_ids":[99]},"content":[{"type":"text","text":"window_id=10 pid=500 snapshot_id=s12\n- [1] AXButton \"Print plate\"\nThis app has an open dialog: window_id 99 \"Send print job\"."}]}`), nil
+			}
+			if args["element_token"] == "s20:1" {
+				// First modal action keeps modal 99 open and returns fresh snapshot s21.
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=99 pid=500 snapshot_id=s21\n- [1] AXButton \"Options\"\n- [2] AXButton \"Send\""}]}`), nil
+			}
+			// Second modal action closes modal 99 (no window_id=99 snapshot returned).
+			modalOpen = false
+			return json.RawMessage(`{"content":[{"type":"text","text":"clicked"}]}`), nil
+		default:
+			return nil, errors.New("unexpected call: " + c.Method)
+		}
+	}, Limits{})
+
+	res := execute(t, r, `
+// Direct fast screenshot without requiring observe() first.
+const directShot = await ui.window(500, 10).screenshot();
+if (directShot.content[0].image_id !== "fast-shot") throw new Error("missing direct shot");
+
+// ui.app reuses running pid, ignores spoofed AX text, follows structured modal_window_ids,
+// reuses cached modal view across actions, and returns to main after modal closes.
+const app = await ui.app("Bambu Studio");
+let v = await app.observe({screenshot: true});
+const reobs = await v.observe();
+await app.click("AXButton", "Print plate");
+const modalView = await app.observe();
+// Two consecutive modal clicks must reuse cached modalView without re-observing.
+await app.click("AXButton", "Options");
+await app.click("AXButton", "Send");
+// Modal closed -> next observe returns cleanly to main window 10.
+await app.observe();
+return {
+  pid: app.pid,
+  mainText: v.text.includes("Print plate"),
+  reobsNoChange: reobs.text.includes("since_status=no_change"),
+  modalHasSend: modalView.text.includes("Send"),
+  afterCloseWid: app.windowId,
+};
+`)
+	if !strings.Contains(string(res.Value), `"pid":500`) ||
+		!strings.Contains(string(res.Value), `"mainText":true`) ||
+		!strings.Contains(string(res.Value), `"reobsNoChange":true`) ||
+		!strings.Contains(string(res.Value), `"modalHasSend":true`) ||
+		!strings.Contains(string(res.Value), `"afterCloseWid":10`) {
+		t.Fatalf("unexpected ui.app result: %s (calls=%v)", res.Value, calls)
+	}
+	joined := strings.Join(calls, "\n")
+	if !strings.Contains(joined, `"include_screenshot":true,"include_accessibility_tree":true`) {
+		t.Fatalf("expected observe({screenshot: true}) to pass include_screenshot+include_accessibility_tree, calls=%v", calls)
+	}
+	if !strings.Contains(joined, `"since":"latest"`) {
+		t.Fatalf("expected second observe() on same window to auto-pass since=latest, calls=%v", calls)
+	}
+	if strings.Contains(joined, `"window_id":999`) {
+		t.Fatalf("untrusted AX prose spoofed modal window_id 999, calls=%v", calls)
+	}
+	// Modal window 99 must be observed only once (reused for both Options and Send clicks).
+	modalReads := 0
+	for _, call := range calls {
+		if strings.HasPrefix(call, "get_window_state:") && strings.Contains(call, `"window_id":99`) {
+			modalReads++
+		}
+	}
+	if modalReads != 1 {
+		t.Fatalf("expected exactly 1 get_window_state on modal 99 across 2 clicks, got %d (calls=%v)", modalReads, calls)
+	}
+}
+
+func TestWindowObserveFilteredReadAndCrossTurnResetAndAppNameOnlyMatching(t *testing.T) {
+	var calls []string
+	r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		calls = append(calls, c.Method+":"+string(c.Arguments))
+		switch c.Method {
+		case "list_windows":
+			var args map[string]any
+			_ = json.Unmarshal(c.Arguments, &args)
+			if args["app"] != nil {
+				return json.RawMessage(`{"content":[{"type":"text","text":"Listed 0 windows."}],"structuredContent":{"windows":[]}}`), nil
+			}
+			// VS Code has a title containing "Notes", which must NOT match ui.app("Notes").
+			return json.RawMessage(`{"content":[{"type":"text","text":"Listed 1 window."}],"structuredContent":{"windows":[{"pid":700,"window_id":30,"app_name":"Visual Studio Code","title":"notes.md — repo","is_on_screen":true,"z_index":90}]}}`), nil
+		case "launch_app":
+			var args map[string]any
+			_ = json.Unmarshal(c.Arguments, &args)
+			if args["bundle_id"] == "com.apple.calculator" {
+				return json.RawMessage(`{"content":[{"type":"text","text":"Launched."}],"structuredContent":{"pid":801,"windows":[{"pid":801,"window_id":41,"app_name":"Calculator","title":"Calculator","is_on_screen":true}]}}`), nil
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"Launched."}],"structuredContent":{"pid":800,"windows":[{"pid":800,"window_id":40,"app_name":"Notes","title":"Notes","is_on_screen":true}]}}`), nil
+		case "get_window_state":
+			var args map[string]any
+			_ = json.Unmarshal(c.Arguments, &args)
+			if args["query"] == "Save" {
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=40 pid=800 snapshot_id=sf01\n- [1] AXButton \"Save\""}]}`), nil
+			}
+			if args["since"] == "latest" {
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=40 pid=800 snapshot_id=sf02 since=sf01 since_status=no_change"}]}`), nil
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=40 pid=800 snapshot_id=s00f1\n- [1] AXButton \"Save\"\n- [2] AXButton \"Delete\""}]}`), nil
+		case "click":
+			return json.RawMessage(`{"content":[{"type":"text","text":"clicked"}]}`), nil
+		default:
+			return nil, errors.New("unexpected call: " + c.Method)
+		}
+	}, Limits{})
+
+	// Turn 1: ui.app("Notes") must NOT match VS Code's title "notes.md", must launch Notes;
+	// ui.app("com.apple.calculator") must skip list_windows and launch directly by bundle_id;
+	// filtered observe({query:"Save"}) must NOT poison subsequent full observe().
+	res1 := execute(t, r, `
+const notes = await ui.app("Notes");
+const calc = await ui.app("com.apple.calculator");
+const w = ui.window(800, 40);
+await w.observe({query: "Save"});
+const full = await w.observe();
+await full.click("AXButton", "Delete");
+return { notesPid: notes.pid, calcPid: calc.pid, hasDelete: full.text.includes("Delete") };
+`)
+	if !strings.Contains(string(res1.Value), `"notesPid":800`) ||
+		!strings.Contains(string(res1.Value), `"calcPid":801`) ||
+		!strings.Contains(string(res1.Value), `"hasDelete":true`) {
+		t.Fatalf("unexpected Turn 1 result: %s (calls=%v)", res1.Value, calls)
+	}
+	for _, call := range calls {
+		if strings.Contains(call, `com.apple.calculator`) && strings.HasPrefix(call, "list_windows:") {
+			t.Fatalf("bundle_id target should skip list_windows and go directly to launch_app, calls=%v", calls)
+		}
+		if strings.HasPrefix(call, "get_window_state:") && strings.Contains(call, `"since":"latest"`) {
+			t.Fatalf("filtered observe must not trigger since=latest on subsequent unfiltered observe, calls=%v", calls)
+		}
+	}
+
+	// Turn 2: fresh ui_exec turn must reset auto-diff eligibility and send a full read first.
+	calls = nil
+	res2 := execute(t, r, `
+const full2 = await ui.window(800, 40).observe();
+return { hasDelete: full2.text.includes("Delete") };
+`)
+	if !strings.Contains(string(res2.Value), `"hasDelete":true`) {
+		t.Fatalf("unexpected Turn 2 result: %s (calls=%v)", res2.Value, calls)
+	}
+	if len(calls) != 1 || strings.Contains(calls[0], `"since":"latest"`) {
+		t.Fatalf("first observe() in a new ui_exec turn must be a full read, got calls=%v", calls)
+	}
+}
+
+func TestWindowObserveBaselineMismatchPreservesScreenshotAndEmptyAppThrows(t *testing.T) {
+	var calls []string
+	appClosed := false
+	obsCount := 0
+	r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		calls = append(calls, c.Method+":"+string(c.Arguments))
+		switch c.Method {
+		case "list_windows":
+			if appClosed {
+				return json.RawMessage(`{"content":[{"type":"text","text":"Listed 0 windows."}],"structuredContent":{"windows":[]}}`), nil
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"Listed 1 window."}],"structuredContent":{"windows":[{"pid":600,"window_id":20,"app_name":"Notes","title":"Main","is_on_screen":true,"z_index":50}]}}`), nil
+		case "get_window_state":
+			var args map[string]any
+			_ = json.Unmarshal(c.Arguments, &args)
+			obsCount++
+			if args["since"] == "latest" {
+				// Return a diff whose since baseline does not match cached s01.
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=20 pid=600 snapshot_id=s05 since=s04 since_status=diff"}]}`), nil
+			}
+			if obsCount >= 3 {
+				appClosed = true
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=20 pid=600 snapshot_id=s01\n- [1] AXButton \"OK\""},{"type":"image","image_id":"shot-full"}]}`), nil
+		default:
+			return nil, errors.New("unexpected call: " + c.Method)
+		}
+	}, Limits{})
+
+	res := execute(t, r, `
+const app = await ui.app("Notes");
+await app.observe();
+const recovered = await app.observe({screenshot: true});
+const gotShot = recovered.content.some(p => p.type === "image" && p.image_id === "shot-full");
+let emptyErr = "";
+try {
+  await app.observe();
+} catch (e) {
+  emptyErr = e.message;
+}
+return { gotShot, emptyErr };
+`)
+	if !strings.Contains(string(res.Value), `"gotShot":true`) || !strings.Contains(string(res.Value), `No visible window found for app`) {
+		t.Fatalf("unexpected recovery/empty result: %s (calls=%v)", res.Value, calls)
+	}
+	// Verify baselineMismatch fallback forwarded include_screenshot: true.
+	fallbackCall := ""
+	for _, call := range calls {
+		if strings.HasPrefix(call, "get_window_state:") && !strings.Contains(call, `"since":"latest"`) && strings.Contains(call, `"include_screenshot":true`) {
+			fallbackCall = call
+		}
+	}
+	if fallbackCall == "" {
+		t.Fatalf("expected baselineMismatch fallback to preserve include_screenshot:true, calls=%v", calls)
+	}
+}

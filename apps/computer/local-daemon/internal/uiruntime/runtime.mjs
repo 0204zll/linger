@@ -250,7 +250,7 @@ const bridgeBytecode = compiler.compile(`(() => {
     const clipped = freshText.length > 4000 ? freshText.slice(0, 4000) + '\\n...(truncated)' : freshText;
     throw new Error(baseMsg + '\\nCurrent view after failure:\\n' + clipped);
   };
-  const parseWindowView = (cacheKey, result, text) => {
+  const parseWindowView = (cacheKey, result, text, isFullTreeRead = true, turnEpoch = 0) => {
     const sc = result && typeof result.structuredContent === 'object' && result.structuredContent ? result.structuredContent : null;
     const stamp = /^.*?\\bsnapshot_id=(s[0-9a-f]+)\\b/.exec(text);
     const snapshotId = (typeof sc?.snapshot_id === 'string' && sc.snapshot_id) || (stamp ? stamp[1] : '');
@@ -291,7 +291,11 @@ const bridgeBytecode = compiler.compile(`(() => {
         rows.set(match[2], { role: match[3], quotedName: match[4] || '' });
       }
     }
-    if (snapshotId) windowRowCaches.set(cacheKey, { snapshotId, rows: new Map(rows) });
+    if (!isFullTreeRead || rows.size === 0) {
+      windowRowCaches.delete(cacheKey);
+    } else if (snapshotId) {
+      windowRowCaches.set(cacheKey, { snapshotId, rows: new Map(rows), autoDiffEpoch: turnEpoch });
+    }
     return { snapshotId, rows, baselineMismatch: false };
   };
   const resolveWindowTarget = (snapshotId, rows, targetOrRole, name) => {
@@ -577,26 +581,49 @@ const bridgeBytecode = compiler.compile(`(() => {
         throw new Error('A window requires positive numeric process and window identifiers');
       const cacheKey = pid + ':' + window_id;
       const prefix = 'window_id=' + window_id + ' pid=' + pid + ' ';
-      const hydrateView = async (result, revision) => {
+      const hydrateView = async (result, revision, fallbackOpts, isFullTreeRead = true) => {
         const state = result.content?.find(part => part.type === 'text' && part.text.startsWith(prefix));
-        if (!state) return view(result, revision, { snapshotId: '', rows: new Map(), baselineMismatch: false });
-        const parsed = parseWindowView(cacheKey, result, state.text);
+        if (!state) {
+          if (!isFullTreeRead) windowRowCaches.delete(cacheKey);
+          return view(result, revision, { snapshotId: '', rows: new Map(), baselineMismatch: false });
+        }
+        const parsed = parseWindowView(cacheKey, result, state.text, isFullTreeRead, owner);
         if (parsed.baselineMismatch) {
-          const fullPending = c.get_window_state({pid, window_id});
+          const fullPending = c.get_window_state({...(fallbackOpts || {}), pid, window_id});
           const fullRevision = revisions.computer;
           const fullResult = await fullPending;
           const fullState = fullResult.content?.find(part => part.type === 'text' && part.text.startsWith(prefix));
-          const fullParsed = fullState ? parseWindowView(cacheKey, fullResult, fullState.text) : { snapshotId: '', rows: new Map(), baselineMismatch: false };
+          const fullParsed = fullState ? parseWindowView(cacheKey, fullResult, fullState.text, true, owner) : { snapshotId: '', rows: new Map(), baselineMismatch: false };
           return view(fullResult, fullRevision, fullParsed);
         }
         return view(result, revision, parsed);
       };
       const observe = async opts => {
-        const extra = opts && typeof opts === 'object' ? opts : {};
+        const extra = opts && typeof opts === 'object' ? {...opts} : {};
+        const forceFull = extra.full === true;
+        delete extra.full;
+        if (extra.screenshot === true) {
+          extra.include_screenshot = true;
+          if (extra.include_accessibility_tree === undefined) extra.include_accessibility_tree = true;
+        }
+        delete extra.screenshot;
+        const isFiltered =
+          extra.query !== undefined ||
+          extra.max_depth !== undefined ||
+          extra.max_elements !== undefined ||
+          extra.include_accessibility_tree === false;
+        const cached = windowRowCaches.get(cacheKey);
+        const canAutoDiff = !forceFull &&
+          extra.since === undefined &&
+          !isFiltered &&
+          Boolean(cached && cached.autoDiffEpoch === owner && cached.rows.size > 0);
+        if (canAutoDiff) extra.since = 'latest';
+        const fallbackOpts = extra.include_screenshot === true ? {include_screenshot: true} : null;
         const pending = c.get_window_state({...extra, pid, window_id});
         const revision = revisions.computer;
-        return hydrateView(await pending, revision);
+        return hydrateView(await pending, revision, fallbackOpts, !isFiltered);
       };
+      const screenshot = () => c.get_window_state({pid, window_id, include_screenshot: true, include_accessibility_tree: false, display_only: true});
       const view = (result, revision, parsed) => {
         const parts = Array.isArray(result.content) ? result.content : [];
         const stateIndex = parts.findIndex(part => part.type === 'text' && part.text.startsWith(prefix));
@@ -628,9 +655,11 @@ const bridgeBytecode = compiler.compile(`(() => {
         };
         return Object.freeze({
           ...result,
+          pid,
+          window_id,
           text,
           observe,
-          screenshot: () => c.get_window_state({pid, window_id, include_screenshot: true, include_accessibility_tree: false, display_only: true}),
+          screenshot,
           click: (roleOrIdx, nameOrOpts, maybeOpts) => send('click', () => {
             const byIndex = isNumericIndex(roleOrIdx) && (nameOrOpts === undefined || typeof nameOrOpts === 'object');
             const {visual} = (byIndex ? nameOrOpts : maybeOpts) || {};
@@ -701,6 +730,7 @@ const bridgeBytecode = compiler.compile(`(() => {
       const unread = () => { throw new Error('Read the window first: let v = await ui.window(pid, window_id).observe()'); };
       return Object.freeze({
         observe,
+        screenshot,
         get text() { return unread(); },
         get click() { return unread(); },
         get type() { return unread(); },
@@ -708,7 +738,187 @@ const bridgeBytecode = compiler.compile(`(() => {
         get paste() { return unread(); },
         get press() { return unread(); },
         get hotkey() { return unread(); },
-        get screenshot() { return unread(); },
+      });
+    },
+    async app(nameOrBundle, opts) {
+      if (typeof nameOrBundle !== 'string' || !nameOrBundle.trim()) {
+        throw new Error('ui.app requires a non-empty app name or bundle_id');
+      }
+      const ui = this;
+      const target = nameOrBundle.trim();
+      const targetLower = target.toLowerCase();
+      const options = opts && typeof opts === 'object' ? opts : {};
+      const isBundleId = /^[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+){2,}$/.test(target);
+      const extractModalWindowId = res => {
+        const ids = res?._meta?.modal_window_ids ?? res?.structuredContent?.modal_window_ids;
+        if (!Array.isArray(ids)) return 0;
+        for (const raw of ids) {
+          const num = Number(raw);
+          if (Number.isSafeInteger(num) && num > 0) return num;
+        }
+        return 0;
+      };
+      const hasWindowSnapshot = (res, wid) => {
+        if (!res || !Array.isArray(res.content) || !(wid > 0)) return false;
+        const head = 'window_id=' + wid + ' ';
+        return res.content.some(part => part.type === 'text' && typeof part.text === 'string' && part.text.startsWith(head) && /\\bsnapshot_id=s[0-9a-f]+\\b/.test(part.text));
+      };
+      const sortBestWindow = list => {
+        if (!Array.isArray(list) || !list.length) return null;
+        const sorted = [...list].sort((a, b) => {
+          const aVis = a.is_on_screen !== false && a.on_screen !== false ? 1 : 0;
+          const bVis = b.is_on_screen !== false && b.on_screen !== false ? 1 : 0;
+          if (aVis !== bVis) return bVis - aVis;
+          return (Number(b.z_index) || 0) - (Number(a.z_index) || 0);
+        });
+        return sorted[0] || null;
+      };
+      const normalizeAppName = value => String(value || '').trim().toLowerCase().replace(/\\.app$/i, '').replace(/[\\s_-]+/g, '');
+      const targetNorm = normalizeAppName(target);
+      const matchAppWindow = list => {
+        if (!Array.isArray(list)) return null;
+        const exact = list.filter(w => String(w.app_name || '').trim().toLowerCase() === targetLower);
+        if (exact.length) return sortBestWindow(exact);
+        const partial = list.filter(w => {
+          const appName = String(w.app_name || '').trim().toLowerCase();
+          if (!appName) return false;
+          if (appName.includes(targetLower)) return true;
+          return targetNorm.length >= 2 && normalizeAppName(appName).includes(targetNorm);
+        });
+        return sortBestWindow(partial);
+      };
+      let pid = 0;
+      let currentWindowId = 0;
+      let modalWindowId = 0;
+      let pendingModalWindowId = 0;
+      const hasUrls = Array.isArray(options.urls) && options.urls.length > 0;
+      if (!hasUrls && !isBundleId) {
+        let listed = await c.list_windows({app: target});
+        let found = sortBestWindow(listed?.structuredContent?.windows);
+        if (!found) {
+          listed = await c.list_windows({});
+          found = matchAppWindow(listed?.structuredContent?.windows);
+        }
+        if (found && Number.isSafeInteger(found.pid) && found.pid > 0) {
+          pid = found.pid;
+          currentWindowId = Number(found.window_id) || 0;
+          const detected = extractModalWindowId(listed);
+          if (detected > 0) {
+            modalWindowId = detected;
+            if (detected !== currentWindowId) pendingModalWindowId = detected;
+          }
+        }
+      }
+      if (!pid) {
+        const launchArgs = isBundleId ? {bundle_id: target} : {name: target};
+        if (hasUrls) launchArgs.urls = options.urls;
+        const launched = await c.launch_app(launchArgs);
+        const sc = launched?.structuredContent;
+        if (sc && Number.isSafeInteger(sc.pid) && sc.pid > 0) {
+          pid = sc.pid;
+          const win = sortBestWindow(sc.windows);
+          currentWindowId = Number(win?.window_id) || 0;
+        }
+        if (!pid) throw new Error('Could not resolve running pid for app ' + stringify(target));
+      }
+      let lastView = null;
+      let lastRevision = -1;
+      const resolveWindow = async (preferredWindowId) => {
+        if (Number.isSafeInteger(preferredWindowId) && preferredWindowId > 0) {
+          currentWindowId = preferredWindowId;
+          pendingModalWindowId = 0;
+          return currentWindowId;
+        }
+        const listed = await c.list_windows({pid});
+        const detectedModal = extractModalWindowId(listed);
+        if (detectedModal > 0) {
+          modalWindowId = detectedModal;
+          pendingModalWindowId = 0;
+          currentWindowId = detectedModal;
+          return currentWindowId;
+        }
+        modalWindowId = 0;
+        pendingModalWindowId = 0;
+        const win = sortBestWindow(listed?.structuredContent?.windows);
+        if (win && Number(win.window_id) > 0) {
+          currentWindowId = Number(win.window_id);
+          return currentWindowId;
+        }
+        currentWindowId = 0;
+        throw new Error('No visible window found for app ' + stringify(target) + ' (pid ' + pid + ')');
+      };
+      const observe = async (observeOpts) => {
+        const optsObj = observeOpts && typeof observeOpts === 'object' ? {...observeOpts} : {};
+        const explicitWid = optsObj.window_id;
+        delete optsObj.window_id;
+        let wid = await resolveWindow(explicitWid);
+        try {
+          lastView = await ui.window(pid, wid).observe(optsObj);
+        } catch (error) {
+          // If a tracked modal just closed, fall back once to the app's current window.
+          if (modalWindowId > 0 && wid === modalWindowId) {
+            modalWindowId = 0;
+            pendingModalWindowId = 0;
+            wid = await resolveWindow(0);
+            lastView = await ui.window(pid, wid).observe(optsObj);
+          } else {
+            throw error;
+          }
+        }
+        lastRevision = revisions.computer;
+        const nextModal = extractModalWindowId(lastView);
+        if (nextModal > 0 && nextModal !== wid) {
+          modalWindowId = nextModal;
+          pendingModalWindowId = nextModal;
+        }
+        return lastView;
+      };
+      const ensureView = async () => {
+        if (lastView && lastRevision === revisions.computer && pendingModalWindowId === 0 && (modalWindowId === 0 || modalWindowId === currentWindowId)) {
+          return lastView;
+        }
+        return observe();
+      };
+      const actOnApp = async (method, args) => {
+        const v = await ensureView();
+        const next = await v[method](...args);
+        const nextModal = extractModalWindowId(next);
+        if (nextModal > 0 && nextModal !== currentWindowId) {
+          modalWindowId = nextModal;
+          pendingModalWindowId = nextModal;
+          lastView = null;
+          lastRevision = -1;
+        } else if (hasWindowSnapshot(next, currentWindowId)) {
+          lastView = next;
+          lastRevision = revisions.computer;
+        } else {
+          // Post-action result carries no snapshot for currentWindowId (for
+          // example a modal closed); clear cached view so the next action re-resolves.
+          lastView = null;
+          lastRevision = -1;
+          if (modalWindowId > 0 && currentWindowId === modalWindowId) {
+            modalWindowId = 0;
+            pendingModalWindowId = 0;
+          }
+        }
+        return next;
+      };
+      return Object.freeze({
+        pid,
+        get windowId() { return currentWindowId; },
+        windows: () => c.list_windows({pid}),
+        window: (wid) => ui.window(pid, wid ?? currentWindowId),
+        observe,
+        screenshot: async () => {
+          const wid = await resolveWindow(0);
+          return ui.window(pid, wid).screenshot();
+        },
+        click: (...args) => actOnApp('click', args),
+        type: (...args) => actOnApp('type', args),
+        setValue: (...args) => actOnApp('setValue', args),
+        paste: (...args) => actOnApp('paste', args),
+        press: (...args) => actOnApp('press', args),
+        hotkey: (...args) => actOnApp('hotkey', args),
       });
     },
     help(topic = "") {

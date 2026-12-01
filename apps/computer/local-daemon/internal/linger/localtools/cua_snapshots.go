@@ -3,7 +3,9 @@ package localtools
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -421,6 +423,311 @@ func compactDiffResult(result json.RawMessage) json.RawMessage {
 		return result
 	}
 	reply["content"] = encodedParts
+	if encoded, err := json.Marshal(reply); err == nil {
+		return encoded
+	}
+	return result
+}
+
+var nsImageSizePattern = regexp.MustCompile(`Size=\{[^}]+\}`)
+
+// cleanAXTreeText strips verbose Objective-C NSImage description dumps (which
+// span 10+ lines with volatile memory addresses per icon in wxWidgets/AppKit
+// trees) down to concise `AXImage (Size={W, H})` or `AXImage`.
+func cleanAXTreeText(text string) string {
+	const marker = `AXImage = "<NSImage `
+	if !strings.Contains(text, marker) {
+		return text
+	}
+	var b strings.Builder
+	b.Grow(len(text))
+	i := 0
+	for {
+		rel := strings.Index(text[i:], marker)
+		if rel < 0 {
+			b.WriteString(text[i:])
+			break
+		}
+		start := i + rel
+		b.WriteString(text[i:start])
+		// Scan from the opening quote of "<NSImage ..." to its closing quote.
+		// AppKit descriptions can embed inner quotes around NSCGImageSnapshotRep
+		// lines, so stop at the end of the AXImage quoted field (`>"` at end of
+		// line or followed by whitespace/newline) or a closing quote before a
+		// new AX bullet line.
+		valStart := start + len(`AXImage = "`)
+		end := scanNSImageDumpEnd(text, valStart)
+		dump := text[valStart:end]
+		if size := nsImageSizePattern.FindString(dump); size != "" {
+			b.WriteString("AXImage (")
+			b.WriteString(size)
+			b.WriteByte(')')
+		} else {
+			b.WriteString("AXImage")
+		}
+		if end < len(text) && text[end] == '"' {
+			end++
+		}
+		i = end
+	}
+	return b.String()
+}
+
+// scanNSImageDumpEnd returns the index of the closing quote ending an NSImage
+// description dump starting at valStart (right after `AXImage = "`).
+func scanNSImageDumpEnd(text string, valStart int) int {
+	depth := 0
+	for j := valStart; j < len(text); j++ {
+		switch text[j] {
+		case '\\':
+			if j+1 < len(text) {
+				j++
+			}
+		case '<':
+			depth++
+		case '>':
+			if depth > 0 {
+				depth--
+			}
+			if depth == 0 {
+				// Look ahead for the closing quote right after the outer `>`.
+				if j+1 < len(text) && text[j+1] == '"' {
+					return j + 1
+				}
+			}
+		case '\n':
+			// Safety guard: if an unclosed dump ever runs into a new AX tree
+			// node line (`- [N] ` or `  - AX...`), stop at the newline so we
+			// never swallow subsequent controls.
+			next := strings.TrimLeft(text[j+1:], " ")
+			if strings.HasPrefix(next, "- [") || strings.HasPrefix(next, "- AX") {
+				return j
+			}
+		}
+	}
+	return len(text)
+}
+
+type windowChromeButton struct {
+	index int
+	x     float64
+	y     float64
+}
+
+type cuaElementRecord struct {
+	ElementIndex int    `json:"element_index"`
+	ParentIndex  *int   `json:"parent_index"`
+	Role         string `json:"role"`
+	Label        string `json:"label"`
+	Frame        *struct {
+		X float64 `json:"x"`
+		Y float64 `json:"y"`
+		W float64 `json:"w"`
+		H float64 `json:"h"`
+	} `json:"frame"`
+}
+
+type cuaWindowBounds struct {
+	X      float64 `json:"x"`
+	Y      float64 `json:"y"`
+	Width  float64 `json:"width"`
+	Height float64 `json:"height"`
+}
+
+// detectMacChromeButtons identifies untitled top-left macOS NSWindow traffic-light
+// buttons (Close, Minimize, Zoom) from structured element geometry so agents do
+// not mistake an untitled window close button for an unlabeled dialog action.
+func detectMacChromeButtons(bounds *cuaWindowBounds, elements []cuaElementRecord) map[int]string {
+	if bounds == nil || bounds.Width <= 0 || bounds.Height <= 0 || len(elements) == 0 {
+		return nil
+	}
+	var candidates []windowChromeButton
+	for _, el := range elements {
+		if el.Role != "AXButton" || strings.TrimSpace(el.Label) != "" || el.Frame == nil {
+			continue
+		}
+		if el.ParentIndex == nil || *el.ParentIndex != 0 {
+			continue
+		}
+		w, h := el.Frame.W, el.Frame.H
+		if w < 10 || w > 22 || h < 10 || h > 22 || math.Abs(w-h) > 3 {
+			continue
+		}
+		dx := el.Frame.X - bounds.X
+		dy := el.Frame.Y - bounds.Y
+		if dx < 0 || dx > 110 || dy < -4 || dy > 36 {
+			continue
+		}
+		candidates = append(candidates, windowChromeButton{index: el.ElementIndex, x: el.Frame.X, y: el.Frame.Y})
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	slices.SortFunc(candidates, func(a, b windowChromeButton) int {
+		if a.x < b.x {
+			return -1
+		}
+		if a.x > b.x {
+			return 1
+		}
+		return a.index - b.index
+	})
+	// macOS NSWindow traffic lights start at the left titlebar edge (dx <= 30)
+	// and sit on one horizontal row with ~20px spacing (14..26px).
+	anchor := candidates[0]
+	if anchor.x-bounds.X > 30 {
+		return nil
+	}
+	cluster := []windowChromeButton{anchor}
+	for _, cand := range candidates[1:] {
+		if len(cluster) >= 3 {
+			break
+		}
+		prev := cluster[len(cluster)-1]
+		gap := cand.x - prev.x
+		if math.Abs(cand.y-anchor.y) <= 3 && gap >= 14 && gap <= 26 {
+			cluster = append(cluster, cand)
+		}
+	}
+	labels := make(map[int]string, len(cluster))
+	switch len(cluster) {
+	case 1:
+		labels[cluster[0].index] = "window close button (AXCloseButton)"
+	case 2:
+		labels[cluster[0].index] = "window close button (AXCloseButton)"
+		labels[cluster[1].index] = "window minimize button (AXMinimizeButton)"
+	case 3:
+		labels[cluster[0].index] = "window close button (AXCloseButton)"
+		labels[cluster[1].index] = "window minimize button (AXMinimizeButton)"
+		labels[cluster[2].index] = "window zoom button (AXZoomButton)"
+	}
+	return labels
+}
+
+// annotateChromeButtonLines annotates untitled `[N] AXButton [actions=...]` lines
+// using chrome button labels detected from structured element geometry.
+func annotateChromeButtonLines(text string, labels map[int]string) string {
+	if len(labels) == 0 {
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	changed := false
+	for i, line := range lines {
+		trimmed := strings.TrimLeft(line, " ")
+		prefix := line[:len(line)-len(trimmed)]
+		marker := ""
+		for _, m := range []string{"- ", "+ ", "~ "} {
+			if strings.HasPrefix(trimmed, m) {
+				marker = m
+				trimmed = strings.TrimPrefix(trimmed, m)
+				break
+			}
+		}
+		if !strings.HasPrefix(trimmed, "[") {
+			continue
+		}
+		idStr, rest, ok := strings.Cut(trimmed[1:], "] ")
+		if !ok {
+			continue
+		}
+		idx, err := strconv.Atoi(idStr)
+		if err != nil {
+			continue
+		}
+		chromeLabel, found := labels[idx]
+		if !found {
+			continue
+		}
+		// Only annotate untitled AXButton rows (`AXButton [actions=...]` or bare `AXButton`).
+		if rest != "AXButton" && !strings.HasPrefix(rest, "AXButton [") {
+			continue
+		}
+		if strings.Contains(rest, "window close button") || strings.Contains(rest, "window minimize button") || strings.Contains(rest, "window zoom button") {
+			continue
+		}
+		rest = strings.Replace(rest, "AXButton", "AXButton ["+chromeLabel+"]", 1)
+		lines[i] = prefix + marker + "[" + idStr + "] " + rest
+		changed = true
+	}
+	if !changed {
+		return text
+	}
+	return strings.Join(lines, "\n")
+}
+
+// cleanWindowStateContent cleans NSImage dumps and applies optional macOS window
+// chrome annotations across text content parts.
+func cleanWindowStateContent(parts []json.RawMessage, chromeLabels map[int]string) []json.RawMessage {
+	changed := false
+	out := make([]json.RawMessage, len(parts))
+	copy(out, parts)
+	for i, raw := range parts {
+		var part map[string]any
+		if json.Unmarshal(raw, &part) != nil || part["type"] != "text" {
+			continue
+		}
+		text, ok := part["text"].(string)
+		if !ok {
+			continue
+		}
+		cleaned := cleanAXTreeText(text)
+		if len(chromeLabels) > 0 {
+			cleaned = annotateChromeButtonLines(cleaned, chromeLabels)
+		}
+		if cleaned == text {
+			continue
+		}
+		part["text"] = cleaned
+		if encoded, err := json.Marshal(part); err == nil {
+			out[i] = encoded
+			changed = true
+		}
+	}
+	if !changed {
+		return parts
+	}
+	return out
+}
+
+// cleanWindowStateResult strips verbose NSImage dumps and annotates macOS
+// window chrome buttons on a get_window_state MCP result.
+func cleanWindowStateResult(result json.RawMessage, annotateChrome bool) json.RawMessage {
+	var parsed struct {
+		IsError    bool `json:"isError"`
+		Structured struct {
+			WindowBounds *cuaWindowBounds   `json:"window_bounds"`
+			Elements     []cuaElementRecord `json:"elements"`
+		} `json:"structuredContent"`
+	}
+	if json.Unmarshal(result, &parsed) != nil || parsed.IsError {
+		return result
+	}
+	var chromeLabels map[int]string
+	if annotateChrome {
+		chromeLabels = detectMacChromeButtons(parsed.Structured.WindowBounds, parsed.Structured.Elements)
+	}
+	var reply map[string]json.RawMessage
+	if json.Unmarshal(result, &reply) != nil || len(reply["content"]) == 0 {
+		return result
+	}
+	var parts []json.RawMessage
+	if json.Unmarshal(reply["content"], &parts) != nil {
+		return result
+	}
+	cleanedParts := cleanWindowStateContent(parts, chromeLabels)
+	contentChanged := false
+	for i := range parts {
+		if string(cleanedParts[i]) != string(parts[i]) {
+			contentChanged = true
+			break
+		}
+	}
+	if !contentChanged {
+		return result
+	}
+	if encodedParts, err := json.Marshal(cleanedParts); err == nil {
+		reply["content"] = encodedParts
+	}
 	if encoded, err := json.Marshal(reply); err == nil {
 		return encoded
 	}

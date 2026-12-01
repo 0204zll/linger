@@ -895,15 +895,25 @@ when a driver or guard produced one. Retained images share
 a 12 MiB budget; once it is spent, an action returns a text note in place of
 its image until `ui_reset`, so a completed action never reports an error.
 
-Use `await ui.page(url)` for a managed browser and `ui.window(pid, window_id)`
-for a macOS or Windows window. Use `ui.computer.list_windows({app: appName})` to discover
-a named window and check its title. `await ui.page(url)` navigates and returns
-the observation itself (supporting `text`, `observe()`, `click`, `type`, `select`,
-`fill`, and `screenshot()`); `await ui.window(pid, window_id).observe()` and
-`await view.observe()` return the visible text and actions (`text`, `observe(opts?)`,
-`click`, `type`, `press`, `hotkey`, and `screenshot()`). Call `view.click(role, name)` on that observation and use its
-returned view for the next step. A newer driver call in the same namespace
-expires the previous observation. In a browser, `view.fill(fields)` resolves
+Use `await ui.page(url)` for a managed browser, `await ui.app(nameOrBundle, opts?)`
+for a high-level desktop app handle (reusing a running window matched by
+`app_name`, launching by name or bundle ID when absent, and following open modal
+dialogs via structured `_meta.modal_window_ids` metadata), or
+`ui.window(pid, window_id)` for a specific macOS or Windows window. Use
+`ui.computer.list_windows({app: appName})` to discover a named window and check
+its title. `await ui.page(url)` navigates and returns the observation itself
+(supporting `text`, `observe()`, `click`, `type`, `select`, `fill`, and
+`screenshot()`); `await ui.window(pid, window_id).observe(opts?)` and
+`await view.observe(opts?)` return the visible text and actions (`text`,
+`observe(opts?)`, `click`, `type`, `press`, `hotkey`, and `screenshot()`),
+while `ui.window(pid, window_id).screenshot()` also captures a display-only
+screenshot directly without requiring a prior `observe()`. `observe({screenshot: true})`
+attaches both the accessibility tree and screenshot; after an unfiltered read
+within the same `ui_exec` turn, subsequent unfiltered `observe()` calls
+automatically pass `since: "latest"` (pass `{full: true}` to force a full tree).
+Call `view.click(role, name)` on that observation and use its returned view for
+the next step. A newer driver call in the same namespace expires the previous
+observation. In a browser, `view.fill(fields)` resolves
 all named fields against one observation before sending the driver call. If an
 action has no browser snapshot, the helper obtains one. Use `ui.help("browser")`
 or `ui.help("computer")` for the underlying methods. `ui.emit(result)` selects
@@ -1131,7 +1141,7 @@ macOS reads text only, with no screenshot by default.
 
 A read without `timeout_ms` gets a 4000 ms walk budget for the accessibility tree: Cua's own 1000 ms cuts a browser page of a thousand nodes, and a cut tree counts as unreadable.
 A screenshot is attached only when the Agent passes `include_screenshot: true`. When a window's tree cannot be read, the Daemon waits 400 ms and reads the text again with a 6000 ms budget, and only then reads once more with a screenshot.
-Screenshots become JPEG of the same size before they reach the Runtime: the Runtime resends earlier screenshots every turn, so a 1 MB PNG slows every later turn. Coordinate clicks keep the same pixel grid.
+Screenshots are compacted to JPEG before they reach the Runtime: the Runtime resends earlier screenshots every turn, so a 1 MB PNG slows every later turn. On macOS, Retina window captures larger than the window's logical `window_bounds` are downscaled to 1:1 logical dimensions (updating only the leading `window_id=...` header's `size=WxH`) and pointer coordinates sent back to `cua-driver` (`click`, `double_click`, `right_click`, `move_cursor`, `drag`, `scroll`) are scaled back to driver pixel space using the recorded window scale; verbose Objective-C `NSImage` dumps are stripped and unlabeled titlebar close/minimize/zoom chrome buttons are annotated from `window_bounds`. On Windows and non-Retina captures, coordinate clicks keep the same pixel grid.
 macOS also offers `run_script`: Cua runs one JavaScript program in a single call, with loops, waits, reads and input inside the driver, and returns only its value to the model.
 The Daemon admits only background, output-file-free scripts, fits the time limit into the call's remaining time, and cuts the result to its text: the first and last call-log lines and 40000 characters, with no screenshots.
 On macOS, `click` takes `delivery_mode: "foreground"` and `action`: the first for web controls that react only to a real pointer, the second for accessibility actions such as `show_alternate_ui`.

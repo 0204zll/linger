@@ -32,10 +32,10 @@ type watchedWindow struct {
 // windowShareWatcher runs the optional macOS ScreenCaptureKit helper bundle
 // (`LingerWindowShare.app/Contents/MacOS/linger-window-share`, falling back to
 // a sibling `linger-window-share`) so every active captured window displays
-// macOS's native multi-window menu-bar indicator plus a per-window Linger
-// purple overlay, and clicking "Stop Sharing" cancels the active operation
-// immediately. Multiple windows can be watched concurrently. When the helper is
-// not installed, all operations gracefully no-op.
+// macOS's native ScreenCaptureKit sharing indicator and menu-bar popover, and
+// clicking "Stop Sharing" cancels the active operation immediately. Multiple
+// windows can be watched concurrently. When the helper is not installed, all
+// operations gracefully no-op.
 type windowShareWatcher struct {
 	mu          sync.Mutex
 	helperPath  string
