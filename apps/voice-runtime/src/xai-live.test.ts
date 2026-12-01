@@ -146,11 +146,12 @@ describe("XaiLiveSession", () => {
     session.appendAudio(Int16Array.from([3]));
     expect(session.setSpeed(1.2)).toBe(true);
     provider.emit({ type: "ping" });
-    await waitForSent(provider.sent, 6);
+    await waitForSent(provider.sent, 7);
     expect(provider.sent.map((event) => event.type)).toEqual([
       "session.update",
       "input_audio_buffer.append",
       "input_audio_buffer.append",
+      "input_audio_buffer.clear",
       "input_audio_buffer.append",
       "session.update",
       "pong",
@@ -162,8 +163,8 @@ describe("XaiLiveSession", () => {
     expect(Buffer.from(String(provider.sent[2]!.audio), "base64")).toEqual(
       Buffer.alloc(33_600),
     );
-    expect(provider.sent[3]!.audio).toBe(pcmBase64(3));
-    for (const index of [0, 4]) {
+    expect(provider.sent[4]!.audio).toBe(pcmBase64(3));
+    for (const index of [0, 5]) {
       expect(provider.sent[index]).toMatchObject({
         session: {
           audio: {
@@ -174,7 +175,7 @@ describe("XaiLiveSession", () => {
       });
       expect(JSON.stringify(provider.sent[index])).not.toContain('"binary"');
     }
-    expect(provider.sent[4]).toMatchObject({
+    expect(provider.sent[5]).toMatchObject({
       session: { audio: { output: { speed: 1.2 } } },
     });
     await session.close();
@@ -1481,7 +1482,7 @@ describe("XaiLiveSession", () => {
     await session.close();
   });
 
-  it("closes a muted turn with silence and stops sending audio", async () => {
+  it("closes a muted turn with silence, stops sending audio, and clears the buffer on unmute", async () => {
     const provider = await fakeProvider();
     const session = await open(provider.url);
     session.appendAudio(Int16Array.from([7]));
@@ -1489,10 +1490,11 @@ describe("XaiLiveSession", () => {
     session.appendAudio(Int16Array.from([8]));
     session.unmute();
     session.appendAudio(Int16Array.from([9]));
-    await waitForSent(provider.sent, 4);
+    await waitForSent(provider.sent, 5);
     expect(provider.sent.slice(1)).toEqual([
       { type: "binary", bytes: 2 },
       { type: "binary", bytes: 33_600 },
+      { type: "input_audio_buffer.clear" },
       { type: "binary", bytes: 2 },
     ]);
     await session.close();

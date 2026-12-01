@@ -29,6 +29,7 @@ function fieldText(t: Translate, text: string | Message<string> | undefined) {
 }
 
 const agentEditingQuietMs = 3_000;
+const canvasFieldSaveDebounceMs = 300;
 
 /**
  * Reads the canvas header block live and tells whether the Agent is writing:
@@ -93,11 +94,23 @@ export function CanvasHeader({
 }) {
   const t = useT();
   const save = (key: string, value: string) => {
-    if ((canvas.fields[key] ?? "") === value) return;
-    editor.updateBlock(canvas.blockId, {
+    if (!editable) return;
+    // Re-read the live header block from editor.document before writing so a
+    // delayed or unmount save cannot restore a deleted/replaced header, mutate
+    // a newly sent canvas, or clobber concurrent edits to other fields.
+    const latest = readCanvas(editor.document);
+    if (
+      !latest ||
+      latest.blockId !== canvas.blockId ||
+      latest.target.id !== canvas.target.id ||
+      latest.status === "sent"
+    )
+      return;
+    if ((latest.fields[key] ?? "") === value) return;
+    editor.updateBlock(latest.blockId, {
       content: canvasText({
-        ...canvas,
-        fields: { ...canvas.fields, [key]: value },
+        ...latest,
+        fields: { ...latest.fields, [key]: value },
       }),
     });
   };
@@ -251,11 +264,60 @@ function CanvasField({
 }) {
   const t = useT();
   const [draft, setDraft] = useState(value);
+  const draftRef = useRef(value);
   const focused = useRef(false);
+  const composing = useRef(false);
+  const dirty = useRef(false);
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+  const editableRef = useRef(editable);
+  const onSaveRef = useRef(onSave);
+  useLayoutEffect(() => {
+    editableRef.current = editable;
+    onSaveRef.current = onSave;
+  });
   // The Agent may rewrite a field while it is shown; keep what is being typed.
   useEffect(() => {
-    if (!focused.current) setDraft(value);
-  }, [value]);
+    if (!editable || !focused.current) {
+      if (!editable) {
+        clearTimeout(saveTimer.current);
+        saveTimer.current = undefined;
+      }
+      draftRef.current = value;
+      dirty.current = false;
+      setDraft(value);
+    }
+  }, [editable, value]);
+  const flush = () => {
+    clearTimeout(saveTimer.current);
+    saveTimer.current = undefined;
+    if (!editableRef.current || !dirty.current) return;
+    dirty.current = false;
+    onSaveRef.current(draftRef.current.trim());
+  };
+  const scheduleSave = () => {
+    clearTimeout(saveTimer.current);
+    saveTimer.current = undefined;
+    if (!editableRef.current || composing.current) return;
+    saveTimer.current = setTimeout(() => {
+      saveTimer.current = undefined;
+      if (!editableRef.current || !dirty.current) return;
+      dirty.current = false;
+      onSaveRef.current(draftRef.current.trim());
+    }, canvasFieldSaveDebounceMs);
+  };
+  useEffect(
+    () => () => {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = undefined;
+      if (editableRef.current && dirty.current) {
+        dirty.current = false;
+        onSaveRef.current(draftRef.current.trim());
+      }
+    },
+    [],
+  );
   return (
     <input
       className={cn(
@@ -265,9 +327,36 @@ function CanvasField({
       id={id}
       onBlur={() => {
         focused.current = false;
-        onSave(draft.trim());
+        composing.current = false;
+        if (dirty.current) {
+          flush();
+        } else if (draftRef.current !== value) {
+          draftRef.current = value;
+          setDraft(value);
+        }
       }}
-      onChange={(event) => setDraft(event.target.value)}
+      onChange={(event) => {
+        if (!editable) return;
+        const next = event.target.value;
+        draftRef.current = next;
+        dirty.current = true;
+        setDraft(next);
+        scheduleSave();
+      }}
+      onCompositionEnd={(event) => {
+        composing.current = false;
+        if (!editable) return;
+        const next = event.currentTarget.value;
+        draftRef.current = next;
+        dirty.current = true;
+        setDraft(next);
+        scheduleSave();
+      }}
+      onCompositionStart={() => {
+        composing.current = true;
+        clearTimeout(saveTimer.current);
+        saveTimer.current = undefined;
+      }}
       onFocus={() => {
         focused.current = true;
       }}

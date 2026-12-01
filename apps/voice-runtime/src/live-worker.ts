@@ -60,11 +60,11 @@ export const providerReadyAttribute = "linger.voice_provider_ready";
 const replySampleRate = 24_000;
 const replyChunkSamples = 480;
 /**
- * Cushion the start of reply playback so brief CPU or network bursts do not
- * immediately starve the WebRTC jitter buffer into PLC dropouts.
+ * Cushion the start of reply playback so provider network jitter or brief
+ * local VAD/CPU spikes do not starve the WebRTC jitter buffer into PLC dropouts.
  */
-const playbackPrebufferSamples = replySampleRate * 0.08;
-const playbackPrebufferMaxWaitMs = 80;
+const playbackPrebufferSamples = replySampleRate * 0.2;
+const playbackPrebufferMaxWaitMs = 180;
 /** Local speech this long means the user is talking (16 kHz samples). */
 const talkingSamples = 16_000 / 4;
 const maximumTurns = 64;
@@ -111,7 +111,7 @@ const lateTurnEndMs = 2_000;
 const quietGateSamples = 16_000 * 0.288;
 /**
  * Microphone audio held while gated, sent first when speech resumes. Sized
- * above `pauseSpeechSamples` (320 ms) plus up to `interruptionMaxGapWindows`
+ * above `pauseSpeechSamples` (256 ms) plus up to `interruptionMaxGapWindows`
  * (64 ms) and one 32 ms Silero window alignment so the opening frames of a
  * multi-syllable interruption are never evicted before admission.
  */
@@ -120,7 +120,7 @@ const preRollSamples = liveInputRate * 0.44;
  * Local speech this long pauses the reply at once. Keeping this above brief
  * coughs and backchannels avoids false cutouts while still stopping quickly.
  */
-const pauseSpeechSamples = 16_000 * 0.32;
+const pauseSpeechSamples = 16_000 * 0.256;
 /**
  * Natural stop-consonant closures between syllables (e.g. two-syllable
  * interruptions) create 32-64 ms unvoiced dips; preserve accumulated barge-in
@@ -130,47 +130,46 @@ const pauseSpeechSamples = 16_000 * 0.32;
 const interruptionMaxGapWindows = 2;
 /**
  * After pausing playout, audio already in flight through LiveKit, browser
- * jitter buffers, speakers and the microphone returns for ~250-300 ms; ignore
+ * jitter buffers, speakers and the microphone returns for ~250 ms; ignore
  * that RTT window before counting sustained speech toward permanent cancel.
  */
-const pauseEchoGuardSamples = 16_000 * 0.288;
+const pauseEchoGuardSamples = 16_000 * 0.256;
 /** Count qualifying voice after the echo RTT guard to confirm local barge-in. */
-const confirmPausedSpeechSamples = 16_000 * 0.192;
+const confirmPausedSpeechSamples = 16_000 * 0.096;
 /** Stricter Silero hysteresis during playback to reject echo tails and breaths without suppressing AEC double-talk. */
 const playbackVadStart = 0.6;
 const playbackVadStay = 0.45;
 /**
- * Speech this far below the user's own level during playback is someone else
- * in the room or residual echo: Silero hears any voice, near or far.
+ * Speech this far below the user's own level is someone else in the room or
+ * residual echo: Silero hears any voice, near or far. Leaves room for
+ * speakerphone AEC double-talk attenuation while still rejecting distant voices.
  */
-const otherSpeakerDb = 10;
+const otherSpeakerDb = 12;
 /** Minimum speech level before this microphone's foreground level is known. */
 const faintestSpeechDb = -50;
 /** An open gate stays open this much below its threshold, for word tails. */
 const levelHysteresisDb = 6;
-/**
- * Track the upper envelope (loudest syllables) of the user's voice so soft
- * consonant tails do not drag the playback threshold down into distant voices
- * or speaker echo.
- */
-const userLevelRise = 0.5;
-const userLevelFall = 0.01;
-/** Faster downward adaptation during a new track's opening utterance while browser AGC settles. */
-const coldStartLevelFall = 0.25;
+/** Bounded sample buffer per turn for the robust percentile speech-level estimate. */
+const maxLevelSamples = 64;
+/** Percentile of foreground speech windows tracked as the user's reference level. */
+const levelEstimatePercentile = 0.55;
+/** Damp upward reference shifts across turns so one loud exclamation cannot lock out normal speech. */
+const turnLevelRiseFactor = 0.25;
+const maxLevelRisePerTurnDb = 3;
 /** Minimum speech windows before a new track enables relative listening-mode filtering. */
 const initialCalibrationWindows = 3;
 /**
  * A pause server VAD has not confirmed resumes after this much local quiet,
  * leaving enough RTT headroom for server VAD to confirm a short interruption.
  */
-const resumeQuietSamples = 16_000 * 0.64;
+const resumeQuietSamples = 16_000 * 0.96;
 /** After playback resumes, wait past its own echo RTT before pausing again. */
 const rearmQuietWindows = 10;
 /** Short utterances close to the learned voice level can reach the provider before a local pause. */
 const nearVoiceMarginDb = 6;
 /** Minimum foreground-level speech before a near-level onset can carry a soft tail. */
 const nearVoiceBaseSpeechSamples = 16_000 * 0.064;
-const shortSpeechSamples = 16_000 * 0.256;
+const shortSpeechSamples = 16_000 * 0.224;
 /** Bounded quiet window during which an admitted short utterance can still confirm provider speech_started. */
 const interruptionGraceWindows = 48;
 /** Release a tentative pause if the microphone stops delivering evidence. */
@@ -206,6 +205,17 @@ function urgentUpdate(update: TaskUpdate) {
 
 function pageActionKey(args: Record<string, unknown>) {
   return JSON.stringify([args.action, args.target, args.text, args.mode]);
+}
+
+function pushLevelSample(samples: number[], levelDb: number) {
+  if (samples.length >= maxLevelSamples) samples.shift();
+  samples.push(levelDb);
+}
+
+/** Robust central speech level resistant to transient plosives and shouts. */
+function speechLevelEstimate(samples: readonly number[]) {
+  const sorted = samples.slice().sort((a, b) => a - b);
+  return sorted[Math.floor((sorted.length - 1) * levelEstimatePercentile)]!;
 }
 const tasksRetryMs = 3_000;
 const replyRetryDelaysMs = [250, 500, 1_000, 2_000, 4_000, 8_000] as const;
@@ -288,6 +298,8 @@ interface Reply {
   outputStarted?: boolean;
   /** Further audio chunks may arrive even when the playout queue temporarily drains. */
   streamingAudio?: boolean;
+  /** `playout_done` has already been published for this reply. */
+  playoutDone?: boolean;
   endRequested?: boolean;
   /** Tool results not yet returned; the reply continues after them. */
   toolsPending: number;
@@ -316,10 +328,8 @@ interface Reply {
   nearVoicePeak?: boolean;
   /** This onset has reached foreground speech and peaked near the user's level. */
   nearVoiceOnset?: boolean;
-  /** Upper-envelope foreground level measured during this reply's active onset/barge-in. */
-  bargeInLevelDb?: number;
-  /** Foreground speech windows measured during this reply's active onset/barge-in. */
-  bargeInSpeechWindows?: number;
+  /** Clamped foreground levels measured during this reply's active onset/barge-in. */
+  bargeInLevels?: number[];
 }
 
 interface Queued {
@@ -643,9 +653,8 @@ export class LiveVoiceWorker {
   private gated = true;
   /** The user's speech level on this track, in dBFS; see otherSpeakerDb. */
   private userLevelDb?: number;
-  /** Upper-envelope level of the current listening turn, adopted for its reply. */
-  private turnLevelDb?: number;
-  private turnSpeechWindows = 0;
+  /** Foreground speech window levels of the current listening turn. */
+  private turnLevels: number[] = [];
   /** True once the current track has completed its opening speech calibration. */
   private trackCalibrated = false;
   private lastInputLevelDb?: number;
@@ -675,6 +684,10 @@ export class LiveVoiceWorker {
   private pendingNotes: string[] = [];
   private noteTimer?: ReturnType<typeof setTimeout>;
   private playQueue: Queued[] = [];
+  private playQueueWake?: {
+    promise: Promise<void>;
+    wake: () => void;
+  };
   private prebufferTimer?: ReturnType<typeof setTimeout>;
   private playing = false;
   private playingReply?: Reply;
@@ -686,6 +699,7 @@ export class LiveVoiceWorker {
   /** When the track plays out what it was handed; unset while it holds nothing. */
   private playoutEndsAt?: number;
   private stalls = { count: 0, totalMs: 0, maxMs: 0 };
+  private underruns = { count: 0, totalMs: 0, maxMs: 0 };
   /** A starved CPU shows here before it shows as late audio. */
   private readonly loopDelay = monitorEventLoopDelay({ resolution: 10 });
   /** Playback held for local speech that server VAD has not confirmed. */
@@ -883,11 +897,46 @@ export class LiveVoiceWorker {
       // A muted track may stop delivering frames before a silence window.
       this.speechEndedAt = Date.now();
       this.hearing = false;
-      this.speechRunSamples = 0;
+      if (this.paused) this.resumePlayback("quiet");
+      this.resetInputGate(false);
       this.session?.mute();
       this.flushNotes();
       this.flushUpdates();
-    } else this.session?.unmute();
+    } else {
+      // Re-calibrate foreground voice level and discard buffered audio after
+      // unmuting so AGC/softer starts cannot deadlock and muted audio cannot leak.
+      this.resetInputGate(true);
+      this.session?.unmute();
+    }
+  }
+
+  private resetInputGate(resetCalibration: boolean) {
+    if (resetCalibration) {
+      this.userLevelDb = undefined;
+      this.turnLevels = [];
+      this.trackCalibrated = false;
+    }
+    this.userSpeaking = false;
+    this.rejectedSpeech = false;
+    this.gated = true;
+    this.quietRunSamples = 0;
+    this.speechRunSamples = 0;
+    this.preRoll = [];
+    this.preRollHeld = 0;
+    const playback = this.activePlayback();
+    if (playback) {
+      playback.interruptionSamples = 0;
+      playback.interruptionGapWindows = 0;
+      playback.baseSpeechSamples = 0;
+      playback.baseSpeechGapWindows = 0;
+      playback.interruptionAdmitted = false;
+      playback.interruptionGraceRemaining = 0;
+      playback.inputAdmitted = false;
+      playback.nearVoiceOnset = false;
+      playback.nearVoicePeak = false;
+      playback.bargeInLevels = undefined;
+      playback.vadSpeech = false;
+    }
   }
 
   private async connectSession() {
@@ -1022,17 +1071,23 @@ export class LiveVoiceWorker {
       case "response_started":
         this.repliedSinceSpeech = true;
         this.saidSinceReply = [];
-        // Refresh the playback foreground reference from the turn just spoken
-        // so an earlier loud laugh cannot hold the threshold high across turns.
-        if (
-          this.turnLevelDb !== undefined &&
-          this.turnSpeechWindows >= initialCalibrationWindows
-        ) {
-          this.userLevelDb = this.turnLevelDb;
+        // Refresh the foreground reference from the turn just spoken using a
+        // robust percentile estimate: downward moves apply immediately so a
+        // louder turn never locks out a softer next turn, while upward moves
+        // are damped so one loud exclamation cannot ratchet the gate upward.
+        if (this.turnLevels.length >= initialCalibrationWindows) {
+          const turnLevel = speechLevelEstimate(this.turnLevels);
+          if (this.userLevelDb === undefined || turnLevel <= this.userLevelDb) {
+            this.userLevelDb = turnLevel;
+          } else {
+            this.userLevelDb += Math.min(
+              maxLevelRisePerTurnDb,
+              (turnLevel - this.userLevelDb) * turnLevelRiseFactor,
+            );
+          }
         }
         if (this.userLevelDb !== undefined) this.trackCalibrated = true;
-        this.turnLevelDb = undefined;
-        this.turnSpeechWindows = 0;
+        this.turnLevels = [];
         // A new response after the user spoke again answers their latest turn,
         // even when the earlier turn's reply stayed open across tool rounds.
         if (
@@ -1088,12 +1143,24 @@ export class LiveVoiceWorker {
       case "audio_delta":
         this.onReplyAudio(event.pcm);
         return;
-      case "audio_done":
-        if (this.reply) this.reply.streamingAudio = false;
+      case "audio_done": {
+        const reply = this.reply;
+        if (reply) reply.streamingAudio = false;
         this.flushPlaybackPrebuffer();
+        this.wakePlayQueue();
+        const drained =
+          !this.playing &&
+          !this.playQueue.length &&
+          (this.source?.queuedDuration ?? 0) === 0;
+        if (reply && this.playingReply === reply && drained) {
+          // Audio before a tool call has ended cleanly; do not count tool wait
+          // time as a streaming playback underrun when speech resumes later.
+          this.playoutEndsAt = undefined;
+        }
         // A reply's tool calls can follow the end of its audio; the reply
         // ends with the provider's response.
         return;
+      }
       case "function_calls": {
         // Calls precede the reply's audio and belong to the reply under way.
         // An update's calls (reading and publishing a result before telling
@@ -1338,6 +1405,7 @@ export class LiveVoiceWorker {
     this.reply = undefined;
     reply.finished = true;
     reply.generationCompleted = !force;
+    this.wakePlayQueue();
     this.requeueUnheardUpdates(reply);
     this.reportSpokenText(reply);
     if (!reply.speech) {
@@ -1347,6 +1415,19 @@ export class LiveVoiceWorker {
       // so it saves the turn only now.
       if (!reply.interrupted)
         this.publish({ type: "reply_done", turn_id: turn.id, text: turn.text });
+      const drained =
+        !this.playing &&
+        !this.playQueue.length &&
+        (this.source?.queuedDuration ?? 0) === 0;
+      if (this.playingReply === reply && drained) {
+        if (!reply.interrupted && !reply.playoutDone) {
+          reply.playoutDone = true;
+          this.publish({ type: "playout_done", turn_id: turn.id });
+        }
+        this.playingReply = undefined;
+        this.playedSamples = 0;
+        this.playoutEndsAt = undefined;
+      }
       this.maybeReport(turn);
     }
     queueMicrotask(() => {
@@ -1432,12 +1513,16 @@ export class LiveVoiceWorker {
         // view offset, so each frame needs its own buffer.
         pcm: pcm.slice(offset, offset + replyChunkSamples),
       });
-    if (this.playing) return;
+    if (this.playing) {
+      this.wakePlayQueue();
+      return;
+    }
     let queuedSamples = 0;
     for (const item of this.playQueue) queuedSamples += item.pcm.length;
     if (
       queuedSamples >= playbackPrebufferSamples ||
       !reply.streamingAudio ||
+      (this.playingReply === reply && this.playoutEndsAt !== undefined) ||
       (this.source?.queuedDuration ?? 0) > 0
     ) {
       this.flushPlaybackPrebuffer();
@@ -1456,36 +1541,76 @@ export class LiveVoiceWorker {
       this.track(this.playback());
   }
 
+  private waitForPlayQueue() {
+    if (!this.playQueueWake) {
+      let wake!: () => void;
+      const promise = new Promise<void>((resolve) => {
+        wake = resolve;
+      });
+      this.playQueueWake = { promise, wake };
+    }
+    return this.playQueueWake.promise;
+  }
+
+  private wakePlayQueue() {
+    const waiter = this.playQueueWake;
+    if (!waiter) return;
+    this.playQueueWake = undefined;
+    waiter.wake();
+  }
+
   private async playback() {
     this.playing = true;
+    let playout: Promise<void> | undefined;
+    let playoutSettled = false;
     try {
       for (;;) {
         if (this.stopped || !this.source) return;
         if (this.paused) {
+          playout = undefined;
+          playoutSettled = false;
           await this.paused.resumed;
           continue;
         }
         const next = this.playQueue.shift();
         if (!next) {
-          // captureFrame only enqueues audio. Provider audio_done and an empty
-          // JS queue do not mean the listener has heard the last sample.
-          await this.source.waitForPlayout();
-          if (!this.playQueue.length) return;
-          continue;
+          // captureFrame enqueues into AudioSource's native buffer and returns
+          // immediately. Wake as soon as the next chunk arrives so the native
+          // buffer stays continuously fed instead of draining to 0 ms between
+          // provider bursts, while still waiting for real playout at the end.
+          if (!playout || playoutSettled) {
+            playoutSettled = false;
+            playout = this.source.waitForPlayout().finally(() => {
+              playoutSettled = true;
+            });
+          }
+          await Promise.race([playout, this.waitForPlayQueue()]);
+          if (this.stopped || !this.source) return;
+          if (this.paused) {
+            playout = undefined;
+            playoutSettled = false;
+            continue;
+          }
+          if (this.playQueue.length) continue;
+          if (!playoutSettled && this.source.queuedDuration > 0) continue;
+          return;
         }
-        if (this.playingReply !== next.reply) {
+        const sameReply = this.playingReply === next.reply;
+        if (!sameReply) {
           this.playingReply = next.reply;
           this.playedSamples = 0;
         }
         const turn = next.reply.turn;
         const pauses = this.pauses;
-        this.notePlayout(next);
+        this.notePlayout(next, sameReply);
         await this.source.captureFrame(
           new AudioFrame(next.pcm, replySampleRate, 1, next.pcm.length),
         );
         // captureFrame may finish enqueueing after an interruption cleared the track.
         if (next.reply.interrupted) {
           this.clearTrack();
+          playout = undefined;
+          playoutSettled = false;
           continue;
         }
         // The await may have let a pause in.
@@ -1494,6 +1619,8 @@ export class LiveVoiceWorker {
           // The pause cleared the track while this frame was on its way:
           // clear it again and keep the frame right after the ones put back.
           this.clearTrack();
+          playout = undefined;
+          playoutSettled = false;
           this.playQueue.splice(paused.requeued, 0, next);
           continue;
         }
@@ -1523,7 +1650,7 @@ export class LiveVoiceWorker {
       );
     } finally {
       this.playing = false;
-      this.playoutEndsAt = undefined;
+      this.wakePlayQueue();
       this.logStalls();
       const reply = this.playingReply;
       const drained =
@@ -1531,12 +1658,28 @@ export class LiveVoiceWorker {
       if (this.stopped || !this.source || (drained && reply !== this.reply)) {
         this.playingReply = undefined;
         this.playedSamples = 0;
+        this.playoutEndsAt = undefined;
+      } else if (
+        drained &&
+        (!reply?.streamingAudio || reply.toolsPending > 0)
+      ) {
+        this.playoutEndsAt = undefined;
       }
       if (!this.playQueue.length) this.lastSpokeAt = Date.now();
       if (!this.stopped) {
-        // The listener has now heard the last sample of this turn's audio.
-        if (reply && !reply.speech && !this.playQueue.length)
+        // Publish playout_done only once the reply has finished all tool rounds
+        // and its final audio has drained from the reply track.
+        if (
+          reply &&
+          !reply.speech &&
+          !reply.interrupted &&
+          !reply.playoutDone &&
+          reply.finished &&
+          !this.playQueue.length
+        ) {
+          reply.playoutDone = true;
           this.publish({ type: "playout_done", turn_id: reply.turn.id });
+        }
         if (reply && !reply.speech) this.maybeReport(reply.turn);
         this.flushNotes();
         this.flushUpdates();
@@ -1544,19 +1687,24 @@ export class LiveVoiceWorker {
     }
   }
 
-  /** Counts the times the track ran dry while its next frame already waited here. */
-  private notePlayout(frame: Queued) {
+  /**
+   * Counts JS-side stalls (next frame already queued when the track ran dry)
+   * and provider-side underruns (next frame arrived after the track ran dry).
+   */
+  private notePlayout(frame: Queued, sameReply: boolean) {
     const now = Date.now();
     const endsAt = this.playoutEndsAt;
-    if (
-      endsAt !== undefined &&
-      frame.queuedAt < endsAt &&
-      now - endsAt >= playbackStallMs
-    ) {
+    if (endsAt !== undefined && now - endsAt >= playbackStallMs) {
       const gapMs = now - endsAt;
-      this.stalls.count++;
-      this.stalls.totalMs += gapMs;
-      this.stalls.maxMs = Math.max(this.stalls.maxMs, gapMs);
+      if (frame.queuedAt < endsAt) {
+        this.stalls.count++;
+        this.stalls.totalMs += gapMs;
+        this.stalls.maxMs = Math.max(this.stalls.maxMs, gapMs);
+      } else if (sameReply) {
+        this.underruns.count++;
+        this.underruns.totalMs += gapMs;
+        this.underruns.maxMs = Math.max(this.underruns.maxMs, gapMs);
+      }
     }
     this.playoutEndsAt =
       Math.max(now, endsAt ?? now) +
@@ -1565,23 +1713,38 @@ export class LiveVoiceWorker {
 
   private logStalls() {
     const { count, totalMs, maxMs } = this.stalls;
-    if (!count) return;
-    this.stalls = { count: 0, totalMs: 0, maxMs: 0 };
-    log().warn(
-      {
-        voiceSessionId: this.voiceSessionId,
-        stalls: count,
-        stalledMs: totalMs,
-        maxStallMs: maxMs,
-      },
-      "Voice live reply playback stalled",
-    );
+    if (count) {
+      this.stalls = { count: 0, totalMs: 0, maxMs: 0 };
+      log().warn(
+        {
+          voiceSessionId: this.voiceSessionId,
+          stalls: count,
+          stalledMs: totalMs,
+          maxStallMs: maxMs,
+        },
+        "Voice live reply playback stalled",
+      );
+    }
+    const underruns = this.underruns;
+    if (underruns.count) {
+      this.underruns = { count: 0, totalMs: 0, maxMs: 0 };
+      log().warn(
+        {
+          voiceSessionId: this.voiceSessionId,
+          underruns: underruns.count,
+          underrunMs: underruns.totalMs,
+          maxUnderrunMs: underruns.maxMs,
+        },
+        "Voice live reply playback underrun",
+      );
+    }
   }
 
   /** Drops the audio the track has not played yet. */
   private clearTrack() {
     this.source?.clearQueue();
     this.playoutEndsAt = undefined;
+    this.wakePlayQueue();
   }
 
   private handOver(frame: Queued) {
@@ -1674,8 +1837,7 @@ export class LiveVoiceWorker {
     paused.reply.interruptionGapWindows = 0;
     paused.reply.baseSpeechSamples = 0;
     paused.reply.baseSpeechGapWindows = 0;
-    paused.reply.bargeInLevelDb = undefined;
-    paused.reply.bargeInSpeechWindows = 0;
+    paused.reply.bargeInLevels = undefined;
     paused.reply.vadSpeech = false;
     this.endPause();
     if (!this.playing && this.playQueue.length) this.track(this.playback());
@@ -1728,18 +1890,13 @@ export class LiveVoiceWorker {
       return;
     const pausedSince = this.paused?.since;
     const playback = this.activePlayback();
-    // Carry the foreground voice level from the barge-in onset into this turn's
-    // listening envelope so a dying post-interrupt tail cannot drop userLevelDb.
-    if (
-      source &&
-      playback?.bargeInLevelDb !== undefined &&
-      (playback.bargeInSpeechWindows ?? 0) > 0
-    ) {
-      this.turnSpeechWindows += playback.bargeInSpeechWindows ?? 0;
-      this.turnLevelDb =
-        this.turnLevelDb === undefined
-          ? playback.bargeInLevelDb
-          : Math.max(this.turnLevelDb, playback.bargeInLevelDb);
+    // Pool the clamped foreground levels from the barge-in onset into this
+    // turn's samples so a dying post-interrupt tail cannot drop userLevelDb,
+    // while a shouted interruption can never ratchet it upward.
+    if (source && playback?.bargeInLevels?.length) {
+      for (const levelDb of playback.bargeInLevels)
+        pushLevelSample(this.turnLevels, levelDb);
+      playback.bargeInLevels = undefined;
     }
     this.endPause();
     if (source)
@@ -2553,30 +2710,7 @@ export class LiveVoiceWorker {
     const input = new TrackAudioInput(track, liveInputRate);
     const resample = createDetectorResampler();
     // Another microphone has a level of its own.
-    this.userLevelDb = undefined;
-    this.turnLevelDb = undefined;
-    this.turnSpeechWindows = 0;
-    this.trackCalibrated = false;
-    this.userSpeaking = false;
-    this.rejectedSpeech = false;
-    this.gated = true;
-    this.quietRunSamples = 0;
-    this.speechRunSamples = 0;
-    this.preRoll = [];
-    this.preRollHeld = 0;
-    const playback = this.activePlayback();
-    if (playback) {
-      playback.interruptionSamples = 0;
-      playback.interruptionGapWindows = 0;
-      playback.baseSpeechSamples = 0;
-      playback.baseSpeechGapWindows = 0;
-      playback.interruptionAdmitted = false;
-      playback.inputAdmitted = false;
-      playback.nearVoiceOnset = false;
-      playback.nearVoicePeak = false;
-      playback.bargeInLevelDb = undefined;
-      playback.bargeInSpeechWindows = 0;
-    }
+    this.resetInputGate(true);
     const epoch = this.nextEpoch++;
     const generation = Number(
       participant.attributes?.["linger.voice_generation"] ?? 0,
@@ -2646,6 +2780,9 @@ export class LiveVoiceWorker {
         processedMs += (frame.samplesPerChannel / frame.sampleRate) * 1_000;
         // A provider session that is reconnecting drops what arrives meanwhile.
         if (!this.session) continue;
+        // Discard any frames captured while muted so audio from a muted
+        // microphone can never leak into preRoll across an unmute boundary.
+        if (this.muted) continue;
         const session = this.session;
         await this.detectSpeech(resample(frame.data), signal);
         if (this.session !== session || signal.aborted) continue;
@@ -2681,6 +2818,13 @@ export class LiveVoiceWorker {
     }
   }
 
+  private bufferPreRoll(frame: Int16Array) {
+    this.preRoll.push(frame);
+    this.preRollHeld += frame.length;
+    while (this.preRollHeld - this.preRoll[0]!.length >= preRollSamples)
+      this.preRollHeld -= this.preRoll.shift()!.length;
+  }
+
   /**
    * Sends the microphone, or silence once the user has been quiet a moment.
    * Frames held while gated go first when speech resumes, so its onset is
@@ -2691,6 +2835,7 @@ export class LiveVoiceWorker {
     frame: Int16Array,
     skipGatedSilence = false,
   ): Promise<boolean> {
+    if (this.muted) return false;
     if (!this.gated) {
       for (const held of this.preRoll.splice(0))
         await session.appendAudio(held);
@@ -2698,12 +2843,7 @@ export class LiveVoiceWorker {
       await session.appendAudio(frame);
       return true;
     }
-    if (!this.rejectedSpeech) {
-      this.preRoll.push(frame);
-      this.preRollHeld += frame.length;
-      while (this.preRollHeld - this.preRoll[0]!.length >= preRollSamples)
-        this.preRollHeld -= this.preRoll.shift()!.length;
-    }
+    if (!this.rejectedSpeech) this.bufferPreRoll(frame);
     if (skipGatedSilence) return false;
     await session.appendAudio(new Int16Array(frame.length));
     return false;
@@ -2740,6 +2880,7 @@ export class LiveVoiceWorker {
     if (
       this.stopped ||
       this.failed ||
+      this.muted ||
       signal?.aborted ||
       this.session !== session
     )
@@ -2749,8 +2890,13 @@ export class LiveVoiceWorker {
     // Clear stale rejection on frames that emit no new VAD window.
     if (activity.length === 0) this.rejectedSpeech = false;
     for (const window of activity) {
+      // Once paused playback has cleared its echo-RTT guard, the speaker is
+      // silent and normal listening VAD sensitivity applies.
+      const strictPlaybackVad =
+        playback !== undefined &&
+        !(this.paused !== undefined && this.paused.echoGuardSamples === 0);
       const vadSpeech =
-        playback && window.probability !== undefined
+        strictPlaybackVad && window.probability !== undefined
           ? window.probability >=
             (playback.vadSpeech ? playbackVadStay : playbackVadStart)
           : window.speech;
@@ -2800,8 +2946,7 @@ export class LiveVoiceWorker {
           playback.baseSpeechSamples = 0;
           playback.baseSpeechGapWindows = 0;
           playback.nearVoicePeak = false;
-          playback.bargeInLevelDb = undefined;
-          playback.bargeInSpeechWindows = 0;
+          playback.bargeInLevels = undefined;
         } else {
           if (speech) {
             playback.interruptionGapWindows = 0;
@@ -2818,8 +2963,7 @@ export class LiveVoiceWorker {
             if (!playback.inputAdmitted) {
               playback.nearVoiceOnset = false;
               playback.nearVoicePeak = false;
-              playback.bargeInLevelDb = undefined;
-              playback.bargeInSpeechWindows = 0;
+              playback.bargeInLevels = undefined;
             }
           } else {
             playback.interruptionGapWindows =
@@ -2887,7 +3031,7 @@ export class LiveVoiceWorker {
           this.gated = true;
           if (
             !this.trackCalibrated &&
-            this.turnSpeechWindows >= initialCalibrationWindows
+            this.turnLevels.length >= initialCalibrationWindows
           )
             this.trackCalibrated = true;
           if (!this.hearing && inputMetrics.firstPartialAt === undefined)
@@ -2942,18 +3086,18 @@ export class LiveVoiceWorker {
 
   /**
    * Apply the relative foreground level margin both during playback and while
-   * listening so distant room speakers are filtered out. Refreshing
-   * `userLevelDb` from each listening turn's upper envelope (`turnLevelDb`) at
-   * `response_started` keeps a one-off loud laugh from holding the threshold
-   * high across turns.
+   * listening so distant room speakers are filtered out. Foreground reference
+   * levels use a robust percentile of listening windows refreshed at
+   * `response_started` (immediate downward, damped upward) and are never raised
+   * during playback, preventing loud barge-in shouts from ratcheting the gate
+   * above the user's normal speaking volume.
    */
   private isUserSpeech(
     { speech, levelDb }: SpeechActivity,
     playback?: Reply,
   ): { speech: boolean; baseSpeech: boolean } {
     const learned = this.userLevelDb;
-    const useRelativeThreshold =
-      learned !== undefined && (playback !== undefined || this.trackCalibrated);
+    const useRelativeThreshold = learned !== undefined && this.trackCalibrated;
     const baseThreshold = Math.max(
       faintestSpeechDb,
       useRelativeThreshold ? learned - otherSpeakerDb : faintestSpeechDb,
@@ -2970,39 +3114,28 @@ export class LiveVoiceWorker {
     this.userSpeaking = speech && levelDb >= threshold;
     const baseSpeech = speech && levelDb >= baseThreshold;
     if (this.userSpeaking) {
-      const fallRate =
-        !playback && !this.trackCalibrated ? coldStartLevelFall : userLevelFall;
-      if (
-        learned === undefined ||
-        !playback ||
-        (playback.inputAdmitted && levelDb > learned)
-      ) {
-        this.userLevelDb =
-          learned === undefined
-            ? levelDb
-            : learned +
-              (levelDb - learned) *
-                (levelDb > learned ? userLevelRise : fallRate);
-      }
       if (!playback) {
-        this.turnSpeechWindows += 1;
-        this.turnLevelDb =
-          this.turnLevelDb === undefined
-            ? levelDb
-            : this.turnLevelDb +
-              (levelDb - this.turnLevelDb) *
-                (levelDb > this.turnLevelDb ? userLevelRise : fallRate);
+        pushLevelSample(this.turnLevels, levelDb);
+        if (learned === undefined || !this.trackCalibrated) {
+          this.userLevelDb = speechLevelEstimate(this.turnLevels);
+        }
       } else if (baseSpeech) {
-        playback.bargeInSpeechWindows =
-          (playback.bargeInSpeechWindows ?? 0) + 1;
-        playback.bargeInLevelDb =
-          playback.bargeInLevelDb === undefined
-            ? levelDb
-            : playback.bargeInLevelDb +
-              (levelDb - playback.bargeInLevelDb) *
-                (levelDb > playback.bargeInLevelDb
-                  ? userLevelRise
-                  : userLevelFall);
+        playback.bargeInLevels ??= [];
+        // Clamp barge-in samples only against a calibrated listening reference
+        // so speaking louder over speakers never ratchets thresholds up, while
+        // an uncalibrated track estimates its percentile level from 3+ windows.
+        pushLevelSample(
+          playback.bargeInLevels,
+          this.trackCalibrated && learned !== undefined
+            ? Math.min(levelDb, learned)
+            : levelDb,
+        );
+        if (
+          !this.trackCalibrated &&
+          playback.bargeInLevels.length >= initialCalibrationWindows
+        ) {
+          this.userLevelDb = speechLevelEstimate(playback.bargeInLevels);
+        }
       }
     }
     return { speech: this.userSpeaking, baseSpeech };

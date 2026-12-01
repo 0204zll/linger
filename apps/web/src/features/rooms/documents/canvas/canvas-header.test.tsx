@@ -197,4 +197,141 @@ describe("CanvasHeader", () => {
     render(<Harness editor={editor} />);
     expect(screen.getByText("Not a canvas")).toBeVisible();
   });
+
+  it("auto-saves typed mail fields after a short pause without requiring blur", () => {
+    vi.useFakeTimers();
+    const { editor } = fakeEditor(
+      "canvas: gmail\nto: \nsubject: Update\nstatus: editing",
+    );
+    render(<Harness editor={editor} />);
+    const to = screen.getByLabelText("To");
+    fireEvent.focus(to);
+    fireEvent.change(to, { target: { value: "alice@acme.com" } });
+    expect(editor.updateBlock).not.toHaveBeenCalled();
+
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(editor.updateBlock).toHaveBeenCalledWith("block_canvas", {
+      content: expect.stringContaining("to: alice@acme.com"),
+    });
+    expect(to).toHaveValue("alice@acme.com");
+  });
+
+  it("defers auto-save while IME composition is active", () => {
+    vi.useFakeTimers();
+    const { editor } = fakeEditor(
+      "canvas: gmail\nto: \nsubject: \nstatus: editing",
+    );
+    render(<Harness editor={editor} />);
+    const subject = screen.getByLabelText("Subject");
+    fireEvent.focus(subject);
+    fireEvent.compositionStart(subject);
+    fireEvent.change(subject, { target: { value: "ni" } });
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(editor.updateBlock).not.toHaveBeenCalled();
+
+    fireEvent.compositionEnd(subject, { target: { value: "notes" } });
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(editor.updateBlock).toHaveBeenCalledWith("block_canvas", {
+      content: expect.stringContaining("subject: notes"),
+    });
+  });
+
+  it("reconciles remote updates on blur after a focused field has already auto-saved", () => {
+    vi.useFakeTimers();
+    const { change, editor } = fakeEditor(
+      "canvas: gmail\nto: \nsubject: Update\nstatus: editing",
+    );
+    render(<Harness editor={editor} />);
+    const to = screen.getByLabelText("To");
+    fireEvent.focus(to);
+    fireEvent.change(to, { target: { value: "alice@acme.com" } });
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(editor.updateBlock).toHaveBeenCalledTimes(1);
+
+    // Collaborator or Agent updates the field while focus stays on the input.
+    change(
+      "yjs-remote",
+      "canvas: gmail\nto: bob@acme.com\nsubject: Update\nstatus: editing",
+    );
+    expect(to).toHaveValue("alice@acme.com");
+
+    fireEvent.blur(to);
+    expect(to).toHaveValue("bob@acme.com");
+    expect(editor.updateBlock).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels a pending debounced save if editing is disabled before the timer fires", () => {
+    vi.useFakeTimers();
+    const { editor } = fakeEditor(
+      "canvas: gmail\nto: alice@acme.com\nsubject: Update\nstatus: editing",
+    );
+    const { rerender, unmount } = render(
+      <Harness editable={true} editor={editor} />,
+    );
+    const to = screen.getByLabelText("To");
+    fireEvent.focus(to);
+    fireEvent.change(to, { target: { value: "bob@acme.com" } });
+
+    rerender(<Harness editable={false} editor={editor} />);
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    unmount();
+    expect(editor.updateBlock).not.toHaveBeenCalled();
+  });
+
+  it("does not overwrite ordinary code on unmount when a collaborator replaces the canvas block before debounce fires", () => {
+    vi.useFakeTimers();
+    const { change, editor } = fakeEditor(
+      "canvas: gmail\nto: \nsubject: Update\nstatus: editing",
+    );
+    render(<Harness editor={editor} />);
+    const to = screen.getByLabelText("To");
+    fireEvent.focus(to);
+    fireEvent.change(to, { target: { value: "alice@acme.com" } });
+
+    // Before the 300 ms debounce fires, a collaborator turns the same block into ordinary code,
+    // causing the parent to unmount CanvasHeader.
+    change("yjs-remote", "const answer = 42;");
+    expect(screen.getByText("Not a canvas")).toBeVisible();
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(editor.updateBlock).not.toHaveBeenCalled();
+    expect(editor.document[0]?.content).toEqual([
+      { styles: {}, text: "const answer = 42;", type: "text" },
+    ]);
+  });
+
+  it("merges a debounced field save into the latest canvas fields without clobbering concurrent edits", () => {
+    vi.useFakeTimers();
+    const { change, editor } = fakeEditor(
+      "canvas: gmail\nto: \nsubject: Original\nstatus: editing",
+    );
+    render(<Harness editor={editor} />);
+    const to = screen.getByLabelText("To");
+    fireEvent.focus(to);
+    fireEvent.change(to, { target: { value: "alice@acme.com" } });
+
+    // Collaborator updates Subject before the 300 ms debounce for To fires.
+    change(
+      "yjs-remote",
+      "canvas: gmail\nto: \nsubject: Collaborator Subject\nstatus: editing",
+    );
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(editor.updateBlock).toHaveBeenCalledWith("block_canvas", {
+      content:
+        "canvas: gmail\nto: alice@acme.com\ncc: \nsubject: Collaborator Subject\nstatus: editing",
+    });
+  });
 });

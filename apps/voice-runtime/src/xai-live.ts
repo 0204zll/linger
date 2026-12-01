@@ -551,7 +551,11 @@ export class XaiLiveSession implements LiveSession {
   }
 
   unmute() {
+    if (!this.muted) return;
     this.muted = false;
+    // Discard any stale input buffer state accumulated before a long mute so
+    // server VAD starts cleanly on the next spoken utterance.
+    this.send({ type: "input_audio_buffer.clear" });
   }
 
   cancel({
