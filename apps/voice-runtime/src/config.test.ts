@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { sanitizeLiveKitProxyEnv } from "@linger/service-kit/node";
 
 import { calculateWorkerLoad, loadConfig } from "./config.js";
 
@@ -55,6 +56,26 @@ describe("loadConfig", () => {
         https_proxy: "http://lower:1",
       }).providerProxy?.httpsProxy,
     ).toBe("http://upper:2");
+  });
+
+  it("keeps providerProxy after stripping HTTP_PROXY and ALL_PROXY for loopback LiveKit", () => {
+    const sanitized = sanitizeLiveKitProxyEnv(
+      {
+        ...base,
+        LIVEKIT_URL: "ws://127.0.0.1:17880",
+        HTTP_PROXY: "http://127.0.0.1:7897",
+        http_proxy: "http://127.0.0.1:7897",
+        ALL_PROXY: "socks5://127.0.0.1:7897",
+        all_proxy: "http://127.0.0.1:7897",
+        HTTPS_PROXY: "http://127.0.0.1:7897",
+        NO_PROXY: "example.com,localhost,127.0.0.1",
+      },
+      "ws://127.0.0.1:17880",
+    );
+    expect(loadConfig(sanitized).providerProxy).toEqual({
+      httpsProxy: "http://127.0.0.1:7897",
+      noProxy: "example.com,.example.com,localhost,.localhost,127.0.0.1,::1",
+    });
   });
 
   it("configures the Grok WebSocket endpoint and audio transport", () => {

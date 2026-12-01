@@ -638,4 +638,80 @@ describe("voice worker reconcile", () => {
     }
     await shutdown();
   });
+
+  it("strips HTTP_PROXY and ALL_PROXY (any casing) for all four workers on loopback LIVEKIT_URL while keeping HTTPS_PROXY and NO_PROXY", async () => {
+    const { of, bridges, shutdown } = await harness({
+      keys: { soniox_api_key: SONIOX, xai_api_key: XAI },
+      env: {
+        LIVEKIT_URL: "ws://127.0.0.1:17880",
+        HTTP_PROXY: "http://127.0.0.1:7897",
+        http_proxy: "http://127.0.0.1:7897",
+        Http_Proxy: "http://127.0.0.1:7897",
+        ALL_PROXY: "socks5://127.0.0.1:7897",
+        all_proxy: "http://127.0.0.1:7897",
+        All_Proxy: "http://127.0.0.1:7897",
+        HTTPS_PROXY: "http://127.0.0.1:7897",
+        https_proxy: "http://127.0.0.1:7898",
+        NO_PROXY: "localhost,127.0.0.1,::1",
+        no_proxy: "example.com",
+      },
+    });
+    const specs = [
+      of("asr")[0]!.spec,
+      of("recorder")[0]!.spec,
+      of("live")[0]!.spec,
+      bridges[0]!.spec,
+    ];
+    for (const spec of specs) {
+      expect(spec.env).not.toHaveProperty("HTTP_PROXY");
+      expect(spec.env).not.toHaveProperty("http_proxy");
+      expect(spec.env).not.toHaveProperty("Http_Proxy");
+      expect(spec.env).not.toHaveProperty("ALL_PROXY");
+      expect(spec.env).not.toHaveProperty("all_proxy");
+      expect(spec.env).not.toHaveProperty("All_Proxy");
+      expect(spec.env).toMatchObject({
+        LIVEKIT_URL: "ws://127.0.0.1:17880",
+        HTTPS_PROXY: "http://127.0.0.1:7897",
+        https_proxy: "http://127.0.0.1:7898",
+        NO_PROXY: "localhost,127.0.0.1,::1",
+        no_proxy: "example.com",
+      });
+    }
+    await shutdown();
+  });
+
+  it.each(["wss://livekit.example.com", "ws://livekit:7880", undefined])(
+    "preserves HTTP_PROXY and ALL_PROXY for non-loopback or missing LIVEKIT_URL (%s)",
+    async (livekitUrl) => {
+      const { of, bridges, shutdown } = await harness({
+        keys: { soniox_api_key: SONIOX, xai_api_key: XAI },
+        env: {
+          ...(livekitUrl ? { LIVEKIT_URL: livekitUrl } : {}),
+          HTTP_PROXY: "http://proxy.internal:8080",
+          http_proxy: "http://proxy.internal:8080",
+          ALL_PROXY: "socks5://proxy.internal:1080",
+          all_proxy: "socks5://proxy.internal:1080",
+          HTTPS_PROXY: "http://proxy.internal:8080",
+          NO_PROXY: "localhost,127.0.0.1",
+        },
+      });
+      const specs = [
+        of("asr")[0]!.spec,
+        of("recorder")[0]!.spec,
+        of("live")[0]!.spec,
+        bridges[0]!.spec,
+      ];
+      for (const spec of specs) {
+        expect(spec.env).toMatchObject({
+          HTTP_PROXY: "http://proxy.internal:8080",
+          http_proxy: "http://proxy.internal:8080",
+          ALL_PROXY: "socks5://proxy.internal:1080",
+          all_proxy: "socks5://proxy.internal:1080",
+          HTTPS_PROXY: "http://proxy.internal:8080",
+          NO_PROXY: "localhost,127.0.0.1",
+        });
+      }
+      await shutdown();
+    },
+  );
 });

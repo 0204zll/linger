@@ -9,6 +9,11 @@ export {
   type JsonLogger,
   type JsonLoggerOptions,
 } from "./json-logger.js";
+export {
+  applyLiveKitProxyEnv,
+  isLoopbackLiveKitUrl,
+  sanitizeLiveKitProxyEnv,
+} from "./livekit-proxy.js";
 
 /** Lowercase hex SHA-256; strings hash as UTF-8. */
 export const sha256Hex = (input: string | Uint8Array): string =>

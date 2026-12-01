@@ -3,6 +3,7 @@ import { serviceCredential } from "@linger/service-kit/node";
 import { teamHubBaseUrl } from "../teamhub-base-url.js";
 
 export interface VoiceConfig {
+  readonly livekitUrl: string | undefined;
   readonly teamHubBaseUrl: string;
   /** Reads provider keys from TeamHub; undefined without LINGER_SECRET_SEED. */
   readonly teamHubCredential: string | undefined;
@@ -17,6 +18,7 @@ export interface VoiceConfig {
 
 export function readVoiceConfig(environment: NodeJS.ProcessEnv): VoiceConfig {
   return Object.freeze({
+    livekitUrl: environment.LIVEKIT_URL?.trim() || undefined,
     teamHubBaseUrl: teamHubBaseUrl(environment),
     teamHubCredential: serviceCredential("voice-runtime", environment),
     managementCredential: serviceCredential(

@@ -36,7 +36,8 @@ installation core.
   `@linger/service-kit/messages` for the Web client and the desktop shell.
   It holds no catalog and no language choice.
 - `src/node.ts`: Node-only entry (`sha256Hex`, `createJsonLogger`,
-  `serviceCredential`). `serviceCredential` takes the environment from its
+  `serviceCredential`, `isLoopbackLiveKitUrl`, `sanitizeLiveKitProxyEnv`,
+  `applyLiveKitProxyEnv`). `serviceCredential` takes the environment from its
   caller and is checked against `contracts/fixtures/service-credentials/vectors.json`.
 - `src/json-logger.ts`: one-JSON-line logger whose shape matches Agent's
   `AgentLogger`; keep the redaction rules aligned with
