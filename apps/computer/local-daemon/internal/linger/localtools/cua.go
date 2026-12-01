@@ -804,8 +804,13 @@ func (c *cuaSession) needsFocus(ctx context.Context, name string, args json.RawM
 		return true
 	}
 	pid, _ := arguments["pid"].(float64)
-	if token, ok := arguments["element_token"].(string); ok && pid == 0 {
-		if key, _, found := c.op.reads.row(token); found {
+	if token, ok := arguments["element_token"].(string); ok {
+		if name == "click" && c.isMenuBarToken(token) {
+			// Menu bar items sit outside the window bounds and may upgrade
+			// to foreground delivery in sendInput.
+			return true
+		}
+		if key, _, found := c.op.reads.row(token); found && pid == 0 {
 			pid = float64(key.pid)
 		}
 	}
@@ -1134,6 +1139,16 @@ func (c *cuaSession) sendInput(ctx context.Context, name string, arguments map[s
 			}
 		}
 	}
+	if err == nil && runtime.GOOS == "darwin" && name == "click" && arguments["delivery_mode"] != "foreground" && !agentChrome && holdsFocus(ctx) && isMenuBarOutsideWindowError(result) && c.isMenuBarToken(arguments["element_token"]) {
+		// macOS app menu bar items (AXMenuBarItem / AXMenuItem) live at the top
+		// of the display outside the target window's bounds, so cua-driver
+		// refuses background clicks on them before sending anything. Bring the
+		// app forward and click in foreground mode instead.
+		arguments["delivery_mode"] = "foreground"
+		if err = c.focusApp(ctx, name, arguments); err == nil {
+			result, err = c.client.request(ctx, "tools/call", map[string]any{"name": name, "arguments": arguments})
+		}
+	}
 	if err == nil && runtime.GOOS == "darwin" && name == "double_click" && arguments["delivery_mode"] != "foreground" && !agentChrome && isDoubleClickFallbackError(result) {
 		// Finder list/outline rows can refuse AXOpen or report an unresolvable
 		// screen center in background mode, so nothing was sent. Open the row
@@ -1167,6 +1182,44 @@ func isBringToFrontUnverifiedError(result json.RawMessage) bool {
 	}
 	return reply.Structured.Code == "bring_to_front_process_unverified" ||
 		reply.Structured.Code == "bring_to_front_exact_window_unverified"
+}
+
+func isMenuBarRow(row string) bool {
+	fields := strings.Fields(row)
+	return len(fields) > 0 && (fields[0] == "AXMenuBarItem" || fields[0] == "AXMenuItem")
+}
+
+func (c *cuaSession) isMenuBarToken(raw any) bool {
+	token, ok := raw.(string)
+	if !ok || token == "" {
+		return false
+	}
+	if c.op != nil {
+		if _, row, found := c.op.reads.row(token); found {
+			return isMenuBarRow(row)
+		}
+	}
+	if row, found := c.snapshots.rowByToken(token); found {
+		return isMenuBarRow(row)
+	}
+	return false
+}
+
+func isMenuBarOutsideWindowError(result json.RawMessage) bool {
+	if !failed(result) {
+		return false
+	}
+	var reply cuaResult
+	if json.Unmarshal(result, &reply) != nil {
+		return false
+	}
+	if reply.Structured.Code == "element_outside_target_window" && (reply.Structured.Effect == "" || reply.Structured.Effect == "refused") {
+		return true
+	}
+	if reply.Structured.Code != "" || reply.Structured.Effect != "" {
+		return false
+	}
+	return strings.Contains(string(result), "Background input refused (element_outside_target_window)")
 }
 
 func isDoubleClickFallbackError(result json.RawMessage) bool {
@@ -1645,7 +1698,7 @@ func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json
 		}
 		if allBackground {
 			p, okP := asFloat64(step["pid"])
-			if !isMacBackgroundBatchStep(names[i], step) || located(names[i], step) || !okP || p <= 0 || (batchTargetPID != 0 && batchTargetPID != int(p)) {
+			if !isMacBackgroundBatchStep(names[i], step) || located(names[i], step) || (names[i] == "click" && c.isMenuBarToken(step["element_token"])) || !okP || p <= 0 || (batchTargetPID != 0 && batchTargetPID != int(p)) {
 				allBackground = false
 			} else {
 				batchTargetPID = int(p)

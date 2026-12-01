@@ -1704,3 +1704,203 @@ func TestBatchReadExplicitScreenshotUnchangedDetectionCrossPlatform(t *testing.T
 		}
 	}
 }
+
+func TestMacMenuBarItemClickAutoFallbackAndFocusGate(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS menu bar click fallback is darwin-only")
+	}
+	windowViewDelay = 0
+	t.Cleanup(func() { windowViewDelay = 100 * time.Millisecond })
+
+	// 1. needsFocus returns true for AXMenuBarItem click tokens (including
+	//    remapped older-snapshot tokens via c.snapshots.rowByToken) and false
+	//    for ordinary AXButton clicks.
+	selfPID := os.Getpid()
+	c := &cuaSession{
+		op: &operation{
+			manager: &Manager{},
+		},
+		snapshots: newSnapshotRows(new(atomic.Uint64)),
+	}
+	snap1Text := fmt.Sprintf("window_id=7 pid=%d snapshot_id=s01\n- [1] AXButton \"Save\"\n- [10] AXMenuBarItem \"Format\"", selfPID)
+	snap2Text := fmt.Sprintf("window_id=7 pid=%d snapshot_id=s02\n- [1] AXButton \"Save\"\n- [10] AXMenuBarItem \"Format\"", selfPID)
+	c.op.reads.observe(json.RawMessage(fmt.Sprintf(`{"content":[{"type":"text","text":%q}],"structuredContent":{"snapshot_id":"s01"}}`, snap1Text)))
+	c.snapshots.record(windowRead{PID: float64(selfPID), Window: 7, Snapshot: "s01", Tree: snap1Text})
+	if !c.needsFocus(t.Context(), "click", json.RawMessage(fmt.Sprintf(`{"pid":%d,"window_id":7,"element_token":"s01:10"}`, selfPID))) {
+		t.Fatal("expected AXMenuBarItem click to require focusGate")
+	}
+	if c.needsFocus(t.Context(), "click", json.RawMessage(fmt.Sprintf(`{"pid":%d,"window_id":7,"element_token":"s01:1"}`, selfPID))) {
+		t.Fatal("expected ordinary AXButton background click to stay off focusGate")
+	}
+	// Overwrite op.reads with s02; remappable older token s01:10 must STILL
+	// resolve as a menu-bar token via c.snapshots.rowByToken for needsFocus
+	// and isMenuBarToken.
+	c.op.reads.observe(json.RawMessage(fmt.Sprintf(`{"content":[{"type":"text","text":%q}],"structuredContent":{"snapshot_id":"s02"}}`, snap2Text)))
+	c.snapshots.record(windowRead{PID: float64(selfPID), Window: 7, Snapshot: "s02", Tree: snap2Text})
+	if !c.needsFocus(t.Context(), "click", json.RawMessage(fmt.Sprintf(`{"pid":%d,"window_id":7,"element_token":"s01:10"}`, selfPID))) {
+		t.Fatal("expected remappable older AXMenuBarItem token s01:10 to require focusGate")
+	}
+	if !c.isMenuBarToken("s01:10") {
+		t.Fatal("expected isMenuBarToken to fall back to snapshots.rowByToken for remapped s01:10")
+	}
+	// Re-observe pid 42 for the sendInput fixture assertions below.
+	c.op.reads.observe(json.RawMessage(`{"content":[{"type":"text","text":"window_id=7 pid=42 snapshot_id=s01\n- [1] AXButton \"Save\"\n- [10] AXMenuBarItem \"Format\""}],"structuredContent":{"snapshot_id":"s01"}}`))
+
+	// 2. Background click on AXMenuBarItem refused with element_outside_target_window
+	//    auto-retries in foreground mode via focusApp; ordinary AXButton refusal does not.
+	clientEnd, driverEnd := net.Pipe()
+	client := &mcpClient{stdin: clientEnd, stdout: clientEnd, done: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
+	go client.read()
+	t.Cleanup(func() { _ = driverEnd.Close(); _ = clientEnd.Close(); <-client.done })
+
+	var clickModes []string
+	var mu sync.Mutex
+	go func() {
+		dec, enc := json.NewDecoder(driverEnd), json.NewEncoder(driverEnd)
+		for {
+			var req struct {
+				ID     uint64
+				Params struct {
+					Name      string         `json:"name"`
+					Arguments map[string]any `json:"arguments"`
+				} `json:"params"`
+			}
+			if dec.Decode(&req) != nil {
+				return
+			}
+			var reply any
+			switch req.Params.Name {
+			case "list_windows":
+				reply = map[string]any{
+					"content": []any{},
+					"structuredContent": map[string]any{
+						"windows": []map[string]any{
+							{"window_id": 7, "pid": 42, "app_name": "TextEdit", "title": "Doc", "layer": 0, "is_on_screen": true, "z_index": 10},
+						},
+					},
+				}
+			case "click":
+				mode, _ := req.Params.Arguments["delivery_mode"].(string)
+				mu.Lock()
+				clickModes = append(clickModes, mode)
+				mu.Unlock()
+				if mode != "foreground" {
+					reply = map[string]any{
+						"isError":           true,
+						"content":           []map[string]string{{"type": "text", "text": "Background input refused (element_outside_target_window)"}},
+						"structuredContent": map[string]any{"code": "element_outside_target_window", "effect": "refused"},
+					}
+				} else {
+					reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "Clicked menu bar item in foreground"}}}
+				}
+			default:
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "ok"}}}
+			}
+			if enc.Encode(map[string]any{"id": req.ID, "result": reply}) != nil {
+				return
+			}
+		}
+	}()
+
+	c.client = client
+	c.label = "s"
+	stubFront(t, 42)
+	focusedCtx := context.WithValue(t.Context(), focusHeld{}, true)
+
+	// Without focusHeld on ctx, sendInput must refuse to upgrade to foreground.
+	resNoFocus, errNoFocus := c.sendInput(t.Context(), "click", map[string]any{"pid": 42.0, "window_id": 7.0, "element_token": "s01:10", "session": "s"}, false, false)
+	if errNoFocus != nil || !failed(resNoFocus) {
+		t.Fatalf("expected AXMenuBarItem click without focusHeld to stay refused, res=%s err=%v", resNoFocus, errNoFocus)
+	}
+	mu.Lock()
+	gotModesNoFocus := append([]string(nil), clickModes...)
+	clickModes = nil
+	mu.Unlock()
+	if len(gotModesNoFocus) != 1 || gotModesNoFocus[0] != "" {
+		t.Fatalf("must not upgrade to foreground without focusHeld, got %v", gotModesNoFocus)
+	}
+
+	// With focusHeld, AXMenuBarItem auto-retries in foreground via focusApp.
+	res, err := c.sendInput(focusedCtx, "click", map[string]any{"pid": 42.0, "window_id": 7.0, "element_token": "s01:10", "session": "s"}, false, false)
+	if err != nil || failed(res) || !strings.Contains(string(res), "Clicked menu bar item in foreground") {
+		t.Fatalf("expected AXMenuBarItem foreground fallback to succeed, res=%s err=%v", res, err)
+	}
+	mu.Lock()
+	gotModes := append([]string(nil), clickModes...)
+	clickModes = nil
+	mu.Unlock()
+	if len(gotModes) != 2 || gotModes[0] != "" || gotModes[1] != "foreground" {
+		t.Fatalf("expected [background, foreground] click sequence for AXMenuBarItem, got %v", gotModes)
+	}
+
+	// agentChrome=true must NEVER upgrade to foreground.
+	resChrome, errChrome := c.sendInput(focusedCtx, "click", map[string]any{"pid": 42.0, "window_id": 7.0, "element_token": "s01:10", "session": "s"}, false, true)
+	if errChrome != nil || !failed(resChrome) {
+		t.Fatalf("expected agentChrome click refusal to remain failed, res=%s err=%v", resChrome, errChrome)
+	}
+	mu.Lock()
+	gotModesChrome := append([]string(nil), clickModes...)
+	clickModes = nil
+	mu.Unlock()
+	if len(gotModesChrome) != 1 || gotModesChrome[0] != "" {
+		t.Fatalf("agentChrome must not retry in foreground, got %v", gotModesChrome)
+	}
+
+	// User takeover (frontmost changed away from last leased app) must block
+	// foreground fallback via focusApp -> COMPUTER_USER_TOOK_OVER.
+	c.focus = map[int]focusRecord{42: {window: 7}}
+	c.leased = 42
+	stubFront(t, 999)
+	_, errTakeover := c.sendInput(focusedCtx, "click", map[string]any{"pid": 42.0, "window_id": 7.0, "element_token": "s01:10", "session": "s"}, false, false)
+	if errTakeover == nil || !errors.Is(errTakeover, errNotSent) || !strings.Contains(errTakeover.Error(), "COMPUTER_USER_TOOK_OVER") {
+		t.Fatalf("expected COMPUTER_USER_TOOK_OVER on foreground fallback, got %v", errTakeover)
+	}
+	mu.Lock()
+	clickModes = nil
+	mu.Unlock()
+	stubFront(t, 42)
+	c.leased = 0
+
+	// Ordinary AXButton with element_outside_target_window must NOT auto-upgrade to foreground.
+	res2, err2 := c.sendInput(focusedCtx, "click", map[string]any{"pid": 42.0, "window_id": 7.0, "element_token": "s01:1", "session": "s"}, false, false)
+	if err2 != nil || !failed(res2) {
+		t.Fatalf("expected ordinary AXButton refusal to remain failed, res=%s err=%v", res2, err2)
+	}
+	mu.Lock()
+	gotModes2 := append([]string(nil), clickModes...)
+	mu.Unlock()
+	if len(gotModes2) != 1 || gotModes2[0] != "" {
+		t.Fatalf("ordinary AXButton must not retry in foreground, got %v", gotModes2)
+	}
+
+	// Structured non-refused outcomes must not match legacy prose fallback.
+	unverifiable := json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"Background input refused (element_outside_target_window)"}],"structuredContent":{"code":"other_code","effect":"unverifiable"}}`)
+	if isMenuBarOutsideWindowError(unverifiable) {
+		t.Fatal("isMenuBarOutsideWindowError must not fall back to prose when structured code/effect is populated")
+	}
+
+	// 3. run_actions containing an AXMenuBarItem click must NOT be treated as a
+	//    background-only focus-managed batch, so deferred restoreFocusIfStolen
+	//    never switches focus back to the previous app and dismisses the opened menu.
+	origActivate := activateAppPID
+	t.Cleanup(func() { activateAppPID = origActivate })
+	var restored []int
+	activateAppPID = func(_ context.Context, pid int) { restored = append(restored, pid) }
+	journal, err := openJournal(filepath.Join(t.TempDir(), "menu-bar-batch-journal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.op.manager.journal = journal
+	c.started = true
+	c.desktopCheck = func() error { return nil }
+	c.permitted = true
+	c.snapshots.record(windowRead{PID: 42, Window: 7, Snapshot: "s01", Tree: "- [1] AXButton \"Save\"\n- [10] AXMenuBarItem \"Format\""})
+	stubFront(t, 100, 42, 42)
+	batchRes, batchErr := c.call(t.Context(), "run_actions", json.RawMessage(`{"actions":[{"tool":"click","pid":42,"window_id":7,"element_token":"s01:10"}]}`))
+	if batchErr != nil || failed(batchRes) {
+		t.Fatalf("expected run_actions AXMenuBarItem click to succeed, res=%s err=%v", batchRes, batchErr)
+	}
+	if len(restored) != 0 {
+		t.Fatalf("run_actions with AXMenuBarItem click must not restore focus away from target app, restored=%v", restored)
+	}
+}

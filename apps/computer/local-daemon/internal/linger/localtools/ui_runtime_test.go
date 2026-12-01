@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/mcpproxy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/permission"
@@ -1469,5 +1470,82 @@ func TestUIAppStaleCachedPIDRediscoversWithoutPermissionPrompt(t *testing.T) {
 	// A live process (pid 903) whose app identity is unknown must still fail closed (return nil -> TeamHub review).
 	if target := op.resolveAppTarget(t.Context(), "get_window_state", json.RawMessage(`{"pid":903,"window_id":99}`)); target != nil {
 		t.Fatalf("live unidentifiable PID must return nil for TeamHub review, got %+v", target)
+	}
+}
+
+func TestUnifiedUIOutputBudgetAndCompactHelp(t *testing.T) {
+	hugeLines := "### Page\n- Page URL: https://news.ycombinator.com/item?id=1\n- Page Title: Huge\n### Snapshot\n```yaml\n" +
+		strings.Repeat("- paragraph: comment body line for testing output budget\n", 600) + "```"
+	f := newUIRuntimeFixture(t, false, func(_ context.Context, name string, _ json.RawMessage) (json.RawMessage, error) {
+		if name == "browser_snapshot" {
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": hugeLines}}})
+		}
+		return uiTextResult("ok"), nil
+	})
+	clear, err := f.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear()
+
+	// Inside QuickJS guest, v.text keeps the full snapshot (>30 KB).
+	lenRes := f.execute(t, `const p = await ui.page(); return p.text.length;`)
+	if strings.Contains(string(lenRes), `"isError":true`) || !strings.Contains(string(lenRes), fmt.Sprintf(`"value":%d`, len(hugeLines))) {
+		t.Fatalf("guest v.text was unexpectedly truncated: %s", lenRes)
+	}
+
+	// Returned observation to the model is capped at maxReturnedTextBytes in both content and structuredContent.
+	obsRes := f.execute(t, `return await ui.page();`)
+	if strings.Contains(string(obsRes), `"isError":true`) {
+		t.Fatalf("returning huge page failed: %s", obsRes)
+	}
+	if !strings.Contains(string(obsRes), "...(truncated ") || len(obsRes) > maxReturnedTextBytes*3 {
+		t.Fatalf("huge returned observation was not capped (total len=%d): %.260s", len(obsRes), obsRes)
+	}
+
+	// Returning a huge plain string directly is also capped at maxReturnedTextBytes.
+	strRes := f.execute(t, `const p = await ui.page(); return p.text;`)
+	if strings.Contains(string(strRes), `"isError":true`) || !strings.Contains(string(strRes), "...(truncated ") || len(strRes) > maxReturnedTextBytes*3 {
+		t.Fatalf("huge returned string was not capped (total len=%d): %.260s", len(strRes), strRes)
+	}
+
+	// capReturnedText preserves UTF-8 validity across multi-byte rune boundaries.
+	multiByte := strings.Repeat("\U0001f680", 30)
+	cappedMB := capReturnedText(multiByte, 25)
+	if cappedMB == multiByte || !utf8.ValidString(cappedMB) || !strings.Contains(cappedMB, "...(truncated ") {
+		t.Fatalf("capReturnedText broke multi-byte UTF-8 boundary: valid=%v got=%q", utf8.ValidString(cappedMB), cappedMB)
+	}
+
+	// Failed script after reading a huge page must cap last_results instead of leaking 40K+ tokens.
+	errRes := f.execute(t, `const p = await ui.page(); throw new Error("boom");`)
+	if !strings.Contains(string(errRes), `"isError":true`) || !strings.Contains(string(errRes), "...(truncated ") || len(errRes) > maxLastResultTextBytes*6 {
+		t.Fatalf("failed script leaked uncapped last_results (len=%d): %.260s", len(errRes), errRes)
+	}
+
+	// compactHelpMethods trims nested schema prose while preserving method name,
+	// parameter keys named title/description/additionalProperties, schema-valued
+	// additionalProperties, $defs, and literal default/example objects.
+	longDesc := "First concise sentence. Second verbose paragraph explaining internal details.\nAnother paragraph with lots of extra prose that wastes local-model context."
+	rawSchema := json.RawMessage(`{"type":"object","title":"RootTitle","additionalProperties":false,"required":["pid","title","description"],"properties":{"pid":{"type":"integer","description":"Process ID of target app. Extra verbose explanation about WindowServer internals."},"title":{"type":"string","description":"Window title filter."},"description":{"type":"string","default":{"title":"keep","description":"keep"}},"additionalProperties":{"type":"object","additionalProperties":{"type":"string","description":"Drop nested schema prose."}},"actions":{"type":"array","items":{"type":"object","properties":{"tool":{"type":"string","description":"Nested verbose prose."}}}}},"$defs":{"title":{"type":"string","description":"Drop def prose."}}}`)
+	compacted := compactHelpMethods("browser", []tool{{Name: "browser_click", Description: longDesc, InputSchema: rawSchema}})
+	if len(compacted) != 1 || compacted[0].Name != "click" || compacted[0].Description != "First concise sentence." {
+		t.Fatalf("unexpected compacted tool: %+v", compacted)
+	}
+	gotSchema := string(compacted[0].InputSchema)
+	for _, mustKeep := range []string{
+		`"required":["pid","title","description"]`,
+		`"title":{"type":"string"}`,
+		`"description":{"default":{"description":"keep","title":"keep"},"type":"string"}`,
+		`"additionalProperties":{"additionalProperties":{"type":"string"},"type":"object"}`,
+		`"$defs":{"title":{"type":"string"}}`,
+	} {
+		if !strings.Contains(gotSchema, mustKeep) {
+			t.Fatalf("schema lost required field %s: %s", mustKeep, gotSchema)
+		}
+	}
+	for _, mustDrop := range []string{"RootTitle", "WindowServer internals", "Nested verbose prose", "Drop nested schema prose", "Drop def prose", `"additionalProperties":false`} {
+		if strings.Contains(gotSchema, mustDrop) {
+			t.Fatalf("schema failed to drop %s: %s", mustDrop, gotSchema)
+		}
 	}
 }

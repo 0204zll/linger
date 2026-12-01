@@ -972,15 +972,27 @@ and `await view.observe(opts?)` return the visible text and actions (`text`,
 `observe(opts?)`, `click`, `clickMany`, `type`, `setValue`, `paste`, `press`,
 `hotkey`, and `screenshot()`), while `ui.window(pid, window_id).screenshot()`
 also captures a display-only screenshot directly without requiring a prior
-`observe()`. `view.click(...)` accepts `(role, name)` (matching quoted titles or macOS parenthesized AX descriptions such as `AXButton (All Clear)`), numeric index `n`, or
+`observe()`. `view.click(...)` accepts `(role, name)` (matching quoted titles or macOS parenthesized AX descriptions such as `AXButton (All Clear)`), `[role, name]` tuples, numeric index `n`, explicit `snapshot_id:N` tokens, or
 logical window coordinates `{x, y}` / `[x, y]` with optional `{visual, delivery_mode}`;
 `view.clickMany(targets, opts?)` batches up to 20 clicks per `run_actions` call
-with one final readback (pass `{screenshot: true}` for a final image). Direct
-browser refs accept `"e4"`, `"ref=e4"`, or `"[ref=e4]"`. On macOS, background
-launches and background inputs re-check and silently restore the user's previous
-frontmost app after post-action readback settles (and at `run_actions` batch
-boundaries) so delayed self-activation by wxWidgets/AppKit dialogs does not
-leave the target app stuck in the foreground. On both
+with one final readback (pass `{screenshot: true}` for a final image). Snapshot-independent
+keyboard helpers (`view.press`, `view.hotkey`, `view.paste`, and single-argument
+`view.type(text)`) can be chained without reassigning `view`, and `press`/`hotkey`
+normalize variadic or `cmd+s` chord strings. Direct browser refs accept `"e4"`,
+`"ref=e4"`, or `"[ref=e4]"` (and `click`/`hover` accept an optional trailing
+label alongside a direct ref). Returned verbatim text and observations are capped
+at 8 KiB for the model (while `v.text` inside QuickJS retains the full snapshot),
+error `last_results` entries cap embedded text at 2 KiB so failed turns never
+leak full snapshots, `ui.help("<namespace>")` strips verbose per-property prose
+while keeping valid JSON schemas (`type`, `required`, `enum`, `items`) to keep
+16K–32K local models within context limits, and `ui.window()` / `ui.app()` expose
+`bringToFront()` / `bring_to_front()`. On macOS, background clicks targeting menu bar items
+(`AXMenuBarItem` / `AXMenuItem`) that `cua-driver` refuses with
+`element_outside_target_window` automatically retry in foreground mode under the
+focus gate; background launches and background inputs re-check and silently restore
+the user's previous frontmost app after post-action readback settles (and at
+`run_actions` batch boundaries) so delayed self-activation by wxWidgets/AppKit
+dialogs does not leave the target app stuck in the foreground. On both
 macOS and Windows, post-input unchanged/reindexed/unavailable readbacks (on both
 single inputs and `run_actions` batches — including explicit-screenshot full
 readbacks — seeded from `list_windows` and `launch_app`, including `agent_browser`)

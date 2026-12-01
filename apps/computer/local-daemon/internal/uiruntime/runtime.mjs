@@ -173,6 +173,17 @@ const bridgeBytecode = compiler.compile(`(() => {
   };
   const isDirectPageRef = value => normalizePageRef(value) !== '';
   const isNumericIndex = value => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) || (typeof value === 'string' && /^\\d+$/.test(value));
+  const isExplicitWindowToken = value => typeof value === 'string' && /^s[0-9a-f]+:\\d+$/.test(value.trim());
+  const isRoleNameTuple = value => Array.isArray(value) && value.length === 2 && typeof value[0] === 'string' && typeof value[1] === 'string';
+  const splitKeyCombo = spec => {
+    const trimmed = spec.trim();
+    if (!trimmed.includes('+') || trimmed === '+') return [trimmed];
+    const trailingPlus = /\\+\\s*\\+$/.test(trimmed);
+    const head = trailingPlus ? trimmed.replace(/\\+\\s*\\+$/, '') : trimmed;
+    const parts = head.split('+').map(s => s.trim()).filter(Boolean);
+    if (trailingPlus) parts.push('+');
+    return parts;
+  };
   const extractSnapshotLines = text => {
     const raw = text.split('\\n');
     if (!/^### Snapshot\\n\`\`\`yaml\\n/m.test(text)) return raw;
@@ -312,6 +323,16 @@ const bridgeBytecode = compiler.compile(`(() => {
   };
   const resolveWindowTarget = (snapshotId, rows, targetOrRole, name) => {
     if (!snapshotId) throw new Error('Window snapshot_id unavailable; observe again.');
+    if (name === undefined && isExplicitWindowToken(targetOrRole)) {
+      const trimmed = targetOrRole.trim();
+      const colon = trimmed.indexOf(':');
+      const tokSnap = trimmed.slice(0, colon);
+      const tokIdx = trimmed.slice(colon + 1);
+      if (tokSnap !== snapshotId) {
+        throw new Error('Element token ' + trimmed + ' belongs to snapshot ' + tokSnap + ', not current ' + snapshotId + '; observe again or use an index from the latest v.text.');
+      }
+      targetOrRole = tokIdx;
+    }
     if (name === undefined && isNumericIndex(targetOrRole)) {
       const idx = String(targetOrRole);
       if (!rows.has(idx)) {
@@ -385,7 +406,7 @@ const bridgeBytecode = compiler.compile(`(() => {
         if (revision !== revisions.browser) throw new Error('This page view is stale: a newer browser call (another ui.page() or ui.browser.*) replaced it; act on the latest view');
       };
       const expectedObservation = snapshot._meta?.viewportObservation;
-      const resolveTarget = (roleOrRef, name) => (name === undefined && isDirectPageRef(roleOrRef))
+      const resolveTarget = (roleOrRef, name) => isDirectPageRef(roleOrRef)
         ? verifyPageRef(snapshot, roleOrRef)
         : ui.ref(snapshot, roleOrRef, name);
       const capture = async () => {
@@ -672,6 +693,7 @@ const bridgeBytecode = compiler.compile(`(() => {
         return hydrateView(await pending, revision, fallbackOpts, !isFiltered);
       };
       const screenshot = () => c.get_window_state({pid, window_id, include_screenshot: true, include_accessibility_tree: false, display_only: true});
+      const bringToFront = () => c.bring_to_front({pid, window_id});
       const view = (result, revision, parsed) => {
         const parts = Array.isArray(result.content) ? result.content : [];
         const stateIndex = parts.findIndex(part => part.type === 'text' && part.text.startsWith(prefix));
@@ -686,8 +708,7 @@ const bridgeBytecode = compiler.compile(`(() => {
             text += '\\n\\n' + notes.join('\\n');
           }
         }
-        const send = async (method, buildArgs) => {
-          if (revision !== revisions.computer) throw new Error('Window observation expired; observe again');
+        const dispatchWindowCall = async (method, buildArgs) => {
           const pending = c[method](buildArgs());
           const nextRevision = revisions.computer;
           let res;
@@ -701,6 +722,14 @@ const bridgeBytecode = compiler.compile(`(() => {
           }
           return hydrateView(res, nextRevision);
         };
+        const send = async (method, buildArgs) => {
+          if (revision !== revisions.computer) throw new Error('Window observation expired; observe again');
+          return dispatchWindowCall(method, buildArgs);
+        };
+        // Keyboard actions address the window by pid/window_id without relying
+        // on snapshot element_tokens, so chaining await v.hotkey(...) then
+        // await v.press(...) without reassigning v stays valid.
+        const sendKey = (method, buildArgs) => dispatchWindowCall(method, buildArgs);
         const parseCoordTarget = target => {
           if (Array.isArray(target) && target.length === 2 && typeof target[0] === 'number' && typeof target[1] === 'number') {
             if (!Number.isFinite(target[0]) || !Number.isFinite(target[1]) || target[0] < 0 || target[1] < 0)
@@ -769,14 +798,21 @@ const bridgeBytecode = compiler.compile(`(() => {
           text,
           observe,
           screenshot,
+          bringToFront,
+          bring_to_front: bringToFront,
           click: (roleOrIdx, nameOrOpts, maybeOpts) => send('click', () => {
+            if (isRoleNameTuple(roleOrIdx)) {
+              maybeOpts = nameOrOpts;
+              nameOrOpts = roleOrIdx[1];
+              roleOrIdx = roleOrIdx[0];
+            }
             const coords = parseCoordTarget(roleOrIdx);
-            const byIndex = !coords && isNumericIndex(roleOrIdx) && (nameOrOpts === undefined || typeof nameOrOpts === 'object');
+            const byDirect = !coords && (isNumericIndex(roleOrIdx) || isExplicitWindowToken(roleOrIdx)) && (nameOrOpts === undefined || typeof nameOrOpts === 'object');
             const optSource = coords
               ? ((nameOrOpts && typeof nameOrOpts === 'object' && !Array.isArray(nameOrOpts))
                 ? nameOrOpts
                 : (roleOrIdx && typeof roleOrIdx === 'object' && !Array.isArray(roleOrIdx) ? roleOrIdx : {}))
-              : ((byIndex ? nameOrOpts : maybeOpts) || {});
+              : ((byDirect ? nameOrOpts : maybeOpts) || {});
             const {visual, delivery_mode} = optSource || {};
             if (visual !== undefined && visual !== 'always' && visual !== 'if_changed')
               throw new Error('Unsupported window visual mode; use always or if_changed');
@@ -784,7 +820,7 @@ const bridgeBytecode = compiler.compile(`(() => {
               throw new Error('Unsupported window delivery_mode; use background or foreground');
             const args = coords
               ? {pid, window_id, x: coords.x, y: coords.y}
-              : {pid, window_id, element_token: byIndex
+              : {pid, window_id, element_token: byDirect
                   ? resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx)
                   : resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, nameOrOpts)};
             if (visual !== undefined) args.visual = visual;
@@ -792,20 +828,33 @@ const bridgeBytecode = compiler.compile(`(() => {
             return args;
           }),
           clickMany,
-          type: (roleOrIdx, nameOrValue, maybeValue) => send('type_text', () => {
-            if (maybeValue === undefined && isNumericIndex(roleOrIdx)) {
-              return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx), text: String(nameOrValue)};
+          type: (roleOrIdx, nameOrValue, maybeValue) => {
+            if (nameOrValue === undefined && maybeValue === undefined && typeof roleOrIdx === 'string') {
+              return sendKey('type_text', () => ({pid, window_id, text: roleOrIdx}));
             }
-            return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, nameOrValue), text: String(maybeValue)};
-          }),
+            return send('type_text', () => {
+              if (isRoleNameTuple(roleOrIdx) && maybeValue === undefined) {
+                if (nameOrValue === undefined) throw new Error('type requires text');
+                return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx[0], roleOrIdx[1]), text: String(nameOrValue)};
+              }
+              if (maybeValue === undefined && (isNumericIndex(roleOrIdx) || isExplicitWindowToken(roleOrIdx))) {
+                if (nameOrValue === undefined) throw new Error('type requires text');
+                return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx), text: String(nameOrValue)};
+              }
+              if (maybeValue === undefined) throw new Error('type requires text');
+              return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, nameOrValue), text: String(maybeValue)};
+            });
+          },
           setValue: (roleOrIdx, nameOrValue, maybeValue) => send('set_value', () => {
-            if (maybeValue === undefined && isNumericIndex(roleOrIdx)) {
+            if (isRoleNameTuple(roleOrIdx) && maybeValue === undefined) {
+              return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx[0], roleOrIdx[1]), value: nameOrValue};
+            }
+            if (maybeValue === undefined && (isNumericIndex(roleOrIdx) || isExplicitWindowToken(roleOrIdx))) {
               return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx), value: nameOrValue};
             }
             return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, nameOrValue), value: maybeValue};
           }),
           paste: async text => {
-            if (revision !== revisions.computer) throw new Error('Window observation expired; observe again');
             const payload = String(text);
             let previous = null;
             let canPreserveClipboard = false;
@@ -843,14 +892,41 @@ const bridgeBytecode = compiler.compile(`(() => {
             }
             return hydrateView(pastedResult, revisions.computer);
           },
-          press: (key, modifiers) => send('press_key', () => (modifiers ? {pid, window_id, key, modifiers} : {pid, window_id, key})),
-          hotkey: keys => send('hotkey', () => ({pid, window_id, keys})),
+          press: (keyOrObj, ...rest) => {
+            if (keyOrObj && typeof keyOrObj === 'object' && !Array.isArray(keyOrObj) && typeof keyOrObj.key === 'string') {
+              return sendKey('press_key', () => (keyOrObj.modifiers ? {pid, window_id, key: keyOrObj.key, modifiers: keyOrObj.modifiers} : {pid, window_id, key: keyOrObj.key}));
+            }
+            if (rest.length === 1 && Array.isArray(rest[0])) {
+              return sendKey('press_key', () => ({pid, window_id, key: keyOrObj, modifiers: rest[0]}));
+            }
+            if (rest.length >= 1 && typeof keyOrObj === 'string' && rest.every(x => typeof x === 'string')) {
+              return sendKey('hotkey', () => ({pid, window_id, keys: [keyOrObj, ...rest]}));
+            }
+            if (typeof keyOrObj === 'string' && keyOrObj.includes('+')) {
+              const parts = splitKeyCombo(keyOrObj);
+              if (parts.length >= 2) return sendKey('hotkey', () => ({pid, window_id, keys: parts}));
+            }
+            return sendKey('press_key', () => ({pid, window_id, key: keyOrObj}));
+          },
+          hotkey: (...args) => sendKey('hotkey', () => {
+            let keys = args[0];
+            if (args.length > 1 && args.every(x => typeof x === 'string')) {
+              keys = args;
+            } else if (typeof keys === 'string' && keys.includes('+')) {
+              keys = splitKeyCombo(keys);
+            } else if (keys && typeof keys === 'object' && !Array.isArray(keys) && Array.isArray(keys.keys)) {
+              keys = keys.keys;
+            }
+            return {pid, window_id, keys};
+          }),
         });
       };
       const unread = () => { throw new Error('Read the window first: let v = await ui.window(pid, window_id).observe()'); };
       return Object.freeze({
         observe,
         screenshot,
+        bringToFront,
+        bring_to_front: bringToFront,
         get text() { return unread(); },
         get click() { return unread(); },
         get clickMany() { return unread(); },
@@ -1129,6 +1205,7 @@ const bridgeBytecode = compiler.compile(`(() => {
         }
         return next;
       };
+      const bringToFront = () => runWithAppWindow(0, (p, w) => ui.window(p, w).bringToFront());
       return Object.freeze({
         get pid() { return pid; },
         get windowId() { return currentWindowId; },
@@ -1136,6 +1213,8 @@ const bridgeBytecode = compiler.compile(`(() => {
         window: (wid) => ui.window(pid, wid ?? currentWindowId),
         observe,
         screenshot: () => runWithAppWindow(0, (p, w) => ui.window(p, w).screenshot()),
+        bringToFront,
+        bring_to_front: bringToFront,
         click: (...args) => actOnApp('click', args),
         clickMany: (...args) => actOnApp('clickMany', args),
         type: (...args) => actOnApp('type', args),
@@ -1245,6 +1324,30 @@ async function initGuest() {
 
 await initGuest();
 
+let currentCode = "";
+function annotateGuestError(errMessage) {
+  if (typeof errMessage !== "string") {
+    return errMessage;
+  }
+  if (errMessage.startsWith("ReferenceError: setTimeout is not defined")) {
+    return `${errMessage} (setTimeout is unavailable in this sandbox; actions settle automatically, so remove setTimeout and await the next action directly)`;
+  }
+  if (!errMessage.startsWith("TypeError: not a function")) {
+    return errMessage;
+  }
+  if (/\.(?:text|url|title)\s*\(/.test(currentCode)) {
+    return `${errMessage} (v.text, v.url, and v.title are plain strings, not functions; read them without ())`;
+  }
+  if (
+    /(?:^|[^\w$.])(?!computer\b)[A-Za-z_$][\w$]*\.(?:press_key|type_text|run_script)\s*\(|(?:^|[^\w$.])ui\.run_script\s*\(/.test(
+      currentCode,
+    )
+  ) {
+    return `${errMessage} (use v.press(key), v.hotkey(['cmd','s']), v.paste(text), v.type(text), or ui.computer.<method>({...}))`;
+  }
+  return errMessage;
+}
+
 function pump() {
   if (dead || !active || waiting) return;
   if (process.memoryUsage().rss > limits.rssBytes)
@@ -1256,8 +1359,13 @@ function pump() {
     throw new Error("UI protocol frame exceeds byte limit");
   const message = JSON.parse(text);
   if (message.type === "call") waiting = message.id;
-  else if (message.type === "done") active = false;
-  else throw new Error("Invalid UI bridge message");
+  else if (message.type === "done") {
+    active = false;
+    if (typeof message.error === "string") {
+      message.error = annotateGuestError(message.error);
+    }
+    currentCode = "";
+  } else throw new Error("Invalid UI bridge message");
   send({ ...message, execution });
 }
 async function receive(message) {
@@ -1266,6 +1374,7 @@ async function receive(message) {
     if (active || waiting) throw new Error("Invalid UI reset while active");
     if (process.memoryUsage().rss > limits.rssBytes)
       return fail("UI RSS supervision limit exceeded");
+    currentCode = "";
     await initGuest();
     send({ type: "reset_ok" });
     return;
@@ -1279,6 +1388,7 @@ async function receive(message) {
     )
       throw new Error("Invalid UI execution");
     execution = message.execution;
+    currentCode = message.code;
     active = true;
     evaluate(
       '__uiBridge.start(async function(ui) {\n"use strict";\n' +

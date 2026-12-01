@@ -2145,3 +2145,131 @@ return { dupErr, missingErr, removedSliderErr, badRefErr };
 		}
 	}
 }
+
+func TestSmallModelWindowErgonomicsAndTypeErrorHints(t *testing.T) {
+	var calls []string
+	r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		calls = append(calls, c.Namespace+"."+c.Method+":"+string(c.Arguments))
+		switch c.Namespace + "." + c.Method {
+		case "computer.get_window_state":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=90 pid=55 snapshot_id=s10\n- [1] AXMenuBarItem \"File\"\n- [2] AXTextField \"Find\"\n- [3] AXSlider = 0.5 (Exposure)"}]}`), nil
+		case "computer.bring_to_front":
+			return json.RawMessage(`{"content":[{"type":"text","text":"brought to front"}]}`), nil
+		case "computer.click", "computer.type_text", "computer.set_value", "computer.press_key", "computer.hotkey":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=90 pid=55 snapshot_id=s11\n- [1] AXMenuBarItem \"File\""}]}`), nil
+		case "computer.clipboard_read":
+			return json.RawMessage(`{"structuredContent":{"text":"prior","is_text":true,"has_image":false}}`), nil
+		case "computer.clipboard_write":
+			return json.RawMessage(`{"content":[{"type":"text","text":"ok"}]}`), nil
+		case "browser.snapshot":
+			return json.RawMessage(`{"content":[{"type":"text","text":"### Page\n- Page URL: https://example.com/\n- Page Title: Example\n### Snapshot\n` + "```yaml\\n- link \\\"Show\\\" [ref=e21]\\n```" + `"}]}`), nil
+		case "browser.click":
+			return json.RawMessage(`{"content":[{"type":"text","text":"### Page\n- Page URL: https://example.com/show\n- Page Title: Show\n### Snapshot\n` + "```yaml\\n- heading \\\"Show\\\" [ref=e2]\\n```" + `"}]}`), nil
+		default:
+			return nil, errors.New("unexpected call: " + c.Namespace + "." + c.Method)
+		}
+	}, Limits{})
+
+	res := execute(t, r, `
+let w = await ui.window(55, 90).observe();
+let staleTokErr = "";
+try { await w.click("s99:1"); } catch (e) { staleTokErr = e.message; }
+await w.click(["AXMenuBarItem", "File"]);
+w = await ui.window(55, 90).observe();
+await w.click("s10:1");
+w = await ui.window(55, 90).observe();
+await w.type(["AXTextField", "Find"], "needle");
+w = await ui.window(55, 90).observe();
+await w.setValue(["AXSlider", "Exposure"], 0.8);
+// Snapshot-independent keyboard helpers chain without reassigning w.
+await w.press("cmd", "a");
+await w.press("cmd+c");
+await w.press("cmd++");
+await w.press({key: "delete"});
+await w.press("a", ["cmd"]);
+await w.hotkey("cmd", "s");
+await w.hotkey("cmd+shift+n");
+await w.hotkey("cmd++");
+await w.type("direct text");
+await w.type("1");
+await w.type("2026");
+await w.paste("pasted");
+await w.bringToFront();
+await ui.window(55, 90).bring_to_front();
+const p = await ui.page();
+await p.click("e21", "Show");
+let missingTextErr = "";
+try {
+  w = await ui.window(55, 90).observe();
+  await w.type(1);
+} catch (e) { missingTextErr = e.message; }
+return { staleTokErr, missingTextErr };
+`)
+	if !strings.Contains(string(res.Value), "belongs to snapshot s99, not current s10") {
+		t.Fatalf("expected stale token error, got %s", res.Value)
+	}
+	if !strings.Contains(string(res.Value), "type requires text") {
+		t.Fatalf("expected missing text error for targeted type(1), got %s", res.Value)
+	}
+	joined := strings.Join(calls, "\n")
+	for _, want := range []string{
+		`computer.click:{"pid":55,"window_id":90,"element_token":"s10:1"}`,
+		`computer.type_text:{"pid":55,"window_id":90,"element_token":"s10:2","text":"needle"}`,
+		`computer.set_value:{"pid":55,"window_id":90,"element_token":"s10:3","value":0.8}`,
+		`computer.hotkey:{"pid":55,"window_id":90,"keys":["cmd","a"]}`,
+		`computer.hotkey:{"pid":55,"window_id":90,"keys":["cmd","c"]}`,
+		`computer.hotkey:{"pid":55,"window_id":90,"keys":["cmd","+"]}`,
+		`computer.press_key:{"pid":55,"window_id":90,"key":"delete"}`,
+		`computer.press_key:{"pid":55,"window_id":90,"key":"a","modifiers":["cmd"]}`,
+		`computer.hotkey:{"pid":55,"window_id":90,"keys":["cmd","s"]}`,
+		`computer.hotkey:{"pid":55,"window_id":90,"keys":["cmd","shift","n"]}`,
+		`computer.type_text:{"pid":55,"window_id":90,"text":"direct text"}`,
+		`computer.type_text:{"pid":55,"window_id":90,"text":"1"}`,
+		`computer.type_text:{"pid":55,"window_id":90,"text":"2026"}`,
+		`computer.clipboard_write:{"text":"pasted"}`,
+		`computer.bring_to_front:{"pid":55,"window_id":90}`,
+		`browser.click:{"target":"e21"}`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing expected call %s in:\n%s", want, joined)
+		}
+	}
+
+	// TypeError: not a function on v.text() / v.url() appends a targeted hint.
+	_, err := r.Exec(t.Context(), t.Context(), `const p = await ui.page(); return p.text();`)
+	if err == nil || !strings.Contains(err.Error(), "plain strings, not functions") {
+		t.Fatalf("expected v.text() hint, got %v", err)
+	}
+	_, err = r.Exec(t.Context(), t.Context(), `const w = await ui.window(55, 90).observe(); await w.press_key({key: "a"});`)
+	if err == nil || !strings.Contains(err.Error(), "use v.press(key)") {
+		t.Fatalf("expected v.press_key hint, got %v", err)
+	}
+	// Valid ui.computer.press_key plus unrelated TypeError must not append misleading v.press hint.
+	_, err = r.Exec(t.Context(), t.Context(), `await ui.computer.press_key({pid: 55, window_id: 90, key: "a"}); const x = 1; x();`)
+	if err == nil || strings.Contains(err.Error(), "use v.press(key)") {
+		t.Fatalf("must not append v.press hint for valid ui.computer.press_key, got %v", err)
+	}
+	// ReferenceError: setTimeout is not defined appends a targeted settle hint while preserving typeof setTimeout === "undefined".
+	_, err = r.Exec(t.Context(), t.Context(), `await new Promise(r => setTimeout(r, 100));`)
+	if err == nil || !strings.Contains(err.Error(), "setTimeout is unavailable in this sandbox") {
+		t.Fatalf("expected setTimeout hint, got %v", err)
+	}
+	// Driver errors whose attached view text mentions QuickJS error prose must NOT trigger sandbox hints.
+	rDriver := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Namespace + "." + c.Method {
+		case "browser.snapshot":
+			return json.RawMessage(`{"content":[{"type":"text","text":"### Page\n- Page URL: https://example.com\n- Page Title: Docs\n### Snapshot\n` + "```yaml\\n- link \\\"Go\\\" [ref=e99]\\n- paragraph: ReferenceError: setTimeout is not defined and TypeError: not a function\\n```" + `"}]}`), nil
+		case "browser.click":
+			return nil, errors.New("driver click failed")
+		default:
+			return json.RawMessage(`{"content":[{"type":"text","text":"ok"}]}`), nil
+		}
+	}, Limits{})
+	_, err = rDriver.Exec(t.Context(), t.Context(), `const p = await ui.page(); const label = "a.text()"; await p.click("e99"); return label;`)
+	if err == nil || !strings.Contains(err.Error(), "driver click failed") {
+		t.Fatalf("expected driver click error, got %v", err)
+	}
+	if strings.Contains(err.Error(), "setTimeout is unavailable") || strings.Contains(err.Error(), "plain strings, not functions") {
+		t.Fatalf("must not append QuickJS hints when error text appears only in attached page context, got %v", err)
+	}
+}
