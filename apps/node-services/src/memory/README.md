@@ -797,6 +797,10 @@ Each list holds at most 200 items, error summaries are cut
 to 300 characters, and no text is included. An unconfigured store returns `{"configured": false}`, a failed query
 returns `{"error": "unavailable"}`, and the other parts still return 200.
 
+An exhausted Daily that timed out identifies the model deadline in
+`terminal_reason` and includes the size of the saved evidence collection when
+available. Daily failure logs also report that size as `daily_evidence_bytes`.
+
 Session fact diagnostics are process-local (`scope: "process"`, `observed_since`) and reset on restart;
 zero means no observed failed syncs, not that all persisted sources have facts. Each failed Agent reports
 `failed_windows`, `last_failure_at`, and `last_error_kind` from its latest finished sync. A sync that aborts
