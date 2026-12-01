@@ -48,12 +48,13 @@ function kokoroModel(
     license: "Apache-2.0",
     license_url: "https://www.apache.org/licenses/LICENSE-2.0",
     name: "Kokoro-82M v1.1-zh",
+    opt_in_only: false,
     ram_estimate_bytes: 400_000_000,
     sample_rate: 24_000,
     state: "idle",
     streaming: false,
     supports_clone: false,
-    voice_count: 2,
+    voice_count: 103,
     voices: [
       { gender: "female", id: "zf_001", language: "zh", name: "Xiaobei" },
       { gender: "male", id: "zm_010", language: "zh", name: "Yunxi" },
@@ -63,39 +64,82 @@ function kokoroModel(
   };
 }
 
-function qwenTtsModel(
+function mossTtsModel(
   overrides: Partial<TeamHubLocalTtsModel> = {},
 ): TeamHubLocalTtsModel {
   return {
     active: false,
-    commercial_notice: "Custom voice cloning license terms apply.",
+    commercial_notice:
+      "MOSS-TTS-Nano-100M requires reviewing its license terms before downloading.",
+    default_voice: "Junhao",
+    disk_size_bytes: 717_225_984,
+    engine: "onnxruntime",
+    gpu_supported: false,
+    id: "moss-tts-nano-100m",
+    language_count: 2,
+    languages: ["zh", "en"],
+    license: "MOSS-TTS-Nano-License",
+    license_url: "https://huggingface.co/OpenMOSS-Team/MOSS-TTS-Nano",
+    name: "MOSS-TTS-Nano-100M",
+    opt_in_only: true,
+    ram_estimate_bytes: 700_000_000,
+    sample_rate: 48_000,
+    state: "absent",
+    streaming: true,
+    supports_clone: false,
+    voice_count: 9,
+    voices: [
+      { gender: "male", id: "Junhao", language: "zh", name: "Junhao" },
+      { gender: "male", id: "Zhiming", language: "zh", name: "Zhiming" },
+      { gender: "female", id: "Ava", language: "en", name: "Ava" },
+    ],
+    vram_estimate_bytes: 0,
+    ...overrides,
+  };
+}
+
+function qwenTts06bModel(
+  overrides: Partial<TeamHubLocalTtsModel> = {},
+): TeamHubLocalTtsModel {
+  return {
+    active: false,
     default_voice: "vivian",
-    disk_size_bytes: 1_932_735_283,
-    engine: "qwen3-tts",
+    disk_size_bytes: 1_213_328_261,
+    engine: "speech.cpp",
     gpu_supported: true,
-    id: "qwen3-tts-0.6b",
+    id: "qwen3-tts-0.6b-customvoice",
     language_count: 10,
-    languages: ["zh", "en", "ja"],
-    license: "Qwen-Research-License",
-    license_url: "https://huggingface.co/Qwen/Qwen3-TTS",
+    languages: ["zh", "en", "ja", "ko"],
+    license: "Apache-2.0",
+    license_url: "https://www.apache.org/licenses/LICENSE-2.0",
     name: "Qwen3-TTS 0.6B",
-    ram_estimate_bytes: 1_800_000_000,
+    opt_in_only: false,
+    ram_estimate_bytes: 1_500_000_000,
     sample_rate: 24_000,
     state: "absent",
     streaming: true,
-    supports_clone: true,
-    voice_count: 2,
+    supports_clone: false,
+    voice_count: 9,
     voices: [
       { gender: "female", id: "vivian", language: "zh", name: "Vivian" },
-      {
-        gender: "custom",
-        id: "clone_custom_1",
-        is_clone: true,
-        language: "zh",
-        name: "My Cloned Voice",
-      },
+      { gender: "female", id: "serena", language: "zh", name: "Serena" },
+      { gender: "male", id: "ryan", language: "en", name: "Ryan" },
     ],
-    vram_estimate_bytes: 1_932_735_283,
+    vram_estimate_bytes: 1_213_328_261,
+    ...overrides,
+  };
+}
+
+function qwenTts17bModel(
+  overrides: Partial<TeamHubLocalTtsModel> = {},
+): TeamHubLocalTtsModel {
+  return {
+    ...qwenTts06bModel(),
+    disk_size_bytes: 2_287_070_085,
+    id: "qwen3-tts-1.7b-customvoice",
+    name: "Qwen3-TTS 1.7B",
+    ram_estimate_bytes: 2_600_000_000,
+    vram_estimate_bytes: 2_287_070_085,
     ...overrides,
   };
 }
@@ -119,7 +163,12 @@ function ttsView(
       use_gpu: false,
       voice: "zf_001",
     },
-    models: [kokoroModel(), qwenTtsModel()],
+    models: [
+      kokoroModel(),
+      mossTtsModel(),
+      qwenTts06bModel(),
+      qwenTts17bModel(),
+    ],
     observed_at: "2026-12-01T12:00:00Z",
     runtime: {
       active_model: "kokoro-v1.1-zh",
@@ -361,29 +410,35 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     vi.unstubAllGlobals();
   });
 
-  it("handles inline download with license review, live progress + cancel, remove confirmation, and GB 45438-2025 notice", async () => {
+  it("handles MOSS opt-in license review, live progress + cancel, remove confirmation, and zero-cloning preset defaults", async () => {
     const fixture = setupTtsFixture({
       settings: {
-        tts_model_id: "qwen3-tts-0.6b",
-        tts_voice: "clone_custom_1",
+        tts_model_id: "moss-tts-nano-100m",
+        tts_voice: "Junhao",
       },
     });
     renderPage(fixture);
 
     const section = await screen.findByRole("region", { name: "Read aloud" });
-    expect(await within(section).findByText("Streaming")).toBeInTheDocument();
-    expect(within(section).getByText(/RANK=3/u)).toBeInTheDocument();
-    expect(within(section).getByText(/GB 45438-2025/u)).toBeInTheDocument();
+    expect(await within(section).findByText("onnxruntime")).toBeInTheDocument();
+    expect(within(section).getByText("Streaming")).toBeInTheDocument();
+    expect(within(section).getByText("48 kHz")).toBeInTheDocument();
+    expect(within(section).queryByText(/GB 45438-2025/u)).toBeNull();
 
-    // Download Qwen3-TTS (custom license opens review modal first)
+    // Download MOSS-TTS-Nano-100M (opt_in_only + commercial_notice opens review modal first)
     fireEvent.click(
       within(section).getByRole("button", {
-        name: "Download Qwen3-TTS 0.6B",
+        name: "Download MOSS-TTS-Nano-100M",
       }),
     );
     const licenseDialog = await screen.findByRole("dialog");
     expect(
       within(licenseDialog).getByText("Review model license"),
+    ).toBeInTheDocument();
+    expect(
+      within(licenseDialog).getByText(
+        /MOSS-TTS-Nano-100M requires reviewing its license terms/u,
+      ),
     ).toBeInTheDocument();
     fireEvent.click(
       within(licenseDialog).getByRole("button", { name: "Agree & download" }),
@@ -391,8 +446,8 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     await waitFor(() =>
       expect(fixture.actions).toContainEqual({
         action: "download",
-        include_gpu_engine: true,
-        model_id: "qwen3-tts-0.6b",
+        include_gpu_engine: false,
+        model_id: "moss-tts-nano-100m",
       }),
     );
 
@@ -400,15 +455,17 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     fixture.view = ttsView({
       models: [
         kokoroModel(),
-        qwenTtsModel({
+        mossTtsModel({
           download: {
             bytes_per_second: 10_485_760,
-            done_bytes: 966_367_641,
+            done_bytes: 358_612_992,
             step: "download",
-            total_bytes: 1_932_735_283,
+            total_bytes: 717_225_984,
           },
           state: "downloading",
         }),
+        qwenTts06bModel(),
+        qwenTts17bModel(),
       ],
       observed_at: "2026-12-01T12:00:05Z",
     });
@@ -424,19 +481,44 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     });
 
     const progress = await within(section).findByRole("progressbar", {
-      name: /Qwen3-TTS 0\.6B download progress/u,
+      name: /MOSS-TTS-Nano-100M download progress/u,
     });
     await waitFor(() =>
       expect(progress).toHaveAttribute("aria-valuenow", "50"),
     );
 
     fireEvent.click(
-      within(section).getByRole("button", { name: "Cancel Qwen3-TTS 0.6B" }),
+      within(section).getByRole("button", {
+        name: "Cancel MOSS-TTS-Nano-100M",
+      }),
     );
     await waitFor(() =>
       expect(fixture.actions).toContainEqual({
         action: "cancel",
-        model_id: "qwen3-tts-0.6b",
+        model_id: "moss-tts-nano-100m",
+      }),
+    );
+
+    // Switch to Qwen3-TTS 0.6B (Apache-2.0, opt_in_only: false -> direct download + RANK=3 GPU hint, no cloning notice)
+    fireEvent.click(
+      within(section).getByRole("combobox", { name: "TTS model" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("option", { name: "Qwen3-TTS 0.6B" }),
+    );
+    expect(await within(section).findByText("speech.cpp")).toBeInTheDocument();
+    expect(within(section).getByText(/RANK=3/u)).toBeInTheDocument();
+    expect(within(section).queryByText(/GB 45438-2025/u)).toBeNull();
+    fireEvent.click(
+      within(section).getByRole("button", {
+        name: "Download Qwen3-TTS 0.6B",
+      }),
+    );
+    await waitFor(() =>
+      expect(fixture.actions).toContainEqual({
+        action: "download",
+        include_gpu_engine: true,
+        model_id: "qwen3-tts-0.6b-customvoice",
       }),
     );
 
@@ -466,6 +548,43 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
         model_id: "kokoro-v1.1-zh",
       }),
     );
+  });
+
+  it("shows GB 45438-2025 notice only when a voice declares is_clone", async () => {
+    const fixture = setupTtsFixture({
+      settings: {
+        tts_model_id: "qwen3-tts-0.6b-customvoice",
+        tts_voice: "clone_custom_1",
+      },
+      view: {
+        models: [
+          kokoroModel(),
+          qwenTts06bModel({
+            voices: [
+              {
+                gender: "female",
+                id: "vivian",
+                language: "zh",
+                name: "Vivian",
+              },
+              {
+                gender: "custom",
+                id: "clone_custom_1",
+                is_clone: true,
+                language: "zh",
+                name: "Custom Reference",
+              },
+            ],
+          }),
+        ],
+      },
+    });
+    renderPage(fixture);
+
+    const section = await screen.findByRole("region", { name: "Read aloud" });
+    expect(
+      await within(section).findByText(/GB 45438-2025/u),
+    ).toBeInTheDocument();
   });
 
   it("degrades gracefully for older localmodels kits and lets users switch to System speech", async () => {

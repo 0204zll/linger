@@ -2649,7 +2649,7 @@ type LocalTtsActionCommand struct {
 	// Language Speech recognition language: auto (default) or an ISO-639-1 / BCP-47 language tag such as zh, en, ja, ko, or yue.
 	Language *LocalSpeechLanguage `json:"language,omitempty"`
 
-	// ModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, or qwen3-tts-0.6b.
+	// ModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, qwen3-tts-0.6b-customvoice, or qwen3-tts-1.7b-customvoice.
 	ModelId *LocalTtsModelId `json:"model_id,omitempty"`
 
 	// RequestId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
@@ -2658,7 +2658,7 @@ type LocalTtsActionCommand struct {
 	Speed          *float32                `json:"speed,omitempty"`
 	UseGpu         *bool                   `json:"use_gpu,omitempty"`
 
-	// Voice Voice identifier exposed by a local TTS model, such as zf_001 or af_maple.
+	// Voice Voice identifier exposed by a local TTS model, such as zf_001, Junhao, or vivian.
 	Voice *LocalTtsVoiceId `json:"voice,omitempty"`
 }
 
@@ -2677,7 +2677,7 @@ type LocalTtsActionRefusalCode string
 // LocalTtsFallbackReason defines model for LocalTtsFallbackReason.
 type LocalTtsFallbackReason string
 
-// LocalTtsModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, or qwen3-tts-0.6b.
+// LocalTtsModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, qwen3-tts-0.6b-customvoice, or qwen3-tts-1.7b-customvoice.
 type LocalTtsModelId = string
 
 // LocalTtsResponseFormat defines model for LocalTtsResponseFormat.
@@ -2689,13 +2689,13 @@ type LocalTtsSynthesizeCommand struct {
 	Instructions      *string `json:"instructions,omitempty"`
 	KeepLoadedSeconds *int    `json:"keep_loaded_seconds,omitempty"`
 
-	// ModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, or qwen3-tts-0.6b.
+	// ModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, qwen3-tts-0.6b-customvoice, or qwen3-tts-1.7b-customvoice.
 	ModelId        *LocalTtsModelId        `json:"model_id,omitempty"`
 	ResponseFormat *LocalTtsResponseFormat `json:"response_format,omitempty"`
 	Speed          *float32                `json:"speed,omitempty"`
 	UseGpu         *bool                   `json:"use_gpu,omitempty"`
 
-	// Voice Voice identifier exposed by a local TTS model, such as zf_001 or af_maple.
+	// Voice Voice identifier exposed by a local TTS model, such as zf_001, Junhao, or vivian.
 	Voice *LocalTtsVoiceId `json:"voice,omitempty"`
 }
 
@@ -2712,7 +2712,7 @@ type LocalTtsSynthesizeResponse struct {
 	Voice           string                      `json:"voice"`
 }
 
-// LocalTtsVoiceId Voice identifier exposed by a local TTS model, such as zf_001 or af_maple.
+// LocalTtsVoiceId Voice identifier exposed by a local TTS model, such as zf_001, Junhao, or vivian.
 type LocalTtsVoiceId = string
 
 // ManifestEntries defines model for ManifestEntries.

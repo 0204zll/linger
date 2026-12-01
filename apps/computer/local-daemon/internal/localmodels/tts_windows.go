@@ -29,7 +29,7 @@ func (t *TtsLibrary) ensureTtsPlatformPreload() string {
 		}
 	}
 	if t.tool != nil && t.tool.BaseDirectory != "" {
-		for _, frontend := range []string{"tts-kokoro", "speech-sv"} {
+		for _, frontend := range []string{"tts-kokoro", "tts-moss", "speech-sv"} {
 			sitePackages := filepath.Join(t.tool.BaseDirectory, "frontends", frontend, "Lib", "site-packages")
 			if dirExists(sitePackages) {
 				writeFileIfChanged(filepath.Join(sitePackages, "_linger_sherpa_ort_preload.pth"), []byte(windowsSpeechVenvPth))

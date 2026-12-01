@@ -2080,6 +2080,7 @@ type LocalTtsModel struct {
 	License           string                       `json:"license"`
 	LicenseURL        string                       `json:"license_url"`
 	CommercialNotice  string                       `json:"commercial_notice,omitempty"`
+	OptInOnly         *bool                        `json:"opt_in_only,omitempty"`
 	DiskSizeBytes     uint64                       `json:"disk_size_bytes"`
 	VramEstimateBytes uint64                       `json:"vram_estimate_bytes"`
 	RamEstimateBytes  uint64                       `json:"ram_estimate_bytes"`

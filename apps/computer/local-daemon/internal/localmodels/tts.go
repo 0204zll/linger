@@ -1068,6 +1068,7 @@ type ttsStatusDoc struct {
 		License           string   `json:"license"`
 		LicenseURL        string   `json:"license_url"`
 		CommercialNotice  *string  `json:"commercial_notice"`
+		OptInOnly         *bool    `json:"opt_in_only"`
 		DiskSizeBytes     uint64   `json:"disk_size_bytes"`
 		VRAMEstimateBytes uint64   `json:"vram_estimate_bytes"`
 		RAMEstimateBytes  uint64   `json:"ram_estimate_bytes"`
@@ -1224,6 +1225,7 @@ func mapTtsStatus(raw string, now time.Time) (snap wire.LocalTtsSnapshot, baseUR
 			LanguageCount:     m.LanguageCount,
 			License:           clip(strings.TrimSpace(m.License), 128),
 			LicenseURL:        clip(strings.TrimSpace(m.LicenseURL), 2048),
+			OptInOnly:         m.OptInOnly,
 			DiskSizeBytes:     m.DiskSizeBytes,
 			VramEstimateBytes: m.VRAMEstimateBytes,
 			RamEstimateBytes:  m.RAMEstimateBytes,

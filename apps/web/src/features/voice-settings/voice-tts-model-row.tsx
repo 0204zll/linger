@@ -561,6 +561,11 @@ export function TtsModelDialogs({
                 name: speechModelDisplayName(licenseTarget.name),
               })}
             </p>
+            {licenseTarget.commercial_notice ? (
+              <p className="rounded-lg border border-border/60 bg-muted/40 px-3 py-2 text-xs leading-relaxed text-foreground">
+                {licenseTarget.commercial_notice}
+              </p>
+            ) : null}
             {licenseTarget.license_url ? (
               <a
                 className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground underline underline-offset-2 hover:text-app-info focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"

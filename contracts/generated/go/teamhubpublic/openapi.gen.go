@@ -8636,7 +8636,7 @@ type LocalTtsActionAccepted struct {
 	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	ComputerId Id `json:"computer_id"`
 
-	// ModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, or qwen3-tts-0.6b.
+	// ModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, qwen3-tts-0.6b-customvoice, or qwen3-tts-1.7b-customvoice.
 	ModelId *LocalTtsModelId `json:"model_id,omitempty"`
 }
 
@@ -8652,13 +8652,13 @@ type LocalTtsActionRequest struct {
 	// Language Speech recognition language: auto (default) or an ISO-639-1 / BCP-47 language tag such as zh, en, ja, ko, or yue.
 	Language *LocalSpeechLanguage `json:"language,omitempty"`
 
-	// ModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, or qwen3-tts-0.6b.
+	// ModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, qwen3-tts-0.6b-customvoice, or qwen3-tts-1.7b-customvoice.
 	ModelId        *LocalTtsModelId        `json:"model_id,omitempty"`
 	ResponseFormat *LocalTtsResponseFormat `json:"response_format,omitempty"`
 	Speed          *float32                `json:"speed,omitempty"`
 	UseGpu         *bool                   `json:"use_gpu,omitempty"`
 
-	// Voice Voice identifier exposed by a local TTS model, such as zf_001 or af_maple.
+	// Voice Voice identifier exposed by a local TTS model, such as zf_001, Junhao, or vivian.
 	Voice *LocalTtsVoiceId `json:"voice,omitempty"`
 }
 
@@ -8673,13 +8673,13 @@ type LocalTtsConfig struct {
 	// Language Speech recognition language: auto (default) or an ISO-639-1 / BCP-47 language tag such as zh, en, ja, ko, or yue.
 	Language LocalSpeechLanguage `json:"language"`
 
-	// ModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, or qwen3-tts-0.6b.
+	// ModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, qwen3-tts-0.6b-customvoice, or qwen3-tts-1.7b-customvoice.
 	ModelId        *LocalTtsModelId       `json:"model_id,omitempty"`
 	ResponseFormat LocalTtsResponseFormat `json:"response_format"`
 	Speed          float32                `json:"speed"`
 	UseGpu         bool                   `json:"use_gpu"`
 
-	// Voice Voice identifier exposed by a local TTS model, such as zf_001 or af_maple.
+	// Voice Voice identifier exposed by a local TTS model, such as zf_001, Junhao, or vivian.
 	Voice *LocalTtsVoiceId `json:"voice,omitempty"`
 }
 
@@ -8708,7 +8708,7 @@ type LocalTtsModel struct {
 	Active           bool    `json:"active"`
 	CommercialNotice *string `json:"commercial_notice,omitempty"`
 
-	// DefaultVoice Voice identifier exposed by a local TTS model, such as zf_001 or af_maple.
+	// DefaultVoice Voice identifier exposed by a local TTS model, such as zf_001, Junhao, or vivian.
 	DefaultVoice  *LocalTtsVoiceId             `json:"default_voice,omitempty"`
 	DiskSizeBytes int64                        `json:"disk_size_bytes"`
 	Download      *LocalSpeechDownloadProgress `json:"download,omitempty"`
@@ -8716,13 +8716,16 @@ type LocalTtsModel struct {
 	Error         *LocalSpeechModelError       `json:"error,omitempty"`
 	GpuSupported  bool                         `json:"gpu_supported"`
 
-	// Id Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, or qwen3-tts-0.6b.
-	Id                LocalTtsModelId       `json:"id"`
-	LanguageCount     int                   `json:"language_count"`
-	Languages         []string              `json:"languages"`
-	License           string                `json:"license"`
-	LicenseUrl        string                `json:"license_url"`
-	Name              string                `json:"name"`
+	// Id Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, qwen3-tts-0.6b-customvoice, or qwen3-tts-1.7b-customvoice.
+	Id            LocalTtsModelId `json:"id"`
+	LanguageCount int             `json:"language_count"`
+	Languages     []string        `json:"languages"`
+	License       string          `json:"license"`
+	LicenseUrl    string          `json:"license_url"`
+	Name          string          `json:"name"`
+
+	// OptInOnly Whether downloading this model requires an explicit pre-download license/terms confirmation (for example moss-tts-nano-100m).
+	OptInOnly         *bool                 `json:"opt_in_only,omitempty"`
 	RamEstimateBytes  int64                 `json:"ram_estimate_bytes"`
 	SampleRate        *int                  `json:"sample_rate,omitempty"`
 	State             LocalSpeechModelState `json:"state"`
@@ -8733,7 +8736,7 @@ type LocalTtsModel struct {
 	VramEstimateBytes int64                 `json:"vram_estimate_bytes"`
 }
 
-// LocalTtsModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, or qwen3-tts-0.6b.
+// LocalTtsModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, qwen3-tts-0.6b-customvoice, or qwen3-tts-1.7b-customvoice.
 type LocalTtsModelId = string
 
 // LocalTtsRefreshAccepted defines model for LocalTtsRefreshAccepted.
@@ -8752,11 +8755,11 @@ type LocalTtsResponseFormat string
 
 // LocalTtsRuntime defines model for LocalTtsRuntime.
 type LocalTtsRuntime struct {
-	// ActiveModel Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, or qwen3-tts-0.6b.
+	// ActiveModel Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, qwen3-tts-0.6b-customvoice, or qwen3-tts-1.7b-customvoice.
 	ActiveModel    *LocalTtsModelId `json:"active_model,omitempty"`
 	ActiveSessions int              `json:"active_sessions"`
 
-	// DefaultVoice Voice identifier exposed by a local TTS model, such as zf_001 or af_maple.
+	// DefaultVoice Voice identifier exposed by a local TTS model, such as zf_001, Junhao, or vivian.
 	DefaultVoice         *LocalTtsVoiceId            `json:"default_voice,omitempty"`
 	EffectiveDevice      *LocalSpeechEffectiveDevice `json:"effective_device,omitempty"`
 	Engine               *string                     `json:"engine,omitempty"`
@@ -8777,13 +8780,13 @@ type LocalTtsSynthesizeRequest struct {
 	Instructions      *string `json:"instructions,omitempty"`
 	KeepLoadedSeconds *int    `json:"keep_loaded_seconds,omitempty"`
 
-	// ModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, or qwen3-tts-0.6b.
+	// ModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, qwen3-tts-0.6b-customvoice, or qwen3-tts-1.7b-customvoice.
 	ModelId        *LocalTtsModelId        `json:"model_id,omitempty"`
 	ResponseFormat *LocalTtsResponseFormat `json:"response_format,omitempty"`
 	Speed          *float32                `json:"speed,omitempty"`
 	UseGpu         *bool                   `json:"use_gpu,omitempty"`
 
-	// Voice Voice identifier exposed by a local TTS model, such as zf_001 or af_maple.
+	// Voice Voice identifier exposed by a local TTS model, such as zf_001, Junhao, or vivian.
 	Voice *LocalTtsVoiceId `json:"voice,omitempty"`
 }
 
@@ -8828,14 +8831,14 @@ type LocalTtsViewUnavailableReasonCode string
 type LocalTtsVoice struct {
 	Gender *string `json:"gender,omitempty"`
 
-	// Id Voice identifier exposed by a local TTS model, such as zf_001 or af_maple.
+	// Id Voice identifier exposed by a local TTS model, such as zf_001, Junhao, or vivian.
 	Id       LocalTtsVoiceId `json:"id"`
 	IsClone  *bool           `json:"is_clone,omitempty"`
 	Language *string         `json:"language,omitempty"`
 	Name     string          `json:"name"`
 }
 
-// LocalTtsVoiceId Voice identifier exposed by a local TTS model, such as zf_001 or af_maple.
+// LocalTtsVoiceId Voice identifier exposed by a local TTS model, such as zf_001, Junhao, or vivian.
 type LocalTtsVoiceId = string
 
 // LoginRequest defines model for LoginRequest.
@@ -11085,7 +11088,7 @@ type UpdateVoiceSettingsRequest struct {
 	TtsCoexistPolicy      *VoiceTtsCoexistPolicy `json:"tts_coexist_policy,omitempty"`
 	TtsEngine             *VoiceTtsEngine        `json:"tts_engine,omitempty"`
 
-	// TtsModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, or qwen3-tts-0.6b.
+	// TtsModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, qwen3-tts-0.6b-customvoice, or qwen3-tts-1.7b-customvoice.
 	TtsModelId        *LocalTtsModelId `json:"tts_model_id,omitempty"`
 	TtsShowReadButton *bool            `json:"tts_show_read_button,omitempty"`
 	TtsSpeed          *float32         `json:"tts_speed,omitempty"`
@@ -11432,7 +11435,7 @@ type VoiceSettings struct {
 	TtsCoexistPolicy *VoiceTtsCoexistPolicy `json:"tts_coexist_policy,omitempty"`
 	TtsEngine        *VoiceTtsEngine        `json:"tts_engine,omitempty"`
 
-	// TtsModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, or qwen3-tts-0.6b.
+	// TtsModelId Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, qwen3-tts-0.6b-customvoice, or qwen3-tts-1.7b-customvoice.
 	TtsModelId *LocalTtsModelId `json:"tts_model_id,omitempty"`
 
 	// TtsShowReadButton Whether to display the read-aloud button on assistant replies (default true).

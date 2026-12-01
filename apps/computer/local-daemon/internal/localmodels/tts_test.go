@@ -183,7 +183,8 @@ func TestTtsLibraryStatusActionsAndSynthesize(t *testing.T) {
 				"language_count":      2,
 				"license":             "Apache-2.0",
 				"license_url":         "https://www.apache.org/licenses/LICENSE-2.0",
-				"disk_size_bytes":     376000000,
+				"opt_in_only":         false,
+				"disk_size_bytes":     394264576,
 				"vram_estimate_bytes": 0,
 				"ram_estimate_bytes":  390000000,
 				"gpu_supported":       false,
@@ -198,6 +199,56 @@ func TestTtsLibraryStatusActionsAndSynthesize(t *testing.T) {
 				"state":  "loaded",
 				"active": true,
 			},
+			map[string]any{
+				"id":                  "moss-tts-nano-100m",
+				"name":                "MOSS-TTS-Nano-100M",
+				"engine":              "onnxruntime",
+				"languages":           []string{"zh", "en"},
+				"language_count":      2,
+				"license":             "MOSS-TTS-Nano-License",
+				"license_url":         "https://huggingface.co/OpenMOSS-Team/MOSS-TTS-Nano",
+				"commercial_notice":   "Review MOSS-TTS-Nano license terms before commercial use.",
+				"opt_in_only":         true,
+				"disk_size_bytes":     717225984,
+				"vram_estimate_bytes": 0,
+				"ram_estimate_bytes":  700000000,
+				"gpu_supported":       false,
+				"streaming":           true,
+				"sample_rate":         48000,
+				"supports_clone":      false,
+				"default_voice":       "Junhao",
+				"voice_count":         9,
+				"voices": []any{
+					map[string]any{"id": "Junhao", "name": "Junhao", "language": "zh", "gender": "male"},
+					map[string]any{"id": "Ava", "name": "Ava", "language": "en", "gender": "female"},
+				},
+				"state":  "absent",
+				"active": false,
+			},
+			map[string]any{
+				"id":                  "qwen3-tts-0.6b-customvoice",
+				"name":                "Qwen3-TTS 0.6B",
+				"engine":              "speech.cpp",
+				"languages":           []string{"zh", "en", "ja", "ko"},
+				"language_count":      10,
+				"license":             "Apache-2.0",
+				"license_url":         "https://www.apache.org/licenses/LICENSE-2.0",
+				"opt_in_only":         false,
+				"disk_size_bytes":     1213328261,
+				"vram_estimate_bytes": 1213328261,
+				"ram_estimate_bytes":  1500000000,
+				"gpu_supported":       true,
+				"streaming":           true,
+				"sample_rate":         24000,
+				"supports_clone":      false,
+				"default_voice":       "vivian",
+				"voice_count":         9,
+				"voices": []any{
+					map[string]any{"id": "vivian", "name": "Vivian", "language": "zh", "gender": "female"},
+				},
+				"state":  "absent",
+				"active": false,
+			},
 		},
 	})
 
@@ -210,11 +261,22 @@ func TestTtsLibraryStatusActionsAndSynthesize(t *testing.T) {
 	defer lib.Close()
 
 	snap := lib.Refresh(context.Background())
-	if !snap.Available || len(snap.Models) != 1 || snap.Models[0].ID != "kokoro-v1.1-zh" {
+	if !snap.Available || len(snap.Models) != 3 || snap.Models[0].ID != "kokoro-v1.1-zh" {
 		t.Fatalf("unexpected tts snapshot: %+v", snap)
 	}
 	if len(snap.Models[0].Voices) != 1 || snap.Models[0].Voices[0].ID != "zf_001" {
 		t.Fatalf("expected voices mapped, got %+v", snap.Models[0].Voices)
+	}
+	moss := snap.Models[1]
+	if moss.ID != "moss-tts-nano-100m" || moss.Engine != "onnxruntime" || moss.OptInOnly == nil || !*moss.OptInOnly || moss.CommercialNotice == "" {
+		t.Fatalf("expected MOSS opt_in_only and commercial_notice mapped, got %+v", moss)
+	}
+	if moss.SampleRate == nil || *moss.SampleRate != 48000 {
+		t.Fatalf("expected MOSS 48kHz sample rate, got %+v", moss.SampleRate)
+	}
+	qwen := snap.Models[2]
+	if qwen.ID != "qwen3-tts-0.6b-customvoice" || qwen.Engine != "speech.cpp" || qwen.OptInOnly == nil || *qwen.OptInOnly {
+		t.Fatalf("expected Qwen3-TTS CustomVoice mapped, got %+v", qwen)
 	}
 
 	speed := 1.15

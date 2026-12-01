@@ -84,6 +84,7 @@ export function requiresTtsLicenseDisclosure(
   model: TeamHubLocalTtsModel,
 ): boolean {
   return (
+    Boolean(model.opt_in_only) ||
     Boolean(model.commercial_notice) ||
     !PERMISSIVE_TTS_LICENSES.has(model.license.toUpperCase())
   );

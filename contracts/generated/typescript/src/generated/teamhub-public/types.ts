@@ -5686,9 +5686,9 @@ export interface components {
         | "NOT_REPORTED";
       detail?: string;
     };
-    /** @description Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, or qwen3-tts-0.6b. */
+    /** @description Stable localmodels tts catalog id, such as kokoro-v1.1-zh, moss-tts-nano-100m, qwen3-tts-0.6b-customvoice, or qwen3-tts-1.7b-customvoice. */
     LocalTtsModelId: string;
-    /** @description Voice identifier exposed by a local TTS model, such as zf_001 or af_maple. */
+    /** @description Voice identifier exposed by a local TTS model, such as zf_001, Junhao, or vivian. */
     LocalTtsVoiceId: string;
     /** @enum {string} */
     LocalTtsResponseFormat: "wav" | "pcm";
@@ -5752,6 +5752,8 @@ export interface components {
       license: string;
       license_url: string;
       commercial_notice?: string | null;
+      /** @description Whether downloading this model requires an explicit pre-download license/terms confirmation (for example moss-tts-nano-100m). */
+      opt_in_only?: boolean;
       /** Format: int64 */
       disk_size_bytes: number;
       /** Format: int64 */

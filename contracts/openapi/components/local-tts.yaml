@@ -12,13 +12,14 @@ components:
     LocalTtsModelId:
       description: >-
         Stable localmodels tts catalog id, such as kokoro-v1.1-zh,
-        moss-tts-nano-100m, or qwen3-tts-0.6b.
+        moss-tts-nano-100m, qwen3-tts-0.6b-customvoice, or
+        qwen3-tts-1.7b-customvoice.
       type: string
       pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$"
     LocalTtsVoiceId:
       description: >-
-        Voice identifier exposed by a local TTS model, such as zf_001 or
-        af_maple.
+        Voice identifier exposed by a local TTS model, such as zf_001, Junhao,
+        or vivian.
       type: string
       minLength: 1
       maxLength: 200
@@ -156,6 +157,11 @@ components:
           type: string
           maxLength: 1000
           nullable: true
+        opt_in_only:
+          type: boolean
+          description: >-
+            Whether downloading this model requires an explicit pre-download
+            license/terms confirmation (for example moss-tts-nano-100m).
         disk_size_bytes:
           type: integer
           format: int64
