@@ -705,6 +705,35 @@ test("local model recovery uses an explicit safe code and retries discard spent 
   await jobs.wait(retry!.id);
   expect(values[1]).not.toHaveProperty("localModelsApproval");
 });
+test("local model recovery keeps valid GPU memory counts and drops others", async () => {
+  for (const [gpuMemory, want] of [
+    [
+      { freeBytes: 8_268_000_000, requiredBytes: 6_442_450_944 },
+      { freeBytes: 8_268_000_000, requiredBytes: 6_442_450_944 },
+    ],
+    [{ freeBytes: -1, requiredBytes: 6_442_450_944 }, undefined],
+    [{ freeBytes: "7.7 GB", requiredBytes: 6_442_450_944 }, undefined],
+    [undefined, undefined],
+  ] as const) {
+    const { jobs } = await setup(async () => ({
+      state: "action_required",
+      code: 4,
+      message: "Local model installation or verification did not finish",
+      details: {
+        code: "LOCAL_MODELS_RECOVERY_REQUIRED",
+        causeCode: "STACK_VRAM_INSUFFICIENT",
+        ...(gpuMemory ? { gpuMemory } : {}),
+      },
+    }));
+    const job = await jobs.start({ instance: "default" });
+    await jobs.wait(job.id);
+    expect(jobs.get(job.id)).toMatchObject({
+      errorCode: "LOCAL_MODELS_RECOVERY_REQUIRED",
+      errorCauseCode: "STACK_VRAM_INSUFFICIENT",
+    });
+    expect(jobs.get(job.id)?.errorGpuMemory).toEqual(want);
+  }
+});
 test("drops invalid causeCode values from public job snapshots", async () => {
   const { jobs } = await setup(async () => ({
     state: "action_required",

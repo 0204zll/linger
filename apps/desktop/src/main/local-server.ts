@@ -54,7 +54,12 @@ import {
   ensureLocalmodelsTool,
   readPublishedTool,
 } from "@linger/local-installation/localmodels-tool";
-import { normalizeFailurePunctuation } from "@linger/local-installation/localmodels-failure";
+import {
+  formatGpuMemoryShortfall,
+  type GpuMemoryShortfall,
+  gpuMemoryShortfall,
+  normalizeFailurePunctuation,
+} from "@linger/local-installation/localmodels-failure";
 import {
   canBuildNativeServicesFromSource,
   canCompileTeamhubFromSource,
@@ -365,12 +370,13 @@ export type RuntimeLoginReason = "unavailable" | "timed_out" | "ended";
 
 // Why an installation stopped, for failures the setup page words itself:
 // the runtime lookup outlasted RUNTIME_LOOKUP_LIMIT_MS, the installer
-// stopped answering while that lookup ran, or it stopped answering while
-// the job ran.
+// stopped answering while that lookup ran or while the job ran, or the
+// graphics card lacked the free memory the local model needs.
 export type LocalServerFailure =
   | "runtime_lookup_timed_out"
   | "runtime_lookup_unreachable"
-  | "installer_unreachable";
+  | "installer_unreachable"
+  | "local_model_gpu_memory";
 
 // What a running step still waits on once it has taken a while; the page
 // says so, since the bar does not move meanwhile.
@@ -423,6 +429,8 @@ export interface LocalServerStatus {
   readonly refusal?: WindowsPrivateRefusal;
   // While failed for a reason the page words itself.
   readonly failure?: LocalServerFailure;
+  // With local_model_gpu_memory, when localmodels reported free and needed GPU memory.
+  readonly gpuMemory?: GpuMemoryShortfall;
   // While ready after a degraded resume where local models could not be restored.
   readonly localModelsDegraded?: LocalModelsDegradedStatus;
   // Setup's subscription runtimes, once first checked: each one's install
@@ -693,6 +701,8 @@ export class LocalServerModule implements Module {
   #locationChoiceSeq = 0;
   #refusal: WindowsPrivateRefusal | undefined;
   #failure: LocalServerFailure | undefined;
+  // While failed for low free GPU memory: how much was free and needed.
+  #gpuMemory: GpuMemoryShortfall | undefined;
   #waiting: LocalServerWaiting | undefined;
   #localModelsDegraded: LocalModelsDegradedStatus | undefined;
   #node: Promise<string> | undefined;
@@ -1350,6 +1360,7 @@ export class LocalServerModule implements Module {
       ...(this.#legacyBackup ? { legacyBackup: this.#legacyBackup } : {}),
       ...(this.#refusal ? { refusal: this.#refusal } : {}),
       ...(this.#failure ? { failure: this.#failure } : {}),
+      ...(this.#gpuMemory ? { gpuMemory: this.#gpuMemory } : {}),
       ...(this.#localModelsDegraded
         ? { localModelsDegraded: this.#localModelsDegraded }
         : {}),
@@ -2686,6 +2697,7 @@ export class LocalServerModule implements Module {
           (error as { refusal?: unknown } | null)?.refusal ?? error,
         ),
         localServerFailure((error as { code?: unknown } | null)?.code),
+        (error as { gpuMemory?: GpuMemoryShortfall } | null)?.gpuMemory,
       );
       throw error;
     } finally {
@@ -3510,6 +3522,7 @@ export class LocalServerModule implements Module {
     message: string,
     refusal?: WindowsPrivateRefusal,
     failure?: LocalServerFailure,
+    gpuMemory?: GpuMemoryShortfall,
   ): void {
     // A failure stays on the step it happened in.
     if (phase !== "installing" && phase !== "ready" && phase !== "failed") {
@@ -3522,6 +3535,10 @@ export class LocalServerModule implements Module {
     this.#message = message;
     this.#refusal = phase === "failed" ? refusal : undefined;
     this.#failure = phase === "failed" ? failure : undefined;
+    this.#gpuMemory =
+      phase === "failed" && failure === "local_model_gpu_memory"
+        ? gpuMemory
+        : undefined;
     if (phase !== "ready") this.#localModelsDegraded = undefined;
     this.#ctx?.bus.emit("local-server.changed");
   }
@@ -6288,6 +6305,8 @@ interface Job {
   readonly errorCode?: string;
   readonly errorCauseCode?: string;
   readonly errorReasons?: readonly string[];
+  // How much GPU memory was free and needed when that stopped the local model.
+  readonly errorGpuMemory?: GpuMemoryShortfall;
   // The deployment the installer asks to approve before a local model.
   readonly localModelsPlan?: { readonly planId: string };
   readonly stages: readonly {
@@ -6447,31 +6466,91 @@ const REPLAN_ONLY_CAUSES = new Set([
 ]);
 // Upstream apply failures where re-applying the same approved plan resumes
 // interrupted downloads or component setup without replanning over the network.
+// Low free GPU memory is not one: the GPU is still busy a moment later, and a
+// new plan can pick a model that fits what is free now.
 const RETRY_APPLY_CAUSES = new Set([
   "STACK_COMPONENT_FAILED",
   "STACK_APPLY_INTERRUPTED",
 ]);
 // Upstream cause codes saying the graphics card lacks the memory the local
-// model needs; only these blame GPU memory.
-const GPU_MEMORY_CAUSES = new Set(["INSUFFICIENT_VRAM", "VRAM_INSUFFICIENT"]);
-const GPU_MEMORY_GUIDANCE =
-  "The graphics card doesn't have enough free memory for this local model. Close programs that use the GPU and try again, or choose another AI runtime.";
+// model needs. A library refusal on a GPU pool (for example LOAD_NO_ROOM)
+// says so through the job's errorGpuMemory instead; only these blame GPU
+// memory.
+const GPU_MEMORY_CAUSES = new Set([
+  "INSUFFICIENT_VRAM",
+  "VRAM_INSUFFICIENT",
+  "STACK_VRAM_INSUFFICIENT",
+]);
+function gpuMemoryFailure(
+  job: Pick<Job, "errorCauseCode" | "errorGpuMemory">,
+): boolean {
+  return (
+    (!!job.errorCauseCode && GPU_MEMORY_CAUSES.has(job.errorCauseCode)) ||
+    !!gpuMemoryShortfall(
+      job.errorGpuMemory?.freeBytes,
+      job.errorGpuMemory?.requiredBytes,
+    )
+  );
+}
+// The installer's job JSON is checked again before its counts are shown.
+function gpuMemoryGuidance(shortfall: GpuMemoryShortfall | undefined): string {
+  const counts = gpuMemoryShortfall(
+    shortfall?.freeBytes,
+    shortfall?.requiredBytes,
+  );
+  return `The graphics card doesn't have enough free memory for this local model${counts ? ` (${formatGpuMemoryShortfall(counts)})` : ""}. Close programs that use the GPU and try again, or choose another AI runtime.`;
+}
+
+// A failed installer job as an error; low free GPU memory carries a code so
+// the setup page says it in the person's language.
+function installJobError(
+  job: Pick<
+    Job,
+    | "errorCode"
+    | "errorCauseCode"
+    | "errorReasons"
+    | "errorGpuMemory"
+    | "message"
+  >,
+): Error {
+  const error = new Error(formatInstallJobFailure(job));
+  const gpuMemory =
+    (job.errorCode === "LOCAL_MODELS_UNAVAILABLE" ||
+      job.errorCode === "LOCAL_MODELS_RECOVERY_REQUIRED") &&
+    gpuMemoryFailure(job);
+  const counts = gpuMemoryShortfall(
+    job.errorGpuMemory?.freeBytes,
+    job.errorGpuMemory?.requiredBytes,
+  );
+  return gpuMemory
+    ? Object.assign(error, {
+        code: "local_model_gpu_memory" satisfies LocalServerFailure,
+        ...(counts ? { gpuMemory: counts } : {}),
+      })
+    : error;
+}
 
 // Formats a failed installer job into user-facing guidance based on its
 // structured error code, cause code, and reason codes so Hub/disk/GPU
 // failures, interrupted downloads, and repairable setup/verification errors
 // report accurate guidance without blaming memory or hardware incompatibility.
 export function formatInstallJobFailure(
-  job: Pick<Job, "errorCode" | "errorCauseCode" | "errorReasons" | "message">,
+  job: Pick<
+    Job,
+    | "errorCode"
+    | "errorCauseCode"
+    | "errorReasons"
+    | "errorGpuMemory"
+    | "message"
+  >,
 ): string {
   const detail = job.message
     ? normalizeFailurePunctuation(job.message)
     : undefined;
   const suffix = detail ? ` (${detail})` : "";
-  const gpuMemory =
-    !!job.errorCauseCode && GPU_MEMORY_CAUSES.has(job.errorCauseCode);
+  const gpuMemory = gpuMemoryFailure(job);
   if (job.errorCode === "LOCAL_MODELS_UNAVAILABLE") {
-    if (gpuMemory) return `${GPU_MEMORY_GUIDANCE}${suffix}`;
+    if (gpuMemory) return `${gpuMemoryGuidance(job.errorGpuMemory)}${suffix}`;
     switch (job.errorCauseCode) {
       case "HUB_UNREACHABLE":
         return `Couldn't reach the model download service to prepare the local model. Check your internet connection or proxy settings and try again, or choose another AI runtime.${suffix}`;
@@ -6505,7 +6584,7 @@ export function formatInstallJobFailure(
         ? ` Details: ${cause}`
         : "";
     const guidance = gpuMemory
-      ? GPU_MEMORY_GUIDANCE
+      ? gpuMemoryGuidance(job.errorGpuMemory)
       : "Try again, or choose another AI runtime.";
     return `${notReady ?? "The local model service didn't start or couldn't be verified."} ${guidance}${details}`;
   }
@@ -6560,6 +6639,7 @@ const FAILURES: ReadonlySet<string> = new Set<LocalServerFailure>([
   "runtime_lookup_timed_out",
   "runtime_lookup_unreachable",
   "installer_unreachable",
+  "local_model_gpu_memory",
 ]);
 const localServerFailure = (code: unknown): LocalServerFailure | undefined =>
   typeof code === "string" && FAILURES.has(code)
@@ -6734,6 +6814,9 @@ export class InstallerApi {
     let approved: string | undefined;
     let retriedApply = false;
     let replanned = false;
+    // The failure a replan was asked for; it stays the reason when the replan
+    // only offers the plan that just failed.
+    let replanCause: Job | undefined;
     let originLookupStarted = false;
     let notifiedOrigin = false;
     const notifyOrigin = (origin: string): void => {
@@ -6832,6 +6915,7 @@ export class InstallerApi {
         planId !== approved
       ) {
         approved = planId;
+        replanCause = undefined;
         onStep("services", 0, "Deploying the local model");
         job = await this.#json<Job>(
           `/api/jobs/${encodeURIComponent(job.id)}/retry`,
@@ -6858,6 +6942,7 @@ export class InstallerApi {
         }
         if (!replanned && !(retriedApply && retryableApply)) {
           replanned = true;
+          replanCause = job;
           onStep("services", 0, "Deploying the local model");
           job = await this.#json<Job>(
             `/api/jobs/${encodeURIComponent(job.id)}/retry`,
@@ -6867,7 +6952,13 @@ export class InstallerApi {
         }
       }
       if (!["queued", "running"].includes(job.state))
-        throw new Error(formatInstallJobFailure(job));
+        throw installJobError(
+          replanCause &&
+            job.errorCode === "LOCAL_MODELS_APPROVAL_REQUIRED" &&
+            planId === approved
+            ? replanCause
+            : job,
+        );
       await delay(pollDelayMs(pollStartedAt, this.#pollMs), undefined, {
         signal,
       });

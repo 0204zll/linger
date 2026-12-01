@@ -872,4 +872,41 @@ describe("SetupWindowModule", () => {
       await host.stop("quit");
     }
   });
+
+  it("forwards local_model_gpu_memory failure and gpuMemory counts through SETUP_IPC.state", async () => {
+    const gpuMemory = {
+      freeBytes: 8_268_000_000,
+      requiredBytes: 6_442_450_944,
+    };
+    const { host } = setupHost({
+      show: true,
+      localStatus: () => ({
+        available: true,
+        phase: "failed",
+        message: "Not enough free GPU memory.",
+        steps: ["prepare", "services", "connect", "agents"],
+        step: "services",
+        progress: 0.5,
+        attempt: 1,
+        localModels: { state: "unchecked" },
+        location: { path: "/tmp/linger", custom: false },
+        keys: { composio: false },
+        failure: "local_model_gpu_memory",
+        gpuMemory,
+      }),
+    });
+    await host.start();
+    try {
+      const window = state.windows[0]!;
+      const handler = state.ipcHandlers.get(SETUP_IPC.state)!;
+      const result = (await handler({
+        sender: window.webContents,
+        senderFrame: { url: "app://setup/" },
+      })) as SetupState;
+      expect(result.localServer.failure).toBe("local_model_gpu_memory");
+      expect(result.localServer.gpuMemory).toEqual(gpuMemory);
+    } finally {
+      await host.stop("quit");
+    }
+  });
 });

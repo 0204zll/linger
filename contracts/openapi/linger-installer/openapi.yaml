@@ -1158,6 +1158,20 @@ components:
         errorCauseCode:
           type: string
           description: Structured upstream cause code explaining why a local model plan or deployment step failed.
+        errorGpuMemory:
+          type: object
+          additionalProperties: false
+          required:
+            - freeBytes
+            - requiredBytes
+          description: Free and required GPU memory when the local model could not start because the graphics card lacked free memory.
+          properties:
+            freeBytes:
+              type: integer
+              minimum: 0
+            requiredBytes:
+              type: integer
+              minimum: 0
         errorReasons:
           type: array
           items: *a1

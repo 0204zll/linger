@@ -39,6 +39,8 @@ import {
 import type { runDaemonModelSource } from "./daemon-model-source.js";
 import {
   formatLocalmodelsFailureMessage,
+  type GpuMemoryShortfall,
+  gpuMemoryShortfall,
   localmodelsFailure,
   redactLocalmodelsOutput,
 } from "./localmodels-failure.js";
@@ -152,6 +154,7 @@ interface ObservedLibraryModel {
 interface ObservedFailedLibraryModel extends ObservedLibraryModel {
   errorCode?: string;
   errorDetail?: string;
+  errorGpuMemory?: GpuMemoryShortfall;
 }
 
 interface ObservedLibraryHost {
@@ -172,6 +175,24 @@ interface LibraryEventError {
   code?: string;
   detail?: string;
   message?: string;
+  gpuMemory?: GpuMemoryShortfall;
+}
+
+// Library refusals that say a memory pool lacks room; on a `gpu:<index>` pool
+// that memory is the graphics card's.
+const NO_ROOM_CODES = new Set(["LOAD_NO_ROOM", "MEMORY_INSUFFICIENT"]);
+
+// The free and needed GPU memory of a library error object (an error event or
+// a failed status row's `error`), when it refused for room on a GPU pool.
+function libraryGpuShortfall(
+  record: Record<string, unknown>,
+): GpuMemoryShortfall | undefined {
+  return typeof record.code === "string" &&
+    NO_ROOM_CODES.has(record.code.trim()) &&
+    typeof record.pool === "string" &&
+    /^gpu:\d+$/.test(record.pool)
+    ? gpuMemoryShortfall(record.free_bytes, record.need_bytes)
+    : undefined;
 }
 
 export function reasonCodeList(value: unknown): string[] {
@@ -499,7 +520,8 @@ function parseLibraryError(value: unknown): LibraryEventError | undefined {
   const message = read("message");
   const detail = read("detail");
   if (!code && !message && !detail) return undefined;
-  return { code, message, detail };
+  const gpuMemory = libraryGpuShortfall(record);
+  return { code, message, detail, ...(gpuMemory ? { gpuMemory } : {}) };
 }
 
 function nonNegativeInt(value: unknown): number {
@@ -592,8 +614,9 @@ async function observeLibraryModels(
         entry.error &&
         typeof entry.error === "object" &&
         !Array.isArray(entry.error)
-          ? (entry.error as { code?: unknown; detail?: unknown })
+          ? (entry.error as Record<string, unknown>)
           : undefined;
+      const errorGpuMemory = err ? libraryGpuShortfall(err) : undefined;
       failedModels.push({
         ...model,
         ...(typeof err?.code === "string" && err.code.trim()
@@ -602,6 +625,7 @@ async function observeLibraryModels(
         ...(typeof err?.detail === "string" && err.detail.trim()
           ? { errorDetail: err.detail.trim() }
           : {}),
+        ...(errorGpuMemory ? { errorGpuMemory } : {}),
       });
     }
   }
@@ -722,7 +746,10 @@ function libraryFailureOutcome(
       code: 1,
       state: "failed",
       message: formatLocalmodelsFailureMessage(actionPrefix, cause),
-      details: { code },
+      details: {
+        code,
+        ...(errEvent.gpuMemory ? { gpuMemory: errEvent.gpuMemory } : {}),
+      },
     };
   }
   const { code, cause, log } = localmodelsFailure(["library", verb], result);
@@ -733,6 +760,21 @@ function libraryFailureOutcome(
     state: "failed",
     message: formatLocalmodelsFailureMessage(actionPrefix, cause),
     details: { code: validErrorCode(code, "LOCAL_MODEL_LOAD_FAILED") },
+  };
+}
+
+// The cause code and any GPU memory shortfall of a failed library action, for
+// the outcome that asks the person to recover.
+function libraryFailureCause(outcome: InstallOutcome): {
+  causeCode?: string;
+  gpuMemory?: GpuMemoryShortfall;
+} {
+  const details = outcome.details as
+    | { code?: string; gpuMemory?: GpuMemoryShortfall }
+    | undefined;
+  return {
+    ...(details?.code ? { causeCode: details.code } : {}),
+    ...(details?.gpuMemory ? { gpuMemory: details.gpuMemory } : {}),
   };
 }
 
@@ -919,6 +961,7 @@ export async function prepareLocalModels(
     extra: {
       summary?: LocalModelsPlanSummary;
       causeCode?: string;
+      gpuMemory?: GpuMemoryShortfall;
       reasons?: string[];
     } = {},
   ): InstallOutcome => ({
@@ -928,6 +971,7 @@ export async function prepareLocalModels(
     details: {
       code,
       ...(extra.causeCode ? { causeCode: extra.causeCode } : {}),
+      ...(extra.gpuMemory ? { gpuMemory: extra.gpuMemory } : {}),
       ...(extra.summary ? { localModelsPlan: extra.summary } : {}),
       ...(extra.reasons?.length ? { reasons: extra.reasons } : {}),
     },
@@ -1142,7 +1186,12 @@ export async function prepareLocalModels(
             "LOCAL_MODELS_RECOVERY_REQUIRED",
             failed?.errorDetail ||
               `Local model ${modelId} did not finish loading.`,
-            { ...(failed?.errorCode ? { causeCode: failed.errorCode } : {}) },
+            {
+              ...(failed?.errorCode ? { causeCode: failed.errorCode } : {}),
+              ...(failed?.errorGpuMemory
+                ? { gpuMemory: failed.errorGpuMemory }
+                : {}),
+            },
           );
         }
       }
@@ -1158,10 +1207,11 @@ export async function prepareLocalModels(
           invoke,
         );
         if (loadFailure) {
-          return action("LOCAL_MODELS_RECOVERY_REQUIRED", loadFailure.message, {
-            causeCode: (loadFailure.details as { code?: string } | undefined)
-              ?.code,
-          });
+          return action(
+            "LOCAL_MODELS_RECOVERY_REQUIRED",
+            loadFailure.message,
+            libraryFailureCause(loadFailure),
+          );
         }
       } else if (
         failedModel &&
@@ -1177,11 +1227,7 @@ export async function prepareLocalModels(
           return action(
             "LOCAL_MODELS_RECOVERY_REQUIRED",
             unloadFailure.message,
-            {
-              causeCode: (
-                unloadFailure.details as { code?: string } | undefined
-              )?.code,
-            },
+            libraryFailureCause(unloadFailure),
           );
         }
         const loadFailure = await runLoadLibraryModel(
@@ -1191,10 +1237,11 @@ export async function prepareLocalModels(
           invoke,
         );
         if (loadFailure) {
-          return action("LOCAL_MODELS_RECOVERY_REQUIRED", loadFailure.message, {
-            causeCode: (loadFailure.details as { code?: string } | undefined)
-              ?.code,
-          });
+          return action(
+            "LOCAL_MODELS_RECOVERY_REQUIRED",
+            loadFailure.message,
+            libraryFailureCause(loadFailure),
+          );
         }
       } else {
         const { outcome: downloadFailure, resultRow } =
@@ -1203,11 +1250,7 @@ export async function prepareLocalModels(
           return action(
             "LOCAL_MODELS_RECOVERY_REQUIRED",
             downloadFailure.message,
-            {
-              causeCode: (
-                downloadFailure.details as { code?: string } | undefined
-              )?.code,
-            },
+            libraryFailureCause(downloadFailure),
           );
         }
         if (resultRow?.state === "idle") {
@@ -1224,11 +1267,25 @@ export async function prepareLocalModels(
                   typeof (rawNote as { code?: unknown }).code === "string"
                 ? (rawNote as { code: string }).code
                 : undefined;
-          return action(
-            "LOCAL_MODELS_RECOVERY_REQUIRED",
-            "The local model finished downloading, but there was not enough free memory to load it right now. Free memory and retry.",
-            { ...(note ? { causeCode: note } : {}) },
-          );
+          // The download's note names no pool or byte counts; loading once
+          // more either succeeds now or refuses with them.
+          const loadFailure =
+            note === "NO_ROOM_TO_LOAD"
+              ? await runLoadLibraryModel(home, modelId, options, invoke)
+              : undefined;
+          if (note !== "NO_ROOM_TO_LOAD" || loadFailure) {
+            const { gpuMemory } = loadFailure
+              ? libraryFailureCause(loadFailure)
+              : {};
+            return action(
+              "LOCAL_MODELS_RECOVERY_REQUIRED",
+              "The local model finished downloading, but there was not enough free memory to load it right now. Free memory and retry.",
+              {
+                ...(note ? { causeCode: note } : {}),
+                ...(gpuMemory ? { gpuMemory } : {}),
+              },
+            );
+          }
         }
       }
 

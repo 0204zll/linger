@@ -530,8 +530,14 @@ Gateway and runs Agents. The daemon exits with the app.
   `LOCAL_MODELS_RECOVERY_REQUIRED` failure says the local model service didn't
   start or couldn't be verified and ends with
   `Details (<errorCauseCode>): <job message>`, which carries the localmodels
-  tool's own reason; only `INSUFFICIENT_VRAM` (or `VRAM_INSUFFICIENT`) blames
-  GPU memory. While installing or resuming, `LocalServer`
+  tool's own reason; only `INSUFFICIENT_VRAM`, `VRAM_INSUFFICIENT`,
+  `STACK_VRAM_INSUFFICIENT`, or a job with `errorGpuMemory` (a `library`
+  refusal such as `LOAD_NO_ROOM` on a `gpu:<index>` pool) blames GPU memory.
+  That failure is not retried on the same plan, since the GPU is still busy a moment later; the install replans once
+  (a replan that only offers the plan that just failed keeps that failure as
+  the reason), and if it still fails the error carries `local_model_gpu_memory` so the
+  setup page says it in the person's language, with the free and needed GPU
+  memory in GiB when the installer job has `errorGpuMemory`. While installing or resuming, `LocalServer`
   emits `local-server.busy` so `PowerGuard` keeps the system from suspending
   mid-download without toggling the saved `preventSleep` preference. An install that stopped
   before the computer enrolled is not resumed: setup shows again and Install

@@ -351,7 +351,16 @@ loads (`library load --jsonl`) the approved model directly without `stack` or
 `setup binding`; structured failures carry their `causeCode` in
 `details.causeCode` (a `stack-error/v1` without one gives its `code`, and its
 own `message` follows the known explanation of its cause instead of being
-replaced by it), and an unreadable saved plan returns
+replaced by it). A `LOAD_NO_ROOM` or `MEMORY_INSUFFICIENT` library refusal on a
+`gpu:<index>` pool, from a load or from a failed status row of a load it
+joined, also passes its `free_bytes`/`need_bytes` on as `details.gpuMemory`,
+which the installer publishes as the job's `errorGpuMemory`. A download that
+stays `idle` with the note `NO_ROOM_TO_LOAD` (which names no pool or counts) is
+loaded once more, so the outcome either succeeds or keeps that note as its
+`causeCode` with the load refusal's counts; `localmodelsFailure` likewise reads `STACK_VRAM_INSUFFICIENT`
+with its byte counts from `stack-error/v1` (`freeBytes`/`requiredBytes`, guard
+or execution) and `stack-result/v1` (`free_bytes`/`required_bytes`, with or
+without `event`). An unreadable saved plan returns
 `LOCAL_MODELS_RECOVERY_REQUIRED` with `STACK_PLAN_INVALID`.
 `localModelsEnvironment` derives `PI_CODING_AGENT_DIR`, bundled `LINGER_PI_PATH`,
 and `LINGER_LOCAL_MODELS_REVISION` directly from `model-source.json` whenever

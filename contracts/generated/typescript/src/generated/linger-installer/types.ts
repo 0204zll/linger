@@ -661,6 +661,11 @@ export interface components {
       errorCode?: string;
       /** @description Structured upstream cause code explaining why a local model plan or deployment step failed. */
       errorCauseCode?: string;
+      /** @description Free and required GPU memory when the local model could not start because the graphics card lacked free memory. */
+      errorGpuMemory?: {
+        freeBytes: number;
+        requiredBytes: number;
+      };
       /** @description Structured upstream reason codes explaining why a local model binding or setup step is not ready. */
       errorReasons?: string[];
       cancelRequested?: boolean;

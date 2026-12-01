@@ -56,7 +56,13 @@ interface FakeModelRow {
   fits_now?: boolean;
   availability?: { downloadable: boolean; reason?: { code: string } };
   license?: string;
-  error?: { code?: string; detail?: string };
+  error?: {
+    code?: string;
+    detail?: string;
+    pool?: string;
+    need_bytes?: number;
+    free_bytes?: number;
+  };
 }
 
 function libraryStatusOutput(
@@ -376,6 +382,194 @@ test("reloads an idle approved model instead of re-downloading", async () => {
   ]);
 });
 
+test("carries the free and needed GPU memory when a library load has no room on a GPU", async () => {
+  const freeBytes = Math.round(7.7 * 1024 ** 3);
+  const needBytes = 6 * 1024 ** 3;
+  for (const [pool, gpuMemory] of [
+    ["gpu:0", { freeBytes, requiredBytes: needBytes }],
+    ["system", undefined],
+    ["unified", undefined],
+  ] as const) {
+    const f = await fixture([
+      { id: MODEL_ID, state: "idle", recommended: true, fits_now: true },
+    ]);
+    const first = await prepareLocalModels(f.instance, f.options, {
+      localmodels: f.call,
+    });
+    const planId = (
+      first?.details as { localModelsPlan: LocalModelsPlanSummary }
+    ).localModelsPlan.planId;
+    const original = f.call.getMockImplementation()!;
+    f.call.mockImplementation(async (...a) => {
+      if (a[1][1] !== "load") return original(...a);
+      const line = JSON.stringify({
+        schema: "localmodels.library-event/v1",
+        event: "error",
+        code: "LOAD_NO_ROOM",
+        detail: "not enough free memory to load the model",
+        model: MODEL_ID,
+        pool,
+        need_bytes: needBytes,
+        free_bytes: freeBytes,
+        min_need_bytes: needBytes,
+        shortfall_bytes: 0,
+        can_force: false,
+      });
+      a[2]?.onOutput?.(`${line}\n`);
+      return { code: 2, stdout: `${line}\n`, stderr: "" };
+    });
+    const outcome = await prepareLocalModels(
+      f.instance,
+      { ...f.options, localModelsApproval: planId },
+      { localmodels: f.call },
+    );
+    expect(outcome).toMatchObject({
+      code: 4,
+      details: {
+        code: "LOCAL_MODELS_RECOVERY_REQUIRED",
+        causeCode: "LOAD_NO_ROOM",
+      },
+    });
+    expect(
+      (outcome?.details as { gpuMemory?: unknown } | undefined)?.gpuMemory,
+    ).toEqual(gpuMemory);
+  }
+});
+
+// A `library load` that refuses for lack of room in a memory pool.
+function noRoom(pool: string) {
+  const line = JSON.stringify({
+    schema: "localmodels.library-event/v1",
+    event: "error",
+    code: "LOAD_NO_ROOM",
+    detail: "not enough free memory to load the model",
+    pool,
+    need_bytes: 6 * 1024 ** 3,
+    free_bytes: Math.round(7.7 * 1024 ** 3),
+  });
+  return { code: 2, stdout: `${line}\n`, stderr: "" };
+}
+
+test("loads once more after a download stays idle for room, keeping a GPU refusal's counts", async () => {
+  for (const [load, gpuMemory] of [
+    [
+      noRoom("gpu:0"),
+      { freeBytes: Math.round(7.7 * 1024 ** 3), requiredBytes: 6 * 1024 ** 3 },
+    ],
+    [noRoom("system"), undefined],
+    [noRoom("unified"), undefined],
+    ["loaded", undefined],
+  ] as const) {
+    const f = await fixture();
+    const first = await prepareLocalModels(f.instance, f.options, {
+      localmodels: f.call,
+    });
+    const planId = (
+      first?.details as { localModelsPlan: LocalModelsPlanSummary }
+    ).localModelsPlan.planId;
+    f.call.mockImplementation(async (_home, args, options) => {
+      if (args[1] === "status") {
+        return {
+          code: 0,
+          stdout: libraryStatusOutput([
+            {
+              id: MODEL_ID,
+              state: "absent",
+              recommended: true,
+              fits_now: true,
+            },
+          ]),
+          stderr: "",
+        };
+      }
+      if (args[1] === "load") {
+        if (load !== "loaded") return load;
+        return { code: 0, stdout: "", stderr: "" };
+      }
+      const line = JSON.stringify({
+        schema: "localmodels.library-event/v1",
+        event: "result",
+        ok: true,
+        model: {
+          id: MODEL_ID,
+          state: "idle",
+          note: { code: "NO_ROOM_TO_LOAD" },
+        },
+      });
+      options?.onOutput?.(`${line}\n`);
+      return { code: 0, stdout: `${line}\n`, stderr: "" };
+    });
+    const outcome = await prepareLocalModels(
+      f.instance,
+      { ...f.options, localModelsApproval: planId },
+      { localmodels: f.call },
+    );
+    expect(f.call.mock.calls.map(([, args]) => args[1])).toContain("load");
+    if (load === "loaded") {
+      expect(outcome).toBeUndefined();
+      continue;
+    }
+    expect(outcome).toMatchObject({
+      code: 4,
+      details: {
+        code: "LOCAL_MODELS_RECOVERY_REQUIRED",
+        causeCode: "NO_ROOM_TO_LOAD",
+      },
+    });
+    expect(
+      (outcome?.details as { gpuMemory?: unknown } | undefined)?.gpuMemory,
+    ).toEqual(gpuMemory);
+  }
+});
+
+test("keeps the GPU counts of a joined load that fails for room", async () => {
+  const f = await fixture([
+    { id: MODEL_ID, state: "idle", recommended: true, fits_now: true },
+  ]);
+  const first = await prepareLocalModels(f.instance, f.options, {
+    localmodels: f.call,
+  });
+  const planId = (first?.details as { localModelsPlan: LocalModelsPlanSummary })
+    .localModelsPlan.planId;
+  let checks = 0;
+  f.call.mockImplementation(async (_home, args) => {
+    if (args[1] !== "status") return { code: 0, stdout: "{}", stderr: "" };
+    checks += 1;
+    return {
+      code: 0,
+      stdout: libraryStatusOutput([
+        checks === 1
+          ? { id: MODEL_ID, state: "loading", recommended: true }
+          : {
+              id: MODEL_ID,
+              state: "failed",
+              recommended: true,
+              error: {
+                code: "LOAD_NO_ROOM",
+                detail: "not enough free memory to load the model",
+                pool: "gpu:0",
+                need_bytes: 6 * 1024 ** 3,
+                free_bytes: 7 * 1024 ** 3,
+              },
+            },
+      ]),
+      stderr: "",
+    };
+  });
+  const outcome = await prepareLocalModels(
+    f.instance,
+    { ...f.options, localModelsApproval: planId },
+    { localmodels: f.call, loadingPollMs: 1 },
+  );
+  expect(outcome).toMatchObject({
+    details: {
+      code: "LOCAL_MODELS_RECOVERY_REQUIRED",
+      causeCode: "LOAD_NO_ROOM",
+      gpuMemory: { freeBytes: 7 * 1024 ** 3, requiredBytes: 6 * 1024 ** 3 },
+    },
+  });
+});
+
 test("reports recovery required when download finishes idle with NO_ROOM_TO_LOAD", async () => {
   const f = await fixture();
   const first = await prepareLocalModels(f.instance, f.options, {
@@ -393,6 +587,7 @@ test("reports recovery required when download finishes idle with NO_ROOM_TO_LOAD
         stderr: "",
       };
     }
+    if (args[1] === "load") return noRoom("system");
     const line = JSON.stringify({
       schema: "localmodels.library-event/v1",
       event: "result",
@@ -1287,6 +1482,7 @@ test("prepareLocalModels extracts structured note.code on idle download and pers
         if (args[1] === "status") {
           return { code: 0, stdout: JSON.stringify(baseStatus), stderr: "" };
         }
+        if (args[1] === "load") return noRoom("system");
         const line = JSON.stringify({
           event: "result",
           model: {

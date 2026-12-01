@@ -4649,6 +4649,8 @@
         const head = Math.ceil((max - 1) * 0.4);
         return value.slice(0, head) + "…" + value.slice(-(max - 1 - head));
       };
+      // GiB with one decimal, as localmodels counts GPU memory.
+      const gib = (bytes) => (bytes / 1024 ** 3).toFixed(1) + " GB";
       // Why the installation stopped: in the page's words when the main
       // process names the reason, else the message it passed on.
       const failureText = (local) =>
@@ -4658,7 +4660,14 @@
             ? t("runtimeLookupUnreachable")
             : local.failure === "installer_unreachable"
               ? t("installerUnreachable")
-              : local.message;
+              : local.failure === "local_model_gpu_memory"
+                ? local.gpuMemory
+                  ? t("localModelGpuMemoryCounts", {
+                      free: gib(local.gpuMemory.freeBytes),
+                      needed: gib(local.gpuMemory.requiredBytes),
+                    })
+                  : t("localModelGpuMemory")
+                : local.message;
       // What step 1 offers first: the local model when the localmodels tool
       // picked it for this computer and no subscription runtime is signed
       // in already; else the subscription, also while the check runs. BYOK

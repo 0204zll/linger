@@ -203,6 +203,8 @@
     "runtimeLookupTimedOut": "检查 AI 运行环境超时。",
     "runtimeLookupUnreachable": "与安装程序的连接中断了。",
     "installerUnreachable": "无法重新连接到正在进行的安装。",
+    "localModelGpuMemory": "显卡显存不够。关掉占用显卡的程序后返回重试，或者换一种 AI 运行方式。",
+    "localModelGpuMemoryCounts": "显卡显存不够（当前空闲 {free}，需要 {needed}）。关掉占用显卡的程序后返回重试，或者换一种 AI 运行方式。",
     "backToChoices": "返回选择",
     "reportIssue": "报告问题",
     "showLogs": "查看日志",
