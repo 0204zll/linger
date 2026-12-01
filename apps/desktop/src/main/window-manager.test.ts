@@ -264,6 +264,8 @@ function setup(
     background?: boolean;
     localServerResumable?: (serverUrl: string) => Promise<boolean>;
     microphoneAccess?: MicrophoneAccessApi;
+    hideOnClose?: () => boolean | Promise<boolean>;
+    requestQuit?: () => void | Promise<void>;
   } = {},
 ) {
   const logs: Array<{
@@ -288,6 +290,8 @@ function setup(
     preload: "/preload.cjs",
     shellPreload: "/shell.cjs",
     background: options.background ?? false,
+    ...(options.hideOnClose ? { hideOnClose: options.hideOnClose } : {}),
+    ...(options.requestQuit ? { requestQuit: options.requestQuit } : {}),
     ...(options.localServerResumable
       ? { localServerResumable: options.localServerResumable }
       : {}),
@@ -1610,6 +1614,89 @@ describe("WindowManagerModule", () => {
         Object.defineProperty(process, "platform", platform);
       }
     }
+  });
+
+  it("requests quit instead of hiding when hideOnClose returns false (e.g. Linux without tray)", async () => {
+    let hideOnClose = false;
+    const requestQuit = vi.fn();
+    const { host } = setup(
+      { serverUrl: "http://localhost:3000" },
+      {
+        hideOnClose: () => hideOnClose,
+        requestQuit,
+      },
+    );
+    await host.start();
+    const win = state.windows.at(-1)!;
+
+    const noTrayClose = { preventDefault: vi.fn() };
+    win.emit("close", noTrayClose);
+    expect(noTrayClose.preventDefault).toHaveBeenCalledOnce();
+    expect(requestQuit).toHaveBeenCalledTimes(1);
+    expect(win.hide).not.toHaveBeenCalled();
+
+    hideOnClose = true;
+    const trayClose = { preventDefault: vi.fn() };
+    win.emit("close", trayClose);
+    expect(trayClose.preventDefault).toHaveBeenCalledOnce();
+    expect(requestQuit).toHaveBeenCalledTimes(1);
+    expect(win.hide).toHaveBeenCalledTimes(1);
+    await host.stop("quit");
+  });
+
+  it("handles async hideOnClose probes and ignores re-entrant closes while probing or confirming quit", async () => {
+    let resolveProbe!: (value: boolean) => void;
+    let resolveQuit!: () => void;
+    const hideOnClose = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveProbe = resolve;
+        }),
+    );
+    const requestQuit = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveQuit = resolve;
+        }),
+    );
+    const { host } = setup(
+      { serverUrl: "http://localhost:3000" },
+      { hideOnClose, requestQuit },
+    );
+    await host.start();
+    const win = state.windows.at(-1)!;
+
+    const firstClose = { preventDefault: vi.fn() };
+    const duplicateDuringProbe = { preventDefault: vi.fn() };
+    win.emit("close", firstClose);
+    win.emit("close", duplicateDuringProbe);
+    expect(firstClose.preventDefault).toHaveBeenCalledOnce();
+    expect(duplicateDuringProbe.preventDefault).toHaveBeenCalledOnce();
+    expect(hideOnClose).toHaveBeenCalledTimes(1);
+
+    resolveProbe(false);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(requestQuit).toHaveBeenCalledTimes(1);
+
+    // Re-entrant close while quit confirmation dialog is still open must be ignored.
+    const duplicateDuringQuit = { preventDefault: vi.fn() };
+    win.emit("close", duplicateDuringQuit);
+    expect(duplicateDuringQuit.preventDefault).toHaveBeenCalledOnce();
+    expect(hideOnClose).toHaveBeenCalledTimes(1);
+    expect(requestQuit).toHaveBeenCalledTimes(1);
+
+    // Once quit prompt cancels/finishes, a later close probes again and can hide.
+    resolveQuit();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const laterClose = { preventDefault: vi.fn() };
+    win.emit("close", laterClose);
+    expect(hideOnClose).toHaveBeenCalledTimes(2);
+    resolveProbe(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(win.hide).toHaveBeenCalledTimes(1);
+    await host.stop("quit");
   });
 });
 

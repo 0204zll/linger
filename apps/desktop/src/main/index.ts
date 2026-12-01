@@ -273,11 +273,17 @@ async function main(): Promise<void> {
   });
   // Until this computer is connected, the setup window comes first.
   const needsSetup = !config.get().computerId;
+  const tray = new TrayModule({ quit: () => void quit() });
   const windows = new WindowManagerModule({
     preload: path.join(here, "../preload/index.cjs"),
     shellPreload: path.join(here, "../preload/shell.cjs"),
     background: background || needsSetup,
     localServerResumable: (url) => localServer.isStarting(url),
+    hideOnClose: () =>
+      process.platform !== "linux" || setup.visible()
+        ? true
+        : tray.checkAvailable(),
+    requestQuit: () => quit(),
     ...(process.platform === "darwin"
       ? {
           microphoneAccess: {
@@ -330,6 +336,7 @@ async function main(): Promise<void> {
         app.setLoginItemSettings({ openAtLogin: on, args: ["--background"] }),
     },
     driverUpdater,
+    onClosedWithoutApp: () => app.quit(),
     ...(process.platform === "darwin"
       ? {
           permissions: new MacPermissions({
@@ -478,7 +485,7 @@ async function main(): Promise<void> {
     }),
     setup,
     updater,
-    new TrayModule({ quit: () => void quit() }),
+    tray,
     new DesktopIpcModule({
       defaultDisplayName,
       ...(desktopPermissions ? { permissions: desktopPermissions } : {}),
@@ -504,7 +511,8 @@ async function main(): Promise<void> {
     } else showApp();
   });
   app.on("activate", showApp);
-  // Closing the window only hides it; the tray keeps the app running.
+  // Closing the main window hides to the tray when available; quitting is
+  // triggered explicitly from Setup/main close handlers or the tray menu.
   app.on("window-all-closed", () => {});
   const relaunchApp = async (): Promise<void> => {
     if (!macAppBundle) {

@@ -82,6 +82,11 @@ export interface WindowManagerOptions {
   // macOS system microphone permission gate so getUserMedia asks or denies
   // instead of silently receiving zero-filled PCM buffers from CoreAudio.
   readonly microphoneAccess?: MicrophoneAccessApi;
+  // Whether closing the main window should hide it to the tray (default: true).
+  // When false (for example on Linux without a system tray), closing quits.
+  readonly hideOnClose?: () => boolean | Promise<boolean>;
+  // Requests app quit when the main window closes without a tray to hide to.
+  readonly requestQuit?: () => void | Promise<void>;
 }
 
 export interface WindowBounds {
@@ -263,7 +268,7 @@ const extractAssetPaths = (documentHtml: string): string[] => {
 
 // The main window. Native window controls stay native (macOS
 // traffic lights, the Windows caption overlay); Linux gets drawn controls.
-// Closing hides the window; the tray keeps the app running.
+// Closing hides to the tray when available, or quits when no tray can reopen it.
 export class WindowManagerModule implements Module {
   readonly name = "WindowManager";
   readonly dependsOn = ["Config", "Language"];
@@ -273,6 +278,7 @@ export class WindowManagerModule implements Module {
   #titlebar: WebContentsView | undefined;
   #content: WebContentsView | undefined;
   #quitting = false;
+  #handlingClose = false;
   #openFromSetupAt: number | undefined;
   #pendingTargetOrigin: string | undefined;
   #showingShellPage: WindowLoadState["showingShellPage"] = "none";
@@ -670,7 +676,34 @@ export class WindowManagerModule implements Module {
       this.#ctx!.config.update({ window: { x, y, width, height } });
       if (this.#quitting) return;
       event.preventDefault();
-      window.hide();
+      if (this.#handlingClose) return;
+      const hideDecision = this.#options.hideOnClose?.() ?? true;
+      if (typeof hideDecision === "boolean") {
+        if (hideDecision) {
+          window.hide();
+          return;
+        }
+        this.#quitFromClose(window);
+        return;
+      }
+      this.#handlingClose = true;
+      void hideDecision
+        .then(
+          async (shouldHide) => {
+            if (this.#quitting || window.isDestroyed()) return;
+            if (shouldHide) {
+              window.hide();
+              return;
+            }
+            await this.#quitFromCloseInner(window);
+          },
+          () => {
+            if (!this.#quitting && !window.isDestroyed()) window.hide();
+          },
+        )
+        .finally(() => {
+          this.#handlingClose = false;
+        });
     });
     window.on("closed", () => {
       clearLayoutTimers();
@@ -687,12 +720,35 @@ export class WindowManagerModule implements Module {
         this.#showingShellPage = "none";
         this.#loadFailed = false;
         this.#pendingShow = false;
+        this.#handlingClose = false;
       }
     });
 
     void titlebar?.webContents
       .loadURL(`${SHELL_ORIGIN}/titlebar`)
       .catch(() => undefined);
+  }
+
+  #quitFromClose(window: BaseWindow): void {
+    const pending = this.#quitFromCloseInner(window);
+    if (pending) {
+      this.#handlingClose = true;
+      void pending.finally(() => {
+        this.#handlingClose = false;
+      });
+    }
+  }
+
+  #quitFromCloseInner(window: BaseWindow): Promise<void> | undefined {
+    if (this.#options.requestQuit) {
+      const result = this.#options.requestQuit();
+      return result instanceof Promise ? result : undefined;
+    }
+    if (!window.isDestroyed()) {
+      this.#quitting = true;
+      window.close();
+    }
+    return undefined;
   }
 
   #scheduleRevealFallback(): void {

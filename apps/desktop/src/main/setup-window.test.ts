@@ -148,6 +148,15 @@ function setupHost(options: {
   show: boolean | ((config: ConfigStore) => boolean);
   localStatus?: () => LocalServerStatus;
   refreshLocationSpace?: () => Promise<void>;
+  mainWindowVisible?: () => boolean;
+  onClosedWithoutApp?: () => void;
+  driverInstallPhase?:
+    | "idle"
+    | "downloading"
+    | "verifying"
+    | "installing"
+    | "reboot_required"
+    | "failed";
 }) {
   const config = new ConfigStore(path.join(tempDirectory(), "config.json"), {
     ...(options.initialComputerId
@@ -196,6 +205,16 @@ function setupHost(options: {
     show:
       typeof showOption === "function" ? () => showOption(config) : showOption,
     loginItem: { get: () => false, set: () => {} },
+    ...(options.driverInstallPhase
+      ? {
+          driverUpdater: {
+            installState: () => ({ phase: options.driverInstallPhase }),
+          } as never,
+        }
+      : {}),
+    ...(options.onClosedWithoutApp
+      ? { onClosedWithoutApp: options.onClosedWithoutApp }
+      : {}),
   });
   const host = new ModuleHost(
     [
@@ -216,7 +235,18 @@ function setupHost(options: {
         ...stubModule("PowerGuard"),
         ...({ alwaysOn: () => false } as Record<string, unknown>),
       },
-      stubModule("WindowManager"),
+      {
+        ...stubModule("WindowManager"),
+        ...({
+          window: () =>
+            options.mainWindowVisible
+              ? {
+                  isDestroyed: () => false,
+                  isVisible: () => options.mainWindowVisible!(),
+                }
+              : undefined,
+        } as Record<string, unknown>),
+      },
       stubModule("WorkspaceGrants"),
       localServer,
       setup,
@@ -596,6 +626,154 @@ describe("SetupWindowModule", () => {
       expect(reopened.windowShown).toBe(false);
     } finally {
       await host.stop("quit");
+    }
+  });
+
+  it("calls onClosedWithoutApp when closing Set Up Linger before install or after failure", async () => {
+    for (const phase of ["idle", "failed"] as const) {
+      state.windows.length = 0;
+      const onClosedWithoutApp = vi.fn();
+      const { host } = setupHost({
+        show: true,
+        localStatus: () => ({
+          available: true,
+          phase,
+          message: "",
+          steps: ["prepare", "services", "connect", "agents"],
+          step: "prepare",
+          progress: 0,
+          attempt: 0,
+          localModels: { state: "unchecked" },
+          location: { path: "/tmp/linger", custom: false },
+          keys: { composio: false },
+        }),
+        onClosedWithoutApp,
+      });
+      await host.start();
+      state.windows[0]!.close();
+      expect(onClosedWithoutApp).toHaveBeenCalledTimes(1);
+      await host.stop("quit");
+    }
+  });
+
+  it("does not call onClosedWithoutApp when installing, enrolled, main window is visible, or stopping", async () => {
+    for (const phase of ["preparing", "installing", "ready"] as const) {
+      state.windows.length = 0;
+      const onClosedWithoutApp = vi.fn();
+      const { host } = setupHost({
+        show: true,
+        localStatus: () => ({
+          available: true,
+          phase,
+          message: "",
+          steps: ["prepare", "services", "connect", "agents"],
+          step: "prepare",
+          progress: 0,
+          attempt: 0,
+          localModels: { state: "unchecked" },
+          location: { path: "/tmp/linger", custom: false },
+          keys: { composio: false },
+        }),
+        onClosedWithoutApp,
+      });
+      await host.start();
+      state.windows[0]!.close();
+      expect(onClosedWithoutApp).not.toHaveBeenCalled();
+      await host.stop("quit");
+    }
+
+    // Already enrolled.
+    state.windows.length = 0;
+    const enrolledQuit = vi.fn();
+    const enrolled = setupHost({
+      initialComputerId: "cmp_1",
+      show: true,
+      onClosedWithoutApp: enrolledQuit,
+    });
+    await enrolled.host.start();
+    state.windows[0]!.close();
+    expect(enrolledQuit).not.toHaveBeenCalled();
+    await enrolled.host.stop("quit");
+
+    // Main window already visible.
+    state.windows.length = 0;
+    const visibleMainQuit = vi.fn();
+    const visibleMain = setupHost({
+      show: true,
+      mainWindowVisible: () => true,
+      onClosedWithoutApp: visibleMainQuit,
+    });
+    await visibleMain.host.start();
+    state.windows[0]!.close();
+    expect(visibleMainQuit).not.toHaveBeenCalled();
+    await visibleMain.host.stop("quit");
+
+    // Host stop destroys setup window without re-triggering quit.
+    state.windows.length = 0;
+    const stopQuit = vi.fn();
+    const stopping = setupHost({
+      show: true,
+      onClosedWithoutApp: stopQuit,
+    });
+    await stopping.host.start();
+    const win = state.windows[0]!;
+    win.destroy.mockImplementationOnce(() => {
+      win.destroyed = true;
+      win.emit("closed");
+    });
+    await stopping.host.stop("quit");
+    expect(stopQuit).not.toHaveBeenCalled();
+
+    // Active Windows NVIDIA driver installation must not be aborted on close.
+    for (const driverInstallPhase of [
+      "downloading",
+      "verifying",
+      "installing",
+    ] as const) {
+      state.windows.length = 0;
+      const driverQuit = vi.fn();
+      const driverHost = setupHost({
+        show: true,
+        driverInstallPhase,
+        onClosedWithoutApp: driverQuit,
+      });
+      await driverHost.host.start();
+      state.windows[0]!.close();
+      expect(driverQuit).not.toHaveBeenCalled();
+      await driverHost.host.stop("quit");
+    }
+
+    // Active subscription runtime install or sign-in must not be aborted on close.
+    for (const runtimeState of ["installing", "signing_in"] as const) {
+      state.windows.length = 0;
+      const runtimeQuit = vi.fn();
+      const runtimeHost = setupHost({
+        show: true,
+        localStatus: () => ({
+          available: true,
+          phase: "idle",
+          message: "",
+          steps: ["prepare", "services", "connect", "agents"],
+          step: "prepare",
+          progress: 0,
+          attempt: 0,
+          localModels: { state: "unchecked" },
+          location: { path: "/tmp/linger", custom: false },
+          keys: { composio: false },
+          runtimes: [
+            {
+              id: "claude",
+              label: "Claude Code",
+              state: runtimeState,
+            } as never,
+          ],
+        }),
+        onClosedWithoutApp: runtimeQuit,
+      });
+      await runtimeHost.host.start();
+      state.windows[0]!.close();
+      expect(runtimeQuit).not.toHaveBeenCalled();
+      await runtimeHost.host.stop("quit");
     }
   });
 });

@@ -692,10 +692,16 @@ Gateway and runs Agents. The daemon exits with the app.
   Windows uses `titleBarOverlay`, Linux draws its own controls. The title bar
   shows only the name Linger: no navigation buttons and no server address.
   Closing hides
-  the window to the tray. Closing the setup window does not quit either: an
-  installation keeps running, and opening Linger again (a second launch, the
-  Dock, the tray) shows setup until the computer is enrolled
-  (`app-window.ts`), the main window after. The main window's server form
+  the window to the tray when a tray host can reopen it; on Linux,
+  `TrayModule.checkAvailable()` probes `org.freedesktop.DBus.NameHasOwner` and
+  `IsStatusNotifierHostRegistered` live on close (`src/main/linux-tray-probe.ts`),
+  and closes trigger an orderly quit instead of hiding when no StatusNotifierHost
+  is registered. Closing the setup window quits the app while un-enrolled and
+  idle/failed, and stays alive when an installation (`preparing`/`installing`/`ready`),
+  subscription runtime install/sign-in, Windows NVIDIA driver install, or visible
+  main window is active; opening Linger again (a second launch, the Dock, the
+  tray) shows setup until the computer is enrolled (`app-window.ts`), the main
+  window after. The main window's server form
   without a server says Back to Setup instead of Cancel.
   Main window loading policy (`windowLoadDecision` in `src/main/navigation.ts`):
   all server loads (`boot`, `local_ready`, `resume_ready`, `resume_revived`,

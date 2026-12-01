@@ -32,6 +32,7 @@ import {
   type TrayArtwork,
 } from "./tray-icon.js";
 import { trayMenu, type TrayAction, type TrayMenuItem } from "./tray-menu.js";
+import { probeLinuxStatusNotifierHost } from "./linux-tray-probe.js";
 import { trayMessages } from "./tray.messages.js";
 import type { UpdaterModule } from "./updater.js";
 import type { WindowManagerModule } from "./window-manager.js";
@@ -39,6 +40,9 @@ import type { WindowManagerModule } from "./window-manager.js";
 export interface TrayOptions {
   // Owned by the app lifecycle.
   readonly quit: () => void;
+  // Linux-only probe for a registered StatusNotifierHost; defaults to
+  // probing org.kde.StatusNotifierWatcher over the session D-Bus.
+  readonly probeLinuxTray?: () => Promise<boolean | undefined>;
 }
 
 const BUSY_FRAME_MS = 400;
@@ -107,6 +111,7 @@ export class TrayModule implements Module {
   readonly #options: TrayOptions;
   #ctx: ModuleContext | undefined;
   #tray: Tray | undefined;
+  #started = false;
   #frame = 0;
   #animation: NodeJS.Timeout | undefined;
   readonly #icons = new Map<string, NativeImage>();
@@ -119,6 +124,7 @@ export class TrayModule implements Module {
 
   async start(ctx: ModuleContext): Promise<void> {
     this.#ctx = ctx;
+    this.#started = false;
     const setup = ctx.get<SetupWindowModule>("SetupWindow");
     try {
       if (headless()) throw new Error("No display");
@@ -130,6 +136,7 @@ export class TrayModule implements Module {
     } catch (error) {
       ctx.log.warn("tray.unavailable", { error: String(error) });
     }
+    this.#started = true;
     const onThemeUpdated = (): void => {
       if (this.#computerUseApps().length > 0) this.#refresh();
     };
@@ -146,10 +153,35 @@ export class TrayModule implements Module {
   }
 
   async stop(): Promise<void> {
+    this.#started = false;
     for (const off of this.#unsubscribe.splice(0)) off();
     clearInterval(this.#animation);
     this.#tray?.destroy();
     this.#tray = undefined;
+  }
+
+  // Live check for whether a visible system tray can reopen a hidden window.
+  // Probed on demand rather than cached at startup so Linux sessions that start
+  // Linger before the panel/AppIndicator extension (or toggle the panel later)
+  // always observe current StatusNotifierHost availability.
+  async checkAvailable(): Promise<boolean> {
+    if (this.#started && !this.#tray) return false;
+    if (process.platform !== "linux") return true;
+    try {
+      const probe =
+        this.#options.probeLinuxTray ?? probeLinuxStatusNotifierHost;
+      const available = await probe();
+      if (available === false) {
+        this.#ctx?.log.warn("tray.linux_host_unavailable");
+        return false;
+      }
+      return true;
+    } catch (error) {
+      this.#ctx?.log.warn("tray.linux_host_probe_failed", {
+        error: String(error),
+      });
+      return true;
+    }
   }
 
   #status() {

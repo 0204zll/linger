@@ -75,6 +75,9 @@ export interface SetupWindowOptions {
   // macOS only.
   readonly permissions?: MacPermissions;
   readonly driverUpdater?: DriverUpdaterHost;
+  // Called when the user closes the first-run setup window before installing
+  // or opening the main app window, so the app quits instead of idling hidden.
+  readonly onClosedWithoutApp?: () => void;
 }
 
 const SETUP_URL = "app://setup/";
@@ -103,6 +106,7 @@ export class SetupWindowModule implements Module {
   #ctx: ModuleContext | undefined;
   #window: BrowserWindow | undefined;
   #windowShown = false;
+  #stopping = false;
   #signedIn = false;
   // The runtime's sign-in was waiting on the browser.
   #runtimeSigningIn = false;
@@ -121,6 +125,7 @@ export class SetupWindowModule implements Module {
 
   async start(ctx: ModuleContext): Promise<void> {
     this.#ctx = ctx;
+    this.#stopping = false;
     const local = ctx.get<LocalServerModule>("LocalServer");
     this.#account = new SetupAccount({
       read: () => local.account(),
@@ -196,6 +201,7 @@ export class SetupWindowModule implements Module {
   }
 
   async stop(): Promise<void> {
+    this.#stopping = true;
     for (const off of this.#unsubscribe.splice(0)) off();
     this.#window?.destroy();
     this.#window = undefined;
@@ -276,12 +282,51 @@ export class SetupWindowModule implements Module {
       // A report waiting on this page's consent would block other sends.
       const sender = this.#ctx?.get<DiagnosticsModule>("Diagnostics").sender;
       if (sender?.state().phase === "confirm") void sender.cancel();
+      if (this.#shouldQuitOnClose()) {
+        this.#options.onClosedWithoutApp?.();
+      }
     });
     this.#window = window;
     void window.loadURL(SETUP_URL).catch(() => undefined);
     // Whether this computer can serve a local model, found out while the
     // page is read; the option appears once it can.
     this.#ctx?.get<LocalServerModule>("LocalServer").inspect();
+  }
+
+  #shouldQuitOnClose(): boolean {
+    if (this.#stopping) return false;
+    const ctx = this.#ctx;
+    if (!ctx) return false;
+    if (ctx.config.get().computerId) return false;
+    const localStatus = ctx.get<LocalServerModule>("LocalServer").status();
+    if (
+      localStatus.phase === "preparing" ||
+      localStatus.phase === "installing" ||
+      localStatus.phase === "ready"
+    ) {
+      return false;
+    }
+    if (
+      localStatus.runtimes?.some(
+        (runtime) =>
+          runtime.state === "installing" || runtime.state === "signing_in",
+      )
+    ) {
+      return false;
+    }
+    const driverPhase = this.#options.driverUpdater?.installState().phase;
+    if (
+      driverPhase === "downloading" ||
+      driverPhase === "verifying" ||
+      driverPhase === "installing"
+    ) {
+      return false;
+    }
+    const mainWindow = ctx.get<WindowManagerModule>("WindowManager").window?.();
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+      return false;
+    }
+    return true;
   }
 
   get #t() {
