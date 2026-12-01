@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { expect, it } from "vitest";
 
 const run = promisify(execFile);
@@ -3004,26 +3005,60 @@ it("runs bounded 2-attempt compaction loop and registers fail-fast session_befor
   const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
   const {
     COMPACTION_FAILURE_STATUS_KEY,
+    carryManagedCompactionFileOps,
     classifyCompactionError,
+    parseRetryAfterHeaderMs,
     registerCompactionGuard,
+    resolveCompactionRequestTimeoutMs,
     runGuardedCompaction,
   } = (await import(entry)) as {
     COMPACTION_FAILURE_STATUS_KEY: string;
+    carryManagedCompactionFileOps: (
+      preparation: unknown,
+      branchEntries: unknown,
+    ) => {
+      fileOps?: {
+        read: Set<string>;
+        written: Set<string>;
+        edited: Set<string>;
+      };
+    };
     classifyCompactionError: (
       response?: unknown,
       error?: unknown,
       signal?: AbortSignal,
       streamError?: unknown,
+      context?: {
+        contextWindow?: number;
+        modelMaxTokens?: number;
+        requestMaxTokens?: number;
+        transportError?: unknown;
+        httpStatus?: number;
+      },
     ) => { kind: string };
+    parseRetryAfterHeaderMs: (
+      headers: Headers | undefined,
+    ) => number | undefined;
     registerCompactionGuard: (
       pi: unknown,
-      options?: { compactFn?: (...args: unknown[]) => Promise<unknown> },
+      options?: {
+        compactFn?: (...args: unknown[]) => Promise<unknown>;
+        sleepFn?: (ms: number, signal?: AbortSignal) => Promise<void>;
+        retryDelayMs?: number;
+      },
     ) => boolean;
+    resolveCompactionRequestTimeoutMs: (
+      ctx: unknown,
+      agentDir?: string,
+    ) => number | undefined;
     runGuardedCompaction: (options: {
       preparation: unknown;
       contextWindow: number;
+      modelMaxTokens?: number;
       customInstructions?: string;
       signal?: AbortSignal;
+      sleepFn?: (ms: number, signal?: AbortSignal) => Promise<void>;
+      retryDelayMs?: number;
       conductCompress: (
         prep: unknown,
         attempt: number,
@@ -3032,6 +3067,11 @@ it("runs bounded 2-attempt compaction loop and registers fail-fast session_befor
         compaction?: unknown;
         response?: unknown;
         error?: unknown;
+        streamError?: unknown;
+        transportError?: unknown;
+        httpStatus?: number;
+        retryAfterMs?: number;
+        requestMaxTokens?: number;
         detail?: string;
       }>;
     }) => Promise<{
@@ -3044,7 +3084,7 @@ it("runs bounded 2-attempt compaction loop and registers fail-fast session_befor
 
   expect(COMPACTION_FAILURE_STATUS_KEY).toBe("linger.compaction_failure");
 
-  // Structured error classification only (never prose matching).
+  // Structured error classification only (never blanket HTTP 400 or prose matching).
   expect(
     classifyCompactionError({
       stopReason: "error",
@@ -3056,12 +3096,103 @@ it("runs bounded 2-attempt compaction loop and registers fail-fast session_befor
       stopReason: "error",
       errorMessage: '400 {"type":"invalid_request_error","message":"opaque"}',
     }).kind,
-  ).toBe("too_long");
+  ).toBe("fatal");
   expect(
     classifyCompactionError({
-      stopReason: "length",
-      errorMessage: "",
+      stopReason: "error",
+      errorMessage: '400 {"error":{"code":"unsupported_parameter"}}',
     }).kind,
+  ).toBe("fatal");
+  expect(
+    classifyCompactionError(
+      { stopReason: "error", errorMessage: "Payload Too Large" },
+      undefined,
+      undefined,
+      undefined,
+      { httpStatus: 413 },
+    ).kind,
+  ).toBe("too_long");
+  expect(
+    classifyCompactionError(
+      { stopReason: "error", errorMessage: "Service Unavailable" },
+      undefined,
+      undefined,
+      undefined,
+      { httpStatus: 503 },
+    ).kind,
+  ).toBe("retryable");
+  expect(
+    classifyCompactionError(
+      { stopReason: "error", errorMessage: "Invalid parameter" },
+      undefined,
+      undefined,
+      undefined,
+      { httpStatus: 400 },
+    ).kind,
+  ).toBe("fatal");
+  // stopReason: "length" distinguishes genuine context overflow from output-cap exhaustion.
+  expect(
+    classifyCompactionError(
+      {
+        stopReason: "length",
+        usage: {
+          input: 61440,
+          output: 4096,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 65536,
+        },
+      },
+      undefined,
+      undefined,
+      undefined,
+      { contextWindow: 65536, modelMaxTokens: 4096 },
+    ).kind,
+  ).toBe("length_exhausted");
+  expect(
+    classifyCompactionError(
+      { stopReason: "length", errorMessage: "" },
+      undefined,
+      undefined,
+      undefined,
+      { contextWindow: 65536, modelMaxTokens: 4096, requestMaxTokens: 1024 },
+    ).kind,
+  ).toBe("too_long");
+  expect(
+    classifyCompactionError(
+      {
+        stopReason: "length",
+        usage: {
+          input: 65000,
+          output: 536,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 65536,
+        },
+      },
+      undefined,
+      undefined,
+      undefined,
+      { contextWindow: 65536, modelMaxTokens: 4096 },
+    ).kind,
+  ).toBe("too_long");
+  expect(
+    classifyCompactionError(
+      {
+        stopReason: "length",
+        usage: {
+          input: 64900,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 64900,
+        },
+      },
+      undefined,
+      undefined,
+      undefined,
+      { contextWindow: 65536, modelMaxTokens: 4096 },
+    ).kind,
   ).toBe("too_long");
   expect(
     classifyCompactionError({
@@ -3069,9 +3200,23 @@ it("runs bounded 2-attempt compaction loop and registers fail-fast session_befor
       diagnostics: [{ type: "provider_error", details: { status: 503 } }],
     }).kind,
   ).toBe("retryable");
-  expect(classifyCompactionError(undefined, { code: "ECONNRESET" }).kind).toBe(
+  const nestedSocketError = new TypeError("fetch failed", {
+    cause: Object.assign(new Error("socket closed"), {
+      code: "UND_ERR_SOCKET",
+    }),
+  });
+  expect(classifyCompactionError(undefined, nestedSocketError).kind).toBe(
     "retryable",
   );
+  expect(
+    classifyCompactionError(
+      { stopReason: "error", errorMessage: "fetch failed" },
+      new Error("Summarization failed: fetch failed"),
+      undefined,
+      undefined,
+      { transportError: nestedSocketError },
+    ).kind,
+  ).toBe("retryable");
   expect(
     classifyCompactionError({
       stopReason: "error",
@@ -3113,7 +3258,11 @@ it("runs bounded 2-attempt compaction loop and registers fail-fast session_befor
     turnPrefixMessages: [],
     isSplitTurn: false,
     tokensBefore: 2000,
-    fileOps: { read: new Set<string>(), edited: new Set<string>() },
+    fileOps: {
+      read: new Set<string>(),
+      written: new Set<string>(),
+      edited: new Set<string>(),
+    },
   };
 
   // Attempt 0 succeeds immediately.
@@ -3173,7 +3322,7 @@ it("runs bounded 2-attempt compaction loop and registers fail-fast session_befor
         ok: false,
         response: {
           stopReason: "error",
-          errorMessage: '400 {"type":"invalid_request_error"}',
+          errorMessage: '400 {"error":{"code":"exceed_context_size_error"}}',
         },
         detail: "still too long",
       };
@@ -3182,12 +3331,61 @@ it("runs bounded 2-attempt compaction loop and registers fail-fast session_befor
   expect(repeatedTooLong.status).toBe("unexecutable");
   expect(tooLongCalls).toBe(2);
 
-  // Retryable 503 retries once without clipping and succeeds.
+  // Repeated length_exhausted clips once, retries, and stops with failed (never unexecutable).
+  let lengthExhaustedCalls = 0;
+  const lengthExhaustedLengths: number[] = [];
+  const lengthExhaustedRes = await runGuardedCompaction({
+    preparation: smallPrep,
+    contextWindow: 65536,
+    modelMaxTokens: 4096,
+    conductCompress: async (prep) => {
+      lengthExhaustedCalls += 1;
+      const typed = prep as {
+        messagesToSummarize: Array<{ content: Array<{ text: string }> }>;
+      };
+      lengthExhaustedLengths.push(
+        typed.messagesToSummarize.reduce(
+          (sum, m) => sum + (m.content[0]?.text.length ?? 0),
+          0,
+        ),
+      );
+      return {
+        ok: false,
+        response: {
+          stopReason: "length",
+          usage: { input: 500, output: 4096, cacheRead: 0, cacheWrite: 0 },
+        },
+        detail: "Summarization hit max output tokens",
+      };
+    },
+  });
+  expect(lengthExhaustedRes.status).toBe("failed");
+  expect(lengthExhaustedCalls).toBe(2);
+  expect(lengthExhaustedLengths[1]!).toBeLessThan(lengthExhaustedLengths[0]!);
+
+  // Retry-After parsing and bounded abortable backoff before transient retry.
+  expect(
+    parseRetryAfterHeaderMs(new Headers({ "retry-after-ms": "1500" })),
+  ).toBe(1500);
+  expect(parseRetryAfterHeaderMs(new Headers({ "retry-after": "3" }))).toBe(
+    3000,
+  );
+  const futureDate = new Date(Date.now() + 5000).toUTCString();
+  const parsedDateDelay = parseRetryAfterHeaderMs(
+    new Headers({ "retry-after": futureDate }),
+  );
+  expect(parsedDateDelay).toBeGreaterThanOrEqual(2000);
+  expect(parsedDateDelay).toBeLessThanOrEqual(6000);
+
   let retryCalls = 0;
   const retryPreps: unknown[] = [];
+  const sleepDelays: number[] = [];
   const retryOk = await runGuardedCompaction({
     preparation: smallPrep,
     contextWindow: 65536,
+    sleepFn: async (ms) => {
+      sleepDelays.push(ms);
+    },
     conductCompress: async (prep) => {
       retryCalls += 1;
       retryPreps.push(prep);
@@ -3204,6 +3402,50 @@ it("runs bounded 2-attempt compaction loop and registers fail-fast session_befor
   expect(retryOk.status).toBe("compacted");
   expect(retryCalls).toBe(2);
   expect(retryPreps[1]).toBe(retryPreps[0]);
+  expect(sleepDelays).toEqual([1000]);
+
+  const cappedSleepDelays: number[] = [];
+  await runGuardedCompaction({
+    preparation: smallPrep,
+    contextWindow: 65536,
+    sleepFn: async (ms) => {
+      cappedSleepDelays.push(ms);
+    },
+    conductCompress: async (_prep, attempt) =>
+      attempt === 0
+        ? {
+            ok: false,
+            httpStatus: 429,
+            retryAfterMs: 60_000,
+            detail: "rate limited",
+          }
+        : { ok: true, compaction: { summary: "after-429" } },
+  });
+  expect(cappedSleepDelays).toEqual([10_000]);
+
+  // Aborting signal during backoff sleep resolves cleanly as aborted with 1 attempt.
+  const sleepAbortController = new AbortController();
+  let abortedDuringSleepCalls = 0;
+  const sleepAbortPromise = runGuardedCompaction({
+    preparation: smallPrep,
+    contextWindow: 65536,
+    signal: sleepAbortController.signal,
+    retryDelayMs: 5000,
+    conductCompress: async () => {
+      abortedDuringSleepCalls += 1;
+      queueMicrotask(() => sleepAbortController.abort());
+      return {
+        ok: false,
+        httpStatus: 503,
+        detail: "503",
+      };
+    },
+  });
+  await expect(sleepAbortPromise).resolves.toEqual({
+    status: "aborted",
+    attempts: 1,
+  });
+  expect(abortedDuringSleepCalls).toBe(1);
 
   // Fatal 401 fails on attempt 0 with no retry.
   let fatalCalls = 0;
@@ -3255,6 +3497,7 @@ it("runs bounded 2-attempt compaction loop and registers fail-fast session_befor
   };
   expect(
     registerCompactionGuard(fakePi, {
+      retryDelayMs: 0,
       compactFn: async (_prep, _model, _k, _h, _ci, _sig, _tl, streamFn) => {
         mockCompactCalls += 1;
         const sf = streamFn as (
@@ -3320,6 +3563,17 @@ it("runs bounded 2-attempt compaction loop and registers fail-fast session_befor
     ),
   ).resolves.toBeUndefined();
 
+  // Manual compaction always stays on Pi's native path.
+  mockCompactCalls = 0;
+  statuses.length = 0;
+  abortCount = 0;
+  await expect(
+    beforeCompact({ reason: "manual", preparation: smallPrep }, makeCtx(16384)),
+  ).resolves.toBeUndefined();
+  expect(mockCompactCalls).toBe(0);
+  expect(statuses).toEqual([]);
+  expect(abortCount).toBe(0);
+
   // Executable compaction returns `{ compaction }` with no failure status.
   mockCompactCalls = 0;
   statuses.length = 0;
@@ -3342,8 +3596,8 @@ it("runs bounded 2-attempt compaction loop and registers fail-fast session_befor
   await beforeAgentStart({ type: "before_agent_start" }, makeCtx(65536));
   expect(abortCount).toBe(0);
 
-  // Tier 1 unexecutable threshold compaction emits failure status and aborts the
-  // immediately following before_agent_start once before any model request fires.
+  // Tier 1 unexecutable threshold compaction emits failure status with abortRequested
+  // and aborts the immediately following before_agent_start once before any model request fires.
   const hugePrep = {
     ...smallPrep,
     messagesToSummarize: Array.from({ length: 24 }, (_, idx) => ({
@@ -3367,6 +3621,7 @@ it("runs bounded 2-attempt compaction loop and registers fail-fast session_befor
     code: "context_too_long",
     status: "unexecutable",
     reason: "threshold",
+    abortRequested: true,
   });
   await beforeAgentStart({ type: "before_agent_start" }, makeCtx(16384));
   expect(abortCount).toBe(1);
@@ -3374,8 +3629,10 @@ it("runs bounded 2-attempt compaction loop and registers fail-fast session_befor
   await beforeAgentStart({ type: "before_agent_start" }, makeCtx(16384));
   expect(abortCount).toBe(1);
 
-  // Overflow failure emits status but does not arm before_agent_start abort.
+  // Pre-run transient overflow failure cancels silently without emitting failure status
+  // or arming a premature abort before the model runs.
   compactBehavior = "retryable_fail";
+  mockCompactCalls = 0;
   statuses.length = 0;
   abortCount = 0;
   await expect(
@@ -3385,19 +3642,37 @@ it("runs bounded 2-attempt compaction loop and registers fail-fast session_befor
     ),
   ).resolves.toEqual({ cancel: true });
   expect(mockCompactCalls).toBe(2);
+  expect(statuses).toEqual([]);
+  await beforeAgentStart({ type: "before_agent_start" }, makeCtx(65536));
+  expect(abortCount).toBe(0);
+
+  // Pre-run unexecutable overflow compaction emits abortRequested: true and arms
+  // the one-shot before_agent_start abort instead of sending an overflowing Run.
+  mockCompactCalls = 0;
+  statuses.length = 0;
+  abortCount = 0;
+  await expect(
+    beforeCompact(
+      { reason: "overflow", preparation: hugePrep },
+      makeCtx(16384),
+    ),
+  ).resolves.toEqual({ cancel: true });
+  expect(mockCompactCalls).toBe(0);
   expect(statuses).toHaveLength(1);
   expect(JSON.parse(statuses[0]!.text)).toMatchObject({
     code: "context_too_long",
-    status: "failed",
+    status: "unexecutable",
     reason: "overflow",
+    abortRequested: true,
   });
-  await beforeAgentStart({ type: "before_agent_start" }, makeCtx(65536));
-  expect(abortCount).toBe(0);
+  await beforeAgentStart({ type: "before_agent_start" }, makeCtx(16384));
+  expect(abortCount).toBe(1);
 
   // Threshold transient failure cancels compaction cleanly without context_too_long
   // or before_agent_start abort.
   mockCompactCalls = 0;
   statuses.length = 0;
+  abortCount = 0;
   await expect(
     beforeCompact(
       { reason: "threshold", preparation: smallPrep },
@@ -3409,106 +3684,277 @@ it("runs bounded 2-attempt compaction loop and registers fail-fast session_befor
   await beforeAgentStart({ type: "before_agent_start" }, makeCtx(65536));
   expect(abortCount).toBe(0);
 
-  // OpenAI Responses SSE error strips status/code from formatted errorMessage;
-  // onProviderStreamEvent captures `context_length_exceeded` so Attempt 0
-  // clips at level=1 and succeeds on Attempt 1.
-  const observedStreamLengths: number[] = [];
-  const streamCapturePi = {
-    on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => {
-      handlers.set(`sse:${event}`, handler);
+  // Two successive managed (fromHook: true) compactions preserve readFiles/modifiedFiles
+  // without mutating event.preparation.fileOps.
+  const originalPrepForCarry = {
+    ...smallPrep,
+    fileOps: {
+      read: new Set<string>(["src/new-read.ts"]),
+      written: new Set<string>(["src/new-write.ts"]),
+      edited: new Set<string>(),
     },
   };
-  let sseCalls = 0;
-  registerCompactionGuard(streamCapturePi, {
-    compactFn: async (prep, _model, _k, _h, _ci, _sig, _tl, streamFn) => {
-      sseCalls += 1;
-      const typed = prep as {
-        messagesToSummarize: Array<{ content: Array<{ text: string }> }>;
-      };
-      observedStreamLengths.push(
-        typed.messagesToSummarize.reduce(
-          (sum, m) => sum + (m.content[0]?.text.length ?? 0),
-          0,
-        ),
-      );
-      const sf = streamFn as (
-        model: unknown,
-        context: unknown,
-        options: unknown,
-      ) => Promise<{ result: () => Promise<unknown> }>;
-      const s = await sf(_model, {}, {});
-      const msg = (await s.result()) as {
-        stopReason: string;
-        errorMessage?: string;
-      };
-      if (msg.stopReason === "error") {
-        throw new Error(msg.errorMessage ?? "failed");
-      }
-      return {
+  const carriedPrep = carryManagedCompactionFileOps(originalPrepForCarry, [
+    {
+      type: "compaction",
+      fromHook: true,
+      details: {
+        readFiles: ["src/older-read.ts"],
+        modifiedFiles: ["src/older-edit.ts"],
+      },
+    },
+    {
+      type: "compaction",
+      fromHook: false,
+      details: {
+        readFiles: ["src/ignored-nonhook.ts"],
+        modifiedFiles: [],
+      },
+    },
+    {
+      type: "compaction",
+      fromHook: true,
+      details: {
+        readFiles: ["src/latest-read.ts"],
+        modifiedFiles: ["src/latest-edit.ts"],
+      },
+    },
+  ]);
+  expect(Array.from(originalPrepForCarry.fileOps.read)).toEqual([
+    "src/new-read.ts",
+  ]);
+  expect(Array.from(originalPrepForCarry.fileOps.edited)).toEqual([]);
+  expect(Array.from(carriedPrep.fileOps!.read).sort()).toEqual([
+    "src/latest-read.ts",
+    "src/new-read.ts",
+  ]);
+  expect(Array.from(carriedPrep.fileOps!.written)).toEqual([
+    "src/new-write.ts",
+  ]);
+  expect(Array.from(carriedPrep.fileOps!.edited)).toEqual([
+    "src/latest-edit.ts",
+  ]);
+
+  // OpenAI Responses SSE error strips status/code from formatted errorMessage;
+  // onProviderStreamEvent captures `context_length_exceeded` so Attempt 0
+  // clips at level=1 and succeeds on Attempt 1. Also verifies carry-forward through
+  // session_before_compact and timeout/fetch forwarding rules.
+  const settingsRoot = await mkdtemp(
+    path.join(tmpdir(), "linger-pi-compaction-settings-"),
+  );
+  try {
+    const workspaceDir = path.join(settingsRoot, "workspace");
+    const agentDir = path.join(settingsRoot, "agent");
+    await mkdir(path.join(workspaceDir, ".pi"), { recursive: true });
+    await mkdir(agentDir, { recursive: true });
+    await writeFile(
+      path.join(workspaceDir, ".pi", "settings.json"),
+      JSON.stringify({ retry: { provider: { timeoutMs: 45000 } } }),
+      "utf8",
+    );
+    expect(
+      resolveCompactionRequestTimeoutMs(
+        { cwd: workspaceDir, isProjectTrusted: () => true },
+        agentDir,
+      ),
+    ).toBe(45000);
+    await writeFile(
+      path.join(workspaceDir, ".pi", "settings.json"),
+      JSON.stringify({ httpIdleTimeoutMs: 0 }),
+      "utf8",
+    );
+    expect(
+      resolveCompactionRequestTimeoutMs(
+        { cwd: workspaceDir, isProjectTrusted: () => true },
+        agentDir,
+      ),
+    ).toBe(2147483647);
+
+    const observedStreamLengths: number[] = [];
+    const seenCompactFileOps: Array<{ read: string[]; edited: string[] }> = [];
+    const seenStreamOptions: Array<{
+      hasFetch: boolean;
+      maxRetries: unknown;
+      timeoutMs: unknown;
+    }> = [];
+    const streamCapturePi = {
+      on: (
+        event: string,
+        handler: (event: unknown, ctx: unknown) => unknown,
+      ) => {
+        handlers.set(`sse:${event}`, handler);
+      },
+    };
+    let sseCalls = 0;
+    registerCompactionGuard(streamCapturePi, {
+      retryDelayMs: 0,
+      compactFn: async (prep, model, _k, _h, _ci, _sig, _tl, streamFn) => {
+        sseCalls += 1;
+        const typed = prep as {
+          messagesToSummarize: Array<{ content: Array<{ text: string }> }>;
+          fileOps?: { read: Set<string>; edited: Set<string> };
+        };
+        observedStreamLengths.push(
+          typed.messagesToSummarize.reduce(
+            (sum, m) => sum + (m.content[0]?.text.length ?? 0),
+            0,
+          ),
+        );
+        seenCompactFileOps.push({
+          read: Array.from(typed.fileOps?.read ?? []),
+          edited: Array.from(typed.fileOps?.edited ?? []),
+        });
+        const sf = streamFn as (
+          model: unknown,
+          context: unknown,
+          options: unknown,
+        ) => Promise<{ result: () => Promise<unknown> }>;
+        const s = await sf(model, {}, {});
+        const msg = (await s.result()) as {
+          stopReason: string;
+          errorMessage?: string;
+        };
+        if (msg.stopReason === "error") {
+          throw new Error(msg.errorMessage ?? "failed");
+        }
+        return {
+          summary: "sse-recovered-summary",
+          firstKeptEntryId: "entry-kept",
+          tokensBefore: 2000,
+          details: {
+            readFiles: Array.from(typed.fileOps?.read ?? []),
+            modifiedFiles: Array.from(typed.fileOps?.edited ?? []),
+          },
+        };
+      },
+    });
+    const sseBeforeCompact = handlers.get("sse:session_before_compact")!;
+    statuses.length = 0;
+    const sseRecovered = await sseBeforeCompact(
+      {
+        reason: "threshold",
+        preparation: {
+          ...smallPrep,
+          fileOps: {
+            read: new Set<string>(["turn2-read.ts"]),
+            written: new Set<string>(),
+            edited: new Set<string>(),
+          },
+        },
+        branchEntries: [
+          {
+            type: "compaction",
+            fromHook: true,
+            details: {
+              readFiles: ["turn1-read.ts"],
+              modifiedFiles: ["turn1-edited.ts"],
+            },
+          },
+        ],
+      },
+      {
+        ...makeCtx(65536),
+        cwd: workspaceDir,
+        model: {
+          contextWindow: 65536,
+          maxTokens: 4096,
+          api: "openai-responses",
+        },
+        modelRegistry: {
+          streamSimple: async (
+            model: unknown,
+            _context: unknown,
+            options?: {
+              fetch?: unknown;
+              maxRetries?: unknown;
+              timeoutMs?: unknown;
+              onProviderStreamEvent?: (
+                event: unknown,
+                model: unknown,
+              ) => Promise<void> | void;
+            },
+          ) => {
+            seenStreamOptions.push({
+              hasFetch: typeof options?.fetch === "function",
+              maxRetries: options?.maxRetries,
+              timeoutMs: options?.timeoutMs,
+            });
+            if (sseCalls === 1) {
+              await options?.onProviderStreamEvent?.(
+                {
+                  type: "response.failed",
+                  response: {
+                    error: {
+                      code: "context_length_exceeded",
+                      type: "invalid_request_error",
+                    },
+                  },
+                },
+                model,
+              );
+            }
+            return {
+              [Symbol.asyncIterator]: async function* () {},
+              result: async () =>
+                sseCalls === 1
+                  ? {
+                      stopReason: "error",
+                      errorMessage:
+                        "Your input exceeds the context window of this model. Please adjust your input and try again.",
+                    }
+                  : { stopReason: "stop", content: [] },
+            };
+          },
+        },
+      },
+    );
+    expect(sseRecovered).toEqual({
+      compaction: {
         summary: "sse-recovered-summary",
         firstKeptEntryId: "entry-kept",
         tokensBefore: 2000,
-        details: { readFiles: [], modifiedFiles: [] },
-      };
-    },
-  });
-  const sseBeforeCompact = handlers.get("sse:session_before_compact")!;
-  statuses.length = 0;
-  const sseRecovered = await sseBeforeCompact(
-    { reason: "threshold", preparation: smallPrep },
-    {
-      ...makeCtx(65536),
-      modelRegistry: {
-        streamSimple: async (
-          model: unknown,
-          _context: unknown,
-          options?: {
-            onProviderStreamEvent?: (
-              event: unknown,
-              model: unknown,
-            ) => Promise<void> | void;
-          },
-        ) => {
-          if (sseCalls === 1) {
-            await options?.onProviderStreamEvent?.(
-              {
-                type: "response.failed",
-                response: {
-                  error: {
-                    code: "context_length_exceeded",
-                    type: "invalid_request_error",
-                  },
-                },
-              },
-              model,
-            );
-          }
-          return {
-            [Symbol.asyncIterator]: async function* () {},
-            result: async () =>
-              sseCalls === 1
-                ? {
-                    stopReason: "error",
-                    errorMessage:
-                      "Your input exceeds the context window of this model. Please adjust your input and try again.",
-                  }
-                : { stopReason: "stop", content: [] },
-          };
+        details: {
+          readFiles: ["turn2-read.ts", "turn1-read.ts"],
+          modifiedFiles: ["turn1-edited.ts"],
         },
       },
-    },
-  );
-  expect(sseRecovered).toEqual({
-    compaction: {
-      summary: "sse-recovered-summary",
-      firstKeptEntryId: "entry-kept",
-      tokensBefore: 2000,
-      details: { readFiles: [], modifiedFiles: [] },
-    },
-  });
-  expect(sseCalls).toBe(2);
-  expect(observedStreamLengths[1]!).toBeLessThan(observedStreamLengths[0]!);
-  expect(statuses).toEqual([]);
+    });
+    expect(sseCalls).toBe(2);
+    expect(observedStreamLengths[1]!).toBeLessThan(observedStreamLengths[0]!);
+    expect(seenCompactFileOps[0]!.edited).toEqual(["turn1-edited.ts"]);
+    expect(seenStreamOptions[0]).toMatchObject({
+      hasFetch: true,
+      maxRetries: 0,
+    });
+    expect(typeof seenStreamOptions[0]!.timeoutMs).toBe("number");
+    expect(statuses).toEqual([]);
+
+    // Custom fetch wrapper is skipped for SDKs like google-vertex that reject it.
+    let vertexFetchOption: unknown = "unset";
+    await sseBeforeCompact(
+      { reason: "threshold", preparation: smallPrep },
+      {
+        ...makeCtx(65536),
+        model: { contextWindow: 65536, maxTokens: 4096, api: "google-vertex" },
+        modelRegistry: {
+          streamSimple: async (
+            _model: unknown,
+            _context: unknown,
+            options?: { fetch?: unknown },
+          ) => {
+            vertexFetchOption = options?.fetch;
+            return {
+              [Symbol.asyncIterator]: async function* () {},
+              result: async () => ({ stopReason: "stop", content: [] }),
+            };
+          },
+        },
+      },
+    );
+    expect(vertexFetchOption).toBeUndefined();
+  } finally {
+    await rm(settingsRoot, { recursive: true, force: true });
+  }
 
   // Phase-aware lifecycle handling across mid-run, post-run, and parked reuse.
   const phaseHandlers = new Map<
@@ -3525,6 +3971,7 @@ it("runs bounded 2-attempt compaction loop and registers fail-fast session_befor
       },
     },
     {
+      retryDelayMs: 0,
       compactFn: async () => {
         throw new Error("503: busy");
       },
@@ -3561,8 +4008,8 @@ it("runs bounded 2-attempt compaction loop and registers fail-fast session_befor
     },
   });
 
-  // 1. Mid-run unexecutable threshold aborts immediately, emits status, and
-  // does not leak pending abort into a reused parked process.
+  // 1. Mid-run unexecutable threshold aborts immediately, emits status with abortRequested: true,
+  // and does not leak pending abort into a reused parked process.
   phaseStatuses.length = 0;
   phaseAborts = 0;
   await phaseBeforeStart({ type: "before_agent_start" }, makePhaseCtx(16384));
@@ -3579,6 +4026,7 @@ it("runs bounded 2-attempt compaction loop and registers fail-fast session_befor
     code: "context_too_long",
     status: "unexecutable",
     reason: "threshold",
+    abortRequested: true,
   });
   await phaseAgentSettled(
     { type: "agent_settled", aborted: true },
@@ -3636,8 +4084,9 @@ it("runs bounded 2-attempt compaction loop and registers fail-fast session_befor
     makePhaseCtx(65536),
   );
 
-  // 4. Post-run overflow failure after an error reply emits status: "failed".
+  // 4. Post-run overflow failure after an error reply emits status: "failed" with abortRequested: false.
   phaseStatuses.length = 0;
+  phaseAborts = 0;
   await phaseBeforeStart({ type: "before_agent_start" }, makePhaseCtx(65536));
   await phaseAgentStart({ type: "agent_start" }, makePhaseCtx(65536));
   await phaseAgentEnd(
@@ -3658,7 +4107,10 @@ it("runs bounded 2-attempt compaction loop and registers fail-fast session_befor
     code: "context_too_long",
     status: "failed",
     reason: "overflow",
+    abortRequested: false,
   });
+  await beforeAgentStart({ type: "before_agent_start" }, makePhaseCtx(65536));
+  expect(phaseAborts).toBe(0);
   await phaseAgentSettled(
     { type: "agent_settled", aborted: false },
     makePhaseCtx(65536),
@@ -3695,4 +4147,344 @@ it("runs bounded 2-attempt compaction loop and registers fail-fast session_befor
   );
   await phaseBeforeStart({ type: "before_agent_start" }, makePhaseCtx(65536));
   expect(phaseAborts).toBe(0);
+});
+
+it("captures real SSE overflow, plain-text HTTP 503/400, and socket resets through ModelRegistry and compact", async () => {
+  const entry = new URL("../tools/pi-mcp.mjs", import.meta.url).href;
+  const { COMPACTION_FAILURE_STATUS_KEY, registerCompactionGuard } =
+    (await import(entry)) as {
+      COMPACTION_FAILURE_STATUS_KEY: string;
+      registerCompactionGuard: (
+        pi: unknown,
+        options?: { retryDelayMs?: number },
+      ) => boolean;
+    };
+
+  type ServerMode =
+    | "sse-overflow-then-ok"
+    | "sse-overflow-always"
+    | "plain-503-then-ok"
+    | "socket-reset-then-ok"
+    | "plain-400";
+
+  let mode: ServerMode = "sse-overflow-then-ok";
+  const recordedBodies: string[] = [];
+
+  const sendCompletedSse = (
+    res: import("node:http").ServerResponse,
+    text: string,
+  ) => {
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.write(
+      `event: response.created\ndata: ${JSON.stringify({
+        type: "response.created",
+        response: { id: "resp_fixture", status: "in_progress", output: [] },
+      })}\n\n`,
+    );
+    res.write(
+      `event: response.output_item.added\ndata: ${JSON.stringify({
+        type: "response.output_item.added",
+        output_index: 0,
+        item: {
+          id: "msg_fixture",
+          type: "message",
+          role: "assistant",
+          status: "in_progress",
+          content: [],
+        },
+      })}\n\n`,
+    );
+    res.write(
+      `event: response.output_text.delta\ndata: ${JSON.stringify({
+        type: "response.output_text.delta",
+        output_index: 0,
+        content_index: 0,
+        delta: text,
+      })}\n\n`,
+    );
+    res.write(
+      `event: response.output_item.done\ndata: ${JSON.stringify({
+        type: "response.output_item.done",
+        output_index: 0,
+        item: {
+          id: "msg_fixture",
+          type: "message",
+          role: "assistant",
+          status: "completed",
+          content: [{ type: "output_text", text }],
+        },
+      })}\n\n`,
+    );
+    res.write(
+      `event: response.completed\ndata: ${JSON.stringify({
+        type: "response.completed",
+        response: {
+          id: "resp_fixture",
+          status: "completed",
+          output: [
+            {
+              id: "msg_fixture",
+              type: "message",
+              role: "assistant",
+              status: "completed",
+              content: [{ type: "output_text", text }],
+            },
+          ],
+          usage: { input_tokens: 120, output_tokens: 16, total_tokens: 136 },
+        },
+      })}\n\n`,
+    );
+    res.end();
+  };
+
+  const server: Server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      recordedBodies.push(Buffer.concat(chunks).toString("utf8"));
+      const attempt = recordedBodies.length;
+      if (mode === "sse-overflow-then-ok") {
+        if (attempt === 1) {
+          res.writeHead(200, { "Content-Type": "text/event-stream" });
+          res.write(
+            `event: error\ndata: ${JSON.stringify({
+              type: "error",
+              code: "context_length_exceeded",
+              message:
+                "Your input exceeds the context window of this model. Please adjust your input and try again.",
+              param: null,
+            })}\n\n`,
+          );
+          res.end();
+          return;
+        }
+        sendCompletedSse(res, "## Summary\nRecovered after SSE overflow clip.");
+        return;
+      }
+      if (mode === "sse-overflow-always") {
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.write(
+          `event: error\ndata: ${JSON.stringify({
+            type: "error",
+            code: "context_length_exceeded",
+            message:
+              "Your input exceeds the context window of this model. Please adjust your input and try again.",
+            param: null,
+          })}\n\n`,
+        );
+        res.end();
+        return;
+      }
+      if (mode === "plain-503-then-ok") {
+        if (attempt === 1) {
+          res.writeHead(503, {
+            "Content-Type": "text/plain",
+            "Retry-After": "0",
+          });
+          res.end("Service Unavailable");
+          return;
+        }
+        sendCompletedSse(res, "## Summary\nRecovered after plain-text 503.");
+        return;
+      }
+      if (mode === "socket-reset-then-ok") {
+        if (attempt === 1) {
+          req.socket.destroy();
+          return;
+        }
+        sendCompletedSse(res, "## Summary\nRecovered after socket reset.");
+        return;
+      }
+      res.writeHead(400, { "Content-Type": "text/plain" });
+      res.end("Invalid parameter");
+    });
+  });
+
+  const tmpRoot = await mkdtemp(
+    path.join(tmpdir(), "linger-pi-compaction-http-"),
+  );
+  try {
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+    const addr = server.address();
+    if (!addr || typeof addr === "string") {
+      throw new Error("Expected TCP address for fixture server");
+    }
+
+    const runtime = await ModelRuntime.create({
+      modelsPath: null,
+      authPath: path.join(tmpRoot, "auth.json"),
+      allowModelNetwork: false,
+    });
+    const modelRegistry = new ModelRegistry(runtime);
+    modelRegistry.registerProvider("fixture-openai", {
+      baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+      apiKey: "fixture-key",
+      api: "openai-responses",
+      models: [
+        {
+          id: "gpt-test",
+          name: "gpt-test",
+          contextWindow: 65536,
+          maxTokens: 4096,
+          reasoning: false,
+          input: ["text"],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        },
+      ],
+    });
+    const model = modelRegistry.find("fixture-openai", "gpt-test")!;
+    expect(model).toBeTruthy();
+
+    const handlers = new Map<
+      string,
+      (event: unknown, ctx: unknown) => unknown
+    >();
+    registerCompactionGuard(
+      {
+        on: (
+          event: string,
+          handler: (event: unknown, ctx: unknown) => unknown,
+        ) => {
+          handlers.set(event, handler);
+        },
+      },
+      { retryDelayMs: 0 },
+    );
+    const beforeCompact = handlers.get("session_before_compact")!;
+    const beforeAgentStart = handlers.get("before_agent_start")!;
+    const agentSettled = handlers.get("agent_settled")!;
+
+    const statuses: Array<{ key: string; text: string }> = [];
+    let abortCount = 0;
+    const ctx = {
+      cwd: tmpRoot,
+      model,
+      modelRegistry,
+      thinkingLevel: "off",
+      ui: {
+        setStatus: (key: string, text: string) => {
+          statuses.push({ key, text });
+        },
+      },
+      abort: () => {
+        abortCount += 1;
+      },
+    };
+
+    const prep = {
+      firstKeptEntryId: "entry-kept",
+      messagesToSummarize: [
+        {
+          role: "user",
+          content: [{ type: "text", text: "First " + "a".repeat(2400) }],
+          timestamp: Date.now() - 2000,
+        },
+        {
+          role: "assistant",
+          content: [{ type: "text", text: "Second " + "b".repeat(2400) }],
+          timestamp: Date.now() - 1000,
+        },
+        {
+          role: "user",
+          content: [{ type: "text", text: "Third short turn" }],
+          timestamp: Date.now(),
+        },
+      ],
+      turnPrefixMessages: [],
+      isSplitTurn: false,
+      tokensBefore: 2000,
+      fileOps: {
+        read: new Set<string>(),
+        written: new Set<string>(),
+        edited: new Set<string>(),
+      },
+    };
+
+    // 1. OpenAI Responses SSE event:error before any yielded stream event clips and recovers.
+    mode = "sse-overflow-then-ok";
+    recordedBodies.length = 0;
+    statuses.length = 0;
+    abortCount = 0;
+    const sseRecovered = (await beforeCompact(
+      { reason: "threshold", preparation: prep },
+      ctx,
+    )) as { compaction?: { summary: string } };
+    expect(sseRecovered.compaction?.summary).toContain(
+      "Recovered after SSE overflow clip.",
+    );
+    expect(recordedBodies).toHaveLength(2);
+    expect(recordedBodies[1]!.length).toBeLessThan(recordedBodies[0]!.length);
+    expect(statuses).toEqual([]);
+
+    // 2. Repeated SSE overflow reports unexecutable pre-run failure with abortRequested: true
+    // and arms one-shot before_agent_start abort.
+    mode = "sse-overflow-always";
+    recordedBodies.length = 0;
+    statuses.length = 0;
+    abortCount = 0;
+    await expect(
+      beforeCompact({ reason: "threshold", preparation: prep }, ctx),
+    ).resolves.toEqual({ cancel: true });
+    expect(recordedBodies).toHaveLength(2);
+    expect(statuses).toHaveLength(1);
+    expect(statuses[0]!.key).toBe(COMPACTION_FAILURE_STATUS_KEY);
+    expect(JSON.parse(statuses[0]!.text)).toMatchObject({
+      code: "context_too_long",
+      status: "unexecutable",
+      reason: "threshold",
+      abortRequested: true,
+    });
+    await beforeAgentStart({ type: "before_agent_start" }, ctx);
+    expect(abortCount).toBe(1);
+    await agentSettled({ type: "agent_settled", aborted: true }, ctx);
+
+    // 3. Plain-text HTTP 503 retries and succeeds without clipping.
+    mode = "plain-503-then-ok";
+    recordedBodies.length = 0;
+    statuses.length = 0;
+    const plain503Recovered = (await beforeCompact(
+      { reason: "threshold", preparation: prep },
+      ctx,
+    )) as { compaction?: { summary: string } };
+    expect(plain503Recovered.compaction?.summary).toContain(
+      "Recovered after plain-text 503.",
+    );
+    expect(recordedBodies).toHaveLength(2);
+    expect(recordedBodies[1]!.length).toBe(recordedBodies[0]!.length);
+    expect(statuses).toEqual([]);
+
+    // 4. Socket reset on attempt 0 retries and succeeds without clipping.
+    mode = "socket-reset-then-ok";
+    recordedBodies.length = 0;
+    statuses.length = 0;
+    const socketRecovered = (await beforeCompact(
+      { reason: "threshold", preparation: prep },
+      ctx,
+    )) as { compaction?: { summary: string } };
+    expect(socketRecovered.compaction?.summary).toContain(
+      "Recovered after socket reset.",
+    );
+    expect(recordedBodies).toHaveLength(2);
+    expect(statuses).toEqual([]);
+
+    // 5. Plain-text HTTP 400 fails fatally on attempt 0 (no retry, no clip, no abort).
+    mode = "plain-400";
+    recordedBodies.length = 0;
+    statuses.length = 0;
+    abortCount = 0;
+    await expect(
+      beforeCompact({ reason: "threshold", preparation: prep }, ctx),
+    ).resolves.toEqual({ cancel: true });
+    expect(recordedBodies).toHaveLength(1);
+    expect(statuses).toEqual([]);
+    await beforeAgentStart({ type: "before_agent_start" }, ctx);
+    expect(abortCount).toBe(0);
+    await agentSettled({ type: "agent_settled", aborted: false }, ctx);
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(tmpRoot, { recursive: true, force: true });
+  }
 });

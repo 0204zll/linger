@@ -283,7 +283,7 @@ func (t *piTurn) abortQueue() bool {
 // settledStatus decides a turn that settled normally, after the stop.
 func (t *piTurn) settledStatus(abortAccepted bool) (string, string) {
 	t.mu.Lock()
-	failure, aborted, compactionOverflow, sawAssistant := t.failure, t.aborted, t.compactionOverflow, t.sawAssistant
+	failure, aborted, compactionAbortRequested, sawAssistant := t.failure, t.aborted, t.compactionAbortRequested, t.sawAssistant
 	// An idle Pi also accepts abort. Only an aborted settle attributes it to this turn.
 	cancelled := abortAccepted && t.settleAborted
 	t.mu.Unlock()
@@ -291,7 +291,7 @@ func (t *piTurn) settledStatus(abortAccepted bool) (string, string) {
 	switch {
 	case cancelled:
 		return piStatusCancelled, "operation cancelled"
-	case compactionOverflow:
+	case compactionAbortRequested:
 		return statusFailed, failure
 	case aborted:
 		return statusAborted, failure

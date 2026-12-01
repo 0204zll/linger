@@ -356,6 +356,7 @@ func TestPiDelayedAbortSettlement(t *testing.T) {
 	shortenForTest(t, &piExitWait, time.Second)
 	for _, tc := range []struct{ mode, status string }{
 		{"slow-settle", piStatusCancelled},
+		{"slow-settle-compaction-failure", piStatusCancelled},
 		{"slow-idle-settle", statusAborted},
 		{"missing-settle", statusAborted},
 	} {

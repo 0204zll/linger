@@ -62,27 +62,27 @@ type piTurn struct {
 
 // piTurnState is what the event stream has taught the turn so far.
 type piTurnState struct {
-	active             bool
-	stopping           bool
-	running            bool
-	sawAssistant       bool
-	aborted            bool
-	compactionOverflow bool
-	settleAborted      bool
-	lengthTruncated    bool
-	requestMaxTokens   int
-	failure            string
-	failureCode        string
-	diagnostics        RuntimeFailureDiagnostics
-	output             string
-	textID             string
-	filter             piMarkupFilter
-	thinkingOpen       bool
-	sawThinkingDelta   bool
-	thinkingClosed     bool
-	usage              map[string]TokenCount
-	lastUsage          map[string]TokenCount
-	compactions        int64
+	active                   bool
+	stopping                 bool
+	running                  bool
+	sawAssistant             bool
+	aborted                  bool
+	compactionAbortRequested bool
+	settleAborted            bool
+	lengthTruncated          bool
+	requestMaxTokens         int
+	failure                  string
+	failureCode              string
+	diagnostics              RuntimeFailureDiagnostics
+	output                   string
+	textID                   string
+	filter                   piMarkupFilter
+	thinkingOpen             bool
+	sawThinkingDelta         bool
+	thinkingClosed           bool
+	usage                    map[string]TokenCount
+	lastUsage                map[string]TokenCount
+	compactions              int64
 }
 
 func newPiTurn(runCtx context.Context, cancel context.CancelFunc, p *piProcess, reused bool, fence releaseFence, logger *slog.Logger) *piTurn {
@@ -161,7 +161,7 @@ func (t *piTurn) resetForContinuation() {
 	defer t.mu.Unlock()
 	t.settled = make(chan struct{})
 	t.settledClosed = false
-	t.compactionOverflow = false
+	t.compactionAbortRequested = false
 	t.settleAborted = false
 	t.sawAssistant = false
 	t.lengthTruncated = false
@@ -298,8 +298,9 @@ func (t *piTurn) observeCompactionFailure(payload string) {
 	if t.lengthTruncated && t.failureCode != "context_too_long" && meta.Status != "unexecutable" {
 		return
 	}
-	t.compactionOverflow = true
-	t.aborted = false
+	if meta.AbortRequested {
+		t.compactionAbortRequested = true
+	}
 	t.failureCode = "context_too_long"
 	t.diagnostics.Code = "contextWindowExceeded"
 	if t.failure == "" || !t.sawAssistant {

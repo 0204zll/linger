@@ -633,20 +633,31 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   `MCP_UI_TOTAL_BLOCK_THRESHOLD = 6`), and blocks after 2 consecutive guard
   failures (`UI_NO_ACTION` / `UI_LOOP_GUARD`,
   `MCP_UI_GUARD_BLOCK_THRESHOLD = 2`) so repeated failing retries stop early.
-  `pi-mcp.mjs` also guards `session_before_compact` with a 3-tier token
-  admission check (`estimateCompactionTokens`), bounded 2-attempt compaction
-  retries using soft and binary-search prefix clipping plus `onProviderStreamEvent`
-  SSE error capture, and Run-phase tracking across `session_start`,
-  `before_agent_start`, `agent_start`, `agent_end`, and `agent_settled`:
-  unexecutable `threshold` compactions arm a one-shot `before_agent_start`
-  abort pre-run or call `ctx.abort()` immediately mid-run (leaving post-run
-  threshold checks non-fatal), and emit structured JSON on
-  `ctx.ui.setStatus("linger.compaction_failure", ...)` (`{code: "context_too_long", status, reason, detail}`)
-  unless a post-run check follows a clean assistant reply. Daemon maps those
-  unexecutable/overflow compaction failures (when not cancelled or preceded by a
-  clean reply or transient non-overflow `length` truncation) to
-  `context_too_long` / `contextWindowExceeded` instead of letting an aborted
-  turn wait or fail as interrupted.
+  `pi-mcp.mjs` also guards automatic `session_before_compact` runs (leaving
+  `reason: "manual"` on Pi's native path) with a 3-tier token admission check
+  (`estimateCompactionTokens`), bounded 2-attempt compaction retries using soft
+  and binary-search prefix clipping or bounded abortable backoff on transient
+  transport/HTTP failures, carry-forward of `readFiles`/`modifiedFiles` across
+  consecutive managed (`fromHook: true`) compactions, configured session
+  timeout preservation with `maxRetries: 0`, transport-boundary `fetch`
+  wrapping (skipped on SDKs that reject custom `fetch`) plus
+  `onProviderStreamEvent` capture for real HTTP error status, `Retry-After`,
+  pre-yield SSE error payloads, and socket/transport errors before SDKs flatten
+  them, and Run-phase tracking across `session_start`, `before_agent_start`,
+  `agent_start`, `agent_end`, and `agent_settled`. Unexecutable pre-run
+  (`threshold` or `overflow`) compactions arm a one-shot `before_agent_start`
+  abort and mid-run unexecutable compactions call `ctx.abort()` immediately,
+  both emitting structured JSON on
+  `ctx.ui.setStatus("linger.compaction_failure", ...)`
+  (`{code: "context_too_long", status, reason, abortRequested: true, detail}`).
+  Pre-run and mid-run transient compaction failures and post-run `threshold` or
+  clean-reply `overflow` checks cancel cleanly without emitting a failure status
+  or aborting, whereas post-run `overflow` failures after an error/`length`
+  reply emit `linger.compaction_failure` with `abortRequested: false`. Daemon
+  preserves abort-grace handling on `stopReason: "aborted"` and only maps an
+  aborted turn to `context_too_long` / `contextWindowExceeded` when
+  `abortRequested: true` (while caller cancellation still takes precedence and
+  clean replies or transient non-overflow `length` truncations are preserved).
 - Antigravity runs the same `permission.ShellTextRewritten` check inside its
   managed `PreToolUse` hook for `run_command` (except on Windows, where shells
   are PowerShell), returning `{"decision":"deny","reason":...}` so the model

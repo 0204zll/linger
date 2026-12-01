@@ -969,7 +969,7 @@ func TestPiCompactionFailureStatusHandoff(t *testing.T) {
 			"id":         "status-compact-1",
 			"method":     "setStatus",
 			"statusKey":  piCompactionFailureStatusKey,
-			"statusText": `{"code":"context_too_long","status":"unexecutable","reason":"threshold","detail":"Compaction input (70000 estimated tokens) cannot fit within context window (65536)"}`,
+			"statusText": `{"code":"context_too_long","status":"unexecutable","reason":"threshold","abortRequested":true,"detail":"Compaction input (70000 estimated tokens) cannot fit within context window (65536)"}`,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -977,6 +977,9 @@ func TestPiCompactionFailureStatusHandoff(t *testing.T) {
 		proc.answerDialog(frame)
 
 		turn.apply(piAssistantEndFrame(t, "aborted", "Request was aborted", nil, 0), now)
+		if !turn.aborted {
+			t.Fatalf("turn.aborted = false after aborted message_end; want true for cancellation grace")
+		}
 		turn.markSettled(true)
 
 		status, failure := turn.settledStatus(false)
@@ -991,7 +994,7 @@ func TestPiCompactionFailureStatusHandoff(t *testing.T) {
 
 	t.Run("caller_cancellation_still_wins_over_compaction_failure", func(t *testing.T) {
 		turn := newTestPiTurn(t)
-		turn.observeCompactionFailure(`{"code":"context_too_long","status":"unexecutable","reason":"threshold","detail":"Compaction input too large"}`)
+		turn.observeCompactionFailure(`{"code":"context_too_long","status":"unexecutable","reason":"threshold","abortRequested":true,"detail":"Compaction input too large"}`)
 		turn.apply(piAssistantEndFrame(t, "aborted", "", nil, 0), now)
 		turn.markSettled(true)
 
@@ -1004,7 +1007,7 @@ func TestPiCompactionFailureStatusHandoff(t *testing.T) {
 	t.Run("post_run_overflow_guarded_compaction_upgrades_preceding_error", func(t *testing.T) {
 		turn := newTestPiTurn(t)
 		turn.apply(piAssistantEndFrame(t, "error", `400 {"type":"invalid_request_error","message":"request exceeds context"}`, nil, 0), now)
-		turn.observeCompactionFailure(`{"code":"context_too_long","status":"unexecutable","reason":"overflow","detail":"Compaction input too large"}`)
+		turn.observeCompactionFailure(`{"code":"context_too_long","status":"unexecutable","reason":"overflow","abortRequested":false,"detail":"Compaction input too large"}`)
 
 		var compactEnd piEventFrame
 		if err := json.Unmarshal([]byte(`{"type":"compaction_end","reason":"overflow","aborted":true,"willRetry":false}`), &compactEnd); err != nil {
@@ -1068,7 +1071,7 @@ func TestPiCompactionFailureStatusHandoff(t *testing.T) {
 		turn := newTestPiTurn(t)
 		turn.apply(piEventFrame{Type: "agent_start"}, now)
 		turn.apply(piAssistantEndFrame(t, "toolUse", "", []any{map[string]any{"type": "toolCall", "id": "call-1", "name": "bash"}}, 10), now)
-		turn.observeCompactionFailure(`{"code":"context_too_long","status":"unexecutable","reason":"threshold","detail":"Mid-run compaction input too large"}`)
+		turn.observeCompactionFailure(`{"code":"context_too_long","status":"unexecutable","reason":"threshold","abortRequested":true,"detail":"Mid-run compaction input too large"}`)
 		turn.apply(piAssistantEndFrame(t, "aborted", "Request was aborted", nil, 0), now)
 		turn.apply(piEventFrame{Type: "agent_end"}, now)
 		turn.markSettled(true)
@@ -1119,7 +1122,23 @@ func TestPiCompactionFailureStatusHandoff(t *testing.T) {
 	t.Run("aborted_turn_ignores_compaction_failure", func(t *testing.T) {
 		turn := newTestPiTurn(t)
 		turn.apply(piAssistantEndFrame(t, "aborted", "Request was aborted", nil, 0), now)
-		turn.observeCompactionFailure(`{"code":"context_too_long","status":"unexecutable","reason":"overflow","detail":"Compaction input too large"}`)
+		turn.observeCompactionFailure(`{"code":"context_too_long","status":"unexecutable","reason":"overflow","abortRequested":false,"detail":"Compaction input too large"}`)
+		turn.markSettled(true)
+
+		status, failure := turn.settledStatus(false)
+		if status != statusAborted || failure != "Request was aborted" {
+			t.Fatalf("settledStatus(false) = (%q, %q), want (statusAborted, %q)", status, failure, "Request was aborted")
+		}
+		outcome := turn.outcomeFor(now, status, failure)
+		if outcome.FailureCode != "" || !outcome.Diagnostics.empty() {
+			t.Fatalf("outcome = FailureCode=%q Diagnostics=%+v, want empty", outcome.FailureCode, outcome.Diagnostics)
+		}
+	})
+
+	t.Run("overflow_without_abort_requested_does_not_override_independent_abort", func(t *testing.T) {
+		turn := newTestPiTurn(t)
+		turn.observeCompactionFailure(`{"code":"context_too_long","status":"unexecutable","reason":"overflow","abortRequested":false,"detail":"Prior compaction input too large"}`)
+		turn.apply(piAssistantEndFrame(t, "aborted", "Request was aborted", nil, 0), now)
 		turn.markSettled(true)
 
 		status, failure := turn.settledStatus(false)

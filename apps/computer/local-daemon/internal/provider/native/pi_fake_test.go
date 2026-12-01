@@ -295,7 +295,7 @@ func (f *piFakeProcess) handle(id, kind, message, level string) int {
 		if f.mode == "missing-settle" {
 			return -1
 		}
-		if f.mode == "slow-settle" || f.mode == "slow-idle-settle" {
+		if f.mode == "slow-settle" || f.mode == "slow-settle-compaction-failure" || f.mode == "slow-idle-settle" {
 			time.Sleep(500 * time.Millisecond)
 		}
 		// Pi also accepts abort on an idle session. Its settle identifies
@@ -316,6 +316,14 @@ func (f *piFakeProcess) act() int {
 	switch f.mode {
 	case "steer", "steer-race", "steer-unconsumed", "complete-on-abort", "abort-during-clear", "abort-rejected",
 		"abort-after-settle", "exit-during-clear", "slow-abort", "slow-settle", "slow-idle-settle", "missing-settle":
+	case "slow-settle-compaction-failure":
+		f.send(map[string]any{
+			"type":       "extension_ui_request",
+			"id":         "status-" + piRandomHex(6),
+			"method":     "setStatus",
+			"statusKey":  piCompactionFailureStatusKey,
+			"statusText": `{"code":"context_too_long","status":"unexecutable","reason":"threshold","abortRequested":true,"detail":"Compaction input too large"}`,
+		})
 	case "model-aborted", "model-aborted-exit", "model-aborted-hold", "model-aborted-crash":
 		f.assistantEnd("", "aborted", "Request was aborted")
 		if f.mode == "model-aborted-crash" {

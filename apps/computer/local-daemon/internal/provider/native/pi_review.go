@@ -33,10 +33,11 @@ type piProviderRequestMeta struct {
 }
 
 type piCompactionFailureMeta struct {
-	Code   string `json:"code"`
-	Status string `json:"status"`
-	Reason string `json:"reason"`
-	Detail string `json:"detail"`
+	Code           string `json:"code"`
+	Status         string `json:"status"`
+	Reason         string `json:"reason"`
+	AbortRequested bool   `json:"abortRequested"`
+	Detail         string `json:"detail"`
 }
 
 // piVerdict is the answer the managed extension parses.

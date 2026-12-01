@@ -211,7 +211,7 @@ func (t *piTurn) noteFailure(message string) {
 	t.mu.Lock()
 	t.failure = message
 	t.aborted = false
-	t.compactionOverflow = false
+	t.compactionAbortRequested = false
 	t.lengthTruncated = false
 	t.failureCode = failureCode
 	t.diagnostics = diagnostics
@@ -321,14 +321,14 @@ func (t *piTurn) applyMessageEnd(message piWireMessage, observed time.Time) {
 	if !t.oneShot {
 		t.output = piFilterMarkup(t.output)
 	}
-	if t.compactionOverflow && message.StopReason == "aborted" {
-		t.aborted = false
+	if t.compactionAbortRequested && message.StopReason == "aborted" {
+		t.aborted = true
 		t.lengthTruncated = false
 	} else {
 		t.failure = ""
 		t.failureCode = ""
 		t.diagnostics = RuntimeFailureDiagnostics{}
-		t.compactionOverflow = false
+		t.compactionAbortRequested = false
 		t.lengthTruncated = false
 		t.aborted = message.StopReason == "aborted"
 		switch {
