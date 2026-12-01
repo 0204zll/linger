@@ -27,6 +27,7 @@ import { memoryOutputPrefixes } from "./sync-policy.js";
 import type { AnotherMeSubject, MemoryUpdateOutput } from "./types.js";
 import { writeMemoryLog } from "./run-telemetry.js";
 import { runDayRead } from "./day-read.js";
+import { isSessionTrackingCompleted } from "./tracking-checkpoint.js";
 import { updateDailyTrackingItems } from "./tracking-items.js";
 import {
   POCKET_NOTE_SESSION_ID,
@@ -209,11 +210,34 @@ async function refreshDailyTracking(options: DailyOptions): Promise<void> {
       });
   }
   if (files.length === 0) return;
-  await updateDailyTrackingItems(
-    subjectKey,
-    options.date,
-    files.sort((a, b) => a.path.localeCompare(b.path)),
-  );
+  const sorted = files.sort((a, b) => a.path.localeCompare(b.path));
+  const pending: SessionSummaryFile[] = [];
+  let skippedCount = 0;
+  for (const file of sorted) {
+    if (
+      await isSessionTrackingCompleted(
+        options.memoryRoot,
+        subjectKey,
+        options.date,
+        file,
+      )
+    ) {
+      skippedCount += 1;
+      continue;
+    }
+    pending.push(file);
+  }
+  if (skippedCount > 0) {
+    writeMemoryLog("memory.daily_tracking_sessions_skipped", {
+      memory_subject_key: subjectKey,
+      date: options.date,
+      skipped_count: skippedCount,
+      pending_count: pending.length,
+    });
+  }
+  // Keep invoking updateDailyTrackingItems even when pending is empty so the
+  // nightly prune pass still removes done and expired items.
+  await updateDailyTrackingItems(subjectKey, options.date, pending);
 }
 
 /** Revises the subject's reminder guideline from today's proactive replies

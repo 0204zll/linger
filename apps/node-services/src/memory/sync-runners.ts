@@ -61,6 +61,7 @@ import {
 import { isNodeError } from "@linger/service-kit";
 import { syncWeeklyMemory } from "./user-memory-sync.js";
 import { writeMemoryLog } from "./run-telemetry.js";
+import { recordSessionTrackingCompleted } from "./tracking-checkpoint.js";
 import { updateDailyTrackingItems } from "./tracking-items.js";
 
 type SyncAction = "collect" | "prompt" | "run" | "apply";
@@ -85,17 +86,19 @@ export async function runWikiSessionSources(
   for (const collection of collections) {
     const staged = await stageSessionRawForWiki(options, collection);
     if (collection.recording)
-      followMeetingInTrackingItems(options.date, staged);
+      followMeetingInTrackingItems(options.memoryRoot, options.date, staged);
   }
   return { updatedSessionCount: collections.length };
 }
 
 /**
  * A finished meeting reaches Tracking Items right away, from its transcript
- * alone, without holding the Wiki run. A failure is logged and skipped: the
- * midnight Daily reads the meeting again with the whole day.
+ * alone, without holding the Wiki run. On success it records a content receipt
+ * so the midnight Daily skips re-reading the unchanged transcript; a failure
+ * leaves no receipt so the midnight Daily reads the meeting again.
  */
 function followMeetingInTrackingItems(
+  memoryRoot: string,
   date: string,
   staged: { memorySubjectKey: string; path: string; content: string },
 ): void {
@@ -104,18 +107,20 @@ function followMeetingInTrackingItems(
     date,
     [{ path: staged.path, content: staged.content }],
     "meeting",
-  ).catch((error: unknown) =>
-    writeMemoryLog(
-      "memory_meeting_tracking_skipped",
-      {
-        memory_subject_key: staged.memorySubjectKey,
-        date,
-        path: staged.path,
-        error,
-      },
-      "ERROR",
-    ),
-  );
+  )
+    .then(() => recordSessionTrackingCompleted(memoryRoot, date, staged))
+    .catch((error: unknown) =>
+      writeMemoryLog(
+        "memory_meeting_tracking_skipped",
+        {
+          memory_subject_key: staged.memorySubjectKey,
+          date,
+          path: staged.path,
+          error,
+        },
+        "ERROR",
+      ),
+    );
 }
 
 export async function stageSessionRawForWiki(

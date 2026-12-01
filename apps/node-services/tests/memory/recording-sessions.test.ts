@@ -24,6 +24,7 @@ import {
   sourceVersionCoversTranscript,
 } from "../../src/memory/sessionly-checkpoint.js";
 import { runWikiSessionSources } from "../../src/memory/sync-runners.js";
+import { isSessionTrackingCompleted } from "../../src/memory/tracking-checkpoint.js";
 import type { AnotherMeSubject } from "../../src/memory/types.js";
 import { RawDatabaseFixture } from "./raw-database-fixture.js";
 
@@ -183,6 +184,46 @@ describe("independent Recording Wiki sources", () => {
     // An unchanged version is not staged, so it is not handed over again.
     await runWikiSessionSources(argv());
     expect(mocks.tracking).toHaveBeenCalledOnce();
+
+    // Wait for the fire-and-forget meeting tracking receipt to land on disk.
+    const stagedPath =
+      "agent_1/evidence/2026-09-15/sessions/recordings/capture_1.md";
+    const stagedContent = await fs.readFile(
+      memoryFilePath(
+        root,
+        "agent_1",
+        "evidence/2026-09-15/sessions/recordings/capture_1.md",
+      ),
+      "utf8",
+    );
+    await vi.waitFor(async () => {
+      await expect(
+        isSessionTrackingCompleted(root, "agent_1", "2026-09-15", {
+          path: stagedPath,
+          content: stagedContent,
+        }),
+      ).resolves.toBe(true);
+    });
+  });
+
+  it("leaves no tracking receipt when daytime meeting tracking fails", async () => {
+    mocks.tracking.mockRejectedValueOnce(new Error("model busy"));
+    await runWikiSessionSources(argv());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const stagedContent = await fs.readFile(
+      memoryFilePath(
+        root,
+        "agent_1",
+        "evidence/2026-09-15/sessions/recordings/capture_1.md",
+      ),
+      "utf8",
+    );
+    await expect(
+      isSessionTrackingCompleted(root, "agent_1", "2026-09-15", {
+        path: "agent_1/evidence/2026-09-15/sessions/recordings/capture_1.md",
+        content: stagedContent,
+      }),
+    ).resolves.toBe(false);
   });
 
   it("creates distinct files for two Captures in one Room, and skips unchanged versions", async () => {

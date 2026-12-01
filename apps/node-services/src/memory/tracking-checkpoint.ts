@@ -1,0 +1,95 @@
+import { isNodeError, isRecord } from "@linger/service-kit";
+import { sha256Hex } from "@linger/service-kit/node";
+import { readJsonFile, writeAtomicJsonFile } from "./fs-utils.js";
+import { memoryFilePath } from "./paths.js";
+import { SESSION_PATH_PATTERN } from "./session-source.js";
+
+interface TrackingSessionReceipt {
+  schemaVersion: 1;
+  path: string;
+  contentSha256: string;
+  updatedAt: string;
+}
+
+/**
+ * Records that a staged Session evidence file has already been reconciled into
+ * Tracking Items at its exact content hash, so the midnight Daily run can skip
+ * re-reading unchanged daytime meetings while still catching edited or failed ones.
+ */
+export async function recordSessionTrackingCompleted(
+  memoryRoot: string,
+  date: string,
+  session: { memorySubjectKey: string; path: string; content: string },
+): Promise<void> {
+  const receiptPath = trackingReceiptPath(
+    memoryRoot,
+    session.memorySubjectKey,
+    date,
+    session.path,
+  );
+  if (!receiptPath) return;
+  const receipt: TrackingSessionReceipt = {
+    schemaVersion: 1,
+    path: session.path,
+    contentSha256: sha256Hex(session.content),
+    updatedAt: new Date().toISOString(),
+  };
+  await writeAtomicJsonFile(receiptPath, receipt);
+}
+
+/**
+ * Returns true when this exact Session file content was already reconciled into
+ * Tracking Items during the day. Missing or unreadable receipts return false so
+ * nightly Daily falls back to processing the file.
+ */
+export async function isSessionTrackingCompleted(
+  memoryRoot: string,
+  memorySubjectKey: string,
+  date: string,
+  session: { path: string; content: string },
+): Promise<boolean> {
+  const receiptPath = trackingReceiptPath(
+    memoryRoot,
+    memorySubjectKey,
+    date,
+    session.path,
+  );
+  if (!receiptPath) return false;
+  let value: unknown;
+  try {
+    value = await readJsonFile<unknown>(receiptPath);
+  } catch (error) {
+    if (isNodeError(error, "ENOENT") || error instanceof SyntaxError)
+      return false;
+    throw error;
+  }
+  if (!isRecord(value)) return false;
+  return (
+    value.schemaVersion === 1 &&
+    value.path === session.path &&
+    value.contentSha256 === sha256Hex(session.content)
+  );
+}
+
+function trackingReceiptPath(
+  memoryRoot: string,
+  memorySubjectKey: string,
+  date: string,
+  logicalPath: string,
+): string | undefined {
+  const slash = logicalPath.indexOf("/");
+  if (slash <= 0) return undefined;
+  const relative = logicalPath.slice(slash + 1);
+  const match = SESSION_PATH_PATTERN.exec(relative);
+  if (!match || match[1] !== date) return undefined;
+  const sessionTail = match[2]!;
+  return memoryFilePath(
+    memoryRoot,
+    memorySubjectKey,
+    "evidence",
+    date,
+    "sessions",
+    ".tracking",
+    `${sessionTail}.json`,
+  );
+}
