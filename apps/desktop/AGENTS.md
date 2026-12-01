@@ -1146,3 +1146,69 @@ building a package.
   source and packaged builds.
 - Without a display, run with `--ozone-platform=headless --disable-gpu`. The
   tray and native menus are skipped in that mode; use Xvfb to check them.
+
+## V2 Modular Incremental Updates
+
+- Desktop supports V2 2+1 split-bundle updates (`web` + `backend` + shared
+  `node-native-deps`) alongside full Shell updates, managed by
+  `BundleStoreModule` (`bundle-store.ts`), `BundleUpdaterModule`
+  (`bundle-updater.ts`), `ReleaseOrchestratorModule` (`release-orchestrator.ts`),
+  and `HealthWatchdogModule` (`health-watchdog.ts`).
+- `BundleStoreModule` owns `<LINGER_HOME>/{state,releases,store,infra,downloads}`:
+  content-addressed extraction via `extractArchiveFallback` (streaming zstd+tar
+  with path-traversal and symlink/hardlink escape checks) and `renameRetrying`,
+  crash-safe pointers (`current.json`, `pending.json`, `previous.json`,
+  `denylist.json`), shell-baseline cold-start seeding (`ensureSeeded`), and
+  reference-counted GC. On startup, `BundleStore.start()` preserves both
+  `state/pending.json` and `state/upgrade-write-fence` whenever a valid pending
+  pointer exists; `ReleaseOrchestrator.recoverInterruptedPending()` runs via
+  `LocalServer.beforeResume` before local services resume to stop fenced
+  services, ensure private PostgreSQL is running (`LocalServer.startDatabase()`
+  via `--start-database`) without starting application services, run atomic DB
+  restore if `dbBackupFile` was recorded, denylist the interrupted release,
+  restart `current`, clear the fence, and delete `pending.json`.
+- `BundleUpdaterModule` polls signed Schema 3 `app-manifest.json` feeds (via
+  `configuredUpdateFeedUrl` in `config.ts`) with bounded request/idle timeouts
+  and `stop()` cancellation (capturing `generation` and `stopSignal` before
+  initial awaits and threading `stopSignal` through manifest/mirror/artifact
+  fetches), enforcing rollout buckets, anti-downgrade, denylist, and
+  `minShellVersion` / `compatIndex` gates. `update-state.ts` merges Shell,
+  BundleUpdater (`shell-required` included), and Orchestrator states once and
+  routes `installDesktopUpdate()` for both `DesktopIpcModule` and `TrayModule`
+  (opening the Shell release page when `shell-required` is active without a
+  staged Shell installer).
+- `ReleaseOrchestratorModule` serializes `applyStaged()` with a synchronous
+  in-flight guard, cancels any active post-commit `HealthWatchdog` observation
+  window on entering `"applying"`, treats `node-native-deps`-only updates as
+  backend restarts, suspends `LocalServer` auto-recovery during
+  transitions/rollbacks (`LocalServer.suspendRecovery()` also awaits bounded
+  completion of any in-flight `#activeResume`/`#activeReconcile` child before
+  yielding), guards `rollbackSafe: false` backend upgrades with
+  `stopServices` -> `pg_dump` (`v2-db-backup.ts`) -> `upgrade-write-fence`,
+  switches services via `LocalServer.switchRelease(release.appVersion)` so
+  process leases carry `release.appVersion`, and verifies probes
+  (`buildV2HealthProbes`, including `verifyServiceProcess` and
+  `LocalServer.verifyLocalIdentity()` HMAC proof). During explicit Quit,
+  `quit()` prompts if `isTransitioning()` is true, and `before-quit` awaits
+  `ReleaseOrchestrator.prepareShutdown()` before `ModuleHost.stop()` and
+  `LocalServer.stopLocalServicesOnQuit()`: active `waitForHealthy`/backup steps
+  abort via a shutdown `AbortSignal` without rolling back or denylisting healthy
+  releases (`rollbackSafe: true` clears `pending.json`; `rollbackSafe: false`
+  marks `abortedByShutdown: true` on `pending.json` so next startup restores the
+  DB without denylisting), while an already-running `restoreDatabase` finishes
+  before PostgreSQL stops. Pre-commit rollback validates
+  the backup first via `pg_restore --list`, then streams schema reset +
+  `pg_restore --no-owner --no-privileges --file -` into one atomic
+  `psql --single-transaction --set=ON_ERROR_STOP=1 --no-psqlrc` transaction
+  (under `LC_MESSAGES=C`, unpiping and terminating `psql` before closing stdin
+  on any `pg_restore` failure so schemas are never dropped on restore errors).
+  When `dbRestoreFailed && !rollbackSafe`, rollback fails closed: it skips
+  restarting older services, preserves `upgrade-write-fence` and `pending.json`
+  on disk, invokes `onManualRecoveryBlocked` (`LocalServer.blockForManualRecovery`,
+  blocking watch/unreachable/retry auto-resume and showing `showStartFailed`)
+  while `suspendAutoRecovery` is still held, and rejects `beforeResume()` on
+  startup recovery. Rollback outcomes and failed service log tails are recorded
+  in `state/rollback-history.jsonl` (`v2-rollback-history.ts`). Post-commit
+  observation runs periodic health probes (recording each failed probe name
+  individually per poll) and consumes `computer.failed` /
+  `local-server.unreachable` via `HealthWatchdogModule.recordCrash()`.

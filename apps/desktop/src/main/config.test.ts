@@ -49,6 +49,7 @@ describe("ConfigStore", () => {
       workspaceGrants: [],
       preventSleep: false,
       permissionsAsked: [],
+      updateChannel: "stable",
     });
     expect(fs.existsSync(file)).toBe(false);
 
@@ -94,6 +95,7 @@ describe("ConfigStore", () => {
         workspaceGrants: [],
         preventSleep: false,
         permissionsAsked: [],
+        updateChannel: "stable",
       });
       expect(fs.readFileSync(file, "utf8")).toBe(damaged);
     },

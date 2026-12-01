@@ -45,7 +45,10 @@ import { downloadInRegion } from "@linger/local-installation/region";
 import { latestLegacyBackup } from "@linger/local-installation/legacy-database";
 import { legacyMigrationPending } from "@linger/local-installation/home";
 import { loadInstance } from "@linger/local-installation/instance";
-import { foldersInUse } from "@linger/local-installation/native-process";
+import {
+  foldersInUse,
+  inspectNativeProcess,
+} from "@linger/local-installation/native-process";
 import {
   bundledToolArchivePath,
   ensureLocalmodelsTool,
@@ -447,14 +450,18 @@ export interface LocalServerOptions {
   // The resolved user terminal environment passed ONLY to read-only setup
   // inspection (--inspect) so daemon runtime probing can read profile
   // variables (e.g. ANTHROPIC_BASE_URL, OPENAI_API_KEY, CODEX_HOME). Never
-  // forwarded to --resume, BYOK checks, or the serving installer that starts
-  // local services.
+  // forwarded to --resume, BYOK checks, --switch-release, or the serving
+  // installer that starts local services.
   readonly inspectEnv?:
     | Readonly<Record<string, string>>
     | Promise<Readonly<Record<string, string>>>;
-  // Bundled linger-computer-daemon executable used as the single source of
-  // truth for AI Runtime discovery and authentication probing during setup.
-  readonly daemonExecutable?: string;
+  // Bundled or active V2 backend linger-computer-daemon executable used as the
+  // single source of truth for AI Runtime discovery and authentication probing
+  // during setup. Accepts a resolver so V2 backend hot-reloads take effect
+  // without restarting the Electron shell.
+  readonly daemonExecutable?:
+    | string
+    | (() => string | undefined | Promise<string | undefined>);
   // The bundled installer (installer.js, web/, native-process-worker.mjs).
   readonly installerDirectory: string;
   // Shared bundled Node.js executable shipped with Computer tools
@@ -533,6 +540,10 @@ export interface LocalServerOptions {
   // Runs the installer's headless setup commands; spawns installer.js by
   // default.
   readonly setupCommand?: SetupCommandRunner;
+  // Runs after the local installation home is resolved and before local
+  // services resume (used by V2 ReleaseOrchestrator to complete interrupted
+  // pre-commit upgrade rollback before LocalServer boots services).
+  readonly beforeResume?: () => Promise<void>;
 }
 
 // The starter Room the server makes for a new owner, with their Agents.
@@ -553,6 +564,10 @@ const QUIT_STOP_WAIT_MS = 20_000;
 // How long an explicit quit waits for an aborted resume subprocess to release
 // the instance lock before spawning `--stop`.
 const RESUME_ABORT_WAIT_MS = 3_000;
+// How long `suspendRecovery()` waits for an unaborted startup/retry `#resume()`
+// to finish before yielding to a V2 release transition (matches the 30 s
+// instance-lock wait window).
+const SUSPEND_RESUME_WAIT_MS = 30_000;
 // A ready server counts as stopped only after this many unanswered checks in
 // a row, spread over the grace, each waiting longer than a launch's fast
 // check: one under heavy load (such as local model inference) can answer
@@ -695,6 +710,10 @@ export class LocalServerModule implements Module {
   #watch: ReturnType<typeof setInterval> | undefined;
   #recovering = false;
   #recoveredAt: number | undefined;
+  #recoverySuspendCount = 0;
+  #beforeResumeBlocked = false;
+  #recoveryGraceAbort: AbortController | undefined;
+  #recoveryPromise: Promise<void> | undefined;
   #offReset: (() => void) | undefined;
   #offServerChanged: (() => void) | undefined;
   #offDaemon: (() => void) | undefined;
@@ -784,14 +803,30 @@ export class LocalServerModule implements Module {
       await this.#reset();
     }
     this.#started = true;
-    if (migrationFailure) {
-      // Resume would fail on the legacy record with a less useful error;
-      // Retry resumes, and the installer migrates again first.
-      this.#set("failed", migrationFailure);
+    let beforeResumeFailure: string | undefined;
+    if (this.#options.beforeResume) {
+      try {
+        await this.#options.beforeResume();
+        this.#beforeResumeBlocked = false;
+      } catch (error) {
+        beforeResumeFailure =
+          error instanceof Error ? error.message : String(error);
+        this.#beforeResumeBlocked = true;
+        ctx.log.error("local_server.before_resume_failed", {
+          error: beforeResumeFailure,
+        });
+      }
+    }
+    const startFailure = migrationFailure ?? beforeResumeFailure;
+    if (startFailure) {
+      // Resume would either fail on a legacy record or boot V1 against an
+      // un-restored non-rollbackSafe V2 database; fail closed until recovery
+      // succeeds.
+      this.#set("failed", startFailure);
       if (resumes)
         ctx
           .get<WindowManagerModule>("WindowManager")
-          ?.showStartFailed(migrationFailure);
+          ?.showStartFailed(startFailure);
     } else if (record && resumes) void this.#resume(record, this.#abort.signal);
     this.#offDaemon = ctx.bus.on("computer.failed", (reason) => {
       this.#daemonFailure = reason;
@@ -803,18 +838,42 @@ export class LocalServerModule implements Module {
       this.#daemonConnection = undefined;
     });
     this.#offRetry = ctx.bus.on("local-server.retry", () => {
+      if (this.#recoverySuspendCount > 0) return;
       if (this.#phase === "ready") {
         void this.#recoverUnreachable("retry", 0, false);
         return;
       }
       if (this.#phase !== "failed") return;
-      void this.#readRecord().then((latest) => {
+      void (async () => {
+        if (this.#beforeResumeBlocked && this.#options.beforeResume) {
+          try {
+            await this.#options.beforeResume();
+            this.#beforeResumeBlocked = false;
+          } catch (error) {
+            const retryFailure =
+              error instanceof Error ? error.message : String(error);
+            ctx.log.error("local_server.before_resume_failed", {
+              error: retryFailure,
+            });
+            this.#set("failed", retryFailure);
+            ctx
+              .get<WindowManagerModule>("WindowManager")
+              ?.showStartFailed(retryFailure);
+            return;
+          }
+        }
+        const latest = await this.#readRecord();
         const target = latest ?? record;
-        if (target && this.#phase === "failed") {
+        if (
+          target &&
+          this.#phase === "failed" &&
+          this.#recoverySuspendCount === 0 &&
+          !this.#beforeResumeBlocked
+        ) {
           record = target;
           void this.#resume(target, this.#abort.signal);
         }
-      });
+      })();
     });
     this.#offReset = ctx.bus.on("local-server.reset", () => {
       record = undefined;
@@ -856,6 +915,7 @@ export class LocalServerModule implements Module {
     this.#hadRunningInstallAtStop = this.#running !== undefined;
     this.#cancelPrestage("stopped");
     this.#cancelBackgroundReconcile();
+    this.#recoveryGraceAbort?.abort();
     this.#runtimes.stopAll();
     this.#background.stop();
     this.#abort.abort();
@@ -884,18 +944,23 @@ export class LocalServerModule implements Module {
     if (this.#busyCount === 0) this.#ctx?.bus.emit("local-server.busy", false);
   }
 
-  async #waitForInFlightResume(): Promise<void> {
+  async #waitForInFlightResume(waitMs = RESUME_ABORT_WAIT_MS): Promise<void> {
     const active = [this.#activeResume, this.#activeReconcile].filter(
       (task): task is Promise<void> => task !== undefined,
     );
     if (active.length === 0) return;
-    await Promise.race([
-      Promise.allSettled(active),
-      new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, RESUME_ABORT_WAIT_MS);
-        timer.unref?.();
-      }),
-    ]);
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        Promise.allSettled(active),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, waitMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   // Closing the main window only hides it to the tray for warm reopen; an
@@ -938,6 +1003,7 @@ export class LocalServerModule implements Module {
     const startedAt = Date.now();
     let child: ReturnType<typeof spawn>;
     try {
+      const daemonEnv = await this.#daemonEnv();
       child = spawn(
         process.execPath,
         [
@@ -958,7 +1024,7 @@ export class LocalServerModule implements Module {
           // directory handle open if a later update renames the install folder.
           cwd: directory,
           stdio: ["ignore", output, output],
-          env: { ...this.#daemonEnv(), ELECTRON_RUN_AS_NODE: "1" },
+          env: { ...daemonEnv, ELECTRON_RUN_AS_NODE: "1" },
         },
       );
     } catch (error) {
@@ -1447,7 +1513,9 @@ export class LocalServerModule implements Module {
     const node = options.pinnedNode
       ? await this.#ensureNode(this.#abort.signal)
       : process.execPath;
-    const env = options.inspect ? await this.#inspectEnv() : this.#daemonEnv();
+    const env = options.inspect
+      ? await this.#inspectEnv()
+      : await this.#daemonEnv();
     const proxyEnv = await this.#systemProxyEnv();
     const child = spawn(
       node,
@@ -1792,30 +1860,40 @@ export class LocalServerModule implements Module {
           };
   }
 
-  #checkPrivateLocation(directory: string): Promise<void> {
+  async #resolveDaemonExecutable(): Promise<string | undefined> {
+    const configured = this.#options.daemonExecutable;
+    return typeof configured === "function" ? await configured() : configured;
+  }
+
+  async #checkPrivateLocation(directory: string): Promise<void> {
     if (this.#options.checkPrivateLocation)
       return this.#options.checkPrivateLocation(directory);
+    const daemonExecutable = await this.#resolveDaemonExecutable();
     return windowsPrivateLocation(directory, undefined, {
-      daemonExecutable: this.#options.daemonExecutable,
+      daemonExecutable,
     });
   }
 
-  #daemonEnv(): NodeJS.ProcessEnv {
-    return this.#options.daemonExecutable
+  async #daemonEnv(): Promise<NodeJS.ProcessEnv> {
+    const daemon = await this.#resolveDaemonExecutable();
+    return daemon
       ? {
           ...process.env,
-          LINGER_COMPUTER_DAEMON: this.#options.daemonExecutable,
+          LINGER_COMPUTER_DAEMON: daemon,
         }
       : { ...process.env };
   }
 
   async #inspectEnv(): Promise<NodeJS.ProcessEnv> {
-    const resolved = await this.#options.inspectEnv;
+    const [resolved, daemon] = await Promise.all([
+      this.#options.inspectEnv,
+      this.#resolveDaemonExecutable(),
+    ]);
     const base: NodeJS.ProcessEnv = resolved
       ? { ...resolved }
       : { ...process.env };
-    if (this.#options.daemonExecutable) {
-      base.LINGER_COMPUTER_DAEMON = this.#options.daemonExecutable;
+    if (daemon) {
+      base.LINGER_COMPUTER_DAEMON = daemon;
     }
     return base;
   }
@@ -1830,6 +1908,7 @@ export class LocalServerModule implements Module {
   ): Promise<Record<string, unknown>> {
     const home = this.#location ?? this.#home;
     try {
+      const daemonEnv = await this.#daemonEnv();
       const output = await new Promise<string>((resolve, reject) => {
         const child = spawn(
           process.execPath,
@@ -1844,7 +1923,7 @@ export class LocalServerModule implements Module {
             stdio: ["pipe", "pipe", "pipe"],
             windowsHide: true,
             env: {
-              ...this.#daemonEnv(),
+              ...daemonEnv,
               ELECTRON_RUN_AS_NODE: "1",
               LINGER_HOME: home,
             },
@@ -2793,6 +2872,344 @@ export class LocalServerModule implements Module {
     return this.#serverCheck.ok;
   }
 
+  /**
+   * Returns true when this computer has a local Linger installation record
+   * (`desktop/local-server.json`). Thin Client installations pointing at a
+   * remote server return false so V2 local bundle seeds/updates are skipped.
+   */
+  async hasLocalInstance(): Promise<boolean> {
+    return (await this.#readRecord()) !== undefined;
+  }
+
+  /**
+   * Returns the active local installation home directory (reflecting a custom
+   * setup install location when configured).
+   */
+  get home(): string {
+    return this.#home;
+  }
+
+  /**
+   * Resolves the active local installation home from `desktop/local-server.json`
+   * before module startup so V2 store and cold-start daemon resolution match a
+   * custom install location.
+   */
+  async activeHome(): Promise<string> {
+    const record = await this.#readRecord();
+    if (record) this.#home = record.home;
+    return this.#home;
+  }
+
+  /**
+   * Returns the bound local service ports from `instance.json` for the active
+   * local installation, or `undefined` when no native instance exists yet.
+   */
+  async localPorts(): Promise<
+    | Readonly<
+        Record<
+          "web" | "teamhub" | "nodeServices" | "document" | "postgres",
+          number
+        >
+      >
+    | undefined
+  > {
+    const record = await this.#readRecord();
+    const home = record?.home ?? this.#home;
+    const instance = await loadInstance({ name: LOCAL_INSTANCE, home }).catch(
+      () => undefined,
+    );
+    return instance?.source?.ports;
+  }
+
+  /**
+   * Suspends automatic unreachable-server recovery (`watch`, `load_failed`,
+   * `retry`) while a V2 release transition or rollback owns service lifecycle.
+   *
+   * Aborts any in-flight recovery grace probe/wait and background reconcile,
+   * waits for any already-running recovery resume to settle before callers
+   * stop services or take a database backup, and returns an idempotent release
+   * callback that re-enables recovery once all nested holds are released.
+   */
+  async suspendRecovery(reason = "release_transition"): Promise<() => void> {
+    this.#recoverySuspendCount += 1;
+    if (this.#recoverySuspendCount === 1) {
+      this.#recoveryGraceAbort?.abort();
+      this.#cancelBackgroundReconcile();
+      this.#ctx?.log.info("local_server.recovery_suspended", { reason });
+    }
+    if (this.#recoveryPromise) {
+      await this.#recoveryPromise.catch(() => undefined);
+      // An already-in-flight resume could finish via fast-ready and spawn a
+      // background reconcile right before settling; cancel it before yielding.
+      this.#cancelBackgroundReconcile();
+    }
+    // Also wait boundedly for any in-flight startup/retry resume or aborted
+    // background reconcile child process to exit and release `operation.sqlite`
+    // before the V2 transition invokes installer commands.
+    await this.#waitForInFlightResume(SUSPEND_RESUME_WAIT_MS);
+    if (this.#activeReconcile) {
+      this.#cancelBackgroundReconcile();
+      await this.#waitForInFlightResume(RESUME_ABORT_WAIT_MS);
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      if (this.#recoverySuspendCount <= 0) return;
+      this.#recoverySuspendCount -= 1;
+      if (this.#recoverySuspendCount === 0) {
+        this.#ctx?.log.info("local_server.recovery_resumed", { reason });
+      }
+    };
+  }
+
+  /**
+   * Fails local service recovery closed when a live non-rollbackSafe V2
+   * database restore fails so `#watch`, `load_failed`, and `retry` cannot
+   * auto-resume older binaries against the un-restored V2 database, and
+   * replaces the updating progress overlay with `showStartFailed(reason)` so
+   * Retry re-runs `beforeResume()`.
+   */
+  blockForManualRecovery(reason: string): void {
+    this.#beforeResumeBlocked = true;
+    this.#recoveryGraceAbort?.abort();
+    this.#cancelBackgroundReconcile();
+    this.#set("failed", reason);
+    this.#ctx
+      ?.get<WindowManagerModule>("WindowManager")
+      ?.showStartFailed(reason);
+  }
+
+  /**
+   * Verifies that the supervised native process for `service` is currently
+   * alive and, when `expectedReleaseVersion` is supplied, matches the target
+   * V2 release version recorded in its process lease. Prevents a revived
+   * older-version process on the same port from satisfying a faulty release's
+   * pre-commit health gate.
+   */
+  async verifyServiceProcess(
+    service: "teamhub" | "node-services",
+    expectedReleaseVersion?: string,
+  ): Promise<boolean> {
+    const record = await this.#readRecord();
+    const home = record?.home ?? this.#home;
+    const instance = await loadInstance({ name: LOCAL_INSTANCE, home }).catch(
+      () => undefined,
+    );
+    if (!instance?.root) return false;
+    const state = await inspectNativeProcess(instance.root, service).catch(
+      () => undefined,
+    );
+    if (!state?.running) return false;
+    if (expectedReleaseVersion !== undefined) {
+      return state.releaseVersion === expectedReleaseVersion;
+    }
+    return true;
+  }
+
+  /**
+   * Verifies that the local TeamHub server proves knowledge of this
+   * installation's `local-identity.key` via HMAC-SHA256 `/v0/local/identity`.
+   */
+  async verifyLocalIdentity(): Promise<boolean> {
+    const record = await this.#readRecord();
+    if (!record) return false;
+    const prove =
+      this.#options.proveServer ??
+      ((server) => proveLocalServer(server, this.#options.fetch));
+    try {
+      await prove(await this.#serverIdentity(record.home, record.origin));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async #runInstallerJsonCommand(
+    args: readonly string[],
+    label: string,
+    signal: AbortSignal,
+  ): Promise<{ ok?: boolean; message?: string }> {
+    const record = await this.#readRecord();
+    if (!record) {
+      throw new Error(`Cannot ${label}: no local Linger installation.`);
+    }
+    if (!existsSync(this.#installerScript())) {
+      throw new Error(`Cannot ${label}: bundled installer.js is missing.`);
+    }
+    const [daemonEnv, proxyEnv, node] = await Promise.all([
+      this.#daemonEnv(),
+      this.#systemProxyEnv(),
+      this.#ensureNode(signal),
+    ]);
+    const env = {
+      ...daemonEnv,
+      ...proxyEnv,
+      LINGER_HOME: record.home,
+    };
+    return new Promise<{ ok?: boolean; message?: string }>(
+      (resolve, reject) => {
+        const child = spawn(
+          node,
+          [
+            ...linuxNodeFdHygieneArgs(this.#options.platform),
+            this.#installerScript(),
+            "--home",
+            record.home,
+            "--instance",
+            LOCAL_INSTANCE,
+            ...args,
+          ],
+          {
+            stdio: ["ignore", "pipe", "pipe"],
+            windowsHide: true,
+            env,
+            signal,
+          },
+        );
+        let stdout = "";
+        let stderr = "";
+        let settled = false;
+        const finish = (code: number | null) => {
+          if (settled) return;
+          settled = true;
+          const lastLine = stdout.trim().split("\n").at(-1) ?? "";
+          try {
+            const parsed = JSON.parse(lastLine) as {
+              ok?: boolean;
+              message?: string;
+            };
+            if (code === 0 && parsed.ok) {
+              resolve(parsed);
+            } else {
+              reject(
+                new Error(
+                  parsed.message ||
+                    stderr.trim().slice(-500) ||
+                    `installer ${args[0] ?? label} exited with code ${code}`,
+                ),
+              );
+            }
+          } catch {
+            reject(
+              new Error(
+                stderr.trim().slice(-500) ||
+                  `installer ${args[0] ?? label} exited with code ${code}`,
+              ),
+            );
+          }
+        };
+        child.stdout.on("data", (chunk: Buffer) => {
+          stdout += chunk.toString("utf8");
+        });
+        child.stderr.on("data", (chunk: Buffer) => {
+          stderr = (stderr + chunk.toString("utf8")).slice(-8_192);
+        });
+        child.once("error", (error) => {
+          if (settled) return;
+          settled = true;
+          reject(error);
+        });
+        child.once("close", (code) => finish(code));
+      },
+    );
+  }
+
+  /**
+   * Delegates a V2 service release switch (`teamhub`, `node-services`, and/or
+   * `web`) to the bundled `installer.js --instance desktop --switch-release <appVersion>`
+   * so `installer.js` remains the single lifecycle & PID owner while keeping
+   * PostgreSQL and LiveKit running.
+   */
+  async switchRelease(
+    appVersion: string,
+    optionsOrSignal:
+      | AbortSignal
+      | {
+          readonly services?: readonly ("teamhub" | "node-services" | "web")[];
+          readonly signal?: AbortSignal;
+        } = this.#abort.signal,
+  ): Promise<void> {
+    const signal =
+      optionsOrSignal instanceof AbortSignal
+        ? optionsOrSignal
+        : (optionsOrSignal.signal ?? this.#abort.signal);
+    const services =
+      optionsOrSignal instanceof AbortSignal
+        ? undefined
+        : optionsOrSignal.services;
+    const outcome = await this.#runInstallerJsonCommand(
+      [
+        "--switch-release",
+        appVersion,
+        ...(services && services.length > 0
+          ? ["--services", services.join(",")]
+          : []),
+      ],
+      "switch release",
+      signal,
+    );
+    this.#ctx?.log.info("local_server.release_switched", {
+      appVersion,
+      ok: Boolean(outcome.ok),
+    });
+  }
+
+  /**
+   * Restores selected local services (`teamhub`, `node-services`, and/or `web`)
+   * back to the Shell's baseline runtime (`--switch-release baseline`) when the
+   * first V2 upgrade fails before any previous V2 release existed.
+   */
+  async restoreBaselineRelease(
+    optionsOrSignal:
+      | AbortSignal
+      | {
+          readonly services?: readonly ("teamhub" | "node-services" | "web")[];
+          readonly signal?: AbortSignal;
+        } = this.#abort.signal,
+  ): Promise<void> {
+    return this.switchRelease("baseline", optionsOrSignal);
+  }
+
+  /**
+   * Stops selected local application services (`teamhub`, `node-services`,
+   * and/or `web`) via `installer.js --stop-services` while keeping PostgreSQL
+   * and LiveKit running. Used before `pg_dump` and `pg_restore` during
+   * non-rollbackSafe V2 backend upgrades.
+   */
+  async stopServices(
+    services: readonly ("teamhub" | "node-services" | "web")[],
+    signal: AbortSignal = this.#abort.signal,
+  ): Promise<void> {
+    if (services.length === 0) return;
+    const outcome = await this.#runInstallerJsonCommand(
+      ["--stop-services", services.join(",")],
+      "stop services",
+      signal,
+    );
+    this.#ctx?.log.info("local_server.services_stopped", {
+      services,
+      ok: Boolean(outcome.ok),
+    });
+  }
+
+  /**
+   * Starts only the local instance's private PostgreSQL cluster via
+   * `installer.js --start-database` without starting TeamHub, node-services,
+   * web, or LiveKit. Used during post-reboot V2 pre-commit crash recovery so
+   * `restoreDatabase` can reach PostgreSQL before any application services boot.
+   */
+  async startDatabase(signal: AbortSignal = this.#abort.signal): Promise<void> {
+    const outcome = await this.#runInstallerJsonCommand(
+      ["--start-database"],
+      "start database",
+      signal,
+    );
+    this.#ctx?.log.info("local_server.database_started", {
+      ok: Boolean(outcome.ok),
+    });
+  }
+
   // The owner account the installer created, read from its private file on
   // every call so the password is never kept in memory.
   async account(): Promise<LocalAccount> {
@@ -3135,6 +3552,7 @@ export class LocalServerModule implements Module {
       !existsSync(this.#installerScript())
     )
       return undefined;
+    const daemonEnv = await this.#daemonEnv();
     const outcome = await new Promise<LegacyMigrationRun>((resolve) => {
       const child = spawn(
         process.execPath,
@@ -3149,7 +3567,7 @@ export class LocalServerModule implements Module {
           stdio: ["ignore", "pipe", "pipe"],
           windowsHide: true,
           env: {
-            ...this.#daemonEnv(),
+            ...daemonEnv,
             ELECTRON_RUN_AS_NODE: "1",
             LINGER_HOME: home,
           },
@@ -4196,6 +4614,7 @@ export class LocalServerModule implements Module {
     changes: ProviderKeyChanges,
     signal: AbortSignal,
   ): Promise<void> {
+    const daemonEnv = await this.#daemonEnv();
     const output = await new Promise<string>((resolve, reject) => {
       const child = spawn(
         node,
@@ -4211,7 +4630,7 @@ export class LocalServerModule implements Module {
         {
           stdio: ["pipe", "pipe", "ignore"],
           windowsHide: true,
-          env: { ...this.#daemonEnv(), LINGER_HOME: home },
+          env: { ...daemonEnv, LINGER_HOME: home },
           signal,
         },
       );
@@ -4250,7 +4669,10 @@ export class LocalServerModule implements Module {
     repo: string,
     signal: AbortSignal,
   ): Promise<InstallerApi> {
-    const proxyEnv = await this.#systemProxyEnv();
+    const [daemonEnv, proxyEnv] = await Promise.all([
+      this.#daemonEnv(),
+      this.#systemProxyEnv(),
+    ]);
     const child = spawn(
       node,
       [
@@ -4270,7 +4692,7 @@ export class LocalServerModule implements Module {
         // A detached Windows process otherwise opens its own console window.
         windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"],
-        env: { ...this.#daemonEnv(), ...proxyEnv, LINGER_HOME: home },
+        env: { ...daemonEnv, ...proxyEnv, LINGER_HOME: home },
       },
     );
     const log = this.#ctx?.log;
@@ -4714,6 +5136,9 @@ export class LocalServerModule implements Module {
                 this.#ctx?.log.info("local_server.resume_fast_ready", {
                   ms: Date.now() - startedAt,
                 });
+                if (this.#recoverySuspendCount > 0) {
+                  return;
+                }
                 const reconcileAbort = new AbortController();
                 this.#reconcileAbort = reconcileAbort;
                 const reconcileSignal = AbortSignal.any([
@@ -4911,9 +5336,12 @@ export class LocalServerModule implements Module {
     graceMs: number,
     throttled: boolean,
   ): Promise<void> {
-    // A background reconcile may restart the services itself; resuming now
-    // would abort it mid-restart.
+    // A V2 release transition or background reconcile owns service lifecycle;
+    // resuming now would race pre-backup stop, write-fence, health probe, or
+    // rollback and could revive the previous release mid-switch.
     if (
+      this.#beforeResumeBlocked ||
+      this.#recoverySuspendCount > 0 ||
       this.#recovering ||
       this.#resuming ||
       this.#reconcileAbort ||
@@ -4927,25 +5355,70 @@ export class LocalServerModule implements Module {
     )
       return;
     this.#recovering = true;
-    try {
-      let record = await this.#windowRecord();
-      if (!record || (await this.#stillAnswers(record.origin))) return;
-      const checks = graceMs > 0 ? UNREACHABLE_PROBES - 1 : 0;
-      for (let check = 0; check < checks; check++) {
-        await delay(graceMs / checks, undefined, {
-          signal: this.#abort.signal,
-        });
-        if (this.#resuming || this.#reconcileAbort) return;
-        record = await this.#windowRecord();
-        if (!record || (await this.#stillAnswers(record.origin))) return;
+    const graceAbort = new AbortController();
+    this.#recoveryGraceAbort = graceAbort;
+    const graceSignal = AbortSignal.any([
+      this.#abort.signal,
+      graceAbort.signal,
+    ]);
+    const run = (async () => {
+      try {
+        let record = await this.#windowRecord();
+        if (
+          this.#recoverySuspendCount > 0 ||
+          graceSignal.aborted ||
+          !record ||
+          (await this.#stillAnswers(record.origin, graceSignal))
+        )
+          return;
+        const checks = graceMs > 0 ? UNREACHABLE_PROBES - 1 : 0;
+        for (let check = 0; check < checks; check++) {
+          await delay(graceMs / checks, undefined, {
+            signal: graceSignal,
+          });
+          if (
+            this.#recoverySuspendCount > 0 ||
+            this.#resuming ||
+            this.#reconcileAbort ||
+            this.#phase !== "ready"
+          )
+            return;
+          record = await this.#windowRecord();
+          if (
+            this.#recoverySuspendCount > 0 ||
+            graceSignal.aborted ||
+            !record ||
+            (await this.#stillAnswers(record.origin, graceSignal))
+          )
+            return;
+        }
+        if (
+          this.#recoverySuspendCount > 0 ||
+          graceSignal.aborted ||
+          this.#resuming ||
+          this.#reconcileAbort ||
+          this.#phase !== "ready"
+        )
+          return;
+        this.#recoveredAt = Date.now();
+        this.#ctx?.log.warn("local_server.unreachable_resume", { trigger });
+        await this.#resume(record, this.#abort.signal);
+      } catch {
+        // Aborted by stop or recovery suspension.
+      } finally {
+        if (this.#recoveryGraceAbort === graceAbort) {
+          this.#recoveryGraceAbort = undefined;
+        }
+        this.#recovering = false;
       }
-      this.#recoveredAt = Date.now();
-      this.#ctx?.log.warn("local_server.unreachable_resume", { trigger });
-      await this.#resume(record, this.#abort.signal);
-    } catch {
-      // Aborted by stop.
+    })();
+    this.#recoveryPromise = run;
+    try {
+      await run;
     } finally {
-      this.#recovering = false;
+      if (this.#recoveryPromise === run) {
+        this.#recoveryPromise = undefined;
+      }
     }
   }
 
@@ -4956,11 +5429,12 @@ export class LocalServerModule implements Module {
 
   // Whether a ready server still answers, given more time than a launch's
   // fast check.
-  #stillAnswers(origin: string): Promise<boolean> {
+  #stillAnswers(origin: string, signal?: AbortSignal): Promise<boolean> {
     return answers(
       this.#options.fetch ?? fetch,
       origin,
       UNREACHABLE_PROBE_TIMEOUT_MS,
+      signal ? { signal } : {},
     );
   }
 
@@ -5019,7 +5493,7 @@ export class LocalServerModule implements Module {
       ms: Date.now() - nodeStartedAt,
     });
     const env = {
-      ...this.#daemonEnv(),
+      ...(await this.#daemonEnv()),
       ...(await proxyEnv),
       LINGER_HOME: record.home,
     };
@@ -5844,14 +6318,18 @@ async function answers(
   fetcher: typeof fetch,
   origin: string,
   timeoutMs = 1_000,
-  options: { ready?: boolean } = {},
+  options: { ready?: boolean; signal?: AbortSignal } = {},
 ): Promise<boolean> {
+  const probeSignal = (ms: number): AbortSignal =>
+    options.signal
+      ? AbortSignal.any([AbortSignal.timeout(ms), options.signal])
+      : AbortSignal.timeout(ms);
   if (options.ready === false) {
     try {
       const response = await fetcher(origin, {
         method: "HEAD",
         redirect: "manual",
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: probeSignal(timeoutMs),
       });
       await response.body?.cancel().catch(() => {});
       return true;
@@ -5864,7 +6342,7 @@ async function answers(
     const response = await fetcher(new URL("/readyz", origin).toString(), {
       method: "HEAD",
       redirect: "manual",
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: probeSignal(timeoutMs),
     });
     await response.body?.cancel().catch(() => {});
     if (response.ok) return true;
@@ -5877,7 +6355,7 @@ async function answers(
     const fallback = await fetcher(origin, {
       method: "HEAD",
       redirect: "manual",
-      signal: AbortSignal.timeout(remainingMs),
+      signal: probeSignal(remainingMs),
     });
     await fallback.body?.cancel().catch(() => {});
     return fallback.status < 500;

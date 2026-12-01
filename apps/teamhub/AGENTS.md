@@ -528,3 +528,9 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   `always_allow` atomically via `SetAgentConnectionWritePolicyInTx`.
 - Do not add write-only audit, event, or provenance tables. A new audit table
   needs a named product or compliance reader in the same pull request.
+- V2 upgrade write fence: when `TEAMHUB_WRITE_FENCE_FILE` is configured and the
+  file exists on disk, TeamHub rejects non-health mutating HTTP requests with
+  `503 Service Unavailable`, error code `service_upgrading`, and a `Retry-After`
+  header, and defers River background workers until the fence file is cleared so
+  pre-commit rollbacks can restore a consistent database snapshot with zero
+  lost writes.

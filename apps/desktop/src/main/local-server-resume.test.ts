@@ -97,6 +97,7 @@ function setupResumeFixture(
     withRecord?: boolean;
     // Leaves out native.env so user.env counts as not yet applied.
     userEnvironmentPending?: boolean;
+    beforeResume?: () => Promise<void>;
     initialConfig?: Parameters<ConfigStore["update"]>[0];
   } = {},
 ) {
@@ -167,6 +168,7 @@ function setupResumeFixture(
     ...(options.unreachableGraceMs
       ? { unreachableGraceMs: options.unreachableGraceMs }
       : {}),
+    ...(options.beforeResume ? { beforeResume: options.beforeResume } : {}),
   });
 
   const host = new ModuleHost(
@@ -1091,6 +1093,85 @@ describe("LocalServerModule resume coordination", () => {
       await f.host.stop("quit");
       await new Promise((resolve) => setTimeout(resolve, 300));
       expect(runs(f)).toBe(1);
+    });
+
+    it("suspends watch, unreachable, and retry recovery during V2 release transitions and resumes afterward", async () => {
+      const server = answering();
+      const f = setupResumeFixture(counting, {
+        fetch: server.fetch,
+        watchMs: 25,
+        unreachableGraceMs: 25,
+      });
+      await f.host.start();
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
+      expect(runs(f)).toBe(1);
+
+      const releaseOuter = await f.module.suspendRecovery(
+        "apply:0.1.14-v2test.3",
+      );
+      const releaseNested = await f.module.suspendRecovery(
+        "rollback:0.1.14-v2test.3",
+      );
+
+      // Server goes completely unreachable (simulating pre-backup stop and a
+      // faulty new release crashing during the 60 s HealthWatchdog gate).
+      server.state.up = false;
+      f.bus.emit("local-server.unreachable");
+      f.bus.emit("local-server.retry");
+      await new Promise((resolve) => setTimeout(resolve, 180));
+      expect(runs(f)).toBe(1);
+      expect(recoveries(f)).toEqual([]);
+
+      // Releasing one hold (and calling it twice idempotently) keeps recovery
+      // suspended until every nested hold has released.
+      releaseNested();
+      releaseNested();
+      f.bus.emit("local-server.retry");
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      expect(runs(f)).toBe(1);
+      expect(recoveries(f)).toEqual([]);
+
+      // Releasing the final hold re-enables watch recovery.
+      releaseOuter();
+      await waitForInstaller(() => expect(runs(f)).toBe(2));
+      expect(recoveries(f)).toEqual([{ trigger: "watch" }]);
+      await f.host.stop("quit");
+    });
+
+    it("aborts an in-flight recovery grace wait immediately when suspendRecovery is called", async () => {
+      const server = answering();
+      const f = setupResumeFixture(counting, {
+        fetch: server.fetch,
+        watchMs: 25,
+        unreachableGraceMs: 2_000,
+      });
+      await f.host.start();
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
+      expect(runs(f)).toBe(1);
+
+      // Start an unreachable recovery grace wait, then immediately enter a V2
+      // release transition before the grace window elapses.
+      server.state.up = false;
+      f.bus.emit("local-server.unreachable");
+      await new Promise((resolve) => setTimeout(resolve, 40));
+
+      const startedSuspend = Date.now();
+      const release = await f.module.suspendRecovery("apply:0.1.14-v2test.3");
+      const suspendMs = Date.now() - startedSuspend;
+      expect(suspendMs).toBeLessThan(1_000);
+
+      // Wait longer than a short watch cycle while suspended: recovery must
+      // never revive the previous release.
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(runs(f)).toBe(1);
+      expect(recoveries(f)).toEqual([]);
+
+      release();
+      await f.host.stop("quit");
     });
 
     it.each([502, 503])(
@@ -2691,5 +2772,166 @@ describe("LocalServerModule warm restart fast path", () => {
       f.logs.find((entry) => entry.event === "local_server.resume_succeeded"),
     ).not.toMatchObject({ fields: { background: true } });
     await f.host.stop("quit");
+  });
+
+  it("refuses to call #resume when beforeResume rejects and re-checks beforeResume on retry", async () => {
+    let shouldFail = true;
+    let beforeResumeCalls = 0;
+    const f = setupResumeFixture(
+      `
+        const fs = require("node:fs");
+        fs.appendFileSync(require("node:path").join(__dirname, "resume-ran"), "x");
+        process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");
+      `,
+      {
+        beforeResume: async () => {
+          beforeResumeCalls += 1;
+          if (shouldFail) {
+            throw new Error("manual recovery required");
+          }
+        },
+      },
+    );
+    const resumeRuns = () => {
+      try {
+        return readFileSync(
+          path.join(f.installerDirectory, "resume-ran"),
+          "utf8",
+        ).length;
+      } catch {
+        return 0;
+      }
+    };
+
+    await f.host.start();
+    try {
+      expect(beforeResumeCalls).toBe(1);
+      expect(f.module.status()).toMatchObject({
+        phase: "failed",
+        message: "manual recovery required",
+      });
+      expect(f.showStartFailed).toHaveBeenCalledWith(
+        "manual recovery required",
+      );
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(resumeRuns()).toBe(0);
+
+      // Retry while recovery is still failing keeps #resume blocked.
+      f.bus.emit("local-server.retry");
+      await waitForInstaller(() => expect(beforeResumeCalls).toBe(2));
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(resumeRuns()).toBe(0);
+
+      // Once manual recovery succeeds, Retry re-runs beforeResume and resumes normally.
+      shouldFail = false;
+      f.bus.emit("local-server.retry");
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
+      expect(beforeResumeCalls).toBe(3);
+      expect(resumeRuns()).toBe(1);
+    } finally {
+      await f.host.stop("quit");
+    }
+  });
+
+  it("blocks watch/unreachable recovery and shows start-failed when blockForManualRecovery is called live", async () => {
+    let beforeResumeCalls = 0;
+    const f = setupResumeFixture(
+      `
+        const fs = require("node:fs");
+        fs.appendFileSync(require("node:path").join(__dirname, "live-resume-ran"), "x");
+        process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");
+      `,
+      {
+        watchMs: 25,
+        unreachableGraceMs: 25,
+        beforeResume: async () => {
+          beforeResumeCalls += 1;
+          if (beforeResumeCalls > 1) {
+            throw new Error("manual recovery still required");
+          }
+        },
+      },
+    );
+    const resumeRuns = () => {
+      try {
+        return readFileSync(
+          path.join(f.installerDirectory, "live-resume-ran"),
+          "utf8",
+        ).length;
+      } catch {
+        return 0;
+      }
+    };
+
+    await f.host.start();
+    try {
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
+      expect(resumeRuns()).toBe(1);
+
+      // Simulate a live non-rollbackSafe rollback whose DB restore failed.
+      f.module.blockForManualRecovery("live manual recovery required");
+      expect(f.module.status()).toMatchObject({
+        phase: "failed",
+        message: "live manual recovery required",
+      });
+      expect(f.showStartFailed).toHaveBeenCalledWith(
+        "live manual recovery required",
+      );
+
+      // Watch ticks and unreachable events must NOT auto-resume V1.
+      f.bus.emit("local-server.unreachable");
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      expect(resumeRuns()).toBe(1);
+
+      // Retry must re-run beforeResume() and stay blocked while it rejects.
+      f.bus.emit("local-server.retry");
+      await waitForInstaller(() => expect(beforeResumeCalls).toBe(2));
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(resumeRuns()).toBe(1);
+    } finally {
+      await f.host.stop("quit");
+    }
+  });
+
+  it("suspendRecovery waits for an in-flight startup resume to finish before yielding", async () => {
+    const f = setupResumeFixture(
+      `
+        const fs = require("node:fs");
+        const path = require("node:path");
+        fs.writeFileSync(path.join(__dirname, "resume-started"), "1");
+        setTimeout(() => {
+          fs.writeFileSync(path.join(__dirname, "resume-finished"), "1");
+          process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");
+        }, 180);
+      `,
+    );
+    await f.host.start();
+    try {
+      await waitForInstaller(() =>
+        expect(
+          existsSync(path.join(f.installerDirectory, "resume-started")),
+        ).toBe(true),
+      );
+      expect(
+        existsSync(path.join(f.installerDirectory, "resume-finished")),
+      ).toBe(false);
+
+      const release = await f.module.suspendRecovery("apply:0.2.0");
+      try {
+        // suspendRecovery must have awaited the in-flight startup resume so
+        // installer commands will not race its operation.sqlite lock.
+        expect(
+          existsSync(path.join(f.installerDirectory, "resume-finished")),
+        ).toBe(true);
+      } finally {
+        release();
+      }
+    } finally {
+      await f.host.stop("quit");
+    }
   });
 });

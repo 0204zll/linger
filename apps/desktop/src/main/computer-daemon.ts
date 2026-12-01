@@ -277,6 +277,9 @@ export class ComputerDaemonModule implements Module {
   readonly name = "ComputerDaemon";
   readonly dependsOn = ["Config", "WorkspaceGrants"];
   readonly #options: ComputerDaemonOptions;
+  #spawnOverride: SpawnDaemon | undefined;
+  #teamhubCliOverride: string | undefined;
+  #extraEnv: Readonly<Record<string, string>> | undefined;
   #ctx: ModuleContext | undefined;
   #child: DaemonChild | undefined;
   #driver?: HostDriver;
@@ -355,6 +358,26 @@ export class ComputerDaemonModule implements Module {
     return this.#failure;
   }
 
+  /**
+   * V2 incremental update hook: swaps the daemon executable, teamhub-cli path,
+   * and shared Node/tools env overrides, then gracefully restarts when idle.
+   */
+  reloadBinary(options: {
+    readonly spawn: SpawnDaemon;
+    readonly teamhubCliDirectory?: string;
+    readonly extraEnv?: Readonly<Record<string, string>>;
+    readonly whenIdle?: boolean;
+  }): void {
+    this.#spawnOverride = options.spawn;
+    if (options.teamhubCliDirectory !== undefined) {
+      this.#teamhubCliOverride = options.teamhubCliDirectory;
+    }
+    if (options.extraEnv !== undefined) {
+      this.#extraEnv = options.extraEnv;
+    }
+    this.#requestRestart(options.whenIdle ?? true);
+  }
+
   // The localmodels --base-dir the daemon runs with, read from the same
   // environment it launches with; undefined until that environment resolves
   // or when it names no localmodels tool.
@@ -370,9 +393,13 @@ export class ComputerDaemonModule implements Module {
     config: DesktopConfig,
   ): Record<string, string> {
     const baseEnv = daemonEnvironment(env, config.runtimeEnvironment);
-    return this.#options.devLocalmodels
+    const envWithDev = this.#options.devLocalmodels
       ? applyDevLocalmodelsEnvironment(baseEnv, this.#options.devLocalmodels)
       : baseEnv;
+    return {
+      ...envWithDev,
+      ...(this.#extraEnv ?? {}),
+    };
   }
 
   async start(ctx: ModuleContext): Promise<void> {
@@ -578,7 +605,7 @@ export class ComputerDaemonModule implements Module {
       this.#setState("starting");
       this.#setConnection("connecting");
       this.#startedAt = Date.now();
-      child = this.#options.spawn(configFile, {
+      child = (this.#spawnOverride ?? this.#options.spawn)(configFile, {
         ...env,
         [TOKEN_ENV]: credential.token,
       });
@@ -762,8 +789,11 @@ export class ComputerDaemonModule implements Module {
         daemonConfig(config, credential, {
           directory,
           cuaSocket: this.#driver?.socket,
-          ...(this.#options.teamhubCliDirectory
-            ? { teamhubCliDirectory: this.#options.teamhubCliDirectory }
+          ...((this.#teamhubCliOverride ?? this.#options.teamhubCliDirectory)
+            ? {
+                teamhubCliDirectory:
+                  this.#teamhubCliOverride ?? this.#options.teamhubCliDirectory,
+              }
             : {}),
           ...(this.#options.defaultDisplayName
             ? { defaultDisplayName: this.#options.defaultDisplayName }

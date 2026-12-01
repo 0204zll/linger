@@ -205,3 +205,18 @@ paths and is awaited before local-stack preparation (and drained on abort).
 Run `make check-installer`; verify UI process behavior with an isolated
 browser context and retain masked evidence. Never stop a user's existing stack
 or global Computer to run acceptance.
+
+## V2 Release Switching Flags
+
+- `--switch-release <appVersion|baseline> [--services teamhub,node-services,web]`
+  with `--home` and `--instance` runs headless V2 service release switching
+  (`switchNativeRelease` / `restoreBaselineNativeRelease`) under the instance
+  lock, printing one JSON outcome line on stdout while keeping PostgreSQL and
+  LiveKit running.
+- `--stop-services <teamhub,node-services,web>` with `--home` and `--instance`
+  stops only the selected application services (`stopNativeReleaseServices`)
+  before V2 database backup/restore while keeping PostgreSQL and LiveKit up.
+- `--start-database` with `--home` and `--instance` starts only the instance's
+  private PostgreSQL cluster (`startNativeDatabaseOnly`, never TeamHub,
+  node-services, web, or LiveKit) during post-reboot V2 pre-commit crash
+  recovery so atomic database restore can run before application services boot.

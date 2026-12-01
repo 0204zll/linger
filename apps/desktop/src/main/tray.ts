@@ -13,10 +13,12 @@ import mark16 from "../../resources/tray/mark-16.png";
 import mark32 from "../../resources/tray/mark-32.png";
 import tile16 from "../../resources/tray/tile-16.png";
 import tile32 from "../../resources/tray/tile-32.png";
+import type { BundleUpdaterModule } from "./bundle-updater.js";
 import type {
   ComputerDaemonModule,
   ComputerUseApp,
 } from "./computer-daemon.js";
+import { configuredUpdateFeedUrl } from "./config.js";
 import type { DiagnosticsModule } from "./diagnostics.js";
 import { diagnosticsDialogs } from "./diagnostics-dialogs.js";
 import { sendWithPrompts } from "./diagnostics-upload.js";
@@ -24,6 +26,7 @@ import { EnrollmentError, type EnrollmentModule } from "./enrollment.js";
 import type { LanguageModule } from "./language.js";
 import type { Module, ModuleContext } from "./modules.js";
 import type { PowerGuardModule } from "./power-guard.js";
+import type { ReleaseOrchestratorModule } from "./release-orchestrator.js";
 import type { SetupWindowModule } from "./setup-window.js";
 import type { StatusModule, StatusTone } from "./status.js";
 import {
@@ -31,9 +34,20 @@ import {
   renderTrayIcon,
   type TrayArtwork,
 } from "./tray-icon.js";
-import { trayMenu, type TrayAction, type TrayMenuItem } from "./tray-menu.js";
+import {
+  trayMenu,
+  type TrayAction,
+  type TrayMenuItem,
+  type TrayUpdateState,
+} from "./tray-menu.js";
 import { probeLinuxStatusNotifierHost } from "./linux-tray-probe.js";
 import { trayMessages } from "./tray.messages.js";
+import {
+  installDesktopUpdate,
+  mergeDesktopUpdateState,
+  shellUpdateView,
+  toTrayUpdateState,
+} from "./update-state.js";
 import type { UpdaterModule } from "./updater.js";
 import type { WindowManagerModule } from "./window-manager.js";
 
@@ -146,6 +160,7 @@ export class TrayModule implements Module {
       ctx.bus.on("computer_use.changed", () => this.#refresh()),
       ctx.bus.on("power.changed", () => this.#refresh()),
       ctx.bus.on("update.changed", () => this.#refresh()),
+      ctx.bus.on("bundle.update_changed", () => this.#refresh()),
       ctx.bus.on("language.changed", () => this.#refresh()),
       () => nativeTheme.off("updated", onThemeUpdated),
     );
@@ -243,10 +258,37 @@ export class TrayModule implements Module {
     return image;
   }
 
+  #optional<T extends Module>(name: string): T | undefined {
+    try {
+      return this.#ctx!.get<T>(name);
+    } catch {
+      return undefined;
+    }
+  }
+
+  #mergedUpdateState(): TrayUpdateState {
+    const shellRawState = this.#ctx!.get<UpdaterModule>("Updater").state();
+    const bundleUpdater = this.#optional<BundleUpdaterModule>("BundleUpdater");
+    return toTrayUpdateState(
+      mergeDesktopUpdateState({
+        shellState: shellUpdateView(shellRawState),
+        orchestratorState: this.#optional<ReleaseOrchestratorModule>(
+          "ReleaseOrchestrator",
+        )?.state(),
+        bundleState: bundleUpdater?.state(),
+        bundleLastCheckSucceeded: bundleUpdater?.lastCheckSucceeded(),
+        hasCustomV2Feed: Boolean(
+          configuredUpdateFeedUrl(this.#ctx!.config.get()),
+        ),
+      }),
+      shellRawState,
+    );
+  }
+
   #menu(): Menu {
     const power = this.#ctx!.get<PowerGuardModule>("PowerGuard");
     const status = this.#status();
-    const update = this.#ctx!.get<UpdaterModule>("Updater").state();
+    const update = this.#mergedUpdateState();
     const items = trayMenu(
       {
         status,
@@ -306,11 +348,19 @@ export class TrayModule implements Module {
       case "stop-all-computer-use":
         ctx.get<ComputerDaemonModule>("ComputerDaemon").stopAllComputerUse();
         break;
-      case "install-update":
-        void ctx.get<UpdaterModule>("Updater").install();
+      case "install-update": {
+        const updater = ctx.get<UpdaterModule>("Updater");
+        const orchestrator = this.#optional<ReleaseOrchestratorModule>(
+          "ReleaseOrchestrator",
+        );
+        const bundleUpdater =
+          this.#optional<BundleUpdaterModule>("BundleUpdater");
+        void installDesktopUpdate({ updater, orchestrator, bundleUpdater });
         break;
+      }
       case "check-update":
         void ctx.get<UpdaterModule>("Updater").check();
+        void this.#optional<BundleUpdaterModule>("BundleUpdater")?.check();
         break;
       case "show-logs":
       case "save-diagnostics": {

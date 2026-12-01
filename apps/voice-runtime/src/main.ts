@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 
 import { cli, ServerOptions, WorkerPermissions } from "@livekit/agents";
 
-import { createJsonLogger } from "@linger/service-kit/node";
+import { createJsonLogger, isDirectEntrypoint } from "@linger/service-kit/node";
 
 import { connectLiveKitMedia } from "./bridge-livekit.js";
 import { startBridgeServer } from "./bridge-server.js";
@@ -22,7 +22,8 @@ const bridge = process.argv.includes("--bridge");
 if ([recorder, live, bridge].filter(Boolean).length > 1)
   throw new Error("Worker roles are exclusive");
 const production = process.env.NODE_ENV === "production";
-const entry = process.argv[1] === fileURLToPath(import.meta.url);
+
+const entry = isDirectEntrypoint(process.argv[1], import.meta.url);
 
 if (entry) {
   let shuttingDown = false;

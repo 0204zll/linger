@@ -42,10 +42,12 @@ interface Lease {
   birth: string;
   lease: string;
   configuration: string;
+  releaseVersion?: string;
 }
 export interface NativeProcessState {
   running: boolean;
   pid?: number;
+  releaseVersion?: string;
 }
 const leaseKey = "LINGER_NATIVE_PROCESS_LEASE";
 /**
@@ -103,7 +105,9 @@ async function stored(
     typeof record.birth !== "string" ||
     !record.birth ||
     !/^[a-f0-9]{64}$/.test(record.lease) ||
-    !/^[a-f0-9]{64}$/.test(record.configuration)
+    !/^[a-f0-9]{64}$/.test(record.configuration) ||
+    (record.releaseVersion !== undefined &&
+      typeof record.releaseVersion !== "string")
   )
     throw new Error("Invalid native process identity record");
   if (process.platform === "darwin" && !darwinBirthInCLocale(record.birth))
@@ -220,7 +224,11 @@ export async function inspectNativeProcess(
 ): Promise<NativeProcessState> {
   const record = await stored(root, name);
   if (!record) return { running: false };
-  return { running: await serving(record), pid: record.pid };
+  return {
+    running: await serving(record),
+    pid: record.pid,
+    ...(record.releaseVersion ? { releaseVersion: record.releaseVersion } : {}),
+  };
 }
 /**
  * Inspects multiple native services together. On Windows this reuses one
@@ -242,6 +250,9 @@ export async function inspectNativeProcesses(
       ? {
           running: recordedTree(snapshot, record).length > 1,
           pid: record.pid,
+          ...(record.releaseVersion
+            ? { releaseVersion: record.releaseVersion }
+            : {}),
         }
       : { running: false },
   );
@@ -342,6 +353,12 @@ export async function startNativeProcess(
      * part of the configuration, so a running service keeps its supervisor.
      */
     restartOnExit?: NativeRestartPolicy;
+    /**
+     * Optional V2 release identifier (`appVersion` or `"baseline"`) persisted
+     * in the lease record so health probes can verify the running process
+     * belongs to the target release.
+     */
+    releaseVersion?: string;
   },
 ): Promise<NativeProcessState> {
   options.signal?.throwIfAborted();
@@ -360,7 +377,13 @@ export async function startNativeProcess(
         restartOnConfigurationChange: false,
       });
     }
-    return { running: true, pid: existing.pid };
+    return {
+      running: true,
+      pid: existing.pid,
+      ...(existing.releaseVersion
+        ? { releaseVersion: existing.releaseVersion }
+        : {}),
+    };
   }
   if (existing && process.platform === "win32") {
     // The lease names the supervisor on its command line, so whatever is
@@ -410,7 +433,7 @@ export async function startNativeProcess(
             ...(options.redactions ?? []),
             ...Object.entries(options.env)
               .filter(([key]) =>
-                /password|passwd|secret|token|api.?key|credential|database_url/i.test(
+                /password|passwd|secret|token|api.?key|identity.?key|credential|database_url/i.test(
                   key,
                 ),
               )
@@ -480,6 +503,9 @@ export async function startNativeProcess(
       birth,
       lease,
       configuration,
+      ...(options.releaseVersion
+        ? { releaseVersion: options.releaseVersion }
+        : {}),
     };
     await atomicPrivate(location.record, JSON.stringify(record) + "\n");
     child.disconnect();
@@ -488,7 +514,13 @@ export async function startNativeProcess(
       await stopNativeProcess(options.root, options.name);
       options.signal.throwIfAborted();
     }
-    return { running: true, pid: child.pid };
+    return {
+      running: true,
+      pid: child.pid,
+      ...(options.releaseVersion
+        ? { releaseVersion: options.releaseVersion }
+        : {}),
+    };
   } catch (error) {
     // A failed record write must not leave an unmanageable owned group behind.
     if (process.platform === "win32") {

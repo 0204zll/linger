@@ -716,6 +716,31 @@ Run `pnpm --filter @linger/local-installation check` (`make check-packages`
 runs it too); `make check-installer` runs its consumer, the installer, and
 applies to changes that affect its public behavior.
 
+## V2 Modular Releases
+
+- `release-descriptor.ts` validates V2 release descriptors
+  (`releases/<appVersion>/release.json`), pointers (`state/{current,pending,previous}.json`),
+  and `state/denylist.json`, enforces `isSafeRelativePath` / `resolveSafeHomePath`,
+  and persists JSON via `atomicPrivate` (which uses `renameRetrying`).
+- `v2-esm-resolve.mjs` and `resolveBundleRuntimeEnv` (`native-runtime.ts`) wire
+  decoupled `store/backend/<id>/node-services` bundles to shared
+  `infra/node-deps/<shortId>/node_modules` via `NODE_PATH`,
+  `LINGER_NODE_DEPS_DIR`, and `NODE_OPTIONS=--import=<fileURL>` so workers and
+  child processes resolve ESM and CJS dependencies without junctions/symlinks.
+- `native-source.ts` exposes `switchNativeRelease`, `restoreBaselineNativeRelease`,
+  `stopNativeReleaseServices`, and `startNativeDatabaseOnly` under
+  `withInstanceLock` with a bounded 30 s default `INSTANCE_BUSY` retry window
+  (matching `runNativeSource`, so reopen/recovery waits cleanly for a detached
+  quit `--stop` or exiting reconcile). Release switching and service stops leave PostgreSQL and
+  LiveKit running, while `startNativeDatabaseOnly` starts only PostgreSQL for
+  post-reboot V2 pre-commit database recovery. Requested service artifacts are
+  validated before stopping running processes; `HOST: "127.0.0.1,::1"` is pinned
+  after inherited environment variables, `TEAMHUB_LOCAL_IDENTITY_KEY` is
+  redacted, and `TEAMHUB_WRITE_FENCE_FILE` points to
+  `<home>/state/upgrade-write-fence`.
+- `extractArchiveFallback` (`archive.ts`) validates tar entry paths and rejects
+  symlink/hardlink targets escaping the extraction root.
+
 ## Local acceptance
 
 Unit tests mock every process, so a change to install ordering, concurrency,

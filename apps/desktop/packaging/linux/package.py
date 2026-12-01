@@ -31,7 +31,7 @@ DESKTOP = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.dirname(HERE))
 from archive import sha256, tar_gz  # noqa: E402
 import computer_tools  # noqa: E402
-from native_bundle import check_runtime, check_teamhub  # noqa: E402
+from native_bundle import check_runtime, check_seed_manifest, check_teamhub  # noqa: E402
 
 TARGET = "linux-x64"
 DAEMON = os.path.join(DESKTOP, "dist", "computer", TARGET, "linger-computer-daemon")
@@ -97,6 +97,7 @@ def main():
                  f"`LINGER_DESKTOP_DAEMON_TARGETS={TARGET} node build.mjs` first")
     check_teamhub(TARGET)
     check_runtime(TARGET)
+    check_seed_manifest(TARGET)
     os.makedirs(args.out, exist_ok=True)
     name = f"Linger-{version}-{TARGET}"
     workdir = tempfile.mkdtemp(prefix="linger-linux-")

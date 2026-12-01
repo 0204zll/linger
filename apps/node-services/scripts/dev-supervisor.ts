@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
@@ -9,6 +10,25 @@ import {
 } from "../src/teamhub-health.js";
 
 export { waitForTeamHubHealth };
+
+// Keep this supervisor free of workspace package imports: both the offline
+// desktop runtime and scripts/local-env.test.ts execute it standalone without
+// workspace node_modules.
+export function isDirectEntrypoint(
+  argvEntry: string | undefined,
+  moduleUrl: string,
+): boolean {
+  if (!argvEntry) return false;
+  const canonical = (target: string): string => {
+    const resolved = path.resolve(target);
+    try {
+      return realpathSync(resolved);
+    } catch {
+      return resolved;
+    }
+  };
+  return canonical(argvEntry) === canonical(fileURLToPath(moduleUrl));
+}
 
 const packageRoot = fileURLToPath(new URL("../", import.meta.url));
 const hostEntryPoint = path.join(packageRoot, "src/main.ts");
@@ -183,7 +203,7 @@ async function main(): Promise<void> {
   });
 }
 
-if (path.resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) {
+if (isDirectEntrypoint(process.argv[1], import.meta.url)) {
   main().catch((error: unknown) => {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;

@@ -1,19 +1,30 @@
-import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
+import {
+  chmod,
+  mkdtemp,
+  mkdir,
+  writeFile,
+  readFile,
+  rm,
+} from "node:fs/promises";
 import { createSocket } from "node:dgram";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseEnv } from "node:util";
 import { afterEach, expect, test } from "vitest";
-import { loadInstance } from "./instance.js";
+import { loadInstance, withInstanceLock } from "./instance.js";
 import { updateUserKeys } from "./user-environment.js";
 import { readLiveKitSettings } from "./native-livekit.js";
+import { inspectNativeProcesses, stopNativeProcess } from "./native-process.js";
 import { saveSourceBinding } from "./source-checkout.js";
 import { freePort } from "./ports.js";
 import {
   checkNativeSourceEnvironment,
   nativeSourceInstanceName,
   prepareNativeConfiguration,
+  startNativeDatabaseOnly,
+  stopNativeReleaseServices,
+  upgradeWriteFencePath,
 } from "./native-source.js";
 
 const roots: string[] = [];
@@ -455,4 +466,122 @@ test("the desktop's web origin moves off a taken port after the account exists",
   expect(stored?.source?.ports).toEqual(after);
   expect(stored?.releaseDir).toBe(f.repo);
   expect(stored?.source?.repo).toBe(f.repo);
+});
+
+test("stopNativeReleaseServices stops only requested switchable services in safe order and upgradeWriteFencePath is deterministic", async () => {
+  const f = await fixture();
+  const native = await prepareNativeConfiguration(f.repo, {
+    home: f.home,
+    name: "stop-services-test",
+  });
+  expect(upgradeWriteFencePath(f.home)).toBe(
+    path.join(path.resolve(f.home), "state", "upgrade-write-fence"),
+  );
+  const logs: string[] = [];
+  const result = await stopNativeReleaseServices(native.instance, {
+    services: ["teamhub", "node-services"],
+    log: (msg) => logs.push(msg),
+  });
+  expect(result.stopped).toEqual(["node-services", "teamhub"]);
+  expect(logs).toEqual([
+    "Stopping native node-services for release transition.",
+    "Stopping native teamhub for release transition.",
+  ]);
+});
+
+test.skipIf(process.platform === "win32")(
+  "startNativeDatabaseOnly starts only postgres (never app services) and short-circuits when already running",
+  async () => {
+    const f = await fixture();
+    const native = await prepareNativeConfiguration(f.repo, {
+      home: f.home,
+      name: "start-db-test",
+    });
+    // Mark cluster as already initialized so stubbed postgres + psql warm probe runs.
+    const pgData = path.join(native.instance.root, "native", "postgres-data");
+    await mkdir(pgData, { recursive: true, mode: 0o700 });
+    await writeFile(path.join(pgData, "PG_VERSION"), "17\n", "utf8");
+    await writeFile(path.join(pgData, "postmaster.opts"), "stub\n", "utf8");
+
+    const pgBin = path.join(f.home, "stub-pg-bin");
+    await mkdir(pgBin, { recursive: true });
+    await writeFile(
+      path.join(pgBin, "postgres"),
+      `#!${process.execPath}\nsetInterval(() => {}, 1000);\n`,
+      "utf8",
+    );
+    await writeFile(
+      path.join(pgBin, "psql"),
+      `#!${process.execPath}\nconsole.log("linger");\nprocess.exit(0);\n`,
+      "utf8",
+    );
+    await chmod(path.join(pgBin, "postgres"), 0o755);
+    await chmod(path.join(pgBin, "psql"), 0o755);
+
+    try {
+      const first = await startNativeDatabaseOnly(native.instance, {
+        home: f.home,
+        postgresBin: pgBin,
+      });
+      expect(first).toEqual({ alreadyRunning: false });
+
+      const states = await inspectNativeProcesses(native.instance.root, [
+        "postgres",
+        "teamhub",
+        "node-services",
+        "web",
+      ]);
+      expect(states.map((s) => s.running)).toEqual([true, false, false, false]);
+
+      // Second call short-circuits without touching postgresBin.
+      const second = await startNativeDatabaseOnly(native.instance, {
+        home: f.home,
+      });
+      expect(second).toEqual({ alreadyRunning: true });
+    } finally {
+      await stopNativeProcess(native.instance.root, "postgres").catch(
+        () => undefined,
+      );
+    }
+  },
+);
+
+test("V2 release helpers wait for an active instance lock instead of failing immediately with INSTANCE_BUSY", async () => {
+  const f = await fixture();
+  const native = await prepareNativeConfiguration(f.repo, {
+    home: f.home,
+    name: "desktop",
+  });
+
+  let releaseLock!: () => void;
+  const lockReleased = new Promise<void>((resolve) => {
+    releaseLock = resolve;
+  });
+  let lockHeld!: () => void;
+  const enteredLock = new Promise<void>((resolve) => {
+    lockHeld = resolve;
+  });
+
+  const holder = withInstanceLock(native.instance, async () => {
+    lockHeld();
+    await lockReleased;
+  });
+  await enteredLock;
+
+  let stopFinished = false;
+  const stopPromise = stopNativeReleaseServices(native.instance, {
+    services: ["teamhub", "node-services"],
+    lock: { waitMs: 3_000, retryMs: 25 },
+  }).then((result) => {
+    stopFinished = true;
+    return result;
+  });
+
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(stopFinished).toBe(false);
+
+  releaseLock();
+  await holder;
+  const result = await stopPromise;
+  expect(result.stopped).toEqual(["node-services", "teamhub"]);
 });
