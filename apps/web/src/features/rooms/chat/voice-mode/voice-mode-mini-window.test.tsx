@@ -989,6 +989,52 @@ describe("Voice Mode mini window", () => {
     }
   });
 
+  it("renders a rounded frameless capsule on modern desktop and toggles bounds via setBounds", async () => {
+    const fake = installFakeVoicePip();
+    const setBounds = vi.fn(async () => undefined);
+    (window as { lingerDesktop?: unknown }).lingerDesktop = {
+      platform: "darwin",
+      voiceWindow: {
+        floats: true,
+        framelessIsland: true,
+        setBounds,
+      },
+    };
+    try {
+      Object.defineProperties(fake.pipWindow, {
+        innerHeight: { configurable: true, value: 48 },
+        innerWidth: { configurable: true, value: 360 },
+      });
+      renderWindow({ conversation: false });
+      await act(() => openVoicePip("voice-mode"));
+      const floating = within(fake.document.body);
+      const region = await floating.findByRole("region", {
+        name: "Voice Mode window",
+      });
+      expect(region.className).toContain("rounded-3xl");
+      expect(setBounds).not.toHaveBeenCalled();
+
+      fireEvent.click(
+        floating.getByRole("button", { name: "Show Voice Mode conversation" }),
+      );
+      expect(setBounds).toHaveBeenLastCalledWith(
+        expect.stringMatching(/^linger-voice-window-island-\d+$/),
+        { expanded: true, width: 360, height: 480 },
+      );
+
+      fireEvent.click(
+        floating.getByRole("button", { name: "Hide Voice Mode conversation" }),
+      );
+      expect(setBounds).toHaveBeenLastCalledWith(
+        expect.stringMatching(/^linger-voice-window-island-\d+$/),
+        { expanded: false, width: 360, height: 48 },
+      );
+      act(() => fake.pipWindow.close());
+    } finally {
+      fake.remove();
+    }
+  });
+
   it("suppresses the silent-mic warning while muted", () => {
     voice.session!.microphoneSilent = true;
     voice.session!.muted = true;

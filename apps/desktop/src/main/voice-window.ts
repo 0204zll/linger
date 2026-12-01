@@ -13,13 +13,22 @@ export interface VoiceWindowSize {
   readonly height: number;
 }
 
-interface Area extends VoiceWindowSize {
+export interface VoiceWindowArea extends VoiceWindowSize {
   readonly x: number;
   readonly y: number;
 }
 
-// The smallest the window gets: the one-row minimized state still fits.
+export type VoiceWindowKind = "recording" | "island";
+
+// The smallest the framed Recording window gets: the one-row minimized state still fits.
 export const VOICE_WINDOW_MIN: VoiceWindowSize = { width: 240, height: 96 };
+// The frameless Voice Mode capsule matches the Web island (360x48 collapsed,
+// 360x200 minimum when the conversation drawer is open).
+export const VOICE_ISLAND_MIN: VoiceWindowSize = { width: 360, height: 48 };
+export const VOICE_ISLAND_EXPANDED_MIN: VoiceWindowSize = {
+  width: 360,
+  height: 200,
+};
 // The gap the window keeps from the screen's edges when it opens.
 const VOICE_WINDOW_MARGIN = 24;
 
@@ -28,7 +37,7 @@ const VOICE_WINDOW_MARGIN = 24;
 // screen keeps its title bar on the screen.
 export const voiceWindowPosition = (
   window: VoiceWindowSize,
-  workArea: Area,
+  workArea: VoiceWindowArea,
 ): { readonly x: number; readonly y: number } => ({
   x: Math.max(
     workArea.x,
@@ -39,6 +48,37 @@ export const voiceWindowPosition = (
     workArea.y + workArea.height - window.height - VOICE_WINDOW_MARGIN,
   ),
 });
+
+// Resizes the frameless Voice Mode capsule while keeping it inside the current
+// display's work area. Expanding near the bottom or right edge shifts the
+// window back onto screen instead of clipping below it.
+export const voiceIslandBounds = (
+  current: VoiceWindowArea,
+  request: {
+    readonly width: number;
+    readonly height: number;
+    readonly expanded: boolean;
+  },
+  workArea: VoiceWindowArea,
+): VoiceWindowArea => {
+  const min = request.expanded ? VOICE_ISLAND_EXPANDED_MIN : VOICE_ISLAND_MIN;
+  const width = Math.min(
+    workArea.width,
+    Math.max(min.width, Math.round(request.width)),
+  );
+  const height = Math.min(
+    workArea.height,
+    Math.max(min.height, Math.round(request.height)),
+  );
+  const maxX = workArea.x + Math.max(0, workArea.width - width);
+  const maxY = workArea.y + Math.max(0, workArea.height - height);
+  return {
+    x: Math.min(maxX, Math.max(workArea.x, current.x)),
+    y: Math.min(maxY, Math.max(workArea.y, current.y)),
+    width,
+    height,
+  };
+};
 
 // How high the window floats: over the main window and every ordinary window.
 // Windows and Linux know only on top or not, but on Windows Electron moves a
@@ -53,24 +93,43 @@ export const voiceWindowLevel = (
 
 // The window the page's request opens. It has no parent, so it neither
 // minimizes nor hides with the main window and the main window never covers
-// it; it is moved by its native title bar and only closed, never minimized,
-// so it cannot get lost behind other windows. Windows lists every window in
-// the taskbar; this one belongs to the main window's session, so it is left
-// out there.
-export const voiceWindowOptions = (platform: VoiceWindowPlatform) =>
-  ({
+// it; Recording keeps its native title bar, while the Voice Mode island is a
+// frameless transparent capsule matching the in-page pill and stays locked
+// against user resizing until its conversation drawer opens. Windows lists
+// every window in the taskbar; this one belongs to the main window's session,
+// so it is left out there.
+export const voiceWindowOptions = (
+  platform: VoiceWindowPlatform,
+  kind: VoiceWindowKind = "recording",
+) => {
+  const common = {
     title: "Linger",
     // The page asks for the size of its content, as in a browser.
     useContentSize: true,
-    minWidth: VOICE_WINDOW_MIN.width,
-    minHeight: VOICE_WINDOW_MIN.height,
     movable: true,
     minimizable: false,
     maximizable: false,
     fullscreenable: false,
     skipTaskbar: platform === "win32",
     autoHideMenuBar: true,
-  }) as const;
+  } as const;
+  if (kind === "island")
+    return {
+      ...common,
+      frame: false,
+      transparent: true,
+      backgroundColor: "#00000000",
+      hasShadow: true,
+      resizable: false,
+      minWidth: VOICE_ISLAND_MIN.width,
+      minHeight: VOICE_ISLAND_MIN.height,
+    } as const;
+  return {
+    ...common,
+    minWidth: VOICE_WINDOW_MIN.width,
+    minHeight: VOICE_WINDOW_MIN.height,
+  } as const;
+};
 
 // Something whose events should put the window back on top.
 export interface VoiceWindowRaiser {

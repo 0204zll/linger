@@ -760,13 +760,21 @@ Gateway and runs Agents. The daemon exits with the app.
   While it is open the page is not background-throttled. Only a window the main
   page
   itself opened is kept; one from a frame in it is destroyed. It opens at the
-  bottom right of the main window's screen and resizes down to 240x96. Its
-  title is the one the page gives it in the interface language (in English,
-  "Meeting"); a blank title keeps "Linger". It is moved by its native title bar,
-  cannot be minimized, and its close button ends the call or the recording;
-  it has no way back into the page or to the main window, and the app has no
-  in-page voice windows. `lingerDesktop.voiceWindow.floats` tells the SPA the
-  app supports this; an app without `voiceWindow` keeps the in-page windows.
+  bottom right of the main window's screen. Recording (`linger-voice-window-<n>`)
+  keeps its native title bar and resizes down to 240x96. Voice Mode
+  (`linger-voice-window-island-<n>`, advertised via
+  `lingerDesktop.voiceWindow.framelessIsland`) opens as a frameless transparent
+  capsule (`360x48`, non-resizable while collapsed) matching the in-page pill
+  and moved via `-webkit-app-region: drag`; expanding or collapsing the
+  conversation drawer resizes it and toggles resizability through
+  `lingerDesktop.voiceWindow.setBounds` (`IPC.voiceWindowSetBounds`, clamped to
+  the display work area, minimum `360x200` when expanded). Its title is the one
+  the page gives it in the interface language (in English, "Meeting"); a blank
+  title keeps "Linger". It cannot be minimized, and closing it ends the call or
+  the recording; it has no way back into the page or to the main window, and
+  the app has no in-page voice windows. `lingerDesktop.voiceWindow.floats`
+  tells the SPA the app supports this; an app without `voiceWindow` keeps the
+  in-page windows.
   Stacking (`voiceWindowLevel`, `voiceWindowOptions`): macOS floats it at
   `floating` on every Space and over full-screen apps; Windows and Linux use
   `pop-up-menu`, because Electron moves a Windows window at the levels up to

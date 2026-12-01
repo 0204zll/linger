@@ -2,8 +2,11 @@ import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  VOICE_ISLAND_EXPANDED_MIN,
+  VOICE_ISLAND_MIN,
   acceptVoiceWindow,
   adoptVoiceWindow,
+  voiceIslandBounds,
   voiceWindowLevel,
   voiceWindowOptions,
   voiceWindowPosition,
@@ -436,5 +439,71 @@ describe("voiceWindowPosition", () => {
         { x: -2560, y: -400, width: 2560, height: 1415 },
       ),
     ).toEqual({ x: -344, y: 751 });
+  });
+});
+
+describe("voiceWindowOptions island and voiceIslandBounds", () => {
+  const workArea = { x: 0, y: 25, width: 1470, height: 931 };
+
+  it("opens the Voice Mode island as a frameless transparent non-resizable 360x48 capsule", () => {
+    for (const platform of ["darwin", "win32", "linux"] as const) {
+      const options = voiceWindowOptions(platform, "island");
+      expect(options).toMatchObject({
+        frame: false,
+        transparent: true,
+        backgroundColor: "#00000000",
+        hasShadow: true,
+        resizable: false,
+        minWidth: VOICE_ISLAND_MIN.width,
+        minHeight: VOICE_ISLAND_MIN.height,
+        movable: true,
+        minimizable: false,
+        skipTaskbar: platform === "win32",
+      });
+    }
+  });
+
+  it("shifts an expanding bottom-right capsule upward so it stays inside the display work area", () => {
+    const collapsed = { x: 1086, y: 884, width: 360, height: 48 };
+    expect(
+      voiceIslandBounds(
+        collapsed,
+        { expanded: true, width: 360, height: 480 },
+        workArea,
+      ),
+    ).toEqual({
+      x: 1086,
+      y: 25 + 931 - 480,
+      width: 360,
+      height: 480,
+    });
+  });
+
+  it("enforces collapsed and expanded minimum dimensions", () => {
+    const current = { x: 100, y: 100, width: 360, height: 48 };
+    expect(
+      voiceIslandBounds(
+        current,
+        { expanded: false, width: 200, height: 20 },
+        workArea,
+      ),
+    ).toEqual({
+      x: 100,
+      y: 100,
+      width: VOICE_ISLAND_MIN.width,
+      height: VOICE_ISLAND_MIN.height,
+    });
+    expect(
+      voiceIslandBounds(
+        current,
+        { expanded: true, width: 300, height: 100 },
+        workArea,
+      ),
+    ).toEqual({
+      x: 100,
+      y: 100,
+      width: VOICE_ISLAND_EXPANDED_MIN.width,
+      height: VOICE_ISLAND_EXPANDED_MIN.height,
+    });
   });
 });

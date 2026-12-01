@@ -8,6 +8,7 @@ import {
   permissionAllowed,
   serverSwitch,
   windowLoadDecision,
+  isVoiceIslandFrameName,
   voiceWindowRequest,
 } from "./navigation.js";
 
@@ -363,6 +364,15 @@ describe("voiceWindowRequest", () => {
 
   it("allows the server's page to open its empty voice window", () => {
     expect(voiceWindowRequest(open, server, page)).toBe(true);
+    expect(
+      voiceWindowRequest(
+        { url: "about:blank", frameName: "linger-voice-window-island-1" },
+        server,
+        page,
+      ),
+    ).toBe(true);
+    expect(isVoiceIslandFrameName("linger-voice-window-island-1")).toBe(true);
+    expect(isVoiceIslandFrameName("linger-voice-window-3")).toBe(false);
   });
 
   it("denies any other window the page opens", () => {

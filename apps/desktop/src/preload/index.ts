@@ -102,12 +102,15 @@ const api: LingerDesktopApi = {
   },
   voiceWindow: {
     floats: true,
+    framelessIsland: true,
     onClosed: (callback) => {
       const listener = (_event: unknown, frameName: string): void =>
         callback(frameName);
       ipcRenderer.on(IPC.voiceWindowClosed, listener);
       return () => ipcRenderer.off(IPC.voiceWindowClosed, listener);
     },
+    setBounds: (frameName, bounds) =>
+      ipcRenderer.invoke(IPC.voiceWindowSetBounds, frameName, bounds),
   },
   language: {
     set: (language) => ipcRenderer.invoke(IPC.languageSet, language),

@@ -9,6 +9,7 @@ import {
   session,
   shell,
   type BaseWindowConstructorOptions,
+  type BrowserWindow,
   type IpcMainEvent,
   type WebContents,
 } from "electron";
@@ -47,9 +48,14 @@ import {
   sameOrigin,
   serverSwitch,
   windowLoadDecision,
+  isVoiceIslandFrameName,
   voiceWindowRequest,
 } from "./navigation.js";
 import {
+  VOICE_ISLAND_EXPANDED_MIN,
+  VOICE_ISLAND_MIN,
+  type VoiceWindowKind,
+  voiceIslandBounds,
   voiceWindowOptions,
   acceptVoiceWindow,
   voiceWindowPosition,
@@ -275,8 +281,15 @@ export class WindowManagerModule implements Module {
   #lastLoadReason: WindowLoadReason | undefined;
   #pendingShow = false;
   #revealTimer: NodeJS.Timeout | undefined;
-  // Closes the floating voice window, when there is one.
-  #closeVoiceWindow: (() => void) | undefined;
+  // Tracks the active floating voice window, when there is one.
+  #voiceWindow:
+    | {
+        readonly child: BrowserWindow;
+        readonly close: () => void;
+        readonly frameName: string;
+        readonly kind: VoiceWindowKind;
+      }
+    | undefined;
   #microphonePrompt: Promise<boolean> | undefined;
   readonly #previews = new PreviewViews({
     window: () => this.#window,
@@ -341,6 +354,33 @@ export class WindowManagerModule implements Module {
 
   webContents(): WebContents | undefined {
     return this.#content?.webContents;
+  }
+
+  // Resizes the frameless Voice Mode capsule and locks/unlocks user resizing.
+  setVoiceWindowBounds(
+    frameName: string,
+    bounds: {
+      readonly expanded: boolean;
+      readonly height: number;
+      readonly width: number;
+    },
+  ): void {
+    const active = this.#voiceWindow;
+    if (
+      !active ||
+      active.frameName !== frameName ||
+      active.kind !== "island" ||
+      active.child.isDestroyed()
+    )
+      return;
+    const current = active.child.getBounds();
+    const { workArea } = screen.getDisplayMatching(current);
+    const next = voiceIslandBounds(current, bounds, workArea);
+    const min = bounds.expanded ? VOICE_ISLAND_EXPANDED_MIN : VOICE_ISLAND_MIN;
+    active.child.setResizable(true);
+    active.child.setMinimumSize(min.width, min.height);
+    active.child.setBounds(next);
+    active.child.setResizable(bounds.expanded);
   }
 
   markOpenFromSetup(): void {
@@ -634,7 +674,7 @@ export class WindowManagerModule implements Module {
     });
     window.on("closed", () => {
       clearLayoutTimers();
-      this.#closeVoiceWindow?.();
+      this.#voiceWindow?.close();
       this.#previews.closeAll();
       titlebar?.webContents.close();
       content.webContents.close();
@@ -886,14 +926,18 @@ export class WindowManagerModule implements Module {
     // The one window the page may open: the floating voice window, which it
     // fills itself so the call stays in this page.
     contents.setWindowOpenHandler((details) => {
-      if (voiceWindowRequest(details, this.#serverUrl(), contents.getURL()))
+      if (voiceWindowRequest(details, this.#serverUrl(), contents.getURL())) {
+        const kind: VoiceWindowKind = isVoiceIslandFrameName(details.frameName)
+          ? "island"
+          : "recording";
         return {
           action: "allow",
           overrideBrowserWindowOptions: {
-            ...voiceWindowOptions(process.platform),
-            backgroundColor: CANVAS,
+            ...(kind === "recording" ? { backgroundColor: CANVAS } : {}),
+            ...voiceWindowOptions(process.platform, kind),
           },
         };
+      }
       if (navigationDecision(details.url, this.#serverUrl()) !== "deny")
         this.#openExternal(details.url);
       return { action: "deny" };
@@ -901,10 +945,13 @@ export class WindowManagerModule implements Module {
     contents.on("did-create-window", (child, details) => {
       const main = this.#window;
       const frameName = details?.frameName ?? "";
+      const kind: VoiceWindowKind = isVoiceIslandFrameName(frameName)
+        ? "island"
+        : "recording";
       const close = acceptVoiceWindow(
         child,
         contents,
-        this.#closeVoiceWindow,
+        this.#voiceWindow?.close,
         process.platform,
         [
           ...(main && !main.isDestroyed()
@@ -921,15 +968,15 @@ export class WindowManagerModule implements Module {
         },
       );
       if (!close) return;
-      this.#closeVoiceWindow = close;
+      const tracked = { child, close, frameName, kind };
+      this.#voiceWindow = tracked;
       if (main && !main.isDestroyed()) {
         const { workArea } = screen.getDisplayMatching(main.getBounds());
         const { x, y } = voiceWindowPosition(child.getBounds(), workArea);
         child.setPosition(x, y);
       }
       child.on("closed", () => {
-        if (this.#closeVoiceWindow === close)
-          this.#closeVoiceWindow = undefined;
+        if (this.#voiceWindow === tracked) this.#voiceWindow = undefined;
       });
     });
     contents.on("will-attach-webview", (event) => event.preventDefault());

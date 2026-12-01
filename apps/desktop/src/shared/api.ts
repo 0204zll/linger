@@ -193,13 +193,25 @@ export interface LingerDesktopApi {
   };
   // The page floats its Voice Mode and Recording windows in a window of their
   // own opened with `window.open("")`; present only when this app allows that,
-  // so an older app keeps them in the page. The window is moved by its title
-  // bar and has no way back into the page or to the main window.
+  // so an older app keeps them in the page. Voice Mode opens a frameless
+  // capsule (`framelessIsland`) sized through `setBounds`; Recording keeps a
+  // titled window. Neither has a way back into the page or to the main window.
   readonly voiceWindow: {
     readonly floats: true;
+    readonly framelessIsland: true;
     // Fired when the floating voice window closes directly (user or WM close,
     // not main-process teardown), with the frame name passed to `window.open`.
     onClosed(callback: (frameName: string) => void): () => void;
+    // Resizes the frameless Voice Mode capsule and toggles user resizability
+    // (locked while collapsed, resizable while the conversation drawer is open).
+    setBounds(
+      frameName: string,
+      bounds: {
+        readonly expanded: boolean;
+        readonly height: number;
+        readonly width: number;
+      },
+    ): Promise<void>;
   };
   // The page reports the language the person chose in Settings › Language,
   // and again on every change, so the app's menus, tray, notifications and
@@ -280,6 +292,7 @@ export const IPC = {
   previewClose: "preview.close",
   previewState: "preview.state",
   voiceWindowClosed: "voice-window.closed",
+  voiceWindowSetBounds: "voice-window.set-bounds",
   languageSet: "language.set",
   diagnosticsSave: "diagnostics.save",
 } as const;

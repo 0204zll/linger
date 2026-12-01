@@ -108,8 +108,14 @@ export function windowLoadDecision(
   return { action: "load", targetUrl: targetOrigin, reason };
 }
 // The page names the floating voice window it opens with this `window.open`
-// target prefix (a suffix keeps a closing window from being reused).
+// target prefix (a suffix keeps a closing window from being reused). Voice
+// Mode asks for a frameless capsule under the `-island` prefix; Recording and
+// older pages keep the framed window.
 export const VOICE_WINDOW_TARGET = "linger-voice-window";
+export const VOICE_ISLAND_TARGET = `${VOICE_WINDOW_TARGET}-island`;
+
+export const isVoiceIslandFrameName = (frameName: string): boolean =>
+  frameName.startsWith(VOICE_ISLAND_TARGET);
 
 // Whether a `window.open` is the voice window: an empty page the server's own
 // page fills in itself. Anything else the page opens is denied.

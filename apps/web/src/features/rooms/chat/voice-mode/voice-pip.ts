@@ -9,6 +9,7 @@ import { voiceWindowMessages } from "./voice-window.messages";
  * under it. The suffix keeps a window that is still closing from being reused.
  */
 const desktopWindowTarget = "linger-voice-window";
+const desktopIslandWindowTarget = `${desktopWindowTarget}-island`;
 let desktopWindowCount = 0;
 
 interface PipSize {
@@ -19,12 +20,14 @@ interface PipSize {
 /** Voice Mode and Recording never run together; each asks for its own window. */
 export type VoicePipOwner = "voice-mode" | "recording";
 
-// Initial dimensions for each desktop window; the Human can resize it.
+// Initial dimensions for each desktop window. Modern desktop builds open Voice
+// Mode as a frameless 360x48 capsule; older framed builds keep the 96px floor.
 const pipSizes = {
-  // Voice Mode floats as its island alone; the desktop app keeps it 96px tall.
   "voice-mode": { height: 96, width: 360 },
   recording: { height: 720, width: 420 },
 } satisfies Record<VoicePipOwner, PipSize>;
+
+const framelessIslandSize: PipSize = { height: 48, width: 360 };
 
 // What the desktop shows as the window's name.
 const pipTitles = {
@@ -34,6 +37,8 @@ const pipTitles = {
 
 interface ActiveVoicePip {
   cleanup: () => void;
+  frameName: string;
+  frameless: boolean;
   owner: VoicePipOwner;
   window: Window;
 }
@@ -42,9 +47,17 @@ let pip: ActiveVoicePip | undefined;
 const listeners = new Set<() => void>();
 const closedByHuman = new Set<(owner: VoicePipOwner) => void>();
 
+export interface VoicePipBounds {
+  readonly expanded: boolean;
+  readonly height: number;
+  readonly width: number;
+}
+
 interface DesktopVoiceWindowBridge {
   floats?: unknown;
+  framelessIsland?: unknown;
   onClosed?: (callback: (frameName: string) => void) => () => void;
+  setBounds?: (frameName: string, bounds: VoicePipBounds) => Promise<void>;
   showMainWindow?: unknown;
 }
 
@@ -79,6 +92,31 @@ function publish(next: typeof pip) {
   for (const listener of listeners) listener();
 }
 
+/** Whether the desktop shell supports the frameless transparent Voice Mode capsule. */
+export function voicePipFramelessIsland() {
+  return desktopVoiceWindow()?.framelessIsland === true;
+}
+
+/** Resizes the active frameless desktop capsule and updates user resizability. */
+export async function setVoicePipBounds(
+  owner: VoicePipOwner,
+  bounds: VoicePipBounds,
+): Promise<boolean> {
+  if (pip?.owner !== owner || !pip.frameless) return false;
+  const setBounds = desktopVoiceWindow()?.setBounds;
+  if (typeof setBounds !== "function") return false;
+  try {
+    await setBounds(pip.frameName, {
+      expanded: bounds.expanded,
+      height: Math.round(bounds.height),
+      width: Math.round(bounds.width),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Opens the always-on-top window a voice window moves into, so it stays
  * visible over other tabs and apps and can be dragged anywhere on the desktop.
@@ -93,8 +131,12 @@ export async function openVoicePip(
   if (pip?.owner === owner) return pip.window;
   if (pip) closeVoicePip(pip.owner);
   try {
-    const { height, width } = pipSizes[owner];
-    const targetName = `${desktopWindowTarget}-${++desktopWindowCount}`;
+    const frameless = owner === "voice-mode" && voicePipFramelessIsland();
+    const { height, width } = frameless ? framelessIslandSize : pipSizes[owner];
+    const targetPrefix = frameless
+      ? desktopIslandWindowTarget
+      : desktopWindowTarget;
+    const targetName = `${targetPrefix}-${++desktopWindowCount}`;
     const opened = window.open(
       "",
       targetName,
@@ -102,7 +144,9 @@ export async function openVoicePip(
     );
     if (!opened) return undefined;
     opened.document.title = translate(pipTitles[owner]);
-    const stopMirroring = mirrorStyles(opened.document);
+    const stopMirroring = mirrorStyles(opened.document, {
+      transparent: frameless,
+    });
     let cleanedUp = false;
     let stopDesktopClose: (() => void) | undefined;
     const onOpenerLeave = () => {
@@ -148,7 +192,13 @@ export async function openVoicePip(
     });
     window.addEventListener("beforeunload", onOpenerLeave);
     window.addEventListener("pagehide", onOpenerLeave);
-    publish({ cleanup, owner, window: opened });
+    publish({
+      cleanup,
+      frameName: targetName,
+      frameless,
+      owner,
+      window: opened,
+    });
     return opened;
   } catch {
     return undefined;
@@ -193,11 +243,14 @@ export function useVoicePip(owner: VoicePipOwner) {
  * Copies the page's styles and theme into the new window, including styles a
  * lazily loaded chunk adds later, so the window looks the same in both places.
  */
-function mirrorStyles(target: Document) {
+function mirrorStyles(
+  target: Document,
+  options: { readonly transparent?: boolean } = {},
+) {
   const root = document.documentElement;
-  // The floating window has a title bar of its own, so it takes no room for
-  // window controls the way the desktop app's main window does on macOS. The
-  // desktop preload may mark the new window as well, so the mark is removed.
+  // The floating window has either its own title bar (Recording) or a custom
+  // frameless capsule (Voice Mode), so it takes no room for the main window's
+  // macOS inset controls.
   const copyRoot = () => {
     for (const { name, value } of Array.from(root.attributes))
       if (name !== "data-desktop-chrome")
@@ -214,6 +267,11 @@ function mirrorStyles(target: Document) {
   };
   document.head.childNodes.forEach(copy);
   target.body.style.margin = "0";
+  if (options.transparent) {
+    target.documentElement.style.background = "transparent";
+    target.body.style.background = "transparent";
+    target.body.style.overflow = "hidden";
+  }
   const observer = new MutationObserver((records) => {
     for (const record of records) record.addedNodes.forEach(copy);
   });

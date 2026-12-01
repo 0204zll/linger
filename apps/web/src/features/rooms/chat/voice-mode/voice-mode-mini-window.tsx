@@ -48,7 +48,12 @@ import {
 } from "./voice-mode-presentation";
 import styles from "./voice-mode.module.css";
 import { registerVoiceWindow, type VoiceWindowAction } from "./voice-ui-bridge";
-import { onVoicePipClosedByHuman, useVoicePip } from "./voice-pip";
+import {
+  onVoicePipClosedByHuman,
+  setVoicePipBounds,
+  useVoicePip,
+  voicePipFramelessIsland,
+} from "./voice-pip";
 import {
   containedVoiceWindowPosition,
   useKeptInViewport,
@@ -223,6 +228,7 @@ function MiniWindow({
   );
   const notice = useVoiceNotice();
   const pip = useVoicePip("voice-mode");
+  const framelessPip = Boolean(pip && voicePipFramelessIsland());
   // Only the desktop app floats Voice Mode, in a window with no back to tab
   // button: closing that window ends the call. Once it has floated, losing
   // the window shows nothing in the page, so no window flashes up before
@@ -253,6 +259,9 @@ function MiniWindow({
   const isMacDesktop = desktopPlatform() === "darwin";
   const desktopPerms = isMacDesktop ? desktopPermissions() : undefined;
   const silentBannerHeight = silentMicWarning ? (desktopPerms ? 76 : 52) : 0;
+  const statusFooterHeight =
+    (notice ? statusRowHeight : 0) + (pendingMaterials ? statusRowHeight : 0);
+  const footerHeight = silentBannerHeight + statusFooterHeight;
   const silentBannerRef = useRef<HTMLDivElement>(null);
   const silentExpandedPipRef = useRef<Window | undefined>(undefined);
   const [restartingDesktop, setRestartingDesktop] = useState(false);
@@ -270,6 +279,44 @@ function MiniWindow({
   const [floatedBody, setFloatedBody] = useState<number>();
   const openConversation = (next: boolean) => {
     if (!pip) return setOpen(next);
+    if (framelessPip) {
+      const width = Math.max(islandWidth, pip.innerWidth || islandWidth);
+      if (next) {
+        silentExpandedPipRef.current = undefined;
+        const height =
+          floatedOpenSize.current?.height ?? floatedConversationHeight;
+        setFloatedBody(height - islandHeight);
+        setOpen(true);
+        void setVoicePipBounds("voice-mode", {
+          expanded: true,
+          height,
+          width,
+        });
+      } else {
+        floatedOpenSize.current = {
+          height: Math.max(
+            minWindowSize.height,
+            pip.innerHeight || floatedConversationHeight,
+          ),
+          width,
+        };
+        const bannerHeight =
+          silentBannerHeight > 0
+            ? Math.max(
+                silentBannerHeight,
+                silentBannerRef.current?.offsetHeight ?? 0,
+              )
+            : 0;
+        silentExpandedPipRef.current = bannerHeight > 0 ? pip : undefined;
+        setOpen(false);
+        void setVoicePipBounds("voice-mode", {
+          expanded: false,
+          height: islandHeight + statusFooterHeight + bannerHeight,
+          width,
+        });
+      }
+      return;
+    }
     const collapsedExtra = next
       ? 0
       : Math.max(
@@ -310,9 +357,29 @@ function MiniWindow({
     return () => pip.removeEventListener("resize", fit);
   }, [pip]);
   // Keep a collapsed floating window tall enough for the silent-mic banner and
-  // its macOS recovery actions, then restore it once the warning clears.
+  // footer notices, then restore it cleanly once they clear.
   useLayoutEffect(() => {
     if (!pip || open) return;
+    if (framelessPip) {
+      const bannerHeight =
+        silentBannerHeight > 0
+          ? Math.max(
+              silentBannerHeight,
+              silentBannerRef.current?.offsetHeight ?? 0,
+            )
+          : 0;
+      const targetHeight = islandHeight + statusFooterHeight + bannerHeight;
+      silentExpandedPipRef.current = bannerHeight > 0 ? pip : undefined;
+      if (pip.innerHeight !== targetHeight) {
+        const width = Math.max(islandWidth, pip.innerWidth || islandWidth);
+        void setVoicePipBounds("voice-mode", {
+          expanded: false,
+          height: targetHeight,
+          width,
+        });
+      }
+      return;
+    }
     if (
       typeof pip.resizeTo !== "function" ||
       typeof pip.outerHeight !== "number" ||
@@ -334,7 +401,7 @@ function MiniWindow({
       silentExpandedPipRef.current = undefined;
       animateFloated(pip, islandHeight + chromeHeight);
     }
-  }, [open, pip, silentBannerHeight]);
+  }, [framelessPip, open, pip, silentBannerHeight, statusFooterHeight]);
   const frameRef = useRef<HTMLElement>(null);
   const { consumeDrag, dragHandlers, moveTo, place, position, remember } =
     useDraggablePosition(
@@ -407,10 +474,6 @@ function MiniWindow({
   );
   // The conversation is as tall as its words up to a preset; a dragged or
   // floated window gives it whatever its own height leaves below the island.
-  const footerHeight =
-    silentBannerHeight +
-    (notice ? statusRowHeight : 0) +
-    (pendingMaterials ? statusRowHeight : 0);
   const conversationSize: CSSProperties = pip
     ? {
         height:
@@ -515,15 +578,20 @@ function MiniWindow({
     <section
       aria-label={t(m.window)}
       className={
-        pip
-          ? cn(
-              // The island stays at the top, so the window can grow and
-              // shrink under it without the island moving.
-              "flex h-dvh w-full flex-col bg-app-voice-island",
-            )
-          : // One width open or not, so nothing on the island moves; the
-            // island alone is 48px tall, so 24px corners make it a pill.
-            "voice-mode-window app-floating-enter fixed z-[90] flex max-h-[calc(100dvh-32px)] max-w-[calc(100vw-32px)] flex-col rounded-3xl bg-app-voice-island shadow-xl"
+        framelessPip
+          ? // Matches the in-page capsule pixel-for-pixel inside a transparent
+            // frameless desktop window; an inset hairline keeps the pill edge
+            // crisp without stealing height from the 48px bar.
+            "flex h-dvh w-full flex-col overflow-hidden rounded-3xl bg-app-voice-island ring-1 ring-inset ring-app-border/60"
+          : pip
+            ? cn(
+                // The island stays at the top, so the window can grow and
+                // shrink under it without the island moving.
+                "flex h-dvh w-full flex-col bg-app-voice-island",
+              )
+            : // One width open or not, so nothing on the island moves; the
+              // island alone is 48px tall, so 24px corners make it a pill.
+              "voice-mode-window app-floating-enter fixed z-[90] flex max-h-[calc(100dvh-32px)] max-w-[calc(100vw-32px)] flex-col rounded-3xl bg-app-voice-island shadow-xl"
       }
       data-pip={pip ? true : undefined}
       data-size={
@@ -550,7 +618,11 @@ function MiniWindow({
         <header
           className={cn(
             "flex shrink-0 select-none items-center gap-2 bg-app-voice-island py-1.5 pl-2 pr-1.5 text-app-voice-island-ink",
-            pip ? "" : "cursor-grab touch-none active:cursor-grabbing",
+            framelessPip
+              ? cn(styles.pipDragRegion, "cursor-grab active:cursor-grabbing")
+              : pip
+                ? ""
+                : "cursor-grab touch-none active:cursor-grabbing",
           )}
           style={{ height: islandHeight }}
           {...(pip ? {} : dragHandlers)}
@@ -565,7 +637,10 @@ function MiniWindow({
             />
           </VoiceAvatarBeat>
           <button
-            className="min-w-[72px] truncate rounded text-left text-[14px] font-semibold leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-focus"
+            className={cn(
+              "min-w-[72px] truncate rounded text-left text-[14px] font-semibold leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-focus",
+              framelessPip && styles.pipNoDrag,
+            )}
             onClick={() => {
               if (!consumeDrag())
                 void navigate(`/t/${tenantId}/rooms/${roomId}/chat`);
@@ -587,7 +662,10 @@ function MiniWindow({
           </span>
           <IslandWave active={listening} />
           <span
-            className="ml-auto flex shrink-0 items-center gap-1.5"
+            className={cn(
+              "ml-auto flex shrink-0 items-center gap-1.5",
+              framelessPip && styles.pipNoDrag,
+            )}
             onPointerDown={(event) => event.stopPropagation()}
           >
             <span className="flex items-center gap-1.5">

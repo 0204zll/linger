@@ -179,6 +179,15 @@
   background: currentColor;
 }
 
+/* Native drag region for the frameless desktop Voice Mode capsule. */
+.pipDragRegion {
+  -webkit-app-region: drag;
+}
+
+.pipNoDrag {
+  -webkit-app-region: no-drag;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .avatarBeat,
   .avatarBeat[data-waking],

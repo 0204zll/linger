@@ -32,6 +32,14 @@ import type { WorkspaceGrantsModule } from "./workspace-grants.js";
 
 const grantIdInput = z.string().min(1).max(128);
 const languageInput = z.enum(LANGUAGES);
+const voiceWindowFrameNameInput = z.string().min(1).max(128);
+const voiceWindowBoundsInput = z
+  .object({
+    expanded: z.boolean(),
+    width: z.number().finite().int().min(240).max(4096),
+    height: z.number().finite().int().min(48).max(4096),
+  })
+  .strict();
 // The server address is not settable from the SPA: a page served by one
 // server must not be able to repoint the app. It changes on app://offline.
 const settingsPatchInput = z
@@ -250,6 +258,12 @@ export class DesktopIpcModule implements Module {
     // The language picked in the page's Settings, for the shell's own text.
     handle(IPC.languageSet, (tag) => {
       language.choose(languageInput.parse(tag));
+    });
+    handle(IPC.voiceWindowSetBounds, (frameName, bounds) => {
+      windows.setVoiceWindowBounds(
+        voiceWindowFrameNameInput.parse(frameName),
+        voiceWindowBoundsInput.parse(bounds),
+      );
     });
     // The same save as the tray's; the page learns only whether it worked.
     handle(IPC.diagnosticsSave, async () => {
