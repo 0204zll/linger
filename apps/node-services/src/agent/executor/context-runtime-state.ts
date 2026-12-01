@@ -323,6 +323,8 @@ export interface TeamHubContextRuntimeStateOptions {
   readonly ref: ExecutionContextRef;
   readonly configurationRevision: string;
   readonly providerKind: string;
+  /** Native Runtime type used as fallback when persisted `provider_kind` is `"local"`. */
+  readonly nativeProviderType?: PreviousRuntimeSession["providerType"];
   /** The Context state an acceptance committed, for the Context record. */
   readonly onInputCommitted?: (state: AcceptedContextState) => void;
   /**
@@ -351,6 +353,9 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
   readonly #contextKey: string;
   readonly #configurationRevision: string;
   readonly #providerKind: string;
+  readonly #nativeProviderType:
+    | PreviousRuntimeSession["providerType"]
+    | undefined;
   readonly #epoch: string;
   readonly #onInputCommitted:
     | ((state: AcceptedContextState) => void)
@@ -385,6 +390,7 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
       throw new TypeError("providerKind must not be empty");
     }
     this.#providerKind = options.providerKind;
+    this.#nativeProviderType = options.nativeProviderType;
     this.#epoch = options.client.epoch;
     this.#onInputCommitted = options.onInputCommitted;
     this.#trackOwnRevisionAdvance = options.trackOwnRevisionAdvance;
@@ -889,7 +895,10 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
     this.#assertOpen();
     this.#pendingResources = undefined;
     if (!this.#session) return false;
-    const identity = extractPersistedSessionIdentity(this.#session);
+    const identity = extractPersistedSessionIdentity(
+      this.#session,
+      this.#nativeProviderType,
+    );
     const result = await this.#client.clearSession({
       context_key: this.#contextKey,
       epoch: this.#epoch,
@@ -1063,25 +1072,38 @@ const parsePositiveInt64 = (value: string, field: string): string => {
 const stringValue = (value: unknown): string | undefined =>
   typeof value === "string" && value.trim() !== "" ? value : undefined;
 
+const parsePreviousProviderType = (
+  value: unknown,
+): PreviousRuntimeSession["providerType"] | undefined =>
+  value === "codex" ||
+  value === "claude" ||
+  value === "pi" ||
+  value === "antigravity"
+    ? value
+    : undefined;
+
 const extractPersistedSessionIdentity = (
   session: TeamHubRuntimeSession,
+  fallbackProviderType?: PreviousRuntimeSession["providerType"],
 ): PreviousRuntimeSession | null => {
-  const providerType = session.provider_kind;
-  if (
-    providerType !== "codex" &&
-    providerType !== "claude" &&
-    providerType !== "pi" &&
-    providerType !== "antigravity"
-  ) {
+  const parsed = readRuntimeSessionCheckpoint(session);
+  const native = parsed.nativeSession;
+  // Local Computer sessions persist transport provider_kind="local"; prefer a
+  // native provider recorded directly in the checkpoint before falling back
+  // to the current placement so cross-runtime clears still identify the old
+  // transcript format.
+  const providerType =
+    parsePreviousProviderType(session.provider_kind) ??
+    parsePreviousProviderType(native?.provider) ??
+    fallbackProviderType;
+  if (!providerType) {
     return null;
   }
   const directThreadId = stringValue(session.thread_id);
   if (directThreadId) {
     return { providerType, sessionId: directThreadId };
   }
-  const parsed = readRuntimeSessionCheckpoint(session);
-  const native = parsed.nativeSession;
-  if (!native) return null;
+  if (!native || native.lingerMaterialized === false) return null;
   const sessionId =
     stringValue(native.threadId) ?? stringValue(native.sessionId);
   if (!sessionId) return null;

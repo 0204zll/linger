@@ -19,6 +19,20 @@ import { createAgentLogger } from "../../../src/agent/observability/agent-log.js
 import type { Message } from "../../../src/agent/executor/types.js";
 import { TestContextRuntimeState } from "../test-support/context-runtime-state.js";
 import { createTeamHubRuntimeStateClientFake } from "../test-support/teamhub-runtime-state-client.js";
+import type { RuntimeSession as TeamHubRuntimeSession } from "../../../src/agent/executor/teamhub-runtime-state-client.js";
+
+interface LocalClearedSessionCase {
+  readonly name: string;
+  readonly session: TeamHubRuntimeSession;
+  readonly nativeProviderType: PreviousRuntimeSession["providerType"];
+  readonly expected: PreviousRuntimeSession | null;
+}
+
+const localExecutionResources = {
+  version: 1 as const,
+  effectiveSha256: "a".repeat(64),
+  skills: [],
+};
 
 const testMessage = (id: string, inboxId = "room:room-1"): Message => ({
   messageId: id,
@@ -405,6 +419,118 @@ describe("RunLoop session recovery and previous context forwarding", () => {
     });
     await state.close();
   });
+
+  it.each<LocalClearedSessionCase>([
+    {
+      name: "uses nativeSession.provider over nativeProviderType for materialized Pi v2 checkpoints",
+      session: {
+        expected_revision: "0",
+        revision: "2",
+        provider_kind: "local",
+        schema_version: "2",
+        session: {
+          nativeSession: {
+            provider: "pi",
+            sessionId: "pi-old-1",
+            lingerMaterialized: true,
+          },
+          executionResources: localExecutionResources,
+        },
+        configuration_revision: "3",
+        updated_at: "2026-05-01T10:00:00.000Z",
+      },
+      nativeProviderType: "codex",
+      expected: { providerType: "pi", sessionId: "pi-old-1" },
+    },
+    {
+      name: "falls back to nativeProviderType for Codex v2 checkpoints under provider_kind local",
+      session: {
+        expected_revision: "0",
+        revision: "2",
+        provider_kind: "local",
+        schema_version: "2",
+        thread_id: "codex-old-1",
+        session: {
+          nativeSession: { threadId: "codex-old-1" },
+          executionResources: localExecutionResources,
+        },
+        configuration_revision: "3",
+        updated_at: "2026-05-01T10:00:00.000Z",
+      },
+      nativeProviderType: "codex",
+      expected: { providerType: "codex", sessionId: "codex-old-1" },
+    },
+    {
+      name: "returns null when an unmaterialized Pi checkpoint is cleared",
+      session: {
+        expected_revision: "0",
+        revision: "1",
+        provider_kind: "local",
+        schema_version: "2",
+        session: {
+          nativeSession: {
+            provider: "pi",
+            sessionId: "pi-pending-1",
+            lingerMaterialized: false,
+          },
+          executionResources: localExecutionResources,
+        },
+        configuration_revision: "3",
+        updated_at: "2026-05-01T10:00:00.000Z",
+      },
+      nativeProviderType: "pi",
+      expected: null,
+    },
+    {
+      name: "returns null for resources-only checkpoints without nativeSession",
+      session: {
+        expected_revision: "0",
+        revision: "1",
+        provider_kind: "local",
+        schema_version: "2",
+        session: {
+          nativeSession: null,
+          executionResources: localExecutionResources,
+        },
+        configuration_revision: "3",
+        updated_at: "2026-05-01T10:00:00.000Z",
+      },
+      nativeProviderType: "pi",
+      expected: null,
+    },
+  ])(
+    "TeamHubContextRuntimeState $name",
+    async ({ session, nativeProviderType, expected }) => {
+      const ref = {
+        kind: "meta",
+        agentId: "agent-1",
+        roomId: "room-1",
+      } as const;
+      const client = createTeamHubRuntimeStateClientFake({
+        getWorkState: async () => ({
+          has_queued_runs: false,
+          has_pending_work: false,
+        }),
+        getSession: async () => ({ available: true, session }),
+        clearSession: async () => ({ cleared: true }),
+      });
+
+      const state = await createTeamHubContextRuntimeState({
+        client,
+        ref,
+        configurationRevision: "3",
+        providerKind: "local",
+        nativeProviderType,
+      });
+
+      const cleared = await state.clearRuntimeSession({
+        recoveryReason: "context_too_long",
+      });
+      expect(cleared).toBe(true);
+      expect(state.consumeClearedSession?.()).toEqual(expected);
+      await state.close();
+    },
+  );
 
   it("fails the Run visibly instead of leaving it queued when clearRuntimeSession rejects", async () => {
     const state = new TestContextRuntimeState({

@@ -452,6 +452,7 @@ export const createAgentManagerApplication = (
             ref: input.ref,
             configurationRevision: input.configurationRevision,
             providerKind: input.runtime.type,
+            nativeProviderType: input.runtime.placement.runtimeType,
             // The acceptance already returned the state it committed.
             onInputCommitted: (state) =>
               runtimeStateContextStore!.observeCommittedState(input.ref, state),
