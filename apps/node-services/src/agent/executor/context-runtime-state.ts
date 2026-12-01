@@ -1,6 +1,7 @@
 import { logAgentEvent } from "../observability/agent-log.js";
 import { acceptedNotificationInput } from "../prompt/accepted-notification.js";
 import type { RecentContextMessages } from "../prompt/inbox-notification.js";
+import { isSupportedLocalRuntimeType } from "../runner-gateway/local-computer-management.js";
 import {
   encodeExecutionContextRef,
   type ExecutionContextRef,
@@ -323,7 +324,10 @@ export interface TeamHubContextRuntimeStateOptions {
   readonly ref: ExecutionContextRef;
   readonly configurationRevision: string;
   readonly providerKind: string;
-  /** Native Runtime type used as fallback when persisted `provider_kind` is `"local"`. */
+  /**
+   * Native Runtime type recorded on `"local"` checkpoints that omit `provider`
+   * and used as a legacy fallback when clearing pre-fix `"local"` checkpoints.
+   */
   readonly nativeProviderType?: PreviousRuntimeSession["providerType"];
   /** The Context state an acceptance committed, for the Context record. */
   readonly onInputCommitted?: (state: AcceptedContextState) => void;
@@ -962,13 +966,20 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
       throw new TypeError(
         "Pending native RuntimeSession must not be checkpointed",
       );
+    const persistedSession =
+      isRecord(session) &&
+      this.#providerKind === "local" &&
+      this.#nativeProviderType &&
+      session.provider === undefined
+        ? { ...session, provider: this.#nativeProviderType }
+        : session;
     return {
       expected_revision: this.#session?.revision ?? "0",
       provider_kind: this.#providerKind,
       schema_version: resources ? "2" : "1",
       session: resources
-        ? { nativeSession: session, executionResources: resources }
-        : (session as Record<string, unknown>),
+        ? { nativeSession: persistedSession, executionResources: resources }
+        : (persistedSession as Record<string, unknown>),
       ...(threadId ? { thread_id: threadId } : {}),
       configuration_revision: this.#configurationRevision,
     };
@@ -1072,42 +1083,60 @@ const parsePositiveInt64 = (value: string, field: string): string => {
 const stringValue = (value: unknown): string | undefined =>
   typeof value === "string" && value.trim() !== "" ? value : undefined;
 
-const parsePreviousProviderType = (
-  value: unknown,
-): PreviousRuntimeSession["providerType"] | undefined =>
-  value === "codex" ||
-  value === "claude" ||
-  value === "pi" ||
-  value === "antigravity"
-    ? value
-    : undefined;
-
 const extractPersistedSessionIdentity = (
   session: TeamHubRuntimeSession,
   fallbackProviderType?: PreviousRuntimeSession["providerType"],
 ): PreviousRuntimeSession | null => {
-  const parsed = readRuntimeSessionCheckpoint(session);
-  const native = parsed.nativeSession;
-  // Local Computer sessions persist transport provider_kind="local"; prefer a
-  // native provider recorded directly in the checkpoint before falling back
-  // to the current placement so cross-runtime clears still identify the old
-  // transcript format.
-  const providerType =
-    parsePreviousProviderType(session.provider_kind) ??
-    parsePreviousProviderType(native?.provider) ??
-    fallbackProviderType;
-  if (!providerType) {
+  let native: Record<string, unknown> | null;
+  try {
+    native = readRuntimeSessionCheckpoint(session).nativeSession;
+  } catch {
+    return null;
+  }
+  if (native?.lingerMaterialized === false) {
     return null;
   }
   const directThreadId = stringValue(session.thread_id);
-  if (directThreadId) {
-    return { providerType, sessionId: directThreadId };
+  const nativeThreadId = native ? stringValue(native.threadId) : undefined;
+  const nativeSessionId = native ? stringValue(native.sessionId) : undefined;
+  const sessionId = directThreadId ?? nativeThreadId ?? nativeSessionId;
+  if (!sessionId) {
+    return null;
   }
-  if (!native || native.lingerMaterialized === false) return null;
-  const sessionId =
-    stringValue(native.threadId) ?? stringValue(native.sessionId);
-  if (!sessionId) return null;
-  return { providerType, sessionId };
+  if (isSupportedLocalRuntimeType(session.provider_kind)) {
+    return { providerType: session.provider_kind, sessionId };
+  }
+  if (session.provider_kind !== "local") {
+    return null;
+  }
+  if (isSupportedLocalRuntimeType(native?.provider)) {
+    return { providerType: native.provider, sessionId };
+  }
+  if (!fallbackProviderType) {
+    return null;
+  }
+  // Legacy checkpoints written before `provider` was recorded on Codex and
+  // Antigravity carry only `threadId` (Claude and Pi persist `provider` +
+  // `sessionId`), so never misattribute a threadId-only checkpoint to Claude
+  // or Pi or a sessionId-only checkpoint to Codex or Antigravity.
+  const hasThreadId = Boolean(directThreadId || nativeThreadId);
+  if (
+    hasThreadId &&
+    !nativeSessionId &&
+    fallbackProviderType !== "codex" &&
+    fallbackProviderType !== "antigravity"
+  ) {
+    return null;
+  }
+  if (
+    !hasThreadId &&
+    nativeSessionId &&
+    fallbackProviderType !== "claude" &&
+    fallbackProviderType !== "pi"
+  ) {
+    return null;
+  }
+  return { providerType: fallbackProviderType, sessionId };
 };
 
 const isTransientTerminalFailure = (error: unknown): boolean =>

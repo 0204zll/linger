@@ -498,6 +498,57 @@ describe("RunLoop session recovery and previous context forwarding", () => {
       nativeProviderType: "pi",
       expected: null,
     },
+    {
+      name: "does not misattribute legacy threadId-only checkpoints without provider to claude",
+      session: {
+        expected_revision: "0",
+        revision: "2",
+        provider_kind: "local",
+        schema_version: "2",
+        thread_id: "codex-old-1",
+        session: {
+          nativeSession: { threadId: "codex-old-1" },
+          executionResources: localExecutionResources,
+        },
+        configuration_revision: "3",
+        updated_at: "2026-05-01T10:00:00.000Z",
+      },
+      nativeProviderType: "claude",
+      expected: null,
+    },
+    {
+      name: "does not misattribute legacy threadId-only checkpoints without provider to pi",
+      session: {
+        expected_revision: "0",
+        revision: "2",
+        provider_kind: "local",
+        schema_version: "2",
+        thread_id: "antigravity-old-1",
+        session: {
+          nativeSession: { threadId: "antigravity-old-1" },
+          executionResources: localExecutionResources,
+        },
+        configuration_revision: "3",
+        updated_at: "2026-05-01T10:00:00.000Z",
+      },
+      nativeProviderType: "pi",
+      expected: null,
+    },
+    {
+      name: "returns null for unknown non-local provider_kind even when nativeProviderType is set",
+      session: {
+        expected_revision: "0",
+        revision: "2",
+        provider_kind: "custom",
+        schema_version: "1",
+        thread_id: "custom-old-1",
+        session: { threadId: "custom-old-1" },
+        configuration_revision: "3",
+        updated_at: "2026-05-01T10:00:00.000Z",
+      },
+      nativeProviderType: "codex",
+      expected: null,
+    },
   ])(
     "TeamHubContextRuntimeState $name",
     async ({ session, nativeProviderType, expected }) => {
@@ -531,6 +582,202 @@ describe("RunLoop session recovery and previous context forwarding", () => {
       await state.close();
     },
   );
+
+  it.each<
+    readonly [
+      PreviousRuntimeSession["providerType"],
+      PreviousRuntimeSession["providerType"],
+    ]
+  >([
+    ["codex", "claude"],
+    ["codex", "antigravity"],
+    ["antigravity", "pi"],
+    ["antigravity", "codex"],
+  ])(
+    "TeamHubContextRuntimeState records native provider on %s checkpoints and preserves it when discarding stale session under %s",
+    async (fromRuntime, toRuntime) => {
+      const ref = {
+        kind: "meta",
+        agentId: "agent-1",
+        roomId: "room-1",
+      } as const;
+      let persisted: TeamHubRuntimeSession | null = null;
+      const clearSession = vi.fn(async () => {
+        persisted = null;
+        return { cleared: true };
+      });
+      const client = createTeamHubRuntimeStateClientFake({
+        getWorkState: async () => ({
+          has_queued_runs: false,
+          has_pending_work: false,
+        }),
+        getSession: async () =>
+          persisted
+            ? { available: true, session: persisted }
+            : { available: false },
+        checkpointSession: async (body) => {
+          persisted = {
+            ...structuredClone(body.checkpoint),
+            revision: "1",
+            updated_at: "2026-05-01T10:00:00.000Z",
+          };
+          return persisted;
+        },
+        clearSession,
+      });
+
+      const previousState = await createTeamHubContextRuntimeState({
+        client,
+        ref,
+        configurationRevision: "1",
+        providerKind: "local",
+        nativeProviderType: fromRuntime,
+      });
+      const inputSession = { threadId: "old-thread-1" };
+      previousState.setExecutionResources(localExecutionResources);
+      await previousState.setRuntimeSession(inputSession);
+
+      expect(inputSession).toEqual({ threadId: "old-thread-1" });
+      expect(persisted).toMatchObject({
+        provider_kind: "local",
+        schema_version: "2",
+        thread_id: "old-thread-1",
+        session: {
+          nativeSession: {
+            threadId: "old-thread-1",
+            provider: fromRuntime,
+          },
+          executionResources: localExecutionResources,
+        },
+      });
+      await previousState.close();
+
+      const replacementState = await createTeamHubContextRuntimeState({
+        client,
+        ref,
+        configurationRevision: "2",
+        providerKind: "local",
+        nativeProviderType: toRuntime,
+      });
+      await expect(
+        replacementState.discardStaleRuntimeSession!(),
+      ).resolves.toBe(true);
+      expect(clearSession).toHaveBeenCalledWith({
+        context_key: '["meta","agent-1","room","room-1"]',
+        epoch: client.epoch,
+        configuration_revision: "1",
+        expected_current_configuration_revision: "2",
+      });
+      expect(replacementState.consumeClearedSession?.()).toEqual({
+        providerType: fromRuntime,
+        sessionId: "old-thread-1",
+      });
+      await replacementState.close();
+    },
+  );
+
+  it("TeamHubContextRuntimeState still clears stale sessions with unknown checkpoint schema_version", async () => {
+    const ref = {
+      kind: "meta",
+      agentId: "agent-1",
+      roomId: "room-1",
+    } as const;
+    const clearSession = vi.fn(async () => ({ cleared: true }));
+    const futureSession: TeamHubRuntimeSession = {
+      expected_revision: "0",
+      revision: "1",
+      provider_kind: "local",
+      schema_version: "3",
+      session: {
+        nativeSession: { provider: "codex", threadId: "thread-v3" },
+        futureField: true,
+      },
+      configuration_revision: "1",
+      updated_at: "2026-05-01T10:00:00.000Z",
+    };
+    const client = createTeamHubRuntimeStateClientFake({
+      getWorkState: async () => ({
+        has_queued_runs: false,
+        has_pending_work: false,
+      }),
+      getSession: async () => ({ available: true, session: futureSession }),
+      clearSession,
+    });
+
+    const state = await createTeamHubContextRuntimeState({
+      client,
+      ref,
+      configurationRevision: "2",
+      providerKind: "local",
+      nativeProviderType: "codex",
+    });
+
+    await expect(state.discardStaleRuntimeSession!()).resolves.toBe(true);
+    expect(clearSession).toHaveBeenCalledWith({
+      context_key: '["meta","agent-1","room","room-1"]',
+      epoch: client.epoch,
+      configuration_revision: "1",
+      expected_current_configuration_revision: "2",
+    });
+    expect(state.consumeClearedSession?.()).toBeNull();
+    await state.close();
+  });
+
+  it("TeamHubContextRuntimeState still clears sessions during recovery when executionResources is unrecognized", async () => {
+    const ref = {
+      kind: "meta",
+      agentId: "agent-1",
+      roomId: "room-1",
+    } as const;
+    const clearSession = vi.fn(async () => ({ cleared: true }));
+    const incompatibleSession: TeamHubRuntimeSession = {
+      expected_revision: "0",
+      revision: "1",
+      provider_kind: "local",
+      schema_version: "2",
+      thread_id: "thread-bad-resources",
+      session: {
+        nativeSession: { provider: "codex", threadId: "thread-bad-resources" },
+        executionResources: {
+          ...localExecutionResources,
+          unexpectedKey: true,
+        },
+      },
+      configuration_revision: "3",
+      updated_at: "2026-05-01T10:00:00.000Z",
+    };
+    const client = createTeamHubRuntimeStateClientFake({
+      getWorkState: async () => ({
+        has_queued_runs: false,
+        has_pending_work: false,
+      }),
+      getSession: async () => ({
+        available: true,
+        session: incompatibleSession,
+      }),
+      clearSession,
+    });
+
+    const state = await createTeamHubContextRuntimeState({
+      client,
+      ref,
+      configurationRevision: "3",
+      providerKind: "local",
+      nativeProviderType: "codex",
+    });
+
+    await expect(
+      state.clearRuntimeSession({ recoveryReason: "context_too_long" }),
+    ).resolves.toBe(true);
+    expect(clearSession).toHaveBeenCalledWith({
+      context_key: '["meta","agent-1","room","room-1"]',
+      epoch: client.epoch,
+      configuration_revision: "3",
+      recovery_reason: "context_too_long",
+    });
+    expect(state.consumeClearedSession?.()).toBeNull();
+    await state.close();
+  });
 
   it("fails the Run visibly instead of leaving it queued when clearRuntimeSession rejects", async () => {
     const state = new TestContextRuntimeState({
