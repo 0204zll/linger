@@ -1859,7 +1859,7 @@
     "failureReplyNotSent": "它完成了但没有回复。请再问一次。",
     "failureInterrupted": "运行已中断。再问之前先看看结果。",
     "failureComputerUnavailable": "它的电脑不可用。",
-    "failureCleanupUnconfirmed": "无法确认它已在电脑上停止。",
+    "failureCleanupUnconfirmed": "无法确认它已停止。请检查它已经执行的操作，然后在运行它的电脑上重新启动 Linger，再重试。",
     "failureResponseTooLarge": "回复太长。请让它简短回答，或以文件形式给出。",
     "failureUnclassified": "出了点问题，请重试。"
   },

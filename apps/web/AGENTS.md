@@ -238,7 +238,9 @@ build:assets` to check the initial JS budget.
   stopped, or with unconfirmed follow-ups) plus deleted-Agent and left-Room
   notices render as centered timeline pills, while local Runtime notices above
   the composer use the same `sessionStorage`-backed dismissal store and reappear
-  on a different issue or after a confirmed healthy state.
+  on a different issue or after a confirmed healthy state. A Run with
+  `cleanup_unconfirmed` asks the reader to check what it did and restart Linger
+  on the Computer where it ran before retrying.
 - Switching between Meeting and Voice Mode ends the previous session and
   releases its microphone before the new mode starts. Meeting saving can
   continue in the background. The sidebar Meeting entry spins only while a
