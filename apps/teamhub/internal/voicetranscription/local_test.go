@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -165,6 +166,7 @@ func TestLocalTranscriberMapsHTTPStatuses(t *testing.T) {
 		{http.StatusServiceUnavailable, ErrProviderFailure},
 		{http.StatusBadGateway, ErrProviderFailure},
 		{http.StatusNotFound, ErrProviderFailure},
+		{http.StatusRequestTimeout, ErrProviderTimeout},
 		{http.StatusGatewayTimeout, ErrProviderTimeout},
 		{http.StatusTooManyRequests, ErrProviderRateLimited},
 		{http.StatusBadRequest, ErrProviderRejected},
@@ -364,5 +366,41 @@ func TestLocalTranscriberDistinguishesPermanentRelay502FromProxy502(t *testing.T
 				t.Fatalf("status=%d body=%s -> err = %v, want %v", tc.status, tc.body, err, tc.want)
 			}
 		})
+	}
+}
+
+func TestLocalSegmentsPreservesTrailingAndNonFiniteTimestamps(t *testing.T) {
+	// Whisper-style segments whose timestamps overshoot the 25s block boundary
+	// must never drop trailing text.
+	segments := localSegments("first sentence trailing words final bit", []localSegment{
+		{Start: 0.0, End: 25.04, Text: "first sentence"},
+		{Start: 24.6, End: 25.2, Text: "trailing words"},
+		{Start: 25.0, End: 25.4, Text: "final bit"},
+	}, 25_000)
+	if len(segments) != 1 {
+		t.Fatalf("len(segments) = %d, want 1: %+v", len(segments), segments)
+	}
+	if segments[0].StartMS != 0 || segments[0].EndMS != 25_000 {
+		t.Fatalf("bounds = [%d..%d], want [0..25000]", segments[0].StartMS, segments[0].EndMS)
+	}
+	if segments[0].Text != "first sentence trailing words final bit" {
+		t.Fatalf("text = %q, want all trailing text preserved", segments[0].Text)
+	}
+
+	// Non-finite floats must not panic or drop text.
+	nanSegs := localSegments("", []localSegment{
+		{Start: math.NaN(), End: math.Inf(1), Text: "nan segment"},
+		{Start: math.Inf(-1), End: math.NaN(), Text: "inf segment"},
+	}, 5_000)
+	if len(nanSegs) == 0 || !strings.Contains(nanSegs[0].Text, "nan segment") || !strings.Contains(nanSegs[0].Text, "inf segment") {
+		t.Fatalf("non-finite segments = %+v, want both texts preserved", nanSegs)
+	}
+
+	// All segments starting at or past totalMS with empty top-level text still preserve text.
+	lateOnly := localSegments("", []localSegment{
+		{Start: 25.1, End: 25.5, Text: "after block end"},
+	}, 25_000)
+	if len(lateOnly) != 1 || lateOnly[0].Text != "after block end" || lateOnly[0].StartMS != 0 || lateOnly[0].EndMS != 25_000 {
+		t.Fatalf("late-only segments = %+v", lateOnly)
 	}
 }

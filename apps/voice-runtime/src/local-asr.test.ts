@@ -1103,8 +1103,15 @@ describe("LocalASRProvider", () => {
 
     const stream = await provider.open(new AbortController().signal);
     const events: ASREvent[] = [];
+    let resolveFirstFinalEvent!: () => void;
+    const firstFinalEmitted = new Promise<void>((resolve) => {
+      resolveFirstFinalEvent = resolve;
+    });
     const draining = (async () => {
-      for await (const event of stream.events()) events.push(event);
+      for await (const event of stream.events()) {
+        events.push(event);
+        if (event.kind === "final") resolveFirstFinalEvent();
+      }
     })();
 
     // First utterance + silence closes segment 1 and queues final #1.
@@ -1119,7 +1126,7 @@ describe("LocalASRProvider", () => {
 
     // Unblock final #1 and let it settle; subsequent speech resumes partials.
     unblockFinal();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await firstFinalEmitted;
     await sendChunked(stream, makePcm(400, 8_000));
     expect(partialCount).toBeGreaterThan(partialsBeforeBacklog);
 

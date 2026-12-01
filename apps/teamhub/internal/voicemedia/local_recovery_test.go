@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/voicetranscription"
 )
 
@@ -239,5 +240,50 @@ func TestLocalRecoveryDoesNotAdvanceCursorOnTimeoutOrMalformedPayload(t *testing
 				t.Fatalf("committed = %d blocks, want 0 (cursor must not advance)", committed)
 			}
 		})
+	}
+}
+
+func TestRecoveryRepairPlansRespectLocalMaxBlockMS(t *testing.T) {
+	maxBlock := localRecoveryBlockOptions.maxBlockMS
+	plans := recoveryRepairPlans(0, 25_000, 48_000, false, maxBlock)
+	if len(plans) == 0 {
+		t.Fatalf("expected at least one repair plan for 48s local span")
+	}
+	for _, ends := range plans {
+		start := int64(0)
+		for _, end := range ends {
+			if end-start > maxBlock {
+				t.Fatalf("plan %v contains block [%d..%d] exceeding local maxBlockMS %d", ends, start, end, maxBlock)
+			}
+			start = end
+		}
+		if start != 48_000 {
+			t.Fatalf("plan %v ended at %d, want 48000", ends, start)
+		}
+	}
+}
+
+type fakeLocalRecoveryAudioProvider struct{}
+
+var _ recoveryAudioProvider = fakeLocalRecoveryAudioProvider{}
+
+func (fakeLocalRecoveryAudioProvider) Materialize(context.Context, MaterializeRequest) (MaterializedAudio, error) {
+	return MaterializedAudio{}, nil
+}
+
+func (fakeLocalRecoveryAudioProvider) openRecoveryAudio(context.Context, store.CaptureMediaOutput) (*recoveryAudio, error) {
+	return nil, nil
+}
+
+func TestRecoversTranscriptsWithLocalOnlyResolver(t *testing.T) {
+	service := New(nil, nil, fakeLocalRecoveryAudioProvider{})
+	if service.recoversTranscripts() {
+		t.Fatalf("expected recoversTranscripts=false when neither cloud nor local transcriber is set")
+	}
+	service.SetLocalArchiveTranscriber(func(SpeechDispatchConfig) (voicetranscription.ArchiveTranscriber, bool) {
+		return nil, false
+	})
+	if !service.recoversTranscripts() {
+		t.Fatalf("expected recoversTranscripts=true when only local archive transcriber is registered")
 	}
 }

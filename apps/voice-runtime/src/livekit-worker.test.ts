@@ -12,6 +12,7 @@ import {
   reportVoiceObservationWithRetry,
   retryVoiceTrackConsumer,
   shutdownFlushTimeoutMs,
+  shutdownTailReserveMs,
   teamHubCallbackRetryDelaysMs,
   VoiceTrackWorker,
   waitForAudioCompletionOrEventFailure,
@@ -93,11 +94,12 @@ describe("VoiceTrackWorker identities", () => {
     }
   });
 
-  it("bounds combined finish and event drain inside the shutdown deadline while reserving track_ended budget", async () => {
+  it("bounds combined finish and event drain inside the shutdown deadline while reserving track_ended and cleanup budget", async () => {
     vi.useFakeTimers();
     try {
       const startedAt = Date.now();
-      const flushDeadlineMs = startedAt + shutdownFlushTimeoutMs - 8_000;
+      const flushDeadlineMs =
+        startedAt + shutdownFlushTimeoutMs - shutdownTailReserveMs;
       let finishDoneAt = 0;
       const slowFinish = () =>
         new Promise<void>((resolve) => {
@@ -123,18 +125,19 @@ describe("VoiceTrackWorker identities", () => {
       await vi.advanceTimersByTimeAsync(44_000);
       expect(finishDoneAt - startedAt).toBe(44_000);
 
-      // Remaining budget until flushDeadlineMs (57s) is 13s, leaving 8s before
-      // the 65s shutdown ceiling for reportTrackEnded and cleanup.
-      await vi.advanceTimersByTimeAsync(13_000);
+      // Remaining budget until flushDeadlineMs (55s) is 11s, leaving 10s before
+      // the 65s shutdown ceiling for reportTrackEnded, readinessUpdate, and cleanup.
+      await vi.advanceTimersByTimeAsync(11_000);
       await expect(flushed).resolves.toEqual({
         code: "asr_drain_timeout",
-        at: 57_000,
+        at: 55_000,
       });
 
-      // When drain finishes within the remaining 13s window, flush succeeds
-      // with full track_ended callback headroom left before 65s.
+      // When drain finishes within the remaining 11s window, flush succeeds
+      // with full shutdown tail headroom left before 65s.
       const okStart = Date.now();
-      const okDeadline = okStart + shutdownFlushTimeoutMs - 8_000;
+      const okDeadline =
+        okStart + shutdownFlushTimeoutMs - shutdownTailReserveMs;
       const okFlush = waitForASRFlush(
         {
           finish: () =>

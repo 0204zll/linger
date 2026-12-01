@@ -503,7 +503,10 @@ func (s *Service) publishRecoveredTranscript(ctx context.Context, captureID, acc
 	for index, segment := range recovered {
 		start := recoveryWallOffset(ranges, capture.TranscriptStartOffsetMs.Int64, segment.StartMS, true)
 		end := recoveryWallOffset(ranges, capture.TranscriptStartOffsetMs.Int64, segment.EndMS, false)
-		normalized := s.normalizeTranscript(segment.Text)
+		normalized := strings.TrimSpace(segment.Text)
+		if s.normalizeTranscript != nil {
+			normalized = s.normalizeTranscript(segment.Text)
+		}
 		if !recoveredTranscriptInsertable(segment.Text, normalized, start, end) {
 			continue
 		}

@@ -537,6 +537,7 @@ func (s *SpeechLibrary) loadSpeechModel(ctx context.Context, action SpeechAction
 		return nil, false
 	}
 	var supersededModel string
+	var forceUnload bool
 	s.mu.Lock()
 	active := s.activeLoad
 	s.mu.Unlock()
@@ -548,19 +549,23 @@ func (s *SpeechLibrary) loadSpeechModel(ctx context.Context, action SpeechAction
 				return nil, true
 			}
 			supersededModel = active.model
+			forceUnload = true
 		}
 	}
 	if !s.stopSupersededLoad(ctx, deadline) {
 		return nil, false
 	}
-	if refusal, proceed := s.unloadBeforeModelSwitch(ctx, action.Model, supersededModel, deadline); !proceed || refusal != nil {
+	if refusal, proceed := s.unloadBeforeModelSwitch(ctx, action.Model, supersededModel, forceUnload, deadline); !proceed || refusal != nil {
 		return refusal, proceed
 	}
 	if s.requestExpired(ctx, deadline) {
 		return nil, false
 	}
 	refusal, answered := s.startStreamingAction(ctx, action, deadline)
-	if answered && refusal == nil {
+	// Record lastLoadedModel whenever the load subprocess was spawned without
+	// refusal (including when waiting for its first JSONL line hit deadline),
+	// so a later switch to another model still unloads it.
+	if refusal == nil {
 		s.mu.Lock()
 		s.lastLoadedModel = action.Model
 		s.mu.Unlock()
@@ -588,6 +593,14 @@ func (s *SpeechLibrary) stopSupersededLoad(ctx context.Context, deadline time.Ti
 	}
 	if active.cmd != nil && active.cmd.Process != nil {
 		_ = active.cmd.Process.Kill()
+	}
+	if deadline.IsZero() {
+		select {
+		case <-active.done:
+			return true
+		case <-ctx.Done():
+			return false
+		}
 	}
 	waitTime := deadline.Sub(s.now())
 	if waitTime <= 0 {
@@ -620,7 +633,7 @@ func (s *SpeechLibrary) waitForActiveLoad(ctx context.Context) error {
 	}
 }
 
-func (s *SpeechLibrary) unloadBeforeModelSwitch(ctx context.Context, targetModel, supersededModel string, deadline time.Time) (*wire.LocalSpeechActionRefusal, bool) {
+func (s *SpeechLibrary) unloadBeforeModelSwitch(ctx context.Context, targetModel, supersededModel string, forceUnload bool, deadline time.Time) (*wire.LocalSpeechActionRefusal, bool) {
 	if s.requestExpired(ctx, deadline) {
 		return nil, false
 	}
@@ -633,11 +646,11 @@ func (s *SpeechLibrary) unloadBeforeModelSwitch(ctx context.Context, targetModel
 	if previous == "" {
 		previous = supersededModel
 	}
-	if previous == "" || previous == targetModel {
+	if !forceUnload && (previous == "" || previous == targetModel) {
 		return nil, true
 	}
 	unloadDeadline := s.now().Add(10 * time.Second)
-	if deadline.Before(unloadDeadline) {
+	if !deadline.IsZero() && deadline.Before(unloadDeadline) {
 		unloadDeadline = deadline
 	}
 	if !unloadDeadline.After(s.now()) {
@@ -1331,30 +1344,6 @@ type speechStatusDoc struct {
 			Message string `json:"message"`
 		} `json:"error"`
 	} `json:"models"`
-}
-
-func decodeFallbackDetail(raw json.RawMessage) string {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || trimmed == "null" {
-		return ""
-	}
-	var text string
-	if err := json.Unmarshal(raw, &text); err == nil {
-		return strings.TrimSpace(text)
-	}
-	var obj struct {
-		Message string `json:"message"`
-		Detail  string `json:"detail"`
-	}
-	if err := json.Unmarshal(raw, &obj); err == nil {
-		if msg := strings.TrimSpace(obj.Message); msg != "" {
-			return msg
-		}
-		if detail := strings.TrimSpace(obj.Detail); detail != "" {
-			return detail
-		}
-	}
-	return trimmed
 }
 
 func mapSpeechStatus(raw string, now time.Time) (snap wire.LocalSpeechSnapshot, baseURL, keyFile string, err error) {

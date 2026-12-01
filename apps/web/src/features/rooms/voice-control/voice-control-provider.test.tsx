@@ -2005,4 +2005,58 @@ describe("LiveKit voice input lifecycle", () => {
       view.unmount();
     }
   });
+
+  it("ignores applyCapture for a different capture while another capture is actively recording", async () => {
+    const runtime = createTestTeamHubRuntime();
+    acceptVoice(runtime);
+    let latestVoice: VoiceControlContextValue | undefined;
+    function CaptureReader() {
+      const voice = useVoiceControl();
+      useEffect(() => {
+        latestVoice = voice;
+      }, [voice]);
+      return null;
+    }
+
+    const view = render(
+      <TeamHubRuntimeProvider runtime={runtime}>
+        <MemoryRouter>
+          <LiveKitVoiceControlProvider tenantId="tenant-northstar">
+            <ListenerState />
+            <CaptureReader />
+          </LiveKitVoiceControlProvider>
+        </MemoryRouter>
+      </TeamHubRuntimeProvider>,
+    );
+    try {
+      await waitFor(() =>
+        expect(screen.getByRole("status")).toHaveTextContent("listening"),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Start" }));
+      await waitFor(() =>
+        expect(screen.getByLabelText("capture").textContent).toMatch(
+          /^recording:/,
+        ),
+      );
+      const activeText = screen.getByLabelText("capture").textContent;
+      const staleCapture: TeamHubVoiceCapture = {
+        id: "capture_older_retry",
+        room_id: "room-another-me",
+        voice_session_id: "voice_session_older",
+        status: "recovering",
+        transcript_recovery_status: "pending",
+        requested_start_offset_ms: 0,
+        gap_count: 0,
+        gap_duration_ms: 0,
+        created_at: "2026-09-19T00:00:00Z",
+        updated_at: "2026-09-19T00:00:01Z",
+      };
+      await act(async () => {
+        latestVoice?.applyCapture?.(staleCapture);
+      });
+      expect(screen.getByLabelText("capture")).toHaveTextContent(activeText);
+    } finally {
+      view.unmount();
+    }
+  });
 });

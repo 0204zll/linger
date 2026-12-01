@@ -38,6 +38,11 @@ export const localRecordingAsrFlushTimeoutMs = 45_000;
 const dictationOuterFlushFloorMs = 20_000;
 const dictationOuterFlushHeadroomMs = 2_000;
 const teamHubCallbackBudgetMs = 8_000;
+/**
+ * Reserves budget at the end of shutdown for reportTrackEnded (8 s), an
+ * in-flight readinessUpdate (up to 1 s), and releaseConsumer cleanup.
+ */
+export const shutdownTailReserveMs = teamHubCallbackBudgetMs + 2_000;
 export const shutdownFlushTimeoutMs = 65_000;
 const asrDrainTimeoutMs = 30_000;
 const minimumAsrDrainReserveMs = teamHubCallbackBudgetMs;
@@ -426,7 +431,7 @@ export class VoiceTrackWorker {
         () =>
           this.shutdownDeadlineMs === undefined
             ? undefined
-            : this.shutdownDeadlineMs - teamHubCallbackBudgetMs,
+            : this.shutdownDeadlineMs - shutdownTailReserveMs,
       );
       await this.reportTrackEnded(
         voiceSessionId,

@@ -367,3 +367,102 @@ func TestSpeechLibraryEnsureSidecarDoesNotBlockSwitchAndExpiredSwitchDoesNotKill
 		t.Fatalf("expected valid switch B to terminate superseded load A")
 	}
 }
+
+func TestSpeechLibraryUnloadsAfterSlowStartDeadlineMissAndOnUseGPUToggle(t *testing.T) {
+	t.Run("slow-start deadline miss still unloads before next model", func(t *testing.T) {
+		fake := newFakeTool(t)
+		fake.write("speech-status.json", map[string]any{
+			"schema":       speechStatusSchema,
+			"tool_version": "0.1.0.dev71",
+			"observed_at":  "2026-12-01T08:00:00Z",
+			"models":       []any{},
+		})
+		if err := os.WriteFile(filepath.Join(fake.state, "speech-load-start-delay-ms"), []byte("250"), 0o600); err != nil {
+			t.Fatalf("write start delay: %v", err)
+		}
+
+		lib := NewSpeech(SpeechOptions{
+			Tool:         &fake.tool,
+			Environment:  fakeSpeechEnv(),
+			JobDirectory: filepath.Join(t.TempDir(), "jobs"),
+		})
+		defer lib.Close()
+
+		// First load spawns the process but misses the short first-line deadline.
+		refusal, answered := lib.Act(context.Background(), SpeechAction{Name: SpeechActionLoad, Model: "whisper-large-v3-turbo"}, time.Now().Add(40*time.Millisecond))
+		if answered || refusal != nil {
+			t.Fatalf("slow-start load = (answered=%v, refusal=%+v), want (false, nil)", answered, refusal)
+		}
+		if err := lib.waitForActiveLoad(context.Background()); err != nil {
+			t.Fatalf("waitForActiveLoad: %v", err)
+		}
+		_ = os.Remove(filepath.Join(fake.state, "speech-load-start-delay-ms"))
+
+		// Switching to qwen3-asr must still unload whisper even though the first Act returned unanswered.
+		refusal, answered = lib.Act(context.Background(), SpeechAction{Name: SpeechActionLoad, Model: "qwen3-asr-0.6b"}, time.Now().Add(5*time.Second))
+		if !answered || refusal != nil {
+			t.Fatalf("switch to qwen3-asr failed: answered=%v refusal=%+v", answered, refusal)
+		}
+		seq := speechCallSequence(t, fake.state)
+		want := []string{"load:whisper-large-v3-turbo", "unload", "load:qwen3-asr-0.6b"}
+		if strings.Join(seq, ",") != strings.Join(want, ",") {
+			t.Fatalf("call sequence = %v, want %v", seq, want)
+		}
+	})
+
+	t.Run("same-model useGPU toggle kills old load and unloads before reload", func(t *testing.T) {
+		fake := newFakeTool(t)
+		fake.write("speech-status.json", map[string]any{
+			"schema":       speechStatusSchema,
+			"tool_version": "0.1.0.dev71",
+			"observed_at":  "2026-12-01T08:00:00Z",
+			"models":       []any{},
+		})
+		if err := os.WriteFile(filepath.Join(fake.state, "speech-load-hold-model"), []byte("whisper-large-v3-turbo"), 0o600); err != nil {
+			t.Fatalf("write hold file: %v", err)
+		}
+
+		lib := NewSpeech(SpeechOptions{
+			Tool:         &fake.tool,
+			Environment:  fakeSpeechEnv(),
+			JobDirectory: filepath.Join(t.TempDir(), "jobs"),
+		})
+		defer func() {
+			lib.mu.Lock()
+			active := lib.activeLoad
+			lib.mu.Unlock()
+			if active != nil && active.cmd != nil && active.cmd.Process != nil {
+				_ = active.cmd.Process.Kill()
+			}
+			lib.Close()
+		}()
+
+		gpuOn := true
+		refusal, answered := lib.Act(context.Background(), SpeechAction{Name: SpeechActionLoad, Model: "whisper-large-v3-turbo", UseGPU: &gpuOn}, time.Now().Add(5*time.Second))
+		if !answered || refusal != nil {
+			t.Fatalf("initial gpu load failed: answered=%v refusal=%+v", answered, refusal)
+		}
+		lib.mu.Lock()
+		firstLoad := lib.activeLoad
+		lib.mu.Unlock()
+		if firstLoad == nil {
+			t.Fatalf("expected initial gpu load in flight")
+		}
+
+		gpuOff := false
+		refusal, answered = lib.Act(context.Background(), SpeechAction{Name: SpeechActionLoad, Model: "whisper-large-v3-turbo", UseGPU: &gpuOff}, time.Now().Add(5*time.Second))
+		if !answered || refusal != nil {
+			t.Fatalf("cpu toggle load failed: answered=%v refusal=%+v", answered, refusal)
+		}
+		select {
+		case <-firstLoad.done:
+		default:
+			t.Fatalf("expected gpu load to be terminated on useGPU toggle")
+		}
+		seq := speechCallSequence(t, fake.state)
+		want := []string{"load:whisper-large-v3-turbo", "unload", "load:whisper-large-v3-turbo"}
+		if strings.Join(seq, ",") != strings.Join(want, ",") {
+			t.Fatalf("call sequence = %v, want %v", seq, want)
+		}
+	})
+}

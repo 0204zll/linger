@@ -164,7 +164,7 @@ func repairRecoveryBoundary(ctx context.Context, reader io.ReaderAt, asr voicetr
 }
 
 func repairRecoveryBoundaryWithOptions(ctx context.Context, reader io.ReaderAt, asr voicetranscription.ArchiveTranscriber, prefix []voicetranscription.StreamingResult, left, right recoveryBlock, legacy bool, opts recoveryBlockOptions) ([]recoveryBlock, error) {
-	for _, ends := range recoveryRepairPlans(left.Start, left.End, right.End, legacy) {
+	for _, ends := range recoveryRepairPlans(left.Start, left.End, right.End, legacy, opts.maxBlockMS) {
 		var blocks []recoveryBlock
 		start := left.Start
 		for _, end := range ends {
@@ -188,20 +188,25 @@ func repairRecoveryBoundaryWithOptions(ctx context.Context, reader io.ReaderAt, 
 	return nil, errors.Join(voicetranscription.ErrInvalidProviderResponse, errRecoverySpliceConflict)
 }
 
-func recoveryRepairPlans(start, boundary, end int64, legacy bool) [][]int64 {
+func recoveryRepairPlans(start, boundary, end int64, legacy bool, maxBlockMS int64) [][]int64 {
+	if maxBlockMS <= 0 {
+		maxBlockMS = defaultRecoveryBlockOptions.maxBlockMS
+	}
+	minBlockMS := min(int64(15000), max(int64(5000), maxBlockMS/3))
+	threeWayMinSpanMS := min(int64(45000), maxBlockMS*3/2)
 	var plans [][]int64
-	if legacy {
+	if legacy && boundary-start <= maxBlockMS && end-boundary <= maxBlockMS {
 		plans = append(plans, []int64{boundary, end})
 	}
 	for _, delta := range []int64{5000, -5000, 10000, -10000} {
 		cut := boundary + delta
-		if cut-start >= 15000 && end-cut >= 15000 && cut-start <= 55000 && end-cut <= 55000 {
+		if cut-start >= minBlockMS && end-cut >= minBlockMS && cut-start <= maxBlockMS && end-cut <= maxBlockMS {
 			plans = append(plans, []int64{cut, end})
 		}
 	}
 	// Two full blocks cannot move their shared boundary without exceeding the
 	// provider limit. Three smaller blocks keep all audio and leave room to move.
-	if end-start >= 45000 {
+	if end-start >= threeWayMinSpanMS && (end-start+2)/3 <= maxBlockMS {
 		plans = append(plans, []int64{start + (end-start)/3, start + 2*(end-start)/3, end})
 	}
 	return plans

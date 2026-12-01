@@ -301,7 +301,7 @@ func mapLocalHTTPStatus(status int) error {
 		return nil
 	case status == http.StatusTooManyRequests:
 		return ErrProviderRateLimited
-	case status == http.StatusGatewayTimeout:
+	case status == http.StatusRequestTimeout, status == http.StatusGatewayTimeout:
 		return ErrProviderTimeout
 	case status == http.StatusNotFound:
 		return ErrProviderFailure
@@ -323,20 +323,32 @@ func localSegments(text string, raw []localSegment, totalMS int64) []StreamingRe
 		}
 		ordered = append(ordered, seg)
 	}
-	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].Start < ordered[j].Start })
+	sort.SliceStable(ordered, func(i, j int) bool {
+		if math.IsNaN(ordered[i].Start) || math.IsNaN(ordered[j].Start) {
+			return false
+		}
+		return ordered[i].Start < ordered[j].Start
+	})
 	out := make([]StreamingResult, 0, len(ordered))
+	var unplaced []string
 	var previousEnd int64
 	for _, seg := range ordered {
 		trimmed := strings.TrimSpace(seg.Text)
 		if trimmed == "" {
 			continue
 		}
-		startMS := clampInt64(int64(math.Round(seg.Start*1000)), 0, totalMS)
-		endMS := clampInt64(int64(math.Round(seg.End*1000)), 0, totalMS)
+		startMS := sanitizeSecondsToMS(seg.Start, previousEnd, totalMS)
+		endMS := sanitizeSecondsToMS(seg.End, totalMS, totalMS)
 		if startMS < previousEnd {
 			startMS = previousEnd
 		}
 		if startMS >= totalMS {
+			if len(out) > 0 {
+				out[len(out)-1].Text = strings.TrimSpace(out[len(out)-1].Text + " " + trimmed)
+				out[len(out)-1].EndMS = totalMS
+			} else {
+				unplaced = append(unplaced, trimmed)
+			}
 			continue
 		}
 		if endMS <= startMS {
@@ -363,7 +375,23 @@ func localSegments(text string, raw []localSegment, totalMS int64) []StreamingRe
 			Final:       true,
 		}}
 	}
+	if len(unplaced) > 0 {
+		return []StreamingResult{{
+			Text:        strings.Join(unplaced, " "),
+			StartMS:     0,
+			EndMS:       totalMS,
+			ProcessedMS: totalMS,
+			Final:       true,
+		}}
+	}
 	return nil
+}
+
+func sanitizeSecondsToMS(seconds float64, fallbackMS, totalMS int64) int64 {
+	if math.IsNaN(seconds) || math.IsInf(seconds, 0) {
+		return clampInt64(fallbackMS, 0, totalMS)
+	}
+	return clampInt64(int64(math.Round(seconds*1000)), 0, totalMS)
 }
 
 func clampInt64(value, low, high int64) int64 {
