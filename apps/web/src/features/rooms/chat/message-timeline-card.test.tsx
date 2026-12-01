@@ -2111,9 +2111,23 @@ describe("Room Message timeline cards", () => {
     expect(resend()).toBeInTheDocument();
   });
 
-  it("names a model service's rejection on a failed Run's timeline notice", () => {
-    const rejected =
-      "400 Model grok-4.20-0309-reasoning does not support parameter reasoningEffort.";
+  const reasoningEffortRejection =
+    "400 Model grok-4.20-0309-reasoning does not support parameter reasoningEffort.";
+  const terminalFailureCases = [
+    {
+      code: "execution_failed",
+      detail: reasoningEffortRejection,
+      reason: reasoningEffortRejection,
+    },
+    {
+      code: "cleanup_unconfirmed",
+      detail: "Provider cancellation cleanup is unconfirmed",
+      reason:
+        "Couldn't confirm it stopped. Check what it did, then restart Linger on its computer before retrying.",
+    },
+  ] as const;
+
+  it.each(terminalFailureCases)("explains $code on the timeline", (failure) => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <MemoryRouter>
@@ -2128,9 +2142,9 @@ describe("Room Message timeline cards", () => {
                     status: "stopped",
                     outcome: "failed",
                     failure: {
-                      code: "execution_failed",
+                      code: failure.code,
                       runtime_type: "pi",
-                      detail: rejected,
+                      detail: failure.detail,
                     },
                   },
                 },
@@ -2141,7 +2155,7 @@ describe("Room Message timeline cards", () => {
       </QueryClientProvider>,
     );
     expect(screen.getByRole("alert")).toHaveTextContent(
-      `Codex: Couldn't finish. ${rejected}`,
+      `Codex: Couldn't finish. ${failure.reason}`,
     );
   });
 
