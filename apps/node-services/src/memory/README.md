@@ -221,8 +221,9 @@ Memory's endpoints mount on the shared Node Services listener (`127.0.0.1:4319` 
 - A meeting follow-up needs no endpoint: once the hourly Wiki or a recording's Session collection stages a formal
   transcript under `evidence/<date>/sessions/recordings/`, Tracking Items are updated in the background from that
   transcript alone (no cleanup, never holding the Wiki run). On success it writes a content-hash receipt under
-  `evidence/<date>/sessions/.tracking/` so that night's Daily skips re-reading the unchanged transcript while still
-  running the nightly prune; a failure leaves no receipt and is logged as ERROR so that night's Daily catches up.
+  `evidence/<date>/sessions/.tracking/` so that night's Daily skips re-reading the unchanged transcript when it is
+  the day's only Session source (while still running the nightly prune); when other Session sources exist for the
+  day, or when the receipt is missing, unreadable, or stale, that night's Daily reconciles the full day together.
 - `POST /internal/v1/personal-knowledge-graph-visualization`: protected by the workload token; reads the existing
   AnotherMe graph for `tenant_id + owner_actor_id` and returns embedded HTML without internal subject identity. The
   request is read-only and triggers no graph build; it returns `404` when there is no graph.

@@ -10,7 +10,6 @@ import {
   factWindows,
   FACT_WINDOW_CHARS,
   normalizeExtractedFacts,
-  writtenLikeSource,
 } from "../../src/memory/session-fact-extraction.js";
 import { chunkSource } from "../../src/memory/search/chunks.js";
 import {
@@ -149,56 +148,6 @@ describe("Session fact extraction", () => {
         facts: [{ ...base, what: "Likes tea", fact_kind: "conversation" }],
       })[0],
     ).not.toHaveProperty("occurred_start");
-  });
-
-  it("recognizes cross-script translations while allowing same-script paraphrasing and mixed-script sources", () => {
-    const english =
-      "Caroline keeps volunteering at the youth center, where she built strong bonds with the kids.";
-    expect(
-      writtenLikeSource(
-        "Caroline keeps volunteering at the youth center",
-        english,
-      ),
-    ).toBe(true);
-    expect(
-      writtenLikeSource(
-        "She dedicates weekends to mentoring local teenagers",
-        english,
-      ),
-    ).toBe(true);
-    expect(
-      writtenLikeSource(
-        "Caroline продолжает волонтёрство в молодёжном центре",
-        english,
-      ),
-    ).toBe(false);
-    expect(writtenLikeSource(HAN_FACT, english)).toBe(false);
-    expect(writtenLikeSource(HAN_FACT, HAN_SOURCE)).toBe(true);
-    expect(writtenLikeSource(HAN_PARAPHRASED_FACT, HAN_SOURCE)).toBe(true);
-    expect(
-      writtenLikeSource(
-        "Deployment of the memory retrieval service starts next Monday",
-        HAN_SOURCE,
-      ),
-    ).toBe(false);
-    // Mixed-script technical window: Han summary passes when Han is meaningfully present,
-    // while incidental Latin identifiers in a Han window still flag an English translation.
-    const mixedHanAndCode = `${HAN_SOURCE} TypeError: Cannot read properties of undefined (reading 'reconcile') at updateTrackingItems`;
-    expect(writtenLikeSource(HAN_PARAPHRASED_FACT, mixedHanAndCode)).toBe(true);
-    const hanWithMetadata = `## 2026-12-01T02:00:00.000Z · Alice\n\n${HAN_SOURCE} AWS`;
-    expect(
-      writtenLikeSource(
-        "Alice confirmed the contract and will deploy the service on AWS",
-        hanWithMetadata,
-      ),
-    ).toBe(false);
-    expect(
-      writtenLikeSource(
-        "らいしゅうのげつようびにデプロイをかいしする",
-        "らいしゅうのげつようびにデプロイをかいしします。",
-      ),
-    ).toBe(true);
-    expect(writtenLikeSource("OK", HAN_SOURCE)).toBe(true);
   });
 
   const fact = (what: string) => ({
@@ -349,69 +298,36 @@ describe("Session fact extraction", () => {
     expect(facts.has(batch[2]!.window.sha256)).toBe(false);
   });
 
-  it("retries cross-script drifted windows once with corrective feedback and drops facts still translated", async () => {
-    const batch = batchOf(
-      "Ann volunteers at the youth center every weekend.",
-      "Ann adopted a Golden Retriever named Max.",
-    );
-    const [drifting, steady] = batch.map((item) => item.window.sha256);
-    const responses = [
-      [
-        {
-          window_sha256: drifting,
-          facts: [
-            fact("Ann volunteers at the youth center every weekend"),
-            fact("Ann продолжает волонтёрство в молодёжном центре"),
-          ],
-        },
-        {
-          window_sha256: steady,
-          facts: [fact("Ann adopted a Golden Retriever named Max")],
-        },
-      ],
-      [
-        {
-          window_sha256: drifting,
-          facts: [
-            fact("Ann volunteers at the youth center every weekend"),
-            fact(HAN_FACT),
-          ],
-        },
-      ],
-    ];
-    const users: string[] = [];
-    const steps: string[] = [];
-    const request = async ({ input: user, step }: RequestArgs) => {
-      users.push(user);
-      steps.push(step);
-      return { windows: responses[users.length - 1] };
-    };
-    const facts = await extractWindowBatch(batch, owner, chainOf(request));
-    expect(users).toHaveLength(2);
-    expect(steps).toEqual(["first", "first-drift"]);
-    expect(users[1]).toContain("CORRECTION:");
-    expect(users[1]).toContain(drifting);
-    expect(users[1]).not.toContain(steady);
-    expect(facts.get(drifting!)?.map(({ what }) => what)).toEqual([
-      "Ann volunteers at the youth center every weekend",
-    ]);
-    expect(facts.get(steady!)).toHaveLength(1);
-  });
-
-  it("does not trigger drift retry on paraphrased Han summaries", async () => {
-    const batch = batchOf(HAN_SOURCE);
-    const sha = batch[0]!.window.sha256;
+  it("keeps paraphrased summaries and minority-script verbatim facts in a single call without drift retries", async () => {
+    const minorityVerbatim =
+      "Internationalization documentation requires comprehensive reorganization.";
+    const mixedWindow = `${HAN_SOURCE}${HAN_SOURCE} ${minorityVerbatim}`;
+    const batch = batchOf(HAN_SOURCE, mixedWindow);
+    const [hanSha, mixedSha] = batch.map((item) => item.window.sha256);
     const steps: string[] = [];
     const request = async ({ step }: RequestArgs) => {
       steps.push(step);
       return {
-        windows: [{ window_sha256: sha, facts: [fact(HAN_PARAPHRASED_FACT)] }],
+        windows: [
+          {
+            window_sha256: hanSha,
+            facts: [fact(HAN_PARAPHRASED_FACT), fact(HAN_FACT)],
+          },
+          {
+            window_sha256: mixedSha,
+            facts: [fact(minorityVerbatim)],
+          },
+        ],
       };
     };
     const facts = await extractWindowBatch(batch, owner, chainOf(request));
     expect(steps).toEqual(["first"]);
-    expect(facts.get(sha)?.map(({ what }) => what)).toEqual([
+    expect(facts.get(hanSha!)?.map(({ what }) => what)).toEqual([
       HAN_PARAPHRASED_FACT,
+      HAN_FACT,
+    ]);
+    expect(facts.get(mixedSha!)?.map(({ what }) => what)).toEqual([
+      minorityVerbatim,
     ]);
   });
 

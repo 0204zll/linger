@@ -59,16 +59,6 @@ const objectSchema = (properties: Record<string, object>) => ({
   properties,
 });
 const arrayOf = (items: object) => ({ type: "array", maxItems: 200, items });
-const DONE_RECONCILE_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
-
-function isRecentDoneItem(item: TrackingItem, referenceEndMs: number): boolean {
-  const updatedMs = Date.parse(item.updated_at);
-  const timestampMs = Number.isFinite(updatedMs)
-    ? updatedMs
-    : Date.parse(`${item.source_date}T23:59:59.999Z`);
-  if (!Number.isFinite(timestampMs)) return true;
-  return referenceEndMs - timestampMs <= DONE_RECONCILE_WINDOW_MS;
-}
 function evidence(
   value: Evidence,
   refs: Map<string, string>,
@@ -170,21 +160,19 @@ export async function updateTrackingItems(
         evidence(v, refs, input.date),
       ]),
     );
-    // Order open items before recent done items. When there are no candidates,
-    // done items cannot change status and are skipped completely. Any trailing
-    // done-only page deduplicates candidates without re-sending raw Sessions.
-    const referenceEndMs = Date.parse(localDateWindow(input.date).endIso);
+    // Order open items before done items. When there are no candidates, done
+    // items cannot change status and are skipped completely. Every returned
+    // done item participates when candidates remain so recovery after delayed
+    // pruning does not recreate closed items, while trailing done-only pages
+    // omit raw Sessions and stop once all candidates match.
     const openItems: TrackingItem[] = [];
-    const recentDoneItems: TrackingItem[] = [];
+    const doneItems: TrackingItem[] = [];
     for (const item of items.values()) {
-      if (item.status === "done") {
-        if (isRecentDoneItem(item, referenceEndMs)) recentDoneItems.push(item);
-      } else {
-        openItems.push(item);
-      }
+      if (item.status === "done") doneItems.push(item);
+      else openItems.push(item);
     }
     const existing =
-      candidates.size > 0 ? [...openItems, ...recentDoneItems] : openItems;
+      candidates.size > 0 ? [...openItems, ...doneItems] : openItems;
     for (let offset = 0; offset < existing.length; offset += 100) {
       const page = existing.slice(offset, offset + 100);
       const openIds = page

@@ -121,31 +121,42 @@ describe("nightly tracking reconciliation", () => {
     });
   });
 
-  it("omits raw sessions on done-only reconcile pages and skips them once candidates match", async () => {
+  it("omits raw sessions on done-only reconcile pages, keeps older done items for recovery dedup, and skips once candidates match", async () => {
     const recentDone = item(100, "done");
-    const staleDone: TrackingItem = {
+    const olderDone: TrackingItem = {
       ...item(101, "done"),
       source_date: "2026-09-01",
       updated_at: "2026-09-01T10:00:00Z",
     };
-    const { store } = setup([
+    const { store, apply } = setup([
       ...Array.from({ length: 100 }, (_, i) => item(i, "open")),
       recentDone,
-      staleDone,
+      olderDone,
     ]);
     const reconcileRequests: Array<Record<string, unknown>> = [];
     await updateTrackingItems(input, store, async ({ user }) => {
       const request = JSON.parse(user) as Record<string, unknown>;
       if (request.phase === "extract") return { create: [fields] };
       reconcileRequests.push(request);
-      return { matched: [], update: [] };
+      const current = request.current_items as TrackingItem[];
+      return {
+        matched: current.some((i) => i.id === olderDone.id) ? ["C1"] : [],
+        update: [],
+      };
     });
     expect(reconcileRequests).toHaveLength(2);
     expect(reconcileRequests[0]).toHaveProperty("sessions");
     expect(reconcileRequests[1]).not.toHaveProperty("sessions");
     expect(
       (reconcileRequests[1]!.current_items as TrackingItem[]).map((i) => i.id),
-    ).toEqual([recentDone.id]);
+    ).toEqual([recentDone.id, olderDone.id]);
+    // Matching against the older unpruned done item prevents recreating it as open.
+    expect(apply.mock.calls[0]![1]).toEqual({
+      create: [],
+      update: [],
+      delete: [],
+      prune: true,
+    });
 
     // When open pages already match every candidate, trailing done-only pages are skipped.
     const matchedRequests: Array<Record<string, unknown>> = [];

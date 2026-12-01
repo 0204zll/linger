@@ -2,6 +2,7 @@ import { isNodeError, isRecord } from "@linger/service-kit";
 import { sha256Hex } from "@linger/service-kit/node";
 import { readJsonFile, writeAtomicJsonFile } from "./fs-utils.js";
 import { memoryFilePath } from "./paths.js";
+import { writeMemoryLog } from "./run-telemetry.js";
 import { SESSION_PATH_PATTERN } from "./session-source.js";
 
 interface TrackingSessionReceipt {
@@ -59,9 +60,23 @@ export async function isSessionTrackingCompleted(
   try {
     value = await readJsonFile<unknown>(receiptPath);
   } catch (error) {
-    if (isNodeError(error, "ENOENT") || error instanceof SyntaxError)
-      return false;
-    throw error;
+    // The receipt is an optional dedup cache: any local read failure (e.g.
+    // EISDIR, EACCES, corrupt JSON) falls back to full nightly reconciliation
+    // rather than blocking other sessions or nightly prune.
+    if (!isNodeError(error, "ENOENT")) {
+      writeMemoryLog(
+        "memory.tracking_receipt_unreadable",
+        {
+          memory_subject_key: memorySubjectKey,
+          date,
+          path: session.path,
+          receipt_path: receiptPath,
+          error,
+        },
+        "ERROR",
+      );
+    }
+    return false;
   }
   if (!isRecord(value)) return false;
   return (

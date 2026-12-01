@@ -211,33 +211,30 @@ async function refreshDailyTracking(options: DailyOptions): Promise<void> {
   }
   if (files.length === 0) return;
   const sorted = files.sort((a, b) => a.path.localeCompare(b.path));
-  const pending: SessionSummaryFile[] = [];
-  let skippedCount = 0;
-  for (const file of sorted) {
-    if (
-      await isSessionTrackingCompleted(
-        options.memoryRoot,
-        subjectKey,
-        options.date,
-        file,
-      )
-    ) {
-      skippedCount += 1;
-      continue;
-    }
-    pending.push(file);
-  }
-  if (skippedCount > 0) {
+  // Only skip re-reading when the day's sole Session source is an unchanged
+  // meeting already reconciled during the day. When other Session sources exist
+  // (Rooms, Pocket Notes, or another meeting that may have completed out of
+  // order), reconcile the whole day together so cross-source completions stay visible.
+  if (
+    sorted.length === 1 &&
+    (await isSessionTrackingCompleted(
+      options.memoryRoot,
+      subjectKey,
+      options.date,
+      sorted[0]!,
+    ))
+  ) {
     writeMemoryLog("memory.daily_tracking_sessions_skipped", {
       memory_subject_key: subjectKey,
       date: options.date,
-      skipped_count: skippedCount,
-      pending_count: pending.length,
+      skipped_count: 1,
+      pending_count: 0,
     });
+    // Still invoke updateDailyTrackingItems with [] so nightly prune runs.
+    await updateDailyTrackingItems(subjectKey, options.date, []);
+    return;
   }
-  // Keep invoking updateDailyTrackingItems even when pending is empty so the
-  // nightly prune pass still removes done and expired items.
-  await updateDailyTrackingItems(subjectKey, options.date, pending);
+  await updateDailyTrackingItems(subjectKey, options.date, sorted);
 }
 
 /** Revises the subject's reminder guideline from today's proactive replies

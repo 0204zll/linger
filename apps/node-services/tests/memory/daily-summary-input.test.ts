@@ -211,3 +211,73 @@ it("skips unchanged already-tracked meetings in nightly tracking while still tri
     },
   ]);
 });
+
+it("keeps full-day reconciliation when a receipted meeting shares the day with another source", async () => {
+  await fs.rm(
+    path.join(
+      root,
+      "agent_alice/memory-state/evidence",
+      date,
+      "sessions/pocket-note.md",
+    ),
+  );
+  const meetingPath = `agent_alice/evidence/${date}/sessions/recordings/capture_b.md`;
+  await recordSessionTrackingCompleted(root, date, {
+    memorySubjectKey: "agent_alice",
+    path: meetingPath,
+    content: recordingFile,
+  });
+
+  await expect(
+    runDailyCli(["run", "--date", date, "--memory-root", root]),
+  ).resolves.toEqual({ processedSubjectCount: 1 });
+  expect(tracking).toHaveBeenCalledWith("agent_alice", date, [
+    {
+      path: meetingPath,
+      content: recordingFile,
+    },
+    {
+      path: `agent_alice/evidence/${date}/sessions/room_a.md`,
+      content: roomFile,
+    },
+  ]);
+});
+
+it("falls back to nightly reconciliation when a tracking receipt is unreadable", async () => {
+  await fs.rm(
+    path.join(
+      root,
+      "agent_alice/memory-state/evidence",
+      date,
+      "sessions/room_a.md",
+    ),
+  );
+  await fs.rm(
+    path.join(
+      root,
+      "agent_alice/memory-state/evidence",
+      date,
+      "sessions/pocket-note.md",
+    ),
+  );
+  // Replace the receipt file with a directory to trigger EISDIR.
+  await fs.mkdir(
+    path.join(
+      root,
+      "agent_alice/memory-state/evidence",
+      date,
+      "sessions/.tracking/recordings/capture_b.json",
+    ),
+    { recursive: true },
+  );
+
+  await expect(
+    runDailyCli(["run", "--date", date, "--memory-root", root]),
+  ).resolves.toEqual({ processedSubjectCount: 1 });
+  expect(tracking).toHaveBeenCalledWith("agent_alice", date, [
+    {
+      path: `agent_alice/evidence/${date}/sessions/recordings/capture_b.md`,
+      content: recordingFile,
+    },
+  ]);
+});
