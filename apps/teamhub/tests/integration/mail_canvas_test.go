@@ -216,18 +216,11 @@ func humanSendsMailCanvasOnlyWhenSendIsClicked(t *testing.T, target string) {
 	if again := voice("mail-voice", "send_email_canvas", map[string]any{"document_id": documentID, "confirmed": true}); again["error"] != "already_sent" {
 		t.Fatalf("voice resend=%v", again)
 	}
-	// A sent email's recipient is one the live voice matches a misheard
-	// address against, beside the user's own connected mailbox.
-	liveDeadline := time.Now().Add(20 * time.Second)
-	for {
-		var live teamhubinternal.VoiceLiveContext
-		decode(t, voiceRuntimeCall(t, env, http.MethodGet, "/internal/v1/voice/sessions/"+sessionID+"/live-context", nil, http.StatusOK), &live)
-		if strings.Contains(live.Instructions, "Addresses they recently sent email to from here, newest first: amy@example.com") &&
-			strings.Contains(live.Instructions, "Their own email addresses: ") && strings.Contains(live.Instructions, "alice@example.test") {
-			break
-		}
-		if time.Now().After(liveDeadline) {
-			t.Fatalf("live context lists no known addresses: %q", live.Instructions[:min(len(live.Instructions), 1500)])
+	// Wait for the recipient to reach the text index before checking voice visibility.
+	indexDeadline := time.Now().Add(20 * time.Second)
+	for countRows(t, env, `SELECT count(*) FROM document_texts WHERE document_id=$1 AND status='ready' AND strpos(markdown,'amy@example.com')>0`, documentID) == 0 {
+		if time.Now().After(indexDeadline) {
+			t.Fatal("sent recipient missing from the text index")
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -236,9 +229,11 @@ func humanSendsMailCanvasOnlyWhenSendIsClicked(t *testing.T, target string) {
 	if _, err := env.pool.Exec(t.Context(), `
  INSERT INTO actors(id,tenant_id,kind,display_name,handle) VALUES('actor_other_agent','tenant_other','agent','Other','other-agent');
  INSERT INTO documents(id,tenant_id,title,format,owner_actor_id,owner_actor_kind,creator_actor_id,creator_actor_kind,status)
- VALUES('document_other_mail','tenant_other','Other mail','text','actor_other_agent','agent','actor_other_agent','agent','active');
- INSERT INTO mail_canvas_deliveries(document_id,id,account_id,connection_id,source_digest,status)
- VALUES('document_other_mail','delivery_other_mail','account_alice','connection_mail_gmail','sha256:'||repeat('0',64),'sent')`); err != nil {
+ VALUES('document_other_mail','tenant_other','Other mail','text','actor_other_agent','agent','actor_other_agent','agent','active')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.pool.Exec(t.Context(), `INSERT INTO mail_canvas_deliveries(document_id,id,account_id,connection_id,source_digest,status)
+ VALUES('document_other_mail','delivery_other_mail','account_alice',$1,'sha256:'||repeat('0',64),'sent')`, "connection_mail_"+target); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := env.pool.Exec(t.Context(), `INSERT INTO document_texts(document_id,tenant_id,source_kind,source_id,status,markdown,markdown_sha256,search_text)
@@ -248,8 +243,18 @@ func humanSendsMailCanvasOnlyWhenSendIsClicked(t *testing.T, target string) {
 	}
 	var scoped teamhubinternal.VoiceLiveContext
 	decode(t, voiceRuntimeCall(t, env, http.MethodGet, "/internal/v1/voice/sessions/"+sessionID+"/live-context", nil, http.StatusOK), &scoped)
-	if strings.Contains(scoped.Instructions, "stranger@other.example") || !strings.Contains(scoped.Instructions, "amy@example.com") {
+	if strings.Contains(scoped.Instructions, "stranger@other.example") {
 		t.Fatalf("live context crosses tenants: %q", scoped.Instructions[:min(len(scoped.Instructions), 1500)])
+	}
+	// The live voice uses sent Gmail recipients and the connected Gmail mailbox.
+	if target == "gmail" {
+		for _, want := range []string{"Addresses they recently sent email to from here, newest first: amy@example.com", "Their own email addresses: ", "alice@example.test"} {
+			if !strings.Contains(scoped.Instructions, want) {
+				t.Fatalf("live context missing %q", want)
+			}
+		}
+	} else if strings.Contains(scoped.Instructions, "amy@example.com") || strings.Contains(scoped.Instructions, "alice@example.test") {
+		t.Fatal("live context includes Outlook mailbox addresses")
 	}
 	// The same click replays its receipt; another one cannot send it again.
 	if status, body := send(documentID, "request-send-00000001", draft.SourceDigest); status != http.StatusAccepted || !strings.Contains(string(body), `"sent"`) {

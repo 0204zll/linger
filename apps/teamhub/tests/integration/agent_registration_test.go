@@ -365,7 +365,7 @@ func TestTenantHumanRegistersLocalAgentWithReasoningEffort(t *testing.T) {
 	payload := map[string]any{
 		"name": "Local Codex", "instructions": "Reply to development requests.",
 		"runtime": map[string]any{
-			"model": "gpt-6-astra", "reasoning_effort": "low",
+			"model": "gpt-6-astra", "reasoning_effort": "adaptive-2",
 			"placement": fixtureRuntime("gpt-6-astra")["placement"],
 		},
 	}
@@ -383,14 +383,14 @@ func TestTenantHumanRegistersLocalAgentWithReasoningEffort(t *testing.T) {
 		} `json:"runtime"`
 	}
 	decode(t, body, &registered)
-	if registered.Runtime.ReasoningEffort != "low" {
+	if registered.Runtime.ReasoningEffort != "adaptive-2" {
 		t.Fatalf("response reasoning effort=%q", registered.Runtime.ReasoningEffort)
 	}
 	var storedEffort, registrationStatus string
 	if err := env.pool.QueryRow(t.Context(), `SELECT runtime_reasoning_effort,status FROM agent_registrations WHERE actor_id=$1`, registered.Actor.ID).Scan(&storedEffort, &registrationStatus); err != nil {
 		t.Fatal(err)
 	}
-	if storedEffort != "low" || registrationStatus != "active" {
+	if storedEffort != "adaptive-2" || registrationStatus != "active" {
 		t.Fatalf("stored effort=%q status=%q", storedEffort, registrationStatus)
 	}
 	snapshotStatus, snapshotBody, err := pendingMaterializationCallback(t.Context(), http.MethodGet,
@@ -405,10 +405,10 @@ func TestTenantHumanRegistersLocalAgentWithReasoningEffort(t *testing.T) {
 		} `json:"runtime"`
 	}
 	decode(t, snapshotBody, &snapshot)
-	if snapshot.Runtime.Type != "local" || snapshot.Runtime.ReasoningEffort != "low" {
+	if snapshot.Runtime.Type != "local" || snapshot.Runtime.ReasoningEffort != "adaptive-2" {
 		t.Fatalf("Local Runtime snapshot=%+v", snapshot.Runtime)
 	}
-	payload["runtime"].(map[string]any)["reasoning_effort"] = "invalid-effort"
+	payload["runtime"].(map[string]any)["reasoning_effort"] = "invalid effort"
 	status, _, body = env.request(alice, http.MethodPost, "/v0/tenants/"+acmeTenant+"/agents", payload, "register-local-invalid-reasoning")
 	if status != http.StatusBadRequest {
 		t.Fatalf("invalid effort status=%d body=%s", status, body)

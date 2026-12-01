@@ -34,6 +34,10 @@ type paginatedMailProvider struct {
 
 const automatedMailMarker = "Weekly newsletter digest automated-marker"
 
+func (p *paginatedMailProvider) IdentifyOutlook(_ context.Context, upstreamID string) (composio.OutlookIdentity, error) {
+	return composio.OutlookIdentity{ID: strings.TrimSuffix(upstreamID, "-upstream"), Label: "alice@example.test"}, nil
+}
+
 func (p *paginatedMailProvider) FetchMailImportPage(_ context.Context, _, provider string, options composio.MailImportPageOptions) (composio.MailImportPage, error) {
 	p.pageMu.Lock()
 	defer p.pageMu.Unlock()
@@ -92,7 +96,8 @@ func TestMailConnectionAutomaticallyImportsWikiWithoutProfile(t *testing.T) {
 				c.ArtifactMaxBytes = 2 << 20
 			})
 			// Mail jobs run only while a Composio key is configured.
-			newFakeComposio(t).configure(&cfg)
+			fake := newFakeComposio(t)
+			fake.configure(&cfg)
 			application, err := newIntegrationApp(ctx, cfg, withComposio(provider), withPersonalProfileGenerator(generator), starting(app.JobQueue))
 			if err != nil {
 				t.Fatal(err)
@@ -103,6 +108,7 @@ func TestMailConnectionAutomaticallyImportsWikiWithoutProfile(t *testing.T) {
 			env := &testEnv{t: t, databaseURL: databaseURL, pool: pool, server: server}
 			// Authorization goes through managed Composio; start from the job it queues.
 			connectionID := providerName + "_auto"
+			fake.seedAccount(t, pool, connectionID+"-upstream", "account_alice", providerName, composio.ConnectionActive)
 			seedExternalConnection(t, ctx, pool, connectionID, "account_alice", providerName, "active")
 			mailbox := providerName + ":" + connectionID
 			tx, err := pool.Begin(ctx)

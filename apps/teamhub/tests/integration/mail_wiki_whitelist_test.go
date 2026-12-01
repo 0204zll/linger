@@ -77,7 +77,8 @@ func TestMailWhitelistAdmitsMailAndSyncsNightly(t *testing.T) {
 		c.ArtifactStorageRoot = t.TempDir()
 		c.ArtifactMaxBytes = 2 << 20
 	})
-	newFakeComposio(t).configure(&cfg)
+	fake := newFakeComposio(t)
+	fake.configure(&cfg)
 	application, err := newIntegrationApp(ctx, cfg, withComposio(provider), starting(app.JobQueue))
 	if err != nil {
 		t.Fatal(err)
@@ -85,6 +86,7 @@ func TestMailWhitelistAdmitsMailAndSyncsNightly(t *testing.T) {
 	t.Cleanup(application.Close)
 
 	const connectionID = "gmail_whitelist"
+	fake.seedAccount(t, pool, connectionID+"-upstream", "account_alice", "gmail", composio.ConnectionActive)
 	seedExternalConnection(t, ctx, pool, connectionID, "account_alice", "gmail", "active")
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -191,7 +193,8 @@ func TestReconnectedMailboxKeepsItsWikiSources(t *testing.T) {
 		c.ArtifactStorageRoot = t.TempDir()
 		c.ArtifactMaxBytes = 2 << 20
 	})
-	newFakeComposio(t).configure(&cfg)
+	fake := newFakeComposio(t)
+	fake.configure(&cfg)
 	application, err := newIntegrationApp(ctx, cfg, withComposio(provider), starting(app.JobQueue))
 	if err != nil {
 		t.Fatal(err)
@@ -201,6 +204,7 @@ func TestReconnectedMailboxKeepsItsWikiSources(t *testing.T) {
 	const mailbox = "gmail:alice@example.com"
 	importMailbox := func(connectionID string) {
 		t.Helper()
+		fake.seedAccount(t, pool, connectionID+"-upstream", "account_alice", "gmail", composio.ConnectionActive)
 		if _, err := pool.Exec(ctx, `INSERT INTO external_connections(id,account_id,provider,upstream_connection_id,status,identity_label,remote_principal_key)
 			VALUES($1,'account_alice','gmail',$1||'-upstream','active','alice@example.com',$2)`, connectionID, mailbox); err != nil {
 			t.Fatal(err)

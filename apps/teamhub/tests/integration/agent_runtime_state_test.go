@@ -417,18 +417,28 @@ func TestAgentRuntimeRejectsDuplicateInputPayload(t *testing.T) {
 func TestAgentRuntimeDeletesContextWithLocalRunInputs(t *testing.T) {
 	allowParallelIntegrationTest(t)
 	env := newRuntimeStateTestEnv(t)
-	if _, err := env.service.SubmitTrustedTurn(t.Context(), agentruntimestate.SubmitTrustedTurnInput{ContextKey: env.contextKey, Epoch: env.epoch,
+	// A task with no Room source can be deleted without retaining a status card.
+	const taskID = "task_context_cleanup"
+	insertDirectInboxTask(t, env, taskID, false)
+	alter, err := env.service.EnsureContext(t.Context(), agentruntimestate.EnsureContextInput{
+		TargetResidency: "suspended",
+		Ref:             agentruntimestate.ContextRef{Kind: "alter_ego", AgentID: testRuntimeAgentID, TaskID: taskID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.service.SubmitTrustedTurn(t.Context(), agentruntimestate.SubmitTrustedTurnInput{ContextKey: alter.Context.ContextKey, Epoch: env.epoch,
 		Inputs: []agentruntimestate.RuntimeInput{
 			runtimeInput("context-delete-input", "trusted_turn", "", "delete me"),
 		},
 	}); err != nil {
 		t.Fatalf("submit Context deletion turn: %v", err)
 	}
-	current, err := env.service.GetContext(t.Context(), env.contextKey)
+	current, err := env.service.GetContext(t.Context(), alter.Context.ContextKey)
 	if err != nil {
 		t.Fatalf("read Context before deletion: %v", err)
 	}
-	if _, err := env.service.DeleteContext(t.Context(), agentruntimestate.DeleteContextInput{ContextKey: env.contextKey,
+	if _, err := env.service.DeleteContext(t.Context(), agentruntimestate.DeleteContextInput{ContextKey: alter.Context.ContextKey,
 		ExpectedRevision: current.StateRevision - 1,
 	}); !errors.Is(err, agentruntimestate.ErrConflict) {
 		t.Fatalf("delete Context with stale revision error=%v, want conflict", err)
@@ -436,7 +446,7 @@ func TestAgentRuntimeDeletesContextWithLocalRunInputs(t *testing.T) {
 	var relationCount int
 	if err := env.pool.QueryRow(t.Context(), `
 		SELECT count(*) FROM agent_local_run_inputs WHERE context_key=$1
-	`, env.contextKey).Scan(&relationCount); err != nil {
+	`, alter.Context.ContextKey).Scan(&relationCount); err != nil {
 		t.Fatalf("count Local Run input relations after stale deletion: %v", err)
 	}
 	if relationCount != 1 {
@@ -448,7 +458,7 @@ func TestAgentRuntimeDeletesContextWithLocalRunInputs(t *testing.T) {
 		t.Fatalf("revoke Agent registration before Context cleanup: %v", err)
 	}
 
-	request := agentruntimestate.DeleteContextInput{ContextKey: env.contextKey,
+	request := agentruntimestate.DeleteContextInput{ContextKey: alter.Context.ContextKey,
 		ExpectedRevision: current.StateRevision,
 	}
 	deleted, err := env.service.DeleteContext(t.Context(), request)
@@ -464,7 +474,7 @@ func TestAgentRuntimeDeletesContextWithLocalRunInputs(t *testing.T) {
 		var count int
 		if err := env.pool.QueryRow(t.Context(), fmt.Sprintf(
 			"SELECT count(*) FROM %s WHERE context_key=$1", table,
-		), env.contextKey).Scan(&count); err != nil {
+		), alter.Context.ContextKey).Scan(&count); err != nil {
 			t.Fatalf("count %s after Context deletion: %v", table, err)
 		}
 		if count != want {
