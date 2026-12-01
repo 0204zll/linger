@@ -2,7 +2,7 @@ package localtools
 
 import (
 	"bytes"
-	"errors"
+	"fmt"
 	"os/exec"
 )
 
@@ -24,4 +24,4 @@ func desktopReady() error {
 	return nil
 }
 
-var errDesktopLocked = errors.New("COMPUTER_DESKTOP_LOCKED: the Mac shows the lock screen, so no window can be read or used. Tell the user and stop until they unlock it; do not try other routes. No input was sent")
+var errDesktopLocked = fmt.Errorf("COMPUTER_DESKTOP_LOCKED: the Mac shows the lock screen, so no window can be read or used. Tell the user and stop until they unlock it; do not try other routes: %w", errNotSent)

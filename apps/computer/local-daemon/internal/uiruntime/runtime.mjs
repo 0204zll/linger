@@ -165,7 +165,13 @@ const bridgeBytecode = compiler.compile(`(() => {
     scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
     return scored.map(entry => entry.item);
   };
-  const isDirectPageRef = value => typeof value === 'string' && /^(?:f\\d+)?e\\d+$/.test(value);
+  const normalizePageRef = value => {
+    if (typeof value !== 'string') return '';
+    const trimmed = value.trim();
+    const match = /^(?:\\[\\s*ref\\s*=\\s*((?:f\\d+)?e\\d+)\\s*\\]|ref\\s*=\\s*((?:f\\d+)?e\\d+)|((?:f\\d+)?e\\d+))$/.exec(trimmed);
+    return match ? (match[1] || match[2] || match[3]) : '';
+  };
+  const isDirectPageRef = value => normalizePageRef(value) !== '';
   const isNumericIndex = value => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) || (typeof value === 'string' && /^\\d+$/.test(value));
   const extractSnapshotLines = text => {
     const raw = text.split('\\n');
@@ -288,13 +294,13 @@ const bridgeBytecode = compiler.compile(`(() => {
             continue;
           }
         }
-        const match = /^\\s*(?:([-+~])\\s+)?\\[(\\d+)\\]\\s+([^\\s"]+)(?:\\s+("(?:[^"\\\\]|\\\\.)*"))?(?=\\s|$)/.exec(line);
+        const match = /^\\s*(?:([-+~])\\s+)?\\[(\\d+)\\]\\s+([^\\s"]+)(?:\\s+("(?:[^"\\\\]|\\\\.)*"))?(?:\\s+=\\s+(?:"(?:[^"\\\\]|\\\\.)*"|[^\\s()\\[\\]]+))?(?:\\s+\\(([^()\\n]*(?:\\([^()\\n]*\\)[^()\\n]*)*)\\))?(?=\\s|$)/.exec(line);
         if (!match) continue;
         if (isDiff && match[1] === '-') {
           rows.delete(match[2]);
           continue;
         }
-        rows.set(match[2], { role: match[3], quotedName: match[4] || '' });
+        rows.set(match[2], { role: match[3], quotedName: match[4] || '', desc: match[5] ? match[5].trim() : '' });
       }
     }
     if (!isFullTreeRead || rows.size === 0) {
@@ -312,36 +318,50 @@ const bridgeBytecode = compiler.compile(`(() => {
         const candidates = [];
         for (const [id, entry] of rows.entries()) {
           if (candidates.length >= 20) break;
-          candidates.push('[' + id + '] ' + entry.role + (entry.quotedName ? ' ' + entry.quotedName : ''));
+          const label = entry.quotedName || (entry.desc ? '(' + entry.desc + ')' : '');
+          candidates.push('[' + id + '] ' + entry.role + (label ? ' ' + label : ''));
         }
         throw new Error('No control with index [' + idx + '] in current window observation; inspect v.text or call v.observe().' + formatCandidates(candidates));
       }
       return snapshotId + ':' + idx;
     }
     const matched = [];
+    const untitledDescMatched = [];
+    const titledDescMatched = [];
     const candidates = [];
     const wanted = stringify(name);
+    const wantedDesc = typeof name === 'string' ? name : '';
     for (const [id, entry] of rows.entries()) {
-      if (candidates.length < 500 && entry.quotedName) candidates.push(entry.role + ' ' + entry.quotedName);
-      if (entry.role === targetOrRole && entry.quotedName === wanted) matched.push(id);
+      const hasQuoted = Boolean(entry.quotedName && entry.quotedName !== '""');
+      const display = hasQuoted ? entry.quotedName : (entry.desc ? stringify(entry.desc) : entry.quotedName);
+      if (candidates.length < 500 && display) candidates.push(entry.role + ' ' + display);
+      if (entry.role === targetOrRole) {
+        if (entry.quotedName === wanted) matched.push(id);
+        else if (wantedDesc && entry.desc === wantedDesc) {
+          if (!hasQuoted) untitledDescMatched.push(id);
+          else titledDescMatched.push(id);
+        }
+      }
     }
-    if (matched.length !== 1) {
+    const resolved = matched.length > 0 ? matched : (untitledDescMatched.length > 0 ? untitledDescMatched : titledDescMatched);
+    if (resolved.length !== 1) {
       const ranked = rankCandidates(candidates, targetOrRole, name);
-      throw new Error((matched.length > 1 ? 'Several controls match ' : 'No control matches ') + targetOrRole + ' ' + wanted + '; copy the role and the quoted name exactly from v.text.' + formatCandidates(ranked));
+      throw new Error((resolved.length > 1 ? 'Several controls match ' : 'No control matches ') + targetOrRole + ' ' + wanted + '; copy the role and the quoted name exactly from v.text.' + formatCandidates(ranked));
     }
-    return snapshotId + ':' + matched[0];
+    return snapshotId + ':' + resolved[0];
   };
   const makeUI = owner => {
     const b = namespace(owner, 'browser');
     const c = namespace(owner, 'computer');
     const textOf = result => result.content.filter(part => part.type === 'text').map(part => part.text).join('\\n');
     const verifyPageRef = (snapshot, ref) => {
-      if (!isDirectPageRef(ref)) throw new Error('Expected a ref such as "e4" from v.text');
-      const needle = '[ref=' + ref + ']';
+      const normalized = normalizePageRef(ref);
+      if (!normalized) throw new Error('Expected a ref such as "e4" from v.text');
+      const needle = '[ref=' + normalized + ']';
       const lines = extractSnapshotLines(textOf(snapshot));
       if (lines.some(line => line.includes(needle)) || (snapshot._meta?.inlineGenericRows ?? []).some(row => row.includes(needle)))
-        return ref;
-      throw new Error('Ref ' + ref + ' is not in the current snapshot; observe again or copy a ref from v.text.');
+        return normalized;
+      throw new Error('Ref ' + normalized + ' is not in the current snapshot; observe again or copy a ref from v.text.');
     };
     const buildPageView = (snapshot, revision, ui) => {
       const read = async () => {

@@ -2063,3 +2063,85 @@ return { u1: p1.url, u2: p2.url, u3: p3.url };
 		t.Fatalf("expected 2 navigates (initial + mismatch on structured url, skipping redundant structured-only reload), navCount=%d val=%s", navCount, resPage.Value)
 	}
 }
+
+func TestParenthesizedAXDescriptionsAndNormalizedPageRefs(t *testing.T) {
+	var calls []string
+	r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		calls = append(calls, c.Namespace+"."+c.Method+":"+string(c.Arguments))
+		switch c.Namespace + "." + c.Method {
+		case "computer.get_window_state":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=90 pid=55 snapshot_id=s10\n- [0] AXWindow \"Calculator\"\n  - [2] AXButton (All Clear) [id=AllClear actions=[press]]\n  - [3] AXButton (1) [id=One actions=[press]]\n  - [4] AXCheckBox (Adjust Color) [help=\"Adjust Color\" actions=[press]]\n  - [5] AXColorWell = \"rgb 0 0 0 1\" (Border Color) [actions=[press]]\n  - [6] AXButton \"Exact\" (All Clear)\n  - [7] AXButton (Dup)\n  - [8] AXButton (Dup)\n  - [9] AXSlider = 0.5 (Exposure) [actions=[increment]]"}]}`), nil
+		case "computer.run_actions":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=90 pid=55 snapshot_id=s11\n- [0] AXWindow \"Calculator\"\n  - [2] AXButton (All Clear)\n  - [4] AXCheckBox (Adjust Color)"}]}`), nil
+		case "computer.click":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=90 pid=55 snapshot_id=s12 since=s10 since_status=diff\n~ [4] AXCheckBox (Adjust Color)\n- [9] AXSlider = 0.5 (Exposure)"}]}`), nil
+		case "computer.set_value":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=90 pid=55 snapshot_id=s13\n- [0] AXWindow \"Calculator\""}]}`), nil
+		case "browser.snapshot":
+			return json.RawMessage(`{"content":[{"type":"text","text":"### Page\n- Page URL: https://example.com/\n- Page Title: Example\n### Snapshot\n` + "```yaml\\n- link \\\"More\\\" [ref=e1]\\n- button \\\"Go\\\" [ref=e2]\\n- textbox \\\"Query\\\" [ref=e3]\\n- combobox \\\"Sort\\\" [ref=e4]\\n- button \\\"Inner\\\" [ref=f1e2]\\n```" + `"}]}`), nil
+		case "browser.click", "browser.type", "browser.select_option", "browser.drag":
+			return json.RawMessage(`{"content":[{"type":"text","text":"### Page\n- Page URL: https://example.com/\n- Page Title: Example\n### Snapshot\n` + "```yaml\\n- link \\\"More\\\" [ref=e1]\\n- button \\\"Go\\\" [ref=e2]\\n- textbox \\\"Query\\\" [ref=e3]\\n- combobox \\\"Sort\\\" [ref=e4]\\n- button \\\"Inner\\\" [ref=f1e2]\\n```" + `"}]}`), nil
+		default:
+			return nil, errors.New("unexpected call: " + c.Namespace + "." + c.Method)
+		}
+	}, Limits{})
+
+	res := execute(t, r, `
+let w = await ui.window(55, 90).observe();
+// Untitled (All Clear) [2] takes priority over titled "Exact" (All Clear) [6];
+// duplicate untitled (Dup) still fails as ambiguous.
+let dupErr = "";
+try { await w.click("AXButton", "Dup"); } catch (e) { dupErr = e.message; }
+let missingErr = "";
+try { await w.click("AXButton", "Missing"); } catch (e) { missingErr = e.message; }
+// Clicking untitled (All Clear) resolves [2] and returns a diff removing [9] while keeping [4].
+w = await w.click("AXButton", "All Clear");
+let removedSliderErr = "";
+try { await w.setValue("AXSlider", "Exposure", 0.75); } catch (e) { removedSliderErr = e.message; }
+w = await w.click("AXCheckBox", "Adjust Color");
+w = await ui.window(55, 90).observe();
+await w.setValue("AXSlider", "Exposure", 0.75);
+w = await ui.window(55, 90).observe();
+await w.setValue("AXColorWell", "Border Color", "rgb 1 0 0 1");
+w = await ui.window(55, 90).observe();
+w = await w.clickMany([["AXButton", "1"], ["AXButton", "Exact"]]);
+
+let p = await ui.page();
+p = await p.click("ref=e2");
+p = await p.click("[ref=e2]");
+p = await p.click("button", "Go");
+p = await p.click("ref=f1e2");
+p = await p.click("[ref=f1e2]");
+p = await p.type("[ref=e3]", "hello");
+p = await p.select("ref=e4", ["top"]);
+p = await p.drag("ref=e1", "[ref=e2]");
+let badRefErr = "";
+try { await p.click("ref=e999"); } catch (e) { badRefErr = e.message; }
+return { dupErr, missingErr, removedSliderErr, badRefErr };
+`)
+	val := string(res.Value)
+	if !strings.Contains(val, "Several controls match AXButton") ||
+		!strings.Contains(val, `AXCheckBox \"Adjust Color\"`) ||
+		!strings.Contains(val, "No control matches AXSlider") ||
+		!strings.Contains(val, "Ref e999 is not in the current snapshot") {
+		t.Fatalf("unexpected error diagnostics: %s", val)
+	}
+	joined := strings.Join(calls, "\n")
+	for _, want := range []string{
+		`"element_token":"s10:2"`,
+		`"element_token":"s12:4"`,
+		`"element_token":"s10:9"`,
+		`"element_token":"s10:5"`,
+		`"element_token":"s10:3"`,
+		`"element_token":"s10:6"`,
+		`browser.click:{"target":"e2"}`,
+		`browser.click:{"target":"f1e2"}`,
+		`browser.type:{"target":"e3","text":"hello"}`,
+		`browser.select_option:{"target":"e4","values":["top"]}`,
+		`browser.drag:{"startTarget":"e1","endTarget":"e2"}`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing expected call %s in:\n%s", want, joined)
+		}
+	}
+}

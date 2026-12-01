@@ -554,8 +554,11 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 			return nil, err
 		}
 	}
-	if err := c.checkDesktop(); err != nil {
-		return nil, err
+	batch, inBatch := ctx.Value(cuaInternalInput{}).(cuaBatchContext)
+	if !inBatch || !batch.checked {
+		if err := c.checkDesktop(); err != nil {
+			return nil, err
+		}
 	}
 	// Only a call that passed every refusal above may un-minimize a window.
 	if runtime.GOOS == "windows" {
@@ -603,8 +606,10 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 			callErr = errors.Join(callErr, mcpproxy.ErrCleanupUnconfirmed, err)
 		}
 	}()
-	if err := c.requirePermissions(ctx); err != nil {
-		return nil, err
+	if !inBatch || !batch.checked {
+		if err := c.requirePermissions(ctx); err != nil {
+			return nil, err
+		}
 	}
 	// Only a script to the Computer's own browser wakes it first.
 	wake := scriptTarget
@@ -682,7 +687,7 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 		}
 	}
 	prevFrontPID := 0
-	if runtime.GOOS == "darwin" && inputTools[name] && !appKeys && !foregroundInput(name, arguments) {
+	if runtime.GOOS == "darwin" && inputTools[name] && !appKeys && !foregroundInput(name, arguments) && (!inBatch || !batch.focusManaged) {
 		if front, frontErr := frontmostPID(ctx); frontErr == nil && front > 0 {
 			prevFrontPID = front
 		}
@@ -695,6 +700,9 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 	token, _ := arguments["element_token"].(string)
 	pagePress := agentChrome && name == "click" && c.snapshots != nil && c.snapshots.unpressable(token)
 	driverStarted := time.Now()
+	if inBatch && batch.dispatched != nil {
+		*batch.dispatched = true
+	}
 	result, err := c.sendInput(ctx, name, arguments, appKeys, agentChrome)
 	if err == nil && prevFrontPID > 0 && !foregroundInput(name, arguments) {
 		if targetPID, ok := asFloat64(arguments["pid"]); ok && targetPID > 0 {
@@ -754,7 +762,16 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 			err = scriptInputError(result)
 		}
 	}
-	return c.finishInput(ctx, name, arguments, appKeys, namedWindow, visual, result, err)
+	result, err = c.finishInput(ctx, name, arguments, appKeys, namedWindow, visual, result, err)
+	if err == nil && prevFrontPID > 0 && !appKeys && !foregroundInput(name, arguments) && !inBatch {
+		// Re-check after finishInput's post-action settle/readback window so
+		// delayed self-activation (e.g. wxWidgets dialogs/dropdowns popping up
+		// 150-300 ms after a background click) is silently pushed back too.
+		if targetPID, ok := asFloat64(arguments["pid"]); ok && targetPID > 0 {
+			c.restoreFocusIfStolen(ctx, prevFrontPID, int(targetPID))
+		}
+	}
+	return result, err
 }
 
 // cuaReadTools send no input.
@@ -1555,6 +1572,28 @@ func (c *cuaSession) trackActiveWindow(ctx context.Context, arguments map[string
 // themselves.
 type cuaInternalInput struct{}
 
+type cuaBatchContext struct {
+	checked      bool
+	focusManaged bool
+	dispatched   *bool
+}
+
+func isMacBackgroundBatchStep(name string, step map[string]any) bool {
+	if runtime.GOOS != "darwin" {
+		return false
+	}
+	if !backgroundTools[name] && name != "set_value" {
+		return false
+	}
+	if foregroundInput(name, step) {
+		return false
+	}
+	if modifiers, _ := step["modifier"].([]any); len(modifiers) > 0 {
+		return false
+	}
+	return true
+}
+
 func (c *cuaSession) checkWindowToken(arguments map[string]any) error {
 	if runtime.GOOS == "darwin" && arguments["window_id"] != nil && c.snapshots != nil && c.snapshots.staleWindowToken(arguments) {
 		return fmt.Errorf("COMPUTER_STALE_SNAPSHOT: read the target window again before sending input: %w", errNotSent)
@@ -1587,6 +1626,8 @@ func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json
 		return nil, fmt.Errorf("actions must list 1 to %d steps", maxBatchActions)
 	}
 	names := make([]string, len(params.Actions))
+	allBackground := runtime.GOOS == "darwin"
+	batchTargetPID := 0
 	for i, step := range params.Actions {
 		names[i], _ = step["tool"].(string)
 		if !inputTools[names[i]] {
@@ -1602,8 +1643,30 @@ func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json
 		if err := c.checkWindowToken(step); err != nil {
 			return nil, fmt.Errorf("step %d: batch was not sent: %w", i+1, err)
 		}
+		if allBackground {
+			p, okP := asFloat64(step["pid"])
+			if !isMacBackgroundBatchStep(names[i], step) || located(names[i], step) || !okP || p <= 0 || (batchTargetPID != 0 && batchTargetPID != int(p)) {
+				allBackground = false
+			} else {
+				batchTargetPID = int(p)
+			}
+		}
 	}
-	internal := context.WithValue(ctx, cuaInternalInput{}, true)
+	batchPrevFrontPID := 0
+	if allBackground && batchTargetPID > 0 {
+		if front, frontErr := frontmostPID(ctx); frontErr == nil && front > 0 {
+			batchPrevFrontPID = front
+		}
+	}
+	batchFocusManaged := allBackground && batchTargetPID > 0 && batchPrevFrontPID > 0
+	batchDispatched := false
+	if batchFocusManaged {
+		defer func() {
+			if batchDispatched {
+				c.restoreFocusIfStolen(ctx, batchPrevFrontPID, batchTargetPID)
+			}
+		}()
+	}
 	var reports []json.RawMessage
 	first := 0
 	total := len(params.Actions)
@@ -1619,8 +1682,13 @@ func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json
 	// steps and the suffix that was never sent, so only inputs proven unsent
 	// are resent.
 	send := func(last int, name string, arguments any) (json.RawMessage, error) {
+		stepCtx := context.WithValue(ctx, cuaInternalInput{}, cuaBatchContext{
+			checked:      allBackground && last > 0,
+			focusManaged: batchFocusManaged,
+			dispatched:   &batchDispatched,
+		})
 		encoded, _ := json.Marshal(arguments)
-		result, err := c.call(internal, name, encoded)
+		result, err := c.call(stepCtx, name, encoded)
 		steps := fmt.Sprintf("Step %d", first+1)
 		if last > first {
 			steps = fmt.Sprintf("Steps %d-%d", first+1, last+1)
@@ -1682,6 +1750,9 @@ func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json
 		if step["pid"] != nil {
 			target = map[string]any{"pid": step["pid"], "window_id": step["window_id"], "session": c.label}
 		}
+	}
+	if batchFocusManaged && batchDispatched {
+		c.restoreFocusIfStolen(ctx, batchPrevFrontPID, batchTargetPID)
 	}
 	if runtime.GOOS == "darwin" && params.Read == nil && target != nil {
 		// Every input call ends with a read, as Codex's REPL ends a script
@@ -3744,6 +3815,9 @@ func (c *cuaSession) launchApp(ctx context.Context, arguments map[string]any) (j
 			}
 			text += "\n" + note
 			return json.Marshal(map[string]any{"content": []any{map[string]string{"type": "text", "text": text}}, "structuredContent": map[string]any{"pid": pid, "windows": listed, "note": note}})
+		}
+		if runtime.GOOS == "darwin" && pidErr == nil && prevFrontPID > 0 {
+			c.restoreFocusIfStolen(ctx, prevFrontPID, pid)
 		}
 		if err := sleepContext(ctx, 150*time.Millisecond); err != nil {
 			return nil, err
