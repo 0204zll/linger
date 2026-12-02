@@ -6397,8 +6397,38 @@
               : priced.code === "PORT_PROBE_FAILED"
                 ? t("modelPortCheckFailed")
                 : t("modelCantPlan");
-      // The subline: who makes it.
-      const cardSub = (option) => option.publisher ?? "";
+      const engineBadgeName = (engine) =>
+        engine === "polystrata"
+          ? "PolyStrata"
+          : engine === "strata"
+            ? "Strata"
+            : engine === "llama.cpp"
+              ? "llama.cpp"
+              : "";
+      // localmodels 0.1.0.dev105+ already appends " · <engine>" to a
+      // non-llama.cpp name. Drop it when this page also draws the engine chip.
+      const stripEngineSuffix = (name, engine) => {
+        if (!name || !engine || engine === "llama.cpp") return name ?? "";
+        const label = engineBadgeName(engine);
+        const suffix = label ? ` · ${label}` : "";
+        return suffix && name.length > suffix.length && name.endsWith(suffix)
+          ? name.slice(0, -suffix.length).trimEnd()
+          : name;
+      };
+      const displayModelName = (option, showEngine) =>
+        showEngine
+          ? stripEngineSuffix(option.name, option.engine)
+          : (option.name ?? "");
+      const hasMultipleEngines = (options) =>
+        new Set(options.map((o) => o.engine).filter(Boolean)).size > 1;
+      // The subline: who makes it, plus the engine when multiple engines exist.
+      const cardSub = (option, showEngine = false) =>
+        [
+          option.publisher ?? "",
+          showEngine ? engineBadgeName(option.engine) : "",
+        ]
+          .filter(Boolean)
+          .join(" · ");
       // Sets a text only when it changed, so a cross-fade is not restarted.
       const setText = (el, text) => {
         if (el.textContent !== text) el.textContent = text;
@@ -6420,16 +6450,21 @@
         const wasPending = mcard.dataset.pending === "true";
         mcard.dataset.pending = String(pending);
         mcard.setAttribute("aria-busy", String(pending));
-        setText(
-          $("local-model-name"),
-          pending ? "" : option ? option.name : t("localNotAvailable"),
-        );
-        $("local-model-name").title = !pending && option ? option.name : "";
-        setText(
-          $("local-model-sub"),
-          pending ? t("checkingComputer") : option ? cardSub(option) : "",
-        );
-        $("local-model-sub").title = !pending && option ? cardSub(option) : "";
+        const showCardEngine = hasMultipleEngines(options);
+        const cardName = pending
+          ? ""
+          : option
+            ? displayModelName(option, showCardEngine)
+            : t("localNotAvailable");
+        setText($("local-model-name"), cardName);
+        $("local-model-name").title = !pending && option ? cardName : "";
+        const subText = pending
+          ? t("checkingComputer")
+          : option
+            ? cardSub(option, showCardEngine)
+            : "";
+        setText($("local-model-sub"), subText);
+        $("local-model-sub").title = !pending && option ? subText : "";
         $("local-model-sub").hidden = !$("local-model-sub").textContent;
         const icon = $("local-model-icon");
         const brand = modelBrand(pending ? undefined : option);
@@ -6498,8 +6533,8 @@
           $("local-model-bar").style.width = percent(model);
           $("local-model-sys-key").hidden = held <= 0;
           setText($("local-model-sys-name"), t("memSystemComputer"));
-          setText($("local-model-key"), option.name);
-          $("local-model-key").title = option.name;
+          setText($("local-model-key"), cardName);
+          $("local-model-key").title = cardName;
         }
         return {
           checking: priced?.state === "checking",
@@ -6523,6 +6558,7 @@
         const list = $("model-list");
         if (key !== pickerKey) {
           pickerKey = key;
+          const showEngineChip = hasMultipleEngines(options);
           const fastest = Math.max(
             1,
             ...options.filter((o) => o.fits).map((o) => o.decodeTokS ?? 0),
@@ -6536,8 +6572,19 @@
           list.innerHTML = ordered
             .map((option) => {
               const brand = modelBrand(option);
+              const engineName = showEngineChip
+                ? engineBadgeName(option.engine)
+                : "";
+              const rowName = displayModelName(option, showEngineChip);
               const chips = [
                 `<span class="mc">${esc(size(option.downloadBytes))}</span>`,
+                engineName
+                  ? `<span class="mc" data-kind="engine" data-engine="${esc(option.engine)}"${
+                      option.engineLabel
+                        ? ` title="${esc(option.engineLabel)}"`
+                        : ""
+                    }>${esc(engineName)}</span>`
+                  : "",
                 option.recommended
                   ? `<span class="mc" data-kind="best">${esc(t("bestFit"))}</span>`
                   : "",
@@ -6569,7 +6616,7 @@
               return `<button type="button" class="mrow" role="radio"
                 data-library="${esc(option.library)}"
                 data-rec="${option.recommended ? "true" : "false"}"
-                aria-checked="false"><span class="radio" aria-hidden="true">${RADIO}</span><span class="m-ico" data-brand="${brand.brand}" data-full-bleed="${brand.fullBleed}" aria-hidden="true">${brand.html}</span><span><span class="nm">${esc(option.name)}</span><span class="tg">${esc(cardSub(option))}</span></span><span class="chips">${chips}</span>${lower}</button>`;
+                aria-checked="false"><span class="radio" aria-hidden="true">${RADIO}</span><span class="m-ico" data-brand="${brand.brand}" data-full-bleed="${brand.fullBleed}" aria-hidden="true">${brand.html}</span><span><span class="nm">${esc(rowName)}</span><span class="tg">${esc(cardSub(option))}</span></span><span class="chips">${chips}</span>${lower}</button>`;
             })
             .join("");
         }

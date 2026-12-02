@@ -261,12 +261,18 @@ const localmodelsFiles = async (
     1,
     (file) => path.basename(file) === "server.log",
   );
+  const engineLogs = await listFiles(
+    path.join(root, "models", "deployments"),
+    1,
+    (file) => path.basename(file) === "engine.log",
+  );
   const selected = [
     ...(await newestRegularFiles([modelSource], 1)),
     ...(await newestRegularFiles(libraryModels, MAX_LOCALMODELS_FILES)),
     ...(await newestRegularFiles(stackRuns, MAX_LOCALMODELS_FILES)),
     ...(await newestRegularFiles(deployments, MAX_LOCALMODELS_FILES)),
     ...(await newestRegularFiles(serverLogs, MAX_LOCALMODELS_FILES)),
+    ...(await newestRegularFiles(engineLogs, MAX_LOCALMODELS_FILES)),
   ];
   return selected.map((file) => ({
     file,

@@ -4,6 +4,7 @@ import type { components } from "@linger/wire-contracts/teamhub-public/types";
 import type { Translate } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
 
+import { engineBadgeCopy } from "./local-model-engine";
 import { localModelsMessages as m } from "./local-models.messages";
 import {
   formatGigabytes,
@@ -600,34 +601,24 @@ export function architectureCopy(
     : architecture;
 }
 
-/** Inference engine names read the same in every language. */
-const engineBadgeLabels: Record<Schemas["LocalModelEngine"], string> = {
-  "llama.cpp": "llama.cpp",
-  polystrata: "PolyStrata",
-  strata: "Strata",
-};
-
-/** Compact engine pill label from the structured `engine` field. */
-export function engineBadgeCopy(
-  engine: Schemas["LocalModelEngine"] | undefined,
-): string | undefined {
-  if (!engine) return undefined;
-  return Object.hasOwn(engineBadgeLabels, engine)
-    ? engineBadgeLabels[engine]
-    : undefined;
-}
+export { engineBadgeCopy };
 
 /** Concise explanation of how this inference engine uses memory, for details. */
 export function engineHintCopy(
   engine: Schemas["LocalModelEngine"] | undefined,
   fit: Schemas["LocalModelFit"],
   t: Translate,
+  platform?: Schemas["LocalModelHost"]["platform"],
 ): string | undefined {
+  const unified =
+    fit === "unified" || (fit === "none" && platform === "darwin");
   switch (engine) {
     case "polystrata":
-      return t(m.engineHintPolystrata);
+      return t(
+        unified ? m.engineHintPolystrataUnified : m.engineHintPolystrata,
+      );
     case "strata":
-      return t(m.engineHintStrata);
+      return t(unified ? m.engineHintStrataUnified : m.engineHintStrata);
     case "llama.cpp":
       if (fit === "gpu") return t(m.engineHintLlamaCpp);
       if (fit === "unified") return t(m.engineHintLlamaCppUnified);

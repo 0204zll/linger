@@ -286,6 +286,8 @@ export interface SetupModelOption {
   readonly name: string;
   readonly publisher?: string;
   readonly quant: string;
+  readonly engine?: "llama.cpp" | "polystrata" | "strata";
+  readonly engineLabel?: string;
   // The kit's model family, for its icon; the featured release has its own.
   readonly family?: string;
   readonly featured?: true;

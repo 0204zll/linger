@@ -7,7 +7,10 @@ import type { LocalModelsView } from "@/features/local-models/local-models-queri
 import type { TeamHubTenantAgent } from "@/features/teamhub/teamhub-types";
 
 import { type LocalComputer, resolveModelOnRuntime } from "./agent-move-target";
-import { standbyPiModelIds } from "./runtime-setting-rows";
+import {
+  localModelEngineBadges,
+  standbyPiModelIds,
+} from "./runtime-setting-rows";
 import {
   normalizeLocalPiModel,
   reasoningEffortLabel,
@@ -81,6 +84,58 @@ describe("normalizeLocalPiModel", () => {
       ),
     ).toBe(true);
     expect(standby.has("localmodels-lib-loaded/Loaded")).toBe(false);
+  });
+
+  it("derives localModelEngineBadges only for multi-engine or accelerated hosts", () => {
+    const singleLlama = {
+      available: true,
+      models: [
+        {
+          model: {
+            engine: "llama.cpp",
+            engine_label: "llama.cpp b12588 · Metal",
+            pi_model: "localmodels-lib-inkling-2-mini/Inkling-2-Mini",
+          },
+        },
+      ],
+    } as unknown as LocalModelsView;
+    expect(localModelEngineBadges(singleLlama).size).toBe(0);
+
+    const dualMac = {
+      available: true,
+      models: [
+        {
+          model: {
+            engine: "llama.cpp",
+            engine_label: "llama.cpp b12588 · Metal",
+            pi_model:
+              "localmodels-library/localmodels-lib-inkling-2-mini/Inkling-2-Mini",
+          },
+        },
+        {
+          model: {
+            engine: "polystrata",
+            engine_label: "PolyStrata 0.2.20-poly.9 · Metal",
+            pi_model: "localmodels-lib-inkling-2-mini-q4-poly/Inkling-2-Mini",
+          },
+        },
+      ],
+    } as unknown as LocalModelsView;
+    const badges = localModelEngineBadges(dualMac);
+    expect(badges.get("localmodels-lib-inkling-2-mini/Inkling-2-Mini")).toEqual(
+      {
+        engine: "llama.cpp",
+        label: "llama.cpp",
+        title: "llama.cpp b12588 · Metal",
+      },
+    );
+    expect(
+      badges.get("localmodels-lib-inkling-2-mini-q4-poly/Inkling-2-Mini"),
+    ).toEqual({
+      engine: "polystrata",
+      label: "PolyStrata",
+      title: "PolyStrata 0.2.20-poly.9 · Metal",
+    });
   });
 });
 

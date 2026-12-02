@@ -686,3 +686,106 @@ func TestPiCatalogPrunesRetiredInvalidStateModels(t *testing.T) {
 		t.Fatalf("after retirement: models = %v, want empty", modelIDs(mergedAfter[1]))
 	}
 }
+
+func TestMacOSUnifiedDualEnginePiProfileAndCatalogIsolation(t *testing.T) {
+	stateDir := t.TempDir()
+	llamaKeyFile := filepath.Join(t.TempDir(), "llama-key")
+	polyKeyFile := filepath.Join(t.TempDir(), "poly-key")
+	if err := os.WriteFile(llamaKeyFile, []byte("llama-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(polyKeyFile, []byte("poly-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	const (
+		llamaID      = "inkling-2-mini:UD-Q4_K_M"
+		llamaPiModel = "localmodels-lib-inkling-2-mini/Inkling-2-Mini"
+		polyID       = "inkling-2-mini-q4-poly:UD-Q4_K_XL"
+		polyPiModel  = "localmodels-lib-inkling-2-mini-q4-poly/Inkling-2-Mini"
+	)
+
+	specs := []DirectPiModelSpec{
+		{
+			Provider:      "localmodels-lib-inkling-2-mini",
+			Model:         "Inkling-2-Mini",
+			PiModel:       llamaPiModel,
+			Name:          "Inkling 2 Mini (UD-Q4_K_M)",
+			API:           "openai-completions",
+			BaseURL:       "http://127.0.0.1:18200/v1",
+			APIKeyFile:    llamaKeyFile,
+			ContextTokens: 204800,
+			Vision:        true,
+			Efforts:       []string{"low", "medium", "high"},
+			DefaultEffort: "medium",
+		},
+		{
+			Provider:      "localmodels-lib-inkling-2-mini-q4-poly",
+			Model:         "Inkling-2-Mini",
+			PiModel:       polyPiModel,
+			Name:          "Inkling 2 Mini (UD-Q4_K_XL)",
+			API:           "openai-completions",
+			BaseURL:       "http://127.0.0.1:18201/v1",
+			APIKeyFile:    polyKeyFile,
+			ContextTokens: 204800,
+			Vision:        true,
+			Efforts:       []string{"low", "medium", "high"},
+			DefaultEffort: "medium",
+		},
+	}
+
+	piDir, defaultModel, err := SyncLocalPiProfile(stateDir, specs, polyPiModel)
+	if err != nil {
+		t.Fatalf("SyncLocalPiProfile: %v", err)
+	}
+	if defaultModel != polyPiModel {
+		t.Fatalf("defaultModel = %q, want %q", defaultModel, polyPiModel)
+	}
+	providers := readManagedPiModels(piDir)
+	if len(providers) != 2 {
+		t.Fatalf("providers count = %d, want 2: %+v", len(providers), providers)
+	}
+	llamaProv := providers["localmodels-lib-inkling-2-mini"]
+	polyProv := providers["localmodels-lib-inkling-2-mini-q4-poly"]
+	if llamaProv.BaseURL != "http://127.0.0.1:18200/v1" || llamaProv.APIKey != "llama-token" ||
+		polyProv.BaseURL != "http://127.0.0.1:18201/v1" || polyProv.APIKey != "poly-token" {
+		t.Fatalf("providers not isolated: llama=%+v poly=%+v", llamaProv, polyProv)
+	}
+
+	// On macOS unified memory, PiCatalog keeps both llama.cpp (idle) and PolyStrata (loaded) distinct.
+	fake := newFakeTool(t)
+	llamaRow := model(llamaID, "idle")
+	llamaRow["name"] = "Inkling 2 Mini (UD-Q4_K_M)"
+	llamaRow["engine"] = "llama.cpp"
+	llamaRow["fit"] = "unified"
+	llamaRow["pool"] = "unified"
+	llamaRow["pi_model"] = llamaPiModel
+
+	polyRow := model(polyID, "loaded")
+	polyRow["name"] = "Inkling 2 Mini (UD-Q4_K_XL)"
+	polyRow["engine"] = "polystrata"
+	polyRow["fit"] = "unified"
+	polyRow["pool"] = "unified"
+	polyRow["pi_model"] = polyPiModel
+
+	doc := status(llamaRow, polyRow)
+	doc["host"].(map[string]any)["platform"] = "darwin"
+	doc["host"].(map[string]any)["arch"] = "arm64"
+	doc["pools"] = []any{map[string]any{"id": "unified", "kind": "unified", "total_bytes": 50 << 30, "used_bytes": 26 << 30, "holders": []any{}}}
+	fake.write("status.json", doc)
+
+	fix := catalogLibrary(t, fake)
+	loadedPoly := provider.RuntimeModel{
+		ID:                     polyPiModel,
+		Label:                  "Inkling 2 Mini (UD-Q4_K_XL)",
+		AllowedReasoningEffort: []string{"low", "medium", "high"},
+		DefaultReasoningEffort: "medium",
+		ContextWindow:          204800,
+		IsDefault:              true,
+	}
+	merged := fix.MergePiCatalog(piDiagnostic("ready", loadedPoly), nil)
+	ids := modelIDs(merged[1])
+	if !slices.Equal(ids, []string{polyPiModel, llamaPiModel}) {
+		t.Fatalf("merged Pi model IDs = %v, want [%s %s]", ids, polyPiModel, llamaPiModel)
+	}
+}

@@ -26,6 +26,7 @@ import {
 } from "./local-model-agents";
 import { ModelBrandIcon } from "./local-model-brand-icon";
 import { ModelFacts } from "./local-model-details";
+import { resolveEngineBadge } from "./local-model-engine";
 import {
   degradedBadgeCopy,
   engineBadgeCopy,
@@ -216,7 +217,11 @@ function availableDetailCopy(model: LocalModel, t: Translate): string {
 
 function loadedMemoryCopy(model: LocalModel, t: Translate): string {
   const memory = formatGigabytes(model.memory_bytes, t);
-  if (model.host_ram_bytes && model.host_ram_bytes > 0) {
+  if (
+    model.fit !== "unified" &&
+    model.host_ram_bytes &&
+    model.host_ram_bytes > 0
+  ) {
     return t(m.loadedMemoryHybrid, {
       ram: formatGigabytes(model.host_ram_bytes, t),
       vram: memory,
@@ -254,6 +259,7 @@ function RowMetadataPills({
   engineBadge,
   engineTitle,
   featured,
+  inlineMeta,
   memoryRequirement,
   status,
   usedBy,
@@ -264,6 +270,7 @@ function RowMetadataPills({
   engineBadge?: string;
   engineTitle?: string;
   featured: boolean;
+  inlineMeta: boolean;
   memoryRequirement?: string;
   status: ModelStatus;
   usedBy?: string;
@@ -273,7 +280,9 @@ function RowMetadataPills({
   return (
     <div
       className={cn(
-        "col-span-2 row-start-2 flex flex-wrap items-center gap-1.5 pl-11 @2xl:col-span-1 @2xl:col-start-2 @2xl:row-start-1 @2xl:justify-end @2xl:pl-0",
+        "col-span-2 row-start-2 flex flex-wrap items-center gap-1.5 pl-11",
+        inlineMeta &&
+          "@2xl:col-span-1 @2xl:col-start-2 @2xl:row-start-1 @2xl:justify-end @2xl:pl-0",
         status === "unavailable" && "opacity-60",
       )}
     >
@@ -497,12 +506,7 @@ export function ModelRow({
   const memoryRequirement = lowCurrentMemory
     ? t(m.needsFreeMemory, { size: formatGigabytes(model.memory_bytes, t) })
     : undefined;
-  const isAcceleratedEngine =
-    model.engine === "polystrata" || model.engine === "strata";
-  const engineBadge =
-    showEngineBadge || isAcceleratedEngine
-      ? engineBadgeCopy(model.engine)
-      : undefined;
+  const engineBadge = resolveEngineBadge(model.engine, showEngineBadge);
   const engineTitle = model.engine_label ?? engineBadge;
   const degradedBadge =
     status === "loaded" ? degradedBadgeCopy(model, t) : undefined;
@@ -591,6 +595,22 @@ export function ModelRow({
     Boolean(primaryAgent) &&
     !primaryUsing &&
     Boolean(onAssignAgent);
+  const showsOpenChatLink =
+    !showsPrimaryAssignButton &&
+    !handlers.onUseForAgents &&
+    canUsePrimary &&
+    Boolean(primaryAgent?.isAnotherMe) &&
+    primaryUsing &&
+    Boolean(anotherMeChatHref);
+  const showsSwitchButton =
+    !selectedForAgents &&
+    (status === "loaded" || status === "idle") &&
+    Boolean(handlers.onUseForAgents);
+  // Keep metadata pills on the second header row when a secondary CTA shares
+  // the action bar, so the model title keeps room on dual-engine hosts.
+  const inlineMeta =
+    hasMeta &&
+    !(showsPrimaryAssignButton || showsOpenChatLink || showsSwitchButton);
   // A stopped download has no record to remove; discarding it deletes the
   // kept partial instead.
   const removable =
@@ -611,7 +631,7 @@ export function ModelRow({
       <div
         className={cn(
           "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 py-3",
-          hasMeta && "@2xl:grid-cols-[minmax(0,1fr)_auto_auto]",
+          inlineMeta && "@2xl:grid-cols-[minmax(0,1fr)_auto_auto]",
         )}
       >
         <button
@@ -684,6 +704,7 @@ export function ModelRow({
             engineBadge={engineBadge}
             engineTitle={engineTitle}
             featured={showFeaturedPill}
+            inlineMeta={inlineMeta}
             memoryRequirement={memoryRequirement}
             status={status}
             usedBy={usedBy}
@@ -693,7 +714,8 @@ export function ModelRow({
         <div
           className={cn(
             "col-span-2 mt-0.5 flex flex-wrap items-center justify-end gap-1.5 border-t border-border/60 pt-2.5 @md:col-span-1 @md:col-start-2 @md:row-start-1 @md:mt-0 @md:flex-nowrap @md:border-t-0 @md:pt-0",
-            hasMeta ? "row-start-3 @2xl:col-start-3" : "row-start-2",
+            hasMeta ? "row-start-3" : "row-start-2",
+            inlineMeta && "@2xl:col-start-3",
           )}
         >
           {hasVariants && variants && onSelectVariant ? (
@@ -745,8 +767,7 @@ export function ModelRow({
               />
               {t(m.selectedModel)}
             </span>
-          ) : (status === "loaded" || status === "idle") &&
-            handlers.onUseForAgents ? (
+          ) : showsSwitchButton ? (
             <Button
               aria-label={t(m.switchToModelNamed, { name: model.name })}
               className="px-2.5"
@@ -787,11 +808,7 @@ export function ModelRow({
             >
               {t(m.useWith, { agent: primaryAgent.name })}
             </Button>
-          ) : !handlers.onUseForAgents &&
-            canUsePrimary &&
-            primaryAgent?.isAnotherMe &&
-            primaryUsing &&
-            anotherMeChatHref ? (
+          ) : showsOpenChatLink && anotherMeChatHref ? (
             <OpenChatLink href={anotherMeChatHref} onClick={stopRowClick} />
           ) : null}
           {canForceNoRoom && handlers.onForceLoad ? (

@@ -963,8 +963,17 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
     expect(engineHintCopy("polystrata", "gpu", translate)).toBe(
       "Hybrid GPU + RAM expert offload",
     );
+    expect(engineHintCopy("polystrata", "unified", translate)).toBe(
+      "Apple Silicon Metal acceleration",
+    );
+    expect(engineHintCopy("polystrata", "none", translate, "darwin")).toBe(
+      "Apple Silicon Metal acceleration",
+    );
     expect(engineHintCopy("strata", "gpu", translate)).toBe(
       "Hybrid GPU + RAM expert scheduling",
+    );
+    expect(engineHintCopy("strata", "unified", translate)).toBe(
+      "Apple Silicon Metal scheduling",
     );
     expect(engineHintCopy("llama.cpp", "gpu", translate)).toBe(
       "All-in-VRAM native engine",

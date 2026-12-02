@@ -7337,6 +7337,14 @@ export function setupModelOptions(value: unknown): SetupModelOption[] {
         library: row.library,
         name: row.name,
         quant: row.quant,
+        ...(row.engine === "llama.cpp" ||
+        row.engine === "polystrata" ||
+        row.engine === "strata"
+          ? { engine: row.engine }
+          : {}),
+        ...(label(row.engineLabel, 120)
+          ? { engineLabel: row.engineLabel }
+          : {}),
         ...(label(row.publisher, 80) ? { publisher: row.publisher } : {}),
         ...(label(row.family, 20) && /^[a-z0-9_-]+$/.test(row.family)
           ? { family: row.family }

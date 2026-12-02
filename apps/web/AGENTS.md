@@ -80,21 +80,26 @@ build:assets` to check the initial JS budget.
   into `On this computer`, `Available to download`, and a collapsible
   unavailable/needs-more-memory disclosure (auto-expanded when nothing fits),
   renders tinted family icon tiles, download + memory/VRAM (and hybrid
-  VRAM + RAM for PolyStrata) footprints on available and loaded rows,
+  VRAM + RAM for non-unified PolyStrata) footprints on available and loaded rows,
   explicit VRAM vs RAM shortfall copy (`memory_kind`), Agent usage counts,
   structured engine pills (`PolyStrata` / `llama.cpp` / `Strata`, hiding
   redundant `llama.cpp` pills on single-engine hosts while keeping multi-engine
-  version switcher pills compact when quantizations are distinct),
+  version switcher pills compact when quantizations are distinct and carrying
+  engine pills into `Make room`, `Unload`, and `Remove` dialogs as well as
+  multi-engine Room Pi model pickers),
   capability/parameter/context badges (never matched against
   `name` or `description`), state-distinct cards (`loaded`, `recommended`,
   `failed` with short failure reasons and direct `Remove` for damaged/missing
   files, `unavailable`), download speed/ETA, live direct-Pi `Connection`
   readiness, and top diagnostic callouts with a two-column model-card facts
-  grid (including `Engine`, `Concurrency`, and hybrid `System memory`) from
+  grid (including `Engine` with unified-memory Apple Silicon Metal hints,
+  `Concurrency`, and hybrid `System memory` only for non-unified fits) from
   structured `LocalModel` fields in `local-models-rules.ts`, resolves
   Sponsor-owned Agent eligibility and `Pi` runtime switch payloads in
   `local-model-agents.ts` (`Use with <Another Me>`, `Open chat`,
-  `Switch Agent…` in `Used by`, and `Make room` automatic Agent handoff once
+  `Switch Agent…` in `Used by`, `Switch` on an idle model opening `Make room`
+  when memory is full and switching the model source once loaded, and `Make room`
+  automatic Agent handoff once
   the replacement model loads when `Pi` is ready), and maps every code and enum
   label to English in `local-models-copy.ts`. Without `?computer=` the page
   reopens the last owned Computer chosen in this browser

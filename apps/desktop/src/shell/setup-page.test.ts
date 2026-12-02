@@ -3011,6 +3011,73 @@ describe("setup page model picker", () => {
       ),
     ).toEqual(["Inkling 2 Mini", "Inkling 2 Mini"]);
   });
+
+  it("shows engine chips in the picker and card subline only when multiple engines appear", async () => {
+    await openPage(
+      {
+        ...welcome({
+          ...listed,
+          models: [
+            option({
+              library: "inkling-2-mini:UD-Q4_K_M",
+              name: "Inkling 2 Mini (UD-Q4_K_M)",
+              engine: "llama.cpp",
+              engineLabel: "llama.cpp b12588 · Metal",
+              downloadBytes: 16 * GB,
+              recommended: true,
+            }),
+            option({
+              library: "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+              name: "Inkling 2 Mini (UD-Q4_K_XL) · PolyStrata",
+              quant: "UD-Q4_K_XL",
+              engine: "polystrata",
+              engineLabel: "PolyStrata 0.2.20-poly.9 · Metal",
+              downloadBytes: 17 * GB,
+            }),
+          ],
+        }),
+        platform: "darwin" as const,
+      },
+      "welcome",
+    );
+    open("local");
+    expect($("local-model-sub").textContent).toBe(
+      "Thinking Machines · llama.cpp",
+    );
+
+    $("model-change").click();
+    const llamaRow = rowFor("inkling-2-mini:UD-Q4_K_M");
+    const polyRow = rowFor("inkling-2-mini-q4-poly:UD-Q4_K_XL");
+    expect(
+      [...llamaRow.querySelectorAll(".mc")].map((c) => c.textContent),
+    ).toEqual(["16.0 GB", "llama.cpp", "Best fit"]);
+    expect(llamaRow.querySelector(".nm")?.textContent).toBe(
+      "Inkling 2 Mini (UD-Q4_K_M)",
+    );
+    expect(polyRow.querySelector(".nm")?.textContent).toBe(
+      "Inkling 2 Mini (UD-Q4_K_XL)",
+    );
+    expect(
+      [...polyRow.querySelectorAll(".mc")].map((c) => c.textContent),
+    ).toEqual(["17.0 GB", "PolyStrata"]);
+    const polyChip = polyRow.querySelector<HTMLElement>(
+      '.mc[data-kind="engine"]',
+    )!;
+    expect(polyChip.dataset.engine).toBe("polystrata");
+    expect(polyChip.title).toBe("PolyStrata 0.2.20-poly.9 · Metal");
+
+    polyRow.click();
+    await vi.waitFor(() => expect($("model-sheet").hidden).toBe(true));
+    expect($("local-model-name").textContent).toBe(
+      "Inkling 2 Mini (UD-Q4_K_XL)",
+    );
+    expect($("local-model-key").textContent).toBe(
+      "Inkling 2 Mini (UD-Q4_K_XL)",
+    );
+    expect($("local-model-sub").textContent).toBe(
+      "Thinking Machines · PolyStrata",
+    );
+  });
 });
 
 describe("setup page local model plan", () => {

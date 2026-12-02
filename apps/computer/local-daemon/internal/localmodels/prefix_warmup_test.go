@@ -412,3 +412,68 @@ func TestPrefixWarmupUsesEffectivePostureContextTokens(t *testing.T) {
 		t.Fatal("timed out waiting for prefix warmup target")
 	}
 }
+
+func TestPrefixWarmupMacOSUnifiedDualEngine(t *testing.T) {
+	fake := newFakeTool(t)
+
+	mPoly := model("inkling-2-mini-q4-poly:UD-Q4_K_XL", "loaded")
+	mPoly["engine"] = "polystrata"
+	mPoly["engine_label"] = "PolyStrata 0.2.20-poly.9 · Metal"
+	mPoly["fit"] = "unified"
+	mPoly["pool"] = "unified"
+	mPoly["concurrency"] = 1
+	mPoly["context_tokens"] = 204800
+	mPoly["endpoint"] = map[string]any{
+		"base_url":      "http://127.0.0.1:18201/v1",
+		"gateway_model": "Inkling-2-Mini",
+	}
+
+	mLlama := model("inkling-2-mini:UD-Q4_K_M", "loaded")
+	mLlama["engine"] = "llama.cpp"
+	mLlama["engine_label"] = "llama.cpp b12588 · Metal"
+	mLlama["fit"] = "unified"
+	mLlama["pool"] = "unified"
+	mLlama["concurrency"] = 1
+
+	doc := status(mPoly, mLlama)
+	doc["host"].(map[string]any)["platform"] = "darwin"
+	doc["host"].(map[string]any)["arch"] = "arm64"
+	doc["host"].(map[string]any)["gpus"] = []any{}
+	doc["pools"] = []any{
+		map[string]any{"id": "unified", "kind": "unified", "total_bytes": 50 << 30, "used_bytes": 26 << 30, "holders": []any{}},
+	}
+	fake.write("status.json", doc)
+
+	warmed := make(chan PrefixWarmupTarget, 2)
+	record := &recorder{}
+	library := New(Options{
+		Tool:             &fake.tool,
+		Environment:      map[string]string{"LOCALMODELS_FAKE_TOOL": "1", "PYTHONHOME": "/elsewhere", "PATH": os.Getenv("PATH")},
+		JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
+		Publish:          record.publish,
+		ProgressInterval: time.Second,
+		WarmupPrefix: func(_ context.Context, target PrefixWarmupTarget) (bool, error) {
+			warmed <- target
+			return true, nil
+		},
+	})
+	t.Cleanup(library.Close)
+
+	library.Refresh(context.Background())
+	select {
+	case target := <-warmed:
+		if target.ModelID != "inkling-2-mini-q4-poly:UD-Q4_K_XL" || target.Engine != "polystrata" || target.ContextTokens != 204800 {
+			t.Fatalf("unexpected macOS unified warmup target = %+v", target)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for macOS unified PolyStrata prefix warmup")
+	}
+
+	waitFor(t, "macOS unified warmup settled", func() bool {
+		library.mu.Lock()
+		defer library.mu.Unlock()
+		_, polyDone := library.prefixWarmed["inkling-2-mini-q4-poly:UD-Q4_K_XL"]
+		_, llamaDone := library.prefixWarmed["inkling-2-mini:UD-Q4_K_M"]
+		return len(library.prefixWarmups) == 0 && polyDone && !llamaDone
+	})
+}

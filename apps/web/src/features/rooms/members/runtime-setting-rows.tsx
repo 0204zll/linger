@@ -2,6 +2,10 @@ import type { ReactNode } from "react";
 import { normalizeLocalPiModel } from "@linger/service-kit/local-pi-model";
 
 import { Select } from "@/components/ui/select";
+import {
+  type LocalModelEngineBadge,
+  localModelEngineBadges,
+} from "@/features/local-models/local-model-engine";
 import type { LocalModelsView } from "@/features/local-models/local-models-queries";
 import { useT } from "@/i18n/use-translation";
 
@@ -153,12 +157,27 @@ export function standbyPiModelIds(
   return ids;
 }
 
+export { type LocalModelEngineBadge, localModelEngineBadges };
+
 /** Pill shown beside a downloaded, currently unloaded local model in Pi pickers. */
 export function ModelStandbyBadge() {
   const t = useT();
   return (
     <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-muted/80 px-2 text-[11px] font-medium text-muted-foreground">
       {t(agentRuntimeMessages.modelStandby)}
+    </span>
+  );
+}
+
+/** Pill naming the local inference engine in multi-engine Pi model pickers. */
+export function ModelEngineBadge({ badge }: { badge: LocalModelEngineBadge }) {
+  return (
+    <span
+      className="inline-flex h-5 shrink-0 items-center rounded-full bg-muted/70 px-2 text-[11px] font-medium text-muted-foreground"
+      data-engine={badge.engine}
+      title={badge.title}
+    >
+      {badge.label}
     </span>
   );
 }

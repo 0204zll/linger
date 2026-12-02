@@ -32,6 +32,8 @@ export function splitLibraryModel(value: string): {
   return { id: value.slice(0, at), quant: value.slice(at + 1) };
 }
 
+export type SetupModelEngine = "llama.cpp" | "polystrata" | "strata";
+
 /**
  * One model the setup page can offer, from the kit's own data: the library
  * (`library status`: name, publisher, sizes, whether it fits) joined with the
@@ -44,6 +46,10 @@ export interface SetupModelOption {
   name: string;
   publisher?: string;
   quant: string;
+  /** Inference engine reported by `library status`, when known. */
+  engine?: SetupModelEngine;
+  /** Full human-readable engine build label from `library status`. */
+  engineLabel?: string;
   /** The kit's model family (`qwen`, `llama`, …, `other`), for its icon. */
   family?: string;
   /** Whether it is the featured release (Inkling 2 Mini), drawn apart. */
@@ -230,6 +236,13 @@ export async function listSetupModels(
     const estimate = estimates.get(library);
     const role = roles.get(library);
     const publisher = text(model.publisher, 80);
+    const engine: SetupModelEngine | undefined =
+      model.engine === "llama.cpp" ||
+      model.engine === "polystrata" ||
+      model.engine === "strata"
+        ? model.engine
+        : undefined;
+    const engineLabel = text(model.engine_label, 120);
     const family = text(model.family, 20);
     const sourceOrg = huggingFaceOrg(model.source_url);
     models.push({
@@ -237,6 +250,8 @@ export async function listSetupModels(
       name,
       ...(publisher ? { publisher } : {}),
       quant,
+      ...(engine ? { engine } : {}),
+      ...(engineLabel ? { engineLabel } : {}),
       ...(family ? { family } : {}),
       ...(isInkling2MiniModelId(splitLibraryModel(library).id)
         ? { featured: true }

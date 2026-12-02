@@ -510,3 +510,79 @@ it("reports the kit's refusal, a substituted model and a short disk", async () =
     "Invalid local model id.",
   );
 });
+
+it("propagates known inference engines and labels from library status", async () => {
+  const dualMac = {
+    schema: "localmodels.library-status/v1",
+    host: {
+      platform: "darwin",
+      arch: "arm64",
+      ram_total_bytes: 38654705664,
+      ram_available_bytes: 28991029248,
+    },
+    models: [
+      {
+        id: "inkling-2-mini:UD-Q4_K_M",
+        name: "Inkling 2 Mini (UD-Q4_K_M)",
+        quant: "UD-Q4_K_M",
+        engine: "llama.cpp",
+        engine_label: "llama.cpp b12588 · Metal",
+        download_bytes: 17252349088,
+        memory_bytes: 26164568756,
+        fit: "unified",
+        recommended: true,
+        availability: { downloadable: true },
+        fits_now: true,
+        publisher: "Thinking Machines",
+      },
+      {
+        id: "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+        name: "Inkling 2 Mini (UD-Q4_K_XL)",
+        quant: "UD-Q4_K_XL",
+        engine: "polystrata",
+        engine_label: "PolyStrata 0.2.20-poly.9 · Metal",
+        download_bytes: 18100000000,
+        memory_bytes: 26164568756,
+        fit: "unified",
+        availability: { downloadable: true },
+        fits_now: true,
+        publisher: "Thinking Machines",
+      },
+      {
+        id: "future-model:Q4_K_M",
+        name: "Future Model (Q4_K_M)",
+        quant: "Q4_K_M",
+        engine: "unknown-engine",
+        engine_label: "Future 1.0",
+        download_bytes: 4000000000,
+        memory_bytes: 6000000000,
+        fit: "unified",
+        availability: { downloadable: true },
+        fits_now: true,
+      },
+    ],
+  };
+  const localmodels = vi.fn(async (_home: string, args: string[]) =>
+    args[0] === "library"
+      ? { code: 0, stdout: JSON.stringify(dualMac), stderr: "" }
+      : { code: 1, stdout: "", stderr: "" },
+  );
+  const listing = await listSetupModels("/owned", { localmodels });
+  expect(listing.models).toEqual([
+    expect.objectContaining({
+      library: "inkling-2-mini:UD-Q4_K_M",
+      engine: "llama.cpp",
+      engineLabel: "llama.cpp b12588 · Metal",
+    }),
+    expect.objectContaining({
+      library: "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+      engine: "polystrata",
+      engineLabel: "PolyStrata 0.2.20-poly.9 · Metal",
+    }),
+    expect.objectContaining({
+      library: "future-model:Q4_K_M",
+      engineLabel: "Future 1.0",
+    }),
+  ]);
+  expect(listing.models[2]).not.toHaveProperty("engine");
+});

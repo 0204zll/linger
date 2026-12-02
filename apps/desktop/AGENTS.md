@@ -305,14 +305,17 @@ Gateway and runs Agents. The daemon exits with the app.
   when the default one fails its check, with the error and Change inline;
   setup takes no app keys. The Local model installs Pi with the planned
   model (`runtime: "local"`). Step 2 shows it as a card: name (as returned by
-  the kit), publisher,
+  the kit), publisher (plus the inference engine suffix when the picker lists
+  2+ distinct engines),
   why it was picked (the kit's `smartest`/`fastest` role), quality (the
   peer `docs/local-inference.md` names for the three catalog models, else
   a band of the kit's score), estimated speed, download size and a memory
   bar of this computer's total. Change opens a sheet that slides up with
   every model the kit lists here (`localModels.models`, from
   `listSetupModels` in the local-installation package): name and publisher,
-  a size chip, Best fit on the recommended one and Fastest only
+  a size chip, an engine chip (`llama.cpp` / `PolyStrata` / `Strata`, carrying
+  `engineLabel` as its tooltip) whenever 2+ distinct engines appear, Best fit on
+  the recommended one and Fastest only
   where the kit says so, and small Quality and Speed bars from the kit's
   numbers; a model that cannot fit is dimmed with what it needs ("Needs
   96 GB of memory", rounded up to a common memory size, of which a model
@@ -710,7 +713,7 @@ Gateway and runs Agents. The daemon exits with the app.
   (`runtime/localmodels/state/library/models/*.json`), stack run records
   (`runtime/localmodels/state/stacks/*.run.json` and `.progress`), local
   deployment records (`runtime/localmodels/state/deployments/local/*.json`),
-  and deployment engine logs (`runtime/localmodels/models/deployments/*/server.log`),
+  and deployment engine logs (`runtime/localmodels/models/deployments/*/server.log` and `engine.log`),
   capped in count and byte size and excluding `byok.json`,
   `byok-credentials.json`, `api-key`, `*.key`, and model weights. It
   imports no Electron API, so it is tested with Windows paths on any

@@ -334,7 +334,13 @@ export function ModelFacts({
   const capabilities = modelCapabilities(model);
   const parameters = parametersLabel(model, t);
   const engineDisplay = model.engine_label ?? engineBadgeCopy(model.engine);
-  const rawEngineHint = engineHintCopy(model.engine, model.fit, t);
+  const unifiedMemory = model.fit === "unified" || pool?.kind === "unified";
+  const rawEngineHint = engineHintCopy(
+    model.engine,
+    unifiedMemory ? "unified" : model.fit,
+    t,
+    view.computer.host?.platform,
+  );
   // Avoid repeating "Unified memory" under Engine when the Memory column already names it.
   const engineHint =
     pool?.kind === "unified" && model.engine === "llama.cpp"
@@ -342,7 +348,7 @@ export function ModelFacts({
       : rawEngineHint;
   const concurrency = concurrencyCopy(model.concurrency, t);
   const hostRam =
-    model.host_ram_bytes && model.host_ram_bytes > 0
+    !unifiedMemory && model.host_ram_bytes && model.host_ram_bytes > 0
       ? formatGigabytes(model.host_ram_bytes, t)
       : undefined;
   const speed = speedLabel(model, t);

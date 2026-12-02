@@ -3,7 +3,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import { resetLanguageForTest, setLanguage, translate } from "@/i18n/language";
 import zhCN from "@/i18n/locales/zh-CN.json";
 
-import { byokFailureCopy, modelSourceFailureCopy } from "./local-models-copy";
+import {
+  byokFailureCopy,
+  engineHintCopy,
+  modelSourceFailureCopy,
+} from "./local-models-copy";
 
 afterEach(() => {
   resetLanguageForTest();
@@ -105,6 +109,35 @@ describe("local-models-copy model source failures", () => {
     ).toBe(zhCN.localModels.sourceUnconfirmed);
     expect(byokFailureCopy("MODEL_SOURCE_UNCONFIRMED", "", translate)).toBe(
       zhCN.localModels.sourceByokProbeUnconfirmed,
+    );
+  });
+
+  it("uses Apple Silicon unified-memory engine hints on darwin and keeps hybrid hints on discrete GPUs", async () => {
+    expect(engineHintCopy("polystrata", "unified", translate)).toBe(
+      "Apple Silicon Metal acceleration",
+    );
+    expect(engineHintCopy("strata", "unified", translate)).toBe(
+      "Apple Silicon Metal scheduling",
+    );
+    expect(engineHintCopy("polystrata", "none", translate, "darwin")).toBe(
+      "Apple Silicon Metal acceleration",
+    );
+    expect(engineHintCopy("strata", "none", translate, "darwin")).toBe(
+      "Apple Silicon Metal scheduling",
+    );
+    expect(engineHintCopy("polystrata", "none", translate, "linux")).toBe(
+      "Hybrid GPU + RAM expert offload",
+    );
+    expect(engineHintCopy("polystrata", "gpu", translate, "windows")).toBe(
+      "Hybrid GPU + RAM expert offload",
+    );
+
+    await setLanguage("zh-CN");
+    expect(engineHintCopy("polystrata", "unified", translate)).toBe(
+      zhCN.localModels.engineHintPolystrataUnified,
+    );
+    expect(engineHintCopy("strata", "unified", translate)).toBe(
+      zhCN.localModels.engineHintStrataUnified,
     );
   });
 });

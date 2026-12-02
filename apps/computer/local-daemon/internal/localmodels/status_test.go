@@ -441,3 +441,114 @@ func TestMapStatusPreservesAndSanitizesElasticAdmissionFields(t *testing.T) {
 		t.Fatalf("cause = %+v", cause)
 	}
 }
+
+func TestMapStatusMacOSUnifiedDualEngine(t *testing.T) {
+	payload := `{
+		"schema": "localmodels.library-status/v1",
+		"tool_version": "0.1.0.dev104",
+		"observed_at": "2026-12-02T12:00:00Z",
+		"host": {
+			"platform": "darwin",
+			"arch": "arm64",
+			"os_label": "macOS 15.4 · Apple M4 Max",
+			"engine_label": "llama.cpp b12588 · Metal + PolyStrata 0.2.20-poly.9 · Metal",
+			"ram_total_bytes": 68719476736,
+			"gpus": []
+		},
+		"pools": [
+			{
+				"id": "unified",
+				"kind": "unified",
+				"total_bytes": 51539607552,
+				"used_bytes": 26164568756,
+				"holders": [
+					{"kind": "model", "id": "inkling-2-mini-q4-poly:UD-Q4_K_XL", "name": "Inkling 2 Mini (UD-Q4_K_XL)", "bytes": 26164568756}
+				]
+			}
+		],
+		"models": [
+			{
+				"id": "inkling-2-mini:UD-Q4_K_M",
+				"name": "Inkling 2 Mini (UD-Q4_K_M)",
+				"quant": "UD-Q4_K_M",
+				"state": "idle",
+				"engine": "llama.cpp",
+				"engine_label": "llama.cpp b12588 · Metal",
+				"fit": "unified",
+				"pool": "unified",
+				"recommended": true,
+				"download_bytes": 17252349088,
+				"memory_bytes": 26164568756,
+				"minimum_memory_bytes": 19847946932,
+				"context_tokens": 204800,
+				"vision": true,
+				"capabilities": ["vision", "coding"],
+				"pi_model": "localmodels-lib-inkling-2-mini/Inkling-2-Mini",
+				"source_url": "https://huggingface.co/ThinkingMachines/Inkling-2-Mini-GGUF",
+				"availability": {"downloadable": true}
+			},
+			{
+				"id": "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+				"name": "Inkling 2 Mini (UD-Q4_K_XL)",
+				"quant": "UD-Q4_K_XL",
+				"state": "loaded",
+				"engine": "polystrata",
+				"engine_label": "PolyStrata 0.2.20-poly.9 · Metal",
+				"fit": "unified",
+				"pool": "unified",
+				"concurrency": 1,
+				"download_bytes": 18100000000,
+				"memory_bytes": 26164568756,
+				"minimum_memory_bytes": 19847946932,
+				"context_tokens": 204800,
+				"vision": true,
+				"capabilities": ["vision", "coding"],
+				"pi_model": "localmodels-lib-inkling-2-mini-q4-poly/Inkling-2-Mini",
+				"endpoint": {
+					"base_url": "http://127.0.0.1:18201/v1",
+					"gateway_model": "Inkling-2-Mini"
+				},
+				"pi_spec": {
+					"provider": "localmodels-lib-inkling-2-mini-q4-poly",
+					"model": "Inkling-2-Mini",
+					"pi_model": "localmodels-lib-inkling-2-mini-q4-poly/Inkling-2-Mini",
+					"name": "Inkling 2 Mini (UD-Q4_K_XL)",
+					"api": "openai-completions",
+					"base_url": "http://127.0.0.1:18201/v1",
+					"context_tokens": 204800,
+					"vision": true,
+					"efforts": ["low", "medium", "high"],
+					"default_effort": "medium"
+				},
+				"source_url": "https://huggingface.co/ThinkingMachines/Inkling-2-Mini-GGUF",
+				"availability": {"downloadable": true}
+			}
+		]
+	}`
+
+	snapshot, specs, err := mapStatusWithSpecs([]byte(payload), time.Now())
+	if err != nil {
+		t.Fatalf("mapStatusWithSpecs: %v", err)
+	}
+	if snapshot.Host == nil || snapshot.Host.Platform != "darwin" || snapshot.Host.Arch != "arm64" {
+		t.Fatalf("host = %+v", snapshot.Host)
+	}
+	if len(snapshot.Pools) != 1 || snapshot.Pools[0].ID != "unified" || snapshot.Pools[0].Kind != "unified" {
+		t.Fatalf("pools = %+v", snapshot.Pools)
+	}
+	llama := modelState(snapshot, "inkling-2-mini:UD-Q4_K_M")
+	if llama == nil || llama.Engine != "llama.cpp" || llama.Fit != "unified" || llama.Pool != "unified" || !llama.Recommended || llama.HostRamBytes != nil {
+		t.Fatalf("llama model = %+v", llama)
+	}
+	poly := modelState(snapshot, "inkling-2-mini-q4-poly:UD-Q4_K_XL")
+	if poly == nil || poly.Engine != "polystrata" || poly.EngineLabel != "PolyStrata 0.2.20-poly.9 · Metal" ||
+		poly.Fit != "unified" || poly.Pool != "unified" || poly.HostRamBytes != nil ||
+		poly.Concurrency == nil || *poly.Concurrency != 1 ||
+		poly.Endpoint == nil || poly.Endpoint.BaseURL != "http://127.0.0.1:18201/v1" {
+		t.Fatalf("polystrata model = %+v", poly)
+	}
+	if len(specs) != 1 || specs[0].Provider != "localmodels-lib-inkling-2-mini-q4-poly" ||
+		specs[0].PiModel != "localmodels-lib-inkling-2-mini-q4-poly/Inkling-2-Mini" || !specs[0].Vision {
+		t.Fatalf("polystrata pi_specs = %+v", specs)
+	}
+}

@@ -1865,3 +1865,65 @@ func TestLibraryEffectivePostureSlotsBoundsConcurrency(t *testing.T) {
 		}
 	})
 }
+
+func TestConcurrencyProbeMacOSUnifiedDualEngine(t *testing.T) {
+	// Distinct engines on macOS unified memory produce distinct probe cache fingerprints.
+	llamaModel := wire.LocalModel{
+		ID:            "inkling-2-mini:UD-Q4_K_M",
+		Engine:        "llama.cpp",
+		EngineLabel:   "llama.cpp b12588 · Metal",
+		Pool:          "unified",
+		State:         "loaded",
+		ContextTokens: 204800,
+	}
+	polyModel := wire.LocalModel{
+		ID:            "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+		Engine:        "polystrata",
+		EngineLabel:   "PolyStrata 0.2.20-poly.9 · Metal",
+		Pool:          "unified",
+		State:         "loaded",
+		ContextTokens: 204800,
+	}
+	if probeFingerprintFor("0.1.0.dev104", llamaModel) == probeFingerprintFor("0.1.0.dev104", polyModel) {
+		t.Fatal("expected llama.cpp and polystrata on unified pool to have distinct probe fingerprints")
+	}
+
+	// PolyStrata reporting concurrency=1 on macOS unified memory skips live probing with zero HTTP calls.
+	var httpCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		httpCalls.Add(1)
+		http.Error(w, "unexpected probe call", http.StatusInternalServerError)
+	}))
+	defer server.Close()
+
+	fake := newFakeTool(t)
+	mPoly := model("inkling-2-mini-q4-poly:UD-Q4_K_XL", "loaded")
+	mPoly["engine"] = "polystrata"
+	mPoly["engine_label"] = "PolyStrata 0.2.20-poly.9 · Metal"
+	mPoly["fit"] = "unified"
+	mPoly["pool"] = "unified"
+	mPoly["concurrency"] = 1
+	mPoly["endpoint"] = map[string]any{"base_url": server.URL + "/v1", "gateway_model": "Inkling-2-Mini"}
+
+	doc := status(mPoly)
+	doc["host"].(map[string]any)["platform"] = "darwin"
+	doc["host"].(map[string]any)["arch"] = "arm64"
+	doc["host"].(map[string]any)["gpus"] = []any{}
+	doc["pools"] = []any{
+		map[string]any{"id": "unified", "kind": "unified", "total_bytes": 50 << 30, "used_bytes": 26 << 30, "holders": []any{}},
+	}
+	fake.write("status.json", doc)
+
+	record := &recorder{}
+	library := newProbeTestLibrary(t, fake, t.TempDir(), record)
+	library.progressInterval = time.Hour
+
+	snap := library.Refresh(context.Background())
+	row := modelState(snap, "inkling-2-mini-q4-poly:UD-Q4_K_XL")
+	if row == nil || row.State != "loaded" || row.Concurrency == nil || *row.Concurrency != 1 || row.ConcurrencyProbing != nil {
+		t.Fatalf("macOS unified polystrata concurrency=1 row = %+v, want loaded concurrency=1 without probing", row)
+	}
+	if httpCalls.Load() != 0 {
+		t.Fatalf("httpCalls = %d, want 0 when polystrata reports concurrency=1", httpCalls.Load())
+	}
+}

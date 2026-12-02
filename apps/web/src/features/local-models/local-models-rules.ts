@@ -3,7 +3,8 @@ import { isInkling2MiniModelId } from "@linger/service-kit/featured-models";
 import type { Translate } from "@/i18n/language";
 import { formatBytes } from "@/lib/format-bytes";
 
-import { architectureCopy, engineBadgeCopy } from "./local-models-copy";
+import { isAcceleratedEngine, stripEngineSuffix } from "./local-model-engine";
+import { architectureCopy } from "./local-models-copy";
 import { localModelsMessages as m } from "./local-models.messages";
 import type {
   LocalModel,
@@ -220,15 +221,7 @@ export function modelGroupKey(model: LocalModel): string {
  * appends to a non-llama.cpp row sharing that name and quantization.
  */
 export function modelBaseName(model: LocalModel): string {
-  let name = model.name.trim();
-  const engineLabel =
-    model.engine === "llama.cpp" ? undefined : engineBadgeCopy(model.engine);
-  if (engineLabel) {
-    const suffix = ` · ${engineLabel}`;
-    if (name.length > suffix.length && name.endsWith(suffix)) {
-      name = name.slice(0, -suffix.length).trimEnd();
-    }
-  }
+  const name = stripEngineSuffix(model.name.trim(), model.engine);
   if (model.quant) {
     const suffix = ` (${model.quant})`;
     if (
@@ -282,7 +275,8 @@ export function buildModelGroups(
     entries.map((entry) => entry.model.engine).filter(Boolean),
   );
   const showEngineBadge =
-    engines.size > 1 || engines.has("polystrata") || engines.has("strata");
+    engines.size > 1 ||
+    [...engines].some((engine) => isAcceleratedEngine(engine));
 
   const grouped = new Map<string, ModelEntry[]>();
   for (const entry of entries) {

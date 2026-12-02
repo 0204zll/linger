@@ -10,7 +10,13 @@ import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
-import { labView } from "@/features/local-models/local-models-test-support";
+import {
+  gb,
+  labView,
+  localModel,
+  macView,
+  modelView,
+} from "@/features/local-models/local-models-test-support";
 import type { TestRouteHandler } from "@/test/teamhub-test-server";
 import type {
   TeamHubTenantAgent,
@@ -172,6 +178,264 @@ describe("Direct Agent runtime settings", () => {
       await screen.findByRole("button", { name: "Qwen3 Coder 30B" }),
     ).toBeVisible();
   });
+
+  it("annotates dual-engine Mac local Pi models with engine labels on the trigger and in Runtime settings", async () => {
+    const base = localAgent();
+    const polyPiModel = "localmodels-lib-inkling-2-mini-q4-poly/Inkling-2-Mini";
+    const llamaPiModel = "localmodels-lib-inkling-2-mini/Inkling-2-Mini";
+    const piAgent: TeamHubTenantAgent = {
+      ...base,
+      runtime: {
+        model: polyPiModel,
+        placement: {
+          computer_id: "computer-mac",
+          runtime_type: "pi",
+          type: "local",
+          workspace_grant_id: "grant-1",
+        },
+      },
+    };
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on("GET", "/v0/tenants/{tenantId}/local-computers", () => ({
+      items: [
+        {
+          computer_id: "computer-mac",
+          display_name: "Mac Studio",
+          platform: "darwin",
+          runtimes: [
+            {
+              models: [
+                {
+                  id: llamaPiModel,
+                  label: "Inkling 2 Mini (UD-Q4_K_M)",
+                },
+                {
+                  id: polyPiModel,
+                  label: "Inkling 2 Mini (UD-Q4_K_XL) · PolyStrata",
+                },
+              ],
+              status: "ready",
+              type: "pi",
+            },
+          ],
+          status: "online",
+          workspace_grants: [
+            {
+              grant_id: "grant-1",
+              label: "Workspace",
+              mode: "workspace-write",
+            },
+          ],
+        },
+      ],
+    }));
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models",
+      () =>
+        macView({
+          models: [
+            modelView(
+              localModel({
+                engine: "llama.cpp",
+                engine_label: "llama.cpp b12588 · Metal",
+                fit: "unified",
+                id: "inkling-2-mini:UD-Q4_K_M",
+                memory_bytes: gb(26.2),
+                name: "Inkling 2 Mini (UD-Q4_K_M)",
+                pi_model: llamaPiModel,
+                pool: "unified",
+                quant: "UD-Q4_K_M",
+                state: "idle",
+              }),
+            ),
+            modelView(
+              localModel({
+                engine: "polystrata",
+                engine_label: "PolyStrata 0.2.20-poly.9 · Metal",
+                fit: "unified",
+                id: "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+                memory_bytes: gb(26.2),
+                name: "Inkling 2 Mini (UD-Q4_K_XL) · PolyStrata",
+                pi_model: polyPiModel,
+                pool: "unified",
+                quant: "UD-Q4_K_XL",
+                state: "loaded",
+              }),
+            ),
+          ],
+        }),
+    );
+
+    render(
+      <MemoryRouter>
+        <QueryClientProvider
+          client={
+            new QueryClient({
+              defaultOptions: { queries: { retry: false } },
+            })
+          }
+        >
+          <DirectAgentModelSwitch
+            client={runtime.client}
+            currentActorId="actor-jenny"
+            registration={piAgent}
+            tenantId="tenant-northstar"
+          />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+
+    const trigger = await screen.findByRole("button", {
+      name: "Inkling 2 Mini (UD-Q4_K_XL) · PolyStrata",
+    });
+    expect(trigger).toBeVisible();
+    const labelSpan = within(trigger).getByText("Inkling 2 Mini (UD-Q4_K_XL)");
+    expect(labelSpan).toHaveClass("agent-model-switch-trigger-label");
+    expect(labelSpan).not.toHaveTextContent("PolyStrata");
+    const engineSpan = within(trigger).getByText("· PolyStrata");
+    expect(engineSpan).toHaveClass("agent-model-switch-trigger-engine");
+    expect(engineSpan).toHaveAttribute("data-engine", "polystrata");
+
+    fireEvent.click(trigger);
+    await screen.findByRole("dialog", { name: "Runtime settings" });
+    const modelCombo = screen.getByRole("combobox", { name: "Agent model" });
+    await waitFor(() => expect(modelCombo).toHaveTextContent("PolyStrata"));
+    fireEvent.click(modelCombo);
+
+    const llamaOption = await screen.findByRole("option", {
+      name: /Inkling 2 Mini \(UD-Q4_K_M\).*llama\.cpp.*Standby/u,
+    });
+    const polyOption = screen.getByRole("option", {
+      name: /Inkling 2 Mini \(UD-Q4_K_XL\).*PolyStrata/u,
+    });
+    expect(llamaOption).toBeVisible();
+    expect(polyOption).toBeVisible();
+  });
+
+  it.each(["pi-default", "localmodels/localmodels-agent"])(
+    "resolves engine suffix for %s selector via the matched Pi catalog model",
+    async (selectorModel) => {
+      const base = localAgent();
+      const polyPiModel =
+        "localmodels-lib-inkling-2-mini-q4-poly/Inkling-2-Mini";
+      const llamaPiModel = "localmodels-lib-inkling-2-mini/Inkling-2-Mini";
+      const piAgent: TeamHubTenantAgent = {
+        ...base,
+        runtime: {
+          model: selectorModel,
+          placement: {
+            computer_id: "computer-mac",
+            runtime_type: "pi",
+            type: "local",
+            workspace_grant_id: "grant-1",
+          },
+        },
+      };
+      const runtime = createTestTeamHubRuntime();
+      runtime.server.on(
+        "GET",
+        "/v0/tenants/{tenantId}/local-computers",
+        () => ({
+          items: [
+            {
+              computer_id: "computer-mac",
+              display_name: "Mac Studio",
+              platform: "darwin",
+              runtimes: [
+                {
+                  models: [
+                    {
+                      id: llamaPiModel,
+                      is_default: false,
+                      label: "Inkling 2 Mini (UD-Q4_K_M)",
+                    },
+                    {
+                      id: polyPiModel,
+                      is_default: true,
+                      label: "Inkling 2 Mini (UD-Q4_K_XL) · PolyStrata",
+                    },
+                  ],
+                  status: "ready",
+                  type: "pi",
+                },
+              ],
+              status: "online",
+              workspace_grants: [
+                {
+                  grant_id: "grant-1",
+                  label: "Workspace",
+                  mode: "workspace-write",
+                },
+              ],
+            },
+          ],
+        }),
+      );
+      runtime.server.on(
+        "GET",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-models",
+        () =>
+          macView({
+            models: [
+              modelView(
+                localModel({
+                  engine: "llama.cpp",
+                  engine_label: "llama.cpp b12588 · Metal",
+                  fit: "unified",
+                  id: "inkling-2-mini:UD-Q4_K_M",
+                  memory_bytes: gb(26.2),
+                  name: "Inkling 2 Mini (UD-Q4_K_M)",
+                  pi_model: llamaPiModel,
+                  pool: "unified",
+                  quant: "UD-Q4_K_M",
+                  state: "idle",
+                }),
+              ),
+              modelView(
+                localModel({
+                  engine: "polystrata",
+                  engine_label: "PolyStrata 0.2.20-poly.9 · Metal",
+                  fit: "unified",
+                  id: "inkling-2-mini-q4-poly:UD-Q4_K_XL",
+                  memory_bytes: gb(26.2),
+                  name: "Inkling 2 Mini (UD-Q4_K_XL) · PolyStrata",
+                  pi_model: polyPiModel,
+                  pool: "unified",
+                  quant: "UD-Q4_K_XL",
+                  state: "loaded",
+                }),
+              ),
+            ],
+          }),
+      );
+
+      render(
+        <MemoryRouter>
+          <QueryClientProvider
+            client={
+              new QueryClient({
+                defaultOptions: { queries: { retry: false } },
+              })
+            }
+          >
+            <DirectAgentModelSwitch
+              client={runtime.client}
+              currentActorId="actor-jenny"
+              registration={piAgent}
+              tenantId="tenant-northstar"
+            />
+          </QueryClientProvider>
+        </MemoryRouter>,
+      );
+
+      expect(
+        await screen.findByRole("button", {
+          name: "Inkling 2 Mini (UD-Q4_K_XL) · PolyStrata",
+        }),
+      ).toBeVisible();
+    },
+  );
 
   it("lets Another Me save Runtime=Pi when its saved workspace grant is stale", async () => {
     const anotherMe: TeamHubTenantAgent = {

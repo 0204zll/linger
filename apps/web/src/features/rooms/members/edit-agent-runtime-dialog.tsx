@@ -23,6 +23,7 @@ import {
   type PiLocalModelsState,
   PiRuntimeSetupGuidance,
 } from "@/features/local-computer/pi-runtime-setup-guidance";
+import { stripEngineSuffix } from "@/features/local-models/local-model-engine";
 import { localModelsQueryOptions } from "@/features/local-models/local-models-queries";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 import type {
@@ -46,6 +47,8 @@ import { agentRuntimeMessages } from "./agent-runtime.messages";
 import {
   ChoiceLabel,
   ComputerStatus,
+  localModelEngineBadges,
+  ModelEngineBadge,
   ModelStandbyBadge,
   SettingSelect,
   standbyPiModelIds,
@@ -123,6 +126,10 @@ export function EditAgentRuntimeDialog({
   const standbyModels =
     selection.runtimeType === "pi"
       ? standbyPiModelIds(localModels.data)
+      : undefined;
+  const engineBadges =
+    selection.runtimeType === "pi"
+      ? localModelEngineBadges(localModels.data)
       : undefined;
   const unavailableModelLabel =
     (localModels.data?.available
@@ -300,18 +307,28 @@ export function EditAgentRuntimeDialog({
               </SelectItem>
             ) : null}
             {selection.modelOptions.map((item) => {
-              const isStandby = Boolean(
-                standbyModels?.has(normalizeLocalPiModel(item.id)),
-              );
+              const normalizedId = normalizeLocalPiModel(item.id);
+              const isStandby = Boolean(standbyModels?.has(normalizedId));
+              const engineBadge = engineBadges?.get(normalizedId);
+              const label = engineBadge
+                ? stripEngineSuffix(item.label, engineBadge.engine)
+                : item.label;
               return (
                 <SelectItem key={item.id} value={item.id}>
-                  {isStandby ? (
+                  {isStandby || engineBadge ? (
                     <ChoiceLabel
-                      name={item.label}
-                      status={<ModelStandbyBadge />}
+                      name={label}
+                      status={
+                        <>
+                          {engineBadge ? (
+                            <ModelEngineBadge badge={engineBadge} />
+                          ) : null}
+                          {isStandby ? <ModelStandbyBadge /> : null}
+                        </>
+                      }
                     />
                   ) : (
-                    item.label
+                    label
                   )}
                 </SelectItem>
               );

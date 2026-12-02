@@ -397,6 +397,16 @@ describe("collectDiagnostics", () => {
       ].join("\n"),
     );
     write(
+      path.join(localmodels, "models", "deployments", "qwen-llm", "engine.log"),
+      [
+        `strata-poly stderr in ${path.join(home, "runtime", "localmodels", "models", "m.gguf")}`,
+        "Authorization: Bearer engine-log-secret",
+        "key=deployment-raw-key",
+        "Metal residency pin ok",
+        "",
+      ].join("\n"),
+    );
+    write(
       path.join(localmodels, "models", "deployments", "qwen-llm", "api-key"),
       "deployment-raw-key\n",
     );
@@ -428,6 +438,16 @@ describe("collectDiagnostics", () => {
           "server.log",
         ),
       );
+      symlinkSync(
+        outside,
+        path.join(
+          localmodels,
+          "models",
+          "deployments",
+          "sym-llm",
+          "engine.log",
+        ),
+      );
     }
 
     const { file } = await collectDiagnostics({
@@ -439,6 +459,7 @@ describe("collectDiagnostics", () => {
     });
     const entries = unzip(file);
     expect([...entries.keys()].sort()).toEqual([
+      "linger-home/runtime/localmodels/models/deployments/qwen-llm/engine.log",
       "linger-home/runtime/localmodels/models/deployments/qwen-llm/server.log",
       "linger-home/runtime/localmodels/state/deployments/local/qwen-llm.json",
       "linger-home/runtime/localmodels/state/library/models/qwen-llm.json",
@@ -461,6 +482,7 @@ describe("collectDiagnostics", () => {
     expect(joined).not.toContain("library-bearer-secret");
     expect(joined).not.toContain("step-secret-999");
     expect(joined).not.toContain("server-log-secret");
+    expect(joined).not.toContain("engine-log-secret");
     expect(joined).not.toContain("deployment-raw-key");
     const bundledSource = entries.get(
       "linger-home/runtime/localmodels/state/model-source.json",
@@ -484,6 +506,68 @@ describe("collectDiagnostics", () => {
         "linger-home/runtime/localmodels/models/deployments/qwen-llm/server.log",
       ),
     ).toContain("CUDA out of memory");
+    const bundledEngineLog = entries.get(
+      "linger-home/runtime/localmodels/models/deployments/qwen-llm/engine.log",
+    )!;
+    expect(bundledEngineLog).toContain("Metal residency pin ok");
+    expect(bundledEngineLog).toContain("~");
+    expect(bundledEngineLog).not.toContain("engine-log-secret");
+    expect(bundledEngineLog).not.toContain("deployment-raw-key");
+  });
+
+  it("caps deployment engine.log count and byte size independently from server.log", async () => {
+    const root = tempDirectory();
+    const home = path.join(root, "home");
+    const output = path.join(root, "out");
+    mkdirSync(output);
+    const deployments = path.join(
+      home,
+      "runtime",
+      "localmodels",
+      "models",
+      "deployments",
+    );
+    const baseTime = 1_700_000_000;
+    for (let index = 0; index < MAX_LOCALMODELS_FILES + 2; index++) {
+      const serverLog = path.join(deployments, `model-${index}`, "server.log");
+      const engineLog = path.join(deployments, `model-${index}`, "engine.log");
+      write(serverLog, `server-${index}\n`);
+      const body =
+        index === MAX_LOCALMODELS_FILES + 1
+          ? `${"e".repeat(MAX_LOCALMODELS_BYTES + 1024)}\nfinal-metal-line\n`
+          : `engine-${index}\n`;
+      write(engineLog, body);
+      const stamp = new Date((baseTime + index * 10) * 1000);
+      utimesSync(serverLog, stamp, stamp);
+      utimesSync(engineLog, stamp, stamp);
+    }
+
+    const { file } = await collectDiagnostics({
+      userData: path.join(root, "userData"),
+      homes: [home],
+      output,
+      summary: {},
+    });
+    const entries = unzip(file);
+    const bundledServerLogs = [...entries.keys()].filter((entry) =>
+      entry.endsWith("/server.log"),
+    );
+    const bundledEngineLogs = [...entries.keys()]
+      .filter((entry) => entry.endsWith("/engine.log"))
+      .sort();
+    expect(bundledServerLogs).toHaveLength(MAX_LOCALMODELS_FILES);
+    expect(bundledEngineLogs).toHaveLength(MAX_LOCALMODELS_FILES);
+    expect(bundledEngineLogs).not.toContain(
+      "linger-home/runtime/localmodels/models/deployments/model-0/engine.log",
+    );
+    expect(bundledEngineLogs).not.toContain(
+      "linger-home/runtime/localmodels/models/deployments/model-1/engine.log",
+    );
+    const newestEngineLog = entries.get(
+      `linger-home/runtime/localmodels/models/deployments/model-${MAX_LOCALMODELS_FILES + 1}/engine.log`,
+    )!;
+    expect(newestEngineLog).toMatch(/^\[first \d+ bytes left out\]\n/);
+    expect(newestEngineLog).toContain("final-metal-line");
   });
 
   it("caps localmodels stack run file count and per-file byte size", async () => {
