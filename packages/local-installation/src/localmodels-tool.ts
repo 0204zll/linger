@@ -1315,6 +1315,12 @@ async function runLocalmodelsCommand(
 // cancelling loads, until none is loading.
 const CANCEL_POLL_MS = 500;
 const CANCEL_WAIT_MS = 10_000;
+const STOP_PROBE_TIMEOUT_MS = 30_000;
+const STOP_UNLOAD_TIMEOUT_MS = 60_000;
+const STOP_STACK_DOWN_TIMEOUT_MS = 120_000;
+const STACK_DOWN_RESERVE_MS = 30_000;
+const MIN_STOP_STEP_TIMEOUT_MS = 5_000;
+const DEFAULT_STOP_DEADLINE_MS = 120_000;
 /**
  * Stops what the pinned kit runs for a home, through that kit: first every
  * load the model library is running (`library cancel`), reading the library
@@ -1332,6 +1338,7 @@ export async function stopLocalmodels(
     signal: AbortSignal;
     log?: (message: string) => void;
     keepController?: boolean;
+    deadlineAt?: number;
   },
   dependencies: {
     run?: typeof runLocalmodels;
@@ -1370,19 +1377,48 @@ export async function stopLocalmodels(
         () => installedPinnedTool(home),
         dependencies.runProcess,
       ));
+  const deadlineAt =
+    options.deadlineAt ?? Date.now() + DEFAULT_STOP_DEADLINE_MS;
   const base = localmodelsBaseDirectory(home);
   const failed: string[] = [];
   const step = async (
     args: string[],
-    name = args.slice(0, 2).join(" "),
-    report = true,
+    {
+      name = args.slice(0, 2).join(" "),
+      report = true,
+      timeoutCapMs,
+      reserveForStackDown = true,
+    }: {
+      name?: string;
+      report?: boolean;
+      timeoutCapMs: number;
+      reserveForStackDown?: boolean;
+    },
   ) => {
     options.signal.throwIfAborted();
+    const remaining = deadlineAt - Date.now();
+    if (reserveForStackDown && remaining <= STACK_DOWN_RESERVE_MS) {
+      options.log?.(
+        `Skipping localmodels ${name} to reserve stop budget for stack down.`,
+      );
+      return {
+        code: 1,
+        stdout: "",
+        stderr: "",
+        skipped: true,
+      };
+    }
+    const timeoutMs = reserveForStackDown
+      ? Math.max(
+          MIN_STOP_STEP_TIMEOUT_MS,
+          Math.min(timeoutCapMs, remaining - STACK_DOWN_RESERVE_MS),
+        )
+      : Math.min(timeoutCapMs, Math.max(MIN_STOP_STEP_TIMEOUT_MS, remaining));
     options.log?.(`Stopping the local models (localmodels ${name}).`);
     const startedAt = Date.now();
     const result = await run(home, args, {
       signal: options.signal,
-      timeoutMs: 30_000,
+      timeoutMs,
     }).catch((error: unknown) => {
       options.signal.throwIfAborted();
       return {
@@ -1401,21 +1437,23 @@ export async function stopLocalmodels(
     );
     if (report && result.code !== 0)
       failed.push(`localmodels ${name}: ${stopFailure(result)}`);
-    return result;
+    return { ...result, skipped: false };
   };
-  const status = await step([
-    "library",
-    "status",
-    "--base-dir",
-    base,
-    "--json",
-  ]);
+  const status = await step(
+    ["library", "status", "--base-dir", base, "--json"],
+    { timeoutCapMs: STOP_PROBE_TIMEOUT_MS },
+  );
   const unloadAll = async (models: string[]) => {
-    for (const model of models)
-      await step(
+    for (const model of models) {
+      const result = await step(
         ["library", "unload", model, "--base-dir", base, "--json"],
-        `library unload ${model}`,
+        {
+          name: `library unload ${model}`,
+          timeoutCapMs: STOP_UNLOAD_TIMEOUT_MS,
+        },
       );
+      if (result.skipped) break;
+    }
   };
   if (status.code === 0) {
     let last = status.stdout;
@@ -1454,9 +1492,9 @@ export async function stopLocalmodels(
       const name = `library cancel ${model}`;
       const result = await step(
         ["library", "cancel", model, "--base-dir", base, "--json"],
-        name,
-        false,
+        { name, report: false, timeoutCapMs: STOP_PROBE_TIMEOUT_MS },
       );
+      if (result.skipped) break;
       if (result.code !== 0)
         cancelFailures.set(
           model,
@@ -1470,9 +1508,13 @@ export async function stopLocalmodels(
       for (;;) {
         const again = await step(
           ["library", "status", "--base-dir", base, "--json"],
-          "library status",
-          false,
+          {
+            name: "library status",
+            report: false,
+            timeoutCapMs: STOP_PROBE_TIMEOUT_MS,
+          },
         );
+        if (again.skipped) break;
         if (again.code === 0 && libraryModelsIn(again.stdout, "loading"))
           last = again.stdout;
         if (!libraryModelsIn(last, "loading")?.length || Date.now() >= deadline)
@@ -1494,23 +1536,30 @@ export async function stopLocalmodels(
   if (existsSync(path.join(stateDir, "speech"))) {
     const speechStatus = await step(
       ["speech", "status", "--base-dir", base, "--json"],
-      "speech status",
-      false,
+      {
+        name: "speech status",
+        report: false,
+        timeoutCapMs: STOP_PROBE_TIMEOUT_MS,
+      },
     );
     if (speechStatus.code === 0) {
       const parsed = parseSpeechStatusForStop(speechStatus.stdout);
       for (const model of parsed.activeJobs) {
-        await step(
+        const result = await step(
           ["speech", "cancel", model, "--base-dir", base, "--json"],
-          `speech cancel ${model}`,
-          false,
+          {
+            name: `speech cancel ${model}`,
+            report: false,
+            timeoutCapMs: STOP_PROBE_TIMEOUT_MS,
+          },
         );
+        if (result.skipped) break;
       }
       if (parsed.shouldStop) {
-        await step(
-          ["speech", "stop", "--base-dir", base, "--json"],
-          "speech stop",
-        );
+        await step(["speech", "stop", "--base-dir", base, "--json"], {
+          name: "speech stop",
+          timeoutCapMs: STOP_UNLOAD_TIMEOUT_MS,
+        });
       }
     }
   }
@@ -1531,7 +1580,12 @@ export async function stopLocalmodels(
       entries.some((name) => name.endsWith(".run.json")),
     )
   ) {
-    await step(["stack", "down", "--json"], "stack down", false);
+    await step(["stack", "down", "--json"], {
+      name: "stack down",
+      report: false,
+      timeoutCapMs: STOP_STACK_DOWN_TIMEOUT_MS,
+      reserveForStackDown: false,
+    });
   }
   if (failed.length) throw new Error(failed.join("; "));
 }

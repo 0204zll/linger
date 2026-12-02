@@ -2599,3 +2599,102 @@ test("stopLocalmodels runs stack down when legacy state/stacks/*.run.json exists
   );
   expect(calls).toContainEqual(["stack", "down", "--json"]);
 });
+
+test("stopLocalmodels records library status timeout failure and still executes stack down within tight deadlineAt", async () => {
+  const f = await fixture();
+  const stacksDir = path.join(localmodelsStateDirectory(f.home), "stacks");
+  await mkdir(stacksDir, { recursive: true });
+  await writeFile(path.join(stacksDir, "main.run.json"), "{}");
+  const calls: { args: string[]; timeoutMs?: number }[] = [];
+  const deadlineAt = Date.now() + 35_000;
+  await expect(
+    stopLocalmodels(
+      f.home,
+      {
+        signal: new AbortController().signal,
+        keepController: true,
+        deadlineAt,
+      },
+      {
+        installed: async () => true,
+        run: async (_home, args, runOptions) => {
+          calls.push({ args, timeoutMs: runOptions?.timeoutMs });
+          if (args[0] === "library" && args[1] === "status") {
+            throw new Error(`timed out after ${runOptions?.timeoutMs}ms`);
+          }
+          return { code: 0, stdout: "{}", stderr: "" };
+        },
+      },
+    ),
+  ).rejects.toThrow("localmodels library status: timed out after 5000ms");
+  expect(calls.map((c) => [c.args[0], c.args[1]])).toEqual([
+    ["library", "status"],
+    ["stack", "down"],
+  ]);
+  expect(calls[0]?.timeoutMs).toBe(5_000);
+  expect(calls[1]?.timeoutMs).toBeGreaterThanOrEqual(25_000);
+  expect(calls[1]?.timeoutMs).toBeLessThanOrEqual(35_000);
+});
+
+test("stopLocalmodels gives status 30s, unload 60s, and stack down up to 120s when deadlineAt is ample", async () => {
+  const f = await fixture();
+  const stacksDir = path.join(localmodelsStateDirectory(f.home), "stacks");
+  await mkdir(stacksDir, { recursive: true });
+  await writeFile(path.join(stacksDir, "main.run.json"), "{}");
+  const calls: { args: string[]; timeoutMs?: number }[] = [];
+  await stopLocalmodels(
+    f.home,
+    {
+      signal: new AbortController().signal,
+      keepController: true,
+      deadlineAt: Date.now() + 200_000,
+    },
+    {
+      installed: async () => true,
+      run: async (_home, args, runOptions) => {
+        calls.push({ args, timeoutMs: runOptions?.timeoutMs });
+        if (args[0] === "library" && args[1] === "status") {
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              models: [{ id: "qwen3-8b:Q4_K_M", state: "loaded" }],
+            }),
+            stderr: "",
+          };
+        }
+        return { code: 0, stdout: "{}", stderr: "" };
+      },
+    },
+  );
+  expect(calls.map((c) => [c.args[0], c.args[1], c.timeoutMs])).toEqual([
+    ["library", "status", 30_000],
+    ["library", "unload", 60_000],
+    ["stack", "down", 120_000],
+  ]);
+});
+
+test("stopLocalmodels skips pre-steps when deadlineAt is within stack down reserve and still runs stack down", async () => {
+  const f = await fixture();
+  const stacksDir = path.join(localmodelsStateDirectory(f.home), "stacks");
+  await mkdir(stacksDir, { recursive: true });
+  await writeFile(path.join(stacksDir, "main.run.json"), "{}");
+  const calls: { args: string[]; timeoutMs?: number }[] = [];
+  await stopLocalmodels(
+    f.home,
+    {
+      signal: new AbortController().signal,
+      keepController: true,
+      deadlineAt: Date.now() + 20_000,
+    },
+    {
+      installed: async () => true,
+      run: async (_home, args, runOptions) => {
+        calls.push({ args, timeoutMs: runOptions?.timeoutMs });
+        return { code: 0, stdout: "{}", stderr: "" };
+      },
+    },
+  );
+  expect(calls.map((c) => c.args)).toEqual([["stack", "down", "--json"]]);
+  expect(calls[0]?.timeoutMs).toBeGreaterThanOrEqual(5_000);
+  expect(calls[0]?.timeoutMs).toBeLessThanOrEqual(20_000);
+});

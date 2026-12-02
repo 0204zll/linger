@@ -512,11 +512,13 @@ async function stopInstallation(
     failures.push(stopFailure("helper", { name: "TimeoutError" }));
     void save().finally(() => process.exit(1));
   }, 150_000).unref();
+  const deadlineAt = Date.now() + 120_000;
   const outcome = await stopDesktopInstallation({
     home: options.home,
     ...(options.extraHomes ? { extraHomes: options.extraHomes } : {}),
     instanceName: options.instanceName!,
     signal: AbortSignal.timeout(120_000),
+    deadlineAt,
     log: (message) => process.stderr.write(message.replace(/\n?$/, "\n")),
     onFailure: (stage, error) => failures.push(stopFailure(stage, error)),
   }).catch((error: unknown) => {

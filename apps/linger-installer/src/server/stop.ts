@@ -22,6 +22,7 @@ export interface StopOptions {
   extraHomes?: readonly string[];
   instanceName: string;
   signal: AbortSignal;
+  deadlineAt?: number;
   log: (message: string) => void;
   onFailure?: (
     stage: "manager" | "services" | "localmodels",
@@ -45,6 +46,7 @@ export interface StopDependencies {
     options: {
       signal: AbortSignal;
       log: (message: string) => void;
+      deadlineAt?: number;
     },
   ) => Promise<void>;
   fetch?: typeof fetch;
@@ -121,7 +123,11 @@ export async function stopDesktopInstallation(
     });
     await runStage("localmodels", async () => {
       const stop = () =>
-        stopModels(home, { signal: options.signal, log: options.log });
+        stopModels(home, {
+          signal: options.signal,
+          log: options.log,
+          deadlineAt: options.deadlineAt,
+        });
       // Hold the home's local-models lock (when localmodels or foundation state
       // exists) so a quick reopen's cold/warm resume, foundations ensure, or
       // ComputerDaemon's awaitInstallerIdle waits until teardown completes.

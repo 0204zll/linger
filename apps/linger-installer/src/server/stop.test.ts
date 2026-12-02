@@ -393,3 +393,20 @@ test("passes bounded lock-wait options to stopInstance and also locks subscripti
   expect(heldDuringModelsStop).toBe(INSTANCE_BUSY);
   expect(outcome.failed).toEqual([]);
 });
+
+test("forwards deadlineAt to stopModels", async () => {
+  const value = await home();
+  const deadlineAt = Date.now() + 45_000;
+  let receivedDeadlineAt: number | undefined;
+  const outcome = await stopDesktopInstallation(
+    { ...options(value), deadlineAt },
+    {
+      load: async () => undefined,
+      stopModels: async (_home, stopOptions) => {
+        receivedDeadlineAt = stopOptions.deadlineAt;
+      },
+    },
+  );
+  expect(outcome.failed).toEqual([]);
+  expect(receivedDeadlineAt).toBe(deadlineAt);
+});
