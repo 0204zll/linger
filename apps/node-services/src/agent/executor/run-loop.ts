@@ -1,8 +1,5 @@
 import type { AgentLogger } from "../observability/agent-log.js";
-import {
-  LocalComputerModelError,
-  LocalModelUnavailableError,
-} from "../runner-gateway/local-computer-management.js";
+import { localComputerRunFailure } from "../runner-gateway/local-computer-management.js";
 import {
   formatRuntimeFailureDetail,
   type PreviousRuntimeSession,
@@ -2606,11 +2603,9 @@ const classifiedRunFailure = (
   if (error instanceof RuntimeExecutionError) {
     return error.failure;
   }
-  if (
-    error instanceof LocalComputerModelError ||
-    error instanceof LocalModelUnavailableError
-  ) {
-    return error.failure;
+  const localFailure = localComputerRunFailure(error);
+  if (localFailure) {
+    return localFailure;
   }
   if (error instanceof ProviderRunInterruptedError) {
     return runFailure("interrupted", runtimeType);

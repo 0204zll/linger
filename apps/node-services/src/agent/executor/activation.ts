@@ -38,7 +38,9 @@ import type {
 import type { InstructionTier } from "../prompt/instruction-tier.js";
 import {
   isLocalComputerOfflineError,
+  localComputerRunFailure,
   LocalRuntimeAdmissionUnavailableError,
+  LocalRuntimeAuthenticationRequiredError,
 } from "../runner-gateway/local-computer-management.js";
 import type {
   AgentEffectiveResources,
@@ -1323,10 +1325,19 @@ const contextActivationFailureCode = (stage: ContextActivationStage): string =>
 class SteerAdmissionDeferredError extends Error {
   readonly effect = "definitely_not_applied";
 
-  constructor(cause: LocalRuntimeAdmissionUnavailableError) {
-    super("Local Runtime admission diagnostic is unavailable during steer", {
-      cause,
-    });
+  constructor(
+    cause:
+      | LocalRuntimeAdmissionUnavailableError
+      | LocalRuntimeAuthenticationRequiredError,
+  ) {
+    super(
+      cause instanceof LocalRuntimeAuthenticationRequiredError
+        ? "Local Runtime authentication is required during steer"
+        : "Local Runtime admission diagnostic is unavailable during steer",
+      {
+        cause,
+      },
+    );
     this.name = "SteerAdmissionDeferredError";
   }
 }
@@ -1456,6 +1467,9 @@ class SynchronizedContextProvider implements AgentProvider {
       ) {
         throw new ProviderRunAdmissionUnavailableError({ cause: error });
       }
+      if (localComputerRunFailure(error) && !this.#healthSignal.aborted) {
+        throw error;
+      }
       throw new ProviderRunStartError(
         "definitely_not_started",
         error instanceof Error ? error.message : String(error),
@@ -1525,12 +1539,14 @@ class SynchronizedContextProvider implements AgentProvider {
           options.signal?.throwIfAborted();
           this.#healthSignal.throwIfAborted();
         } catch (error) {
-          // The daemon's new-Run diagnostic can fail while this Turn remains
-          // healthy. The input has not reached the Provider yet: defer it,
-          // without cancelling the active Run. Real fences and other
-          // synchronization errors still interrupt as before.
+          // The daemon's new-Run diagnostics (runtime unavailable or
+          // authentication_required) can fail while this Turn remains healthy.
+          // The input has not reached the Provider yet: defer it, without
+          // cancelling the active Run. Real fences and other synchronization
+          // errors still interrupt as before.
           if (
-            error instanceof LocalRuntimeAdmissionUnavailableError &&
+            (error instanceof LocalRuntimeAdmissionUnavailableError ||
+              error instanceof LocalRuntimeAuthenticationRequiredError) &&
             runGuard &&
             !this.#healthSignal.aborted &&
             !options.signal?.aborted

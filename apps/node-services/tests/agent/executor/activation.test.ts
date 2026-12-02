@@ -8,9 +8,15 @@ import {
   ContextRuntimeCleanupError,
 } from "../../../src/agent/executor/activation.js";
 import {
+  LocalComputerModelError,
   LocalComputerOfflineError,
+  LocalModelUnavailableError,
   LocalRuntimeAdmissionUnavailableError,
+  LocalRuntimeAuthenticationRequiredError,
 } from "../../../src/agent/runner-gateway/local-computer-management.js";
+import { RunLoop } from "../../../src/agent/executor/run-loop.js";
+import { TestContextRuntimeState } from "../test-support/context-runtime-state.js";
+import { createTestFeatureAssembly } from "../test-support/executor-features.js";
 
 import { describe, expect, it, vi } from "vitest";
 
@@ -1610,6 +1616,239 @@ describe("Context Runtime Activator", () => {
     expect(sourceRun.cancel).not.toHaveBeenCalled();
     await active.deactivate();
   });
+
+  it.each(["antigravity", "claude"] as const)(
+    "rethrows %s authentication_required from startRun synchronization and lets RunLoop classify it",
+    async (runtimeType) => {
+      const events: string[] = [];
+      const ref = metaRef();
+      let syncError: Error = new LocalRuntimeAuthenticationRequiredError(
+        runtimeType,
+      );
+      let syncCalls = 0;
+      const provider = fakeProvider(events, {
+        async startRun() {
+          throw new Error("provider.startRun must not be reached");
+        },
+      });
+      const activator = createContextRuntimeActivator({
+        features: testFeatures(),
+        viewSessions: createContextViewSessions(),
+        contextHost: {
+          async prepareRuntimeView() {
+            return viewPlan(ref);
+          },
+          async releaseRuntimeView() {},
+        },
+        resolveBackend() {
+          return {
+            async activate() {
+              return {
+                provider,
+                runtimeName: runtimeType,
+                sessionSpec: {
+                  workingDirectory: "/runtime/workspace",
+                  threadName: "Test Agent",
+                  sandboxMode: "workspace-write" as const,
+                  resources: { mcpServers: [] },
+                },
+                setActiveRunContext() {},
+                async synchronize() {
+                  syncCalls += 1;
+                  throw syncError;
+                },
+                async deactivate() {},
+              };
+            },
+          };
+        },
+        logger: silentLogger(),
+      });
+      const active = await activator.activate({
+        ref,
+        tenantId: "tenant-test",
+        actorId: "actor-test",
+        mode: "start",
+        agent: { name: "Test Agent", instructions: "base" },
+        runtime: { type: "fake" },
+        resources: ghostResources(),
+      });
+
+      const directStart = active.provider.startRun(
+        active.runtimeSession,
+        { type: "text", text: "direct" },
+        {},
+      );
+      await expect(directStart).rejects.toBeInstanceOf(
+        LocalRuntimeAuthenticationRequiredError,
+      );
+      await expect(directStart).rejects.not.toBeInstanceOf(
+        ProviderRunStartError,
+      );
+
+      for (const localError of [
+        new LocalComputerModelError(runtimeType, "not offered"),
+        new LocalModelUnavailableError("pi", "no memory"),
+      ]) {
+        syncError = localError;
+        const failedStart = active.provider.startRun(
+          active.runtimeSession,
+          { type: "text", text: "local-failure" },
+          {},
+        );
+        await expect(failedStart).rejects.toBe(localError);
+        await expect(failedStart).rejects.not.toBeInstanceOf(
+          ProviderRunStartError,
+        );
+      }
+
+      syncError = new LocalRuntimeAuthenticationRequiredError(runtimeType);
+      syncCalls = 0;
+      const state = new TestContextRuntimeState({
+        databasePath: ":memory:",
+        ref,
+      });
+      const { ports } = createTestFeatureAssembly({ ref });
+      const loop = new RunLoop({
+        executionContextRef: ref,
+        logger: silentLogger(),
+        provider: active.provider,
+        runtimeName: runtimeType,
+        runtimeSession: active.runtimeSession,
+        state,
+        prepareInput: ports.prepareInput,
+        onRunEvent: ports.onRunEvent,
+      });
+      const runId = state.enqueueTrustedTurn([
+        {
+          messageId: "msg-auth-expired",
+          rawMessage: "hello",
+          segments: [{ type: "text", content: "hello" }],
+          sourceInboxIds: ["room:room-1"],
+        },
+      ]);
+      loop.start();
+      await vi.waitFor(() =>
+        expect(state.getLocalRun(runId)?.status).toBe("failed"),
+      );
+      const run = state.getLocalRun(runId);
+      expect(run?.terminal).toMatchObject({ type: "failed" });
+      expect(
+        run?.terminal?.type === "failed" ? run.terminal.failure : undefined,
+      ).toEqual({
+        code: "authentication_required",
+        runtime_type: runtimeType,
+      });
+      expect(syncCalls).toBe(1);
+      await loop.drain({ cancelActive: false });
+      state.close();
+      await active.deactivate();
+    },
+  );
+
+  it.each(["antigravity", "claude"] as const)(
+    "defers a steer on %s authentication_required without interrupting the active Run",
+    async (runtimeType) => {
+      const events: string[] = [];
+      const ref = metaRef();
+      let finishRun!: (result: { finalResponse: string }) => void;
+      const runResult = new Promise<{ finalResponse: string }>((resolve) => {
+        finishRun = resolve;
+      });
+      const sourceRun: AgentRun = {
+        events: emptyRun().events,
+        wait: () => runResult,
+        cancel: vi.fn(),
+      };
+      let refreshCount = 0;
+      const provider = fakeProvider(events, {
+        async startRun() {
+          return sourceRun;
+        },
+        async steer() {
+          events.push("provider.steer");
+          return { turnId: "turn-next" };
+        },
+      });
+      const activator = createContextRuntimeActivator({
+        features: testFeatures(),
+        viewSessions: createContextViewSessions(),
+        contextHost: {
+          async prepareRuntimeView() {
+            return viewPlan(ref);
+          },
+          async releaseRuntimeView() {},
+        },
+        resolveBackend() {
+          return {
+            async activate() {
+              return {
+                provider,
+                runtimeName: runtimeType,
+                sessionSpec: {
+                  workingDirectory: "/runtime/workspace",
+                  threadName: "Test Agent",
+                  sandboxMode: "workspace-write" as const,
+                  resources: { mcpServers: [] },
+                },
+                setActiveRunContext() {},
+                async synchronize() {
+                  if (++refreshCount === 2) {
+                    throw new LocalRuntimeAuthenticationRequiredError(
+                      runtimeType,
+                    );
+                  }
+                },
+                async deactivate() {},
+              };
+            },
+          };
+        },
+        logger: silentLogger(),
+      });
+      const active = await activator.activate({
+        ref,
+        tenantId: "tenant-test",
+        actorId: "actor-test",
+        mode: "start",
+        agent: { name: "Test Agent", instructions: "base" },
+        runtime: { type: "fake" },
+        resources: ghostResources(),
+      });
+      const run = await active.provider.startRun(
+        active.runtimeSession,
+        { type: "text", text: "initial" },
+        {},
+      );
+      expect(refreshCount).toBe(1);
+      let steerError: unknown;
+      try {
+        await active.provider.steer(run, {
+          input: { type: "text", text: "follow-up" },
+        });
+      } catch (error) {
+        steerError = error;
+      }
+      expect(steerError).toMatchObject({
+        name: "SteerAdmissionDeferredError",
+        effect: "definitely_not_applied",
+      });
+      expect((steerError as Error).cause).toBeInstanceOf(
+        LocalRuntimeAuthenticationRequiredError,
+      );
+      expect(sourceRun.cancel).not.toHaveBeenCalled();
+      expect(events).not.toContain("provider.steer");
+      await expect(
+        active.provider.steer(run, {
+          input: { type: "text", text: "another follow-up" },
+        }),
+      ).resolves.toEqual({ turnId: "turn-next" });
+      finishRun({ finalResponse: "completed" });
+      await expect(run.wait()).resolves.toEqual({ finalResponse: "completed" });
+      expect(sourceRun.cancel).not.toHaveBeenCalled();
+      await active.deactivate();
+    },
+  );
 
   it("serializes refresh and delivery across concurrent steers", async () => {
     const events: string[] = [];

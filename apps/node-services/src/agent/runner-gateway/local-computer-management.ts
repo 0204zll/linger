@@ -445,15 +445,33 @@ export class LocalRuntimeAuthenticationRequiredError extends LocalComputerPlacem
   readonly failure: RuntimeExecutionFailure;
 
   constructor(
-    runtimeType?: LocalRuntimeType,
+    runtimeType: LocalRuntimeType,
     message = "Local Runtime authentication is required",
   ) {
     super(message);
     this.name = "LocalRuntimeAuthenticationRequiredError";
-    this.failure = runtimeType
-      ? { code: "authentication_required", runtime_type: runtimeType }
-      : { code: "authentication_required" };
+    this.failure = {
+      code: "authentication_required",
+      runtime_type: runtimeType,
+    };
   }
+}
+
+/**
+ * Structured Run failure carried by a local Computer placement or readiness
+ * error, so activation and the Run loop classify the same set of causes.
+ */
+export function localComputerRunFailure(
+  error: unknown,
+): RuntimeExecutionFailure | null {
+  if (
+    error instanceof LocalComputerModelError ||
+    error instanceof LocalModelUnavailableError ||
+    error instanceof LocalRuntimeAuthenticationRequiredError
+  ) {
+    return error.failure;
+  }
+  return null;
 }
 
 export class LocalAgentRunnerReadinessError extends LocalComputerPlacementError {

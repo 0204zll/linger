@@ -7,8 +7,11 @@ import type {
 import {
   DEFAULT_LOCAL_RUNTIME_MODELS,
   findRuntimeModel,
+  LocalComputerModelError,
   LocalComputerOfflineError,
   LocalComputerPlacementError,
+  localComputerRunFailure,
+  LocalModelUnavailableError,
   LocalRuntimeAdmissionUnavailableError,
   LocalRuntimeAuthenticationRequiredError,
   MINIMUM_CURRENT_COMPUTER_VERSION,
@@ -771,6 +774,25 @@ describe("RunnerGateway", () => {
       }
     },
   );
+
+  it("extracts structured Run failures only from local placement/readiness errors carrying one", () => {
+    const modelError = new LocalComputerModelError("codex", "not offered");
+    const unavailableError = new LocalModelUnavailableError(
+      "pi",
+      "insufficient memory",
+    );
+    const authError = new LocalRuntimeAuthenticationRequiredError("claude");
+
+    expect(localComputerRunFailure(modelError)).toEqual(modelError.failure);
+    expect(localComputerRunFailure(unavailableError)).toEqual(
+      unavailableError.failure,
+    );
+    expect(localComputerRunFailure(authError)).toEqual(authError.failure);
+    expect(
+      localComputerRunFailure(new LocalComputerPlacementError()),
+    ).toBeNull();
+    expect(localComputerRunFailure(new Error("generic"))).toBeNull();
+  });
 
   it.each(["claude", "codex"] as const)(
     "accepts a ready %s default model without forwarding its alias",

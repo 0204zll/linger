@@ -10,6 +10,7 @@ import type {
 } from "@linger/wire-contracts/runner-gateway/types";
 
 import {
+  RunnerGatewayError,
   RunnerGatewayProtocolError,
   type RunnerGatewayConnection,
   type RunnerGatewayPeer,
@@ -671,6 +672,98 @@ describe("RunnerGateway Agent Runner lifecycle", () => {
           operationTarget({ runtime: { type: runtimeType } }),
         ),
       ).resolves.toBeDefined();
+    },
+  );
+
+  it.each(["codex", "claude"] as const)(
+    "enforces owner and workspace-grant authorization before %s authentication_required on startOperation",
+    async (runtimeType) => {
+      const gateway = createTestRunnerGateway({ heartbeatIntervalMs: 1_000 });
+      placeAgent(gateway, placement({ runtime: { type: runtimeType } }));
+      const peer = new RecordingPeer();
+      const connection = await gateway.acceptConnection(
+        principal(),
+        {
+          ...hello(),
+          runtimes: [runtimeType],
+          runtime_diagnostics: runtimeDiagnostics({ ready: [runtimeType] }),
+          workspace_grants: [
+            {
+              grant_id: "grant-repo",
+              tenant_id: "tenant-acme",
+              mode: "workspace-write",
+              scope: "owner",
+            },
+            {
+              grant_id: "grant-ro",
+              tenant_id: "tenant-acme",
+              mode: "read-only",
+              scope: "owner",
+            },
+          ],
+        },
+        peer,
+      );
+      await acknowledgeReady(
+        connection,
+        requireCommand(peer, "agent_runner.ensure"),
+      );
+      await connection.receive({
+        type: "runner.runtime_diagnostics",
+        protocol_version: "2",
+        runner_id: "computer-local",
+        revision: 1,
+        sent_at: "2026-07-30T00:00:15.000Z",
+        runtime_diagnostics: runtimeDiagnostics({
+          authenticationRequired: [runtimeType],
+          ready: [],
+        }),
+      });
+
+      const revokedOwnerTarget = {
+        ...operationTarget({ runtime: { type: runtimeType } }),
+        ownerActorId: "actor-bob",
+      };
+      await expect(gateway.startOperation(revokedOwnerTarget)).rejects.toThrow(
+        new RunnerGatewayError("Runner workspace grant is unavailable"),
+      );
+      await expect(
+        gateway.startOperation(revokedOwnerTarget),
+      ).rejects.not.toBeInstanceOf(LocalRuntimeAuthenticationRequiredError);
+
+      const missingGrantTarget = operationTarget({
+        runtime: { type: runtimeType },
+        workspaceGrantId: "grant-missing",
+      });
+      await expect(gateway.startOperation(missingGrantTarget)).rejects.toThrow(
+        new RunnerGatewayError("Runner workspace grant is unavailable"),
+      );
+      await expect(
+        gateway.startOperation(missingGrantTarget),
+      ).rejects.not.toBeInstanceOf(LocalRuntimeAuthenticationRequiredError);
+
+      const readOnlyGrantTarget = operationTarget({
+        runtime: { type: runtimeType },
+        workspaceGrantId: "grant-ro",
+      });
+      await expect(gateway.startOperation(readOnlyGrantTarget)).rejects.toThrow(
+        new RunnerGatewayError("Runner workspace grant is read-only"),
+      );
+      await expect(
+        gateway.startOperation(readOnlyGrantTarget),
+      ).rejects.not.toBeInstanceOf(LocalRuntimeAuthenticationRequiredError);
+
+      await expect(
+        gateway.startOperation(
+          operationTarget({ runtime: { type: runtimeType } }),
+        ),
+      ).rejects.toMatchObject({
+        name: "LocalRuntimeAuthenticationRequiredError",
+        failure: {
+          code: "authentication_required",
+          runtime_type: runtimeType,
+        },
+      });
     },
   );
 });
