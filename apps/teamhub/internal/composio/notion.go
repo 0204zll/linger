@@ -277,7 +277,7 @@ func notionBlockLine(block notionBlock) string {
 	case "callout":
 		return notionRichPlain(block.Callout)
 	case "code":
-		return "```\n" + notionRichPlain(block.Code) + "\n```"
+		return "```\n" + strings.TrimSuffix(notionRichPlain(block.Code), "\n") + "\n```"
 	case "divider":
 		return "---"
 	case "paragraph":
@@ -288,13 +288,7 @@ func notionBlockLine(block notionBlock) string {
 }
 
 func notionRichPlain(value notionRichText) string {
-	parts := make([]string, 0, len(value.RichText))
-	for _, item := range value.RichText {
-		if text := strings.TrimSpace(item.PlainText); text != "" {
-			parts = append(parts, text)
-		}
-	}
-	return strings.Join(parts, " ")
+	return joinPlainText(value.RichText)
 }
 
 func parseNotionResource(raw json.RawMessage) (NotionResource, bool) {
@@ -386,9 +380,9 @@ func notionPropertyPlain(raw json.RawMessage) string {
 	}
 	switch property.Type {
 	case "title":
-		return joinPlainText(property.Title)
+		return strings.TrimSpace(joinPlainText(property.Title))
 	case "rich_text":
-		return joinPlainText(property.RichText)
+		return strings.TrimSpace(joinPlainText(property.RichText))
 	case "select":
 		if property.Select != nil {
 			return strings.TrimSpace(property.Select.Name)
@@ -413,13 +407,11 @@ func notionPropertyPlain(raw json.RawMessage) string {
 func joinPlainText(nodes []struct {
 	PlainText string `json:"plain_text"`
 }) string {
-	parts := make([]string, 0, len(nodes))
+	var text strings.Builder
 	for _, node := range nodes {
-		if text := strings.TrimSpace(node.PlainText); text != "" {
-			parts = append(parts, text)
-		}
+		text.WriteString(node.PlainText)
 	}
-	return strings.Join(parts, " ")
+	return text.String()
 }
 
 func (c *Client) notionProxy(ctx context.Context, connectedAccountID, endpoint, method string, parameters []proxyParameter, body any, target any, operation string) error {
