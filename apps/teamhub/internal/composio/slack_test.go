@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,7 @@ import (
 func TestSlackProxyListsAndRendersDailyThreads(t *testing.T) {
 	var mu sync.Mutex
 	calls := []string{}
+	replyParentTS := []string{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request proxyRequest
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
@@ -30,9 +32,30 @@ func TestSlackProxyListsAndRendersDailyThreads(t *testing.T) {
 		case "/conversations.list":
 			data = `{"ok":true,"channels":[{"id":"C0","name":"not-joined"},{"id":"C1","name":"public","is_member":true},{"id":"G1","name":"private","is_private":true,"is_member":true},{"id":"D1","is_im":true},{"id":"M1","is_mpim":true}],"response_metadata":{"next_cursor":"next"}}`
 		case "/conversations.history":
-			data = `{"ok":true,"messages":[{"type":"message","user":"U1","text":"hello <!channel>","ts":"1785916800.000100","reply_count":1,"edited":{"ts":"1785916900.0"},"files":[{"name":"spec.pdf","mimetype":"application/pdf","filetype":"pdf","permalink":"https://slack.test/file"}]},{"type":"message","subtype":"bot_message","bot_id":"B1","text":"","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"block fallback"}}],"ts":"1785916900.000100"}]}`
+			data = `{"ok":true,"messages":[` +
+				`{"type":"message","user":"U1","text":"hello <!channel>","ts":"1785916800.000100","thread_ts":"1785916800.000100","reply_count":1,"edited":{"ts":"1785916900.0"},"files":[{"name":"spec.pdf","mimetype":"application/pdf","filetype":"pdf","permalink":"https://slack.test/file"}]},` +
+				`{"type":"message","user":"U1","text":"parent without thread_ts","ts":"1785916850.000100","reply_count":1},` +
+				`{"type":"message","user":"U1","text":"broadcast reply","ts":"1785916870.000100","thread_ts":"1785916700.000100","reply_count":1},` +
+				`{"type":"message","subtype":"bot_message","bot_id":"B1","text":"","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"block fallback"}}],"ts":"1785916900.000100"}` +
+				`]}`
 		case "/conversations.replies":
-			data = `{"ok":true,"messages":[{"user":"U1","text":"root","ts":"1785916800.000100"},{"user":"U2","text":"reply","ts":"1785916810.000100","thread_ts":"1785916800.000100"}]}`
+			ts := ""
+			for _, parameter := range request.Parameters {
+				if parameter.Name == "ts" {
+					ts = parameter.Value
+				}
+			}
+			mu.Lock()
+			replyParentTS = append(replyParentTS, ts)
+			mu.Unlock()
+			switch ts {
+			case "1785916800.000100":
+				data = `{"ok":true,"messages":[{"user":"U1","text":"root","ts":"1785916800.000100"},{"user":"U2","text":"self-parent reply","ts":"1785916810.000100","thread_ts":"1785916800.000100"}]}`
+			case "1785916850.000100":
+				data = `{"ok":true,"messages":[{"user":"U1","text":"parent without thread_ts","ts":"1785916850.000100"},{"user":"U2","text":"absent-thread-ts reply","ts":"1785916860.000100","thread_ts":"1785916850.000100"}]}`
+			default:
+				data = `{"ok":true,"messages":[]}`
+			}
 		case "/users.info":
 			data = `{"ok":false,"error":"temporarily_unavailable"}`
 		default:
@@ -65,17 +88,38 @@ func TestSlackProxyListsAndRendersDailyThreads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(documents) != 1 || used != 4 {
+	mu.Lock()
+	gotReplyParentTS := slices.Clone(replyParentTS)
+	mu.Unlock()
+	wantReplyParentTS := []string{"1785916800.000100", "1785916850.000100"}
+	if !slices.Equal(gotReplyParentTS, wantReplyParentTS) {
+		t.Fatalf("reply parent timestamps=%v want=%v", gotReplyParentTS, wantReplyParentTS)
+	}
+	if len(documents) != 1 || used != 5 {
 		t.Fatalf("documents=%d calls=%d", len(documents), used)
 	}
-	if strings.Join(rateLimitedMethods, ",") != "conversations.history,conversations.replies,users.info,users.info" {
+	if strings.Join(rateLimitedMethods, ",") != "conversations.history,conversations.replies,conversations.replies,users.info,users.info" {
 		t.Fatalf("rate limited methods=%v", rateLimitedMethods)
 	}
 	if documents[0].RemoteID != "slack:T1:C1:2026-08-05" {
 		t.Fatalf("remote=%s", documents[0].RemoteID)
 	}
 	markdown := string(documents[0].Markdown)
-	for _, value := range []string{"hello @channel", "reply", "block fallback", "Edited: true", "spec.pdf", "application/pdf", "https://slack.test/file", "Participant: U1", "Participant: U2"} {
+	for _, value := range []string{
+		"hello @channel",
+		"## Reply 1785916810.000100",
+		"self-parent reply",
+		"## Reply 1785916860.000100",
+		"absent-thread-ts reply",
+		"broadcast reply",
+		"block fallback",
+		"Edited: true",
+		"spec.pdf",
+		"application/pdf",
+		"https://slack.test/file",
+		"Participant: U1",
+		"Participant: U2",
+	} {
 		if !strings.Contains(markdown, value) {
 			t.Fatalf("missing %q in %s", value, markdown)
 		}

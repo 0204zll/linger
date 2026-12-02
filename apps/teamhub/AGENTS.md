@@ -93,6 +93,8 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   every address the name resolves to before asking; the proxy resolves the
   name again, so only certificates guard https against a name that changes
   its answer in between.
+- Slack imports with thread replies enabled expand history messages with
+  replies when their thread ID is absent or matches their message ID.
 - `internal/<feature>`: business behavior, transactions and data access with
   package tests: `collaboration` (Human Rooms and Messages),
   `agentregistry` (Agents, starter Agents, Skill bindings, Another Me),
