@@ -257,10 +257,15 @@ describe("Voice API keys", () => {
       name: "Add Soniox key",
     });
     expect(
-      screen.getByText(/Turns Voice Mode into a live conversation/u),
+      screen.getByText(/Enables real-time two-way Live Voice conversations/u),
     ).toHaveTextContent("Set with XAI_API_KEY on the server.");
     expect(screen.getByText("Set by your server")).toBeVisible();
     expect(screen.queryByRole("button", { name: /xAI key/u })).toBeNull();
+    const voiceLinks = screen.getAllByRole("link", { name: "Voice settings" });
+    expect(voiceLinks.map((link) => link.getAttribute("href"))).toEqual([
+      "/t/tenant-northstar/settings/voice#dictation",
+      "/t/tenant-northstar/settings/voice#live-voice",
+    ]);
 
     fireEvent.click(addSoniox);
     const dialog = await screen.findByRole("dialog", { name: "Soniox key" });

@@ -237,7 +237,7 @@ describe("VoiceKeyDialog", () => {
     expect(input).toHaveAttribute("type", "password");
     expect(input).toHaveAttribute("placeholder", "Paste your API key");
     expect(input).toHaveAccessibleDescription(
-      "Transcribes meetings, Pocket Notes dictation and Voice Mode dictation.",
+      "Transcribes meetings, Pocket Notes dictation, and chat dictation.",
     );
 
     fireEvent.click(
@@ -276,7 +276,7 @@ describe("VoiceKeyDialog", () => {
     expect(within(group).getByRole("radio", { name: "Soniox" })).toBeChecked();
     expect(
       within(dialog).getAllByText(
-        "Transcribes meetings, Pocket Notes dictation and Voice Mode dictation.",
+        "Transcribes meetings, Pocket Notes dictation, and chat dictation.",
       ),
     ).toHaveLength(1);
 
@@ -297,11 +297,11 @@ describe("VoiceKeyDialog", () => {
     expect(
       within(dialog).getByLabelText("xAI API key"),
     ).toHaveAccessibleDescription(
-      "Turns Voice Mode into a live conversation with Grok.",
+      "Enables real-time two-way Live Voice conversations using xAI.",
     );
     expect(
       within(dialog).getAllByText(
-        "Turns Voice Mode into a live conversation with Grok.",
+        "Enables real-time two-way Live Voice conversations using xAI.",
       ),
     ).toHaveLength(1);
   });
@@ -603,9 +603,8 @@ describe("VoiceKeyDialog", () => {
     expect(
       screen.getByRole("radio", { name: /On this computer \(Recommended\)/u }),
     ).toBeChecked();
-    expect(
-      await screen.findByText("SenseVoice Small (INT8)"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("SenseVoice Small")).toBeInTheDocument();
+    expect(screen.queryByText("SenseVoice Small (INT8)")).toBeNull();
     expect(
       screen.getByRole("link", { name: /FunASR MODEL_LICENSE v1\.1/u }),
     ).toBeInTheDocument();
@@ -614,10 +613,28 @@ describe("VoiceKeyDialog", () => {
     ).toHaveAttribute("href", "/t/tenant-1/settings/voice");
 
     const senseRow = screen
-      .getByText("SenseVoice Small (INT8)")
+      .getByText("SenseVoice Small")
       .closest("[data-quick-speech-model]") as HTMLElement;
+    expect(
+      senseRow.querySelector('[data-brand="sensevoice"]'),
+    ).toBeInTheDocument();
+    const whisperRow = screen
+      .getByText("Whisper Large v3 Turbo")
+      .closest("[data-quick-speech-model]") as HTMLElement;
+    expect(
+      whisperRow.querySelector('[data-brand="openai"]'),
+    ).toBeInTheDocument();
+
+    // Clicking Download & enable on a custom-license model opens the license review modal first.
     fireEvent.click(
       within(senseRow).getByRole("button", { name: "Download & enable" }),
+    );
+    expect(actions).toEqual([]);
+    const licenseDialog = await screen.findByRole("dialog", {
+      name: "Review model license",
+    });
+    fireEvent.click(
+      within(licenseDialog).getByRole("button", { name: "Agree & download" }),
     );
 
     await waitFor(() =>
@@ -759,9 +776,9 @@ describe("VoiceKeyDialog", () => {
       </MemoryRouter>,
     );
 
-    const row = (
-      await screen.findByText("Whisper Large v3 Turbo (Q5_0)")
-    ).closest("[data-quick-speech-model]") as HTMLElement;
+    const row = (await screen.findByText("Whisper Large v3 Turbo")).closest(
+      "[data-quick-speech-model]",
+    ) as HTMLElement;
     fireEvent.click(
       within(row).getByRole("button", { name: "Download & enable" }),
     );
@@ -886,7 +903,7 @@ describe("VoiceKeyDialog", () => {
       screen.getByRole("link", { name: "More voice settings" }),
     ).toHaveAttribute("href", "/t/tenant-1/settings/voice?tab=local");
 
-    const row = (await screen.findByText("SenseVoice Small (INT8)")).closest(
+    const row = (await screen.findByText("SenseVoice Small")).closest(
       "[data-quick-speech-model]",
     ) as HTMLElement;
     fireEvent.click(within(row).getByRole("button", { name: "Use model" }));

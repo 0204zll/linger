@@ -310,7 +310,7 @@ afterEach(() => {
 });
 
 describe("VoiceTtsSection inside VoiceSettingsPage", () => {
-  it("renders Read aloud controls, inline metadata pills, toggles, sliders, and local preview", async () => {
+  it("renders Read aloud scannable cards, hides GPU coexistence for CPU-only Kokoro, and plays inline language-matched preview", async () => {
     const createObjectURL = vi
       .spyOn(URL, "createObjectURL")
       .mockReturnValue("blob:tts-preview");
@@ -344,13 +344,38 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     renderPage(fixture);
 
     const section = await screen.findByRole("region", { name: "Read aloud" });
-    expect(await within(section).findByText("sherpa-onnx")).toBeInTheDocument();
-    expect(within(section).getByText("Sentence")).toBeInTheDocument();
-    expect(within(section).getByText("0 VRAM · CPU")).toBeInTheDocument();
-    expect(within(section).getByText("24 kHz")).toBeInTheDocument();
+    const kokoroCard = (
+      await within(section).findByText("Kokoro-82M v1.1-zh")
+    ).closest("[data-tts-model='kokoro-v1.1-zh']") as HTMLElement;
+    expect(kokoroCard).toBeInTheDocument();
+    expect(within(kokoroCard).getByText("Recommended")).toBeInTheDocument();
     expect(
-      within(section).getByText(/runs on CPU using 0 VRAM/u),
-    ).toBeInTheDocument();
+      within(kokoroCard).getAllByText("CPU").length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(within(kokoroCard).getByText("In use")).toBeInTheDocument();
+
+    // Never leak internal engine slugs or RANK=3 jargon in the main card surface.
+    expect(within(section).queryByText("sherpa-onnx")).toBeNull();
+    expect(within(section).queryByText("onnxruntime")).toBeNull();
+    expect(within(section).queryByText("speech.cpp")).toBeNull();
+    expect(within(section).queryByText(/RANK=3/u)).toBeNull();
+    expect(
+      within(section).queryByRole("combobox", { name: "TTS model" }),
+    ).toBeNull();
+
+    // TS-15: CPU-only model hides the GPU coexistence control.
+    expect(
+      within(section).queryByRole("combobox", {
+        name: "Share GPU with chat model",
+      }),
+    ).toBeNull();
+
+    // Expanding Kokoro reveals specs without overwriting tts_model_id.
+    fireEvent.click(
+      within(kokoroCard).getByRole("button", { name: "Kokoro-82M v1.1-zh" }),
+    );
+    expect(within(kokoroCard).getByText("Sentence")).toBeInTheDocument();
+    expect(within(kokoroCard).getByText("24 kHz")).toBeInTheDocument();
 
     // Toggles persist to voice-settings
     const readButtonSwitch = within(section).getByRole("switch", {
@@ -365,7 +390,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     );
 
     const autoReadSwitch = within(section).getByRole("switch", {
-      name: "Auto-read replies",
+      name: "Auto-read Agent replies",
     });
     expect(autoReadSwitch).not.toBeChecked();
     fireEvent.click(autoReadSwitch);
@@ -394,11 +419,20 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       expect(fixture.settingsUpdates).toContainEqual({ tts_volume: 80 }),
     );
 
-    // Preview synthesizes via TeamHub local-tts/synthesize and plays WAV
-    fireEvent.click(within(section).getByRole("button", { name: "Preview" }));
+    // TS-11: Inline Preview lives inside the same Voice row and matches voice language (zh -> Chinese sample).
+    const voiceRow = section.querySelector(
+      "[data-tts-voice-row]",
+    ) as HTMLElement;
+    expect(voiceRow).not.toBeNull();
+    expect(
+      within(voiceRow).getByRole("combobox", { name: "Voice" }),
+    ).toHaveTextContent(/Xiaobei · Female/u);
+    fireEvent.click(within(voiceRow).getByRole("button", { name: "Preview" }));
     await waitFor(() =>
       expect(fixture.synthesizeRequests).toContainEqual(
         expect.objectContaining({
+          input:
+            "\u4f60\u597d\uff0c\u8fd9\u662f Linger \u6717\u8bfb\u7684\u97f3\u8272\u8bd5\u542c\u793a\u4f8b\u3002",
           model_id: "kokoro-v1.1-zh",
           use_gpu: true,
           voice: "zf_001",
@@ -411,24 +445,38 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     vi.unstubAllGlobals();
   });
 
-  it("handles MOSS opt-in license review, live progress + cancel, remove confirmation, and zero-cloning preset defaults", async () => {
+  it("handles MOSS opt-in license review, non-mutating download & cancel, Use switch, and confirmed Remove inside expanded details", async () => {
     const fixture = setupTtsFixture({
       settings: {
-        tts_model_id: "moss-tts-nano-100m",
-        tts_voice: "Junhao",
+        tts_model_id: "kokoro-v1.1-zh",
+        tts_voice: "zf_001",
       },
     });
     renderPage(fixture);
 
     const section = await screen.findByRole("region", { name: "Read aloud" });
-    expect(await within(section).findByText("onnxruntime")).toBeInTheDocument();
-    expect(within(section).getByText("Streaming")).toBeInTheDocument();
-    expect(within(section).getByText("48 kHz")).toBeInTheDocument();
+    const mossCard = (
+      await within(section).findByText("MOSS-TTS-Nano-100M")
+    ).closest("[data-tts-model='moss-tts-nano-100m']") as HTMLElement;
+    const qwenCard = within(section)
+      .getByText("Qwen3-TTS 0.6B")
+      .closest("[data-tts-model='qwen3-tts-0.6b-customvoice']") as HTMLElement;
+    const kokoroCard = within(section)
+      .getByText("Kokoro-82M v1.1-zh")
+      .closest("[data-tts-model='kokoro-v1.1-zh']") as HTMLElement;
+
+    // Expanding MOSS reveals Streaming + 48 kHz WITHOUT overwriting active tts_model_id (TS-10).
+    fireEvent.click(
+      within(mossCard).getByRole("button", { name: "MOSS-TTS-Nano-100M" }),
+    );
+    expect(within(mossCard).getByText("Streaming")).toBeInTheDocument();
+    expect(within(mossCard).getByText("48 kHz")).toBeInTheDocument();
     expect(within(section).queryByText(/GB 45438-2025/u)).toBeNull();
+    expect(fixture.settingsUpdates).toEqual([]);
 
     // Download MOSS-TTS-Nano-100M (opt_in_only + commercial_notice opens review modal first)
     fireEvent.click(
-      within(section).getByRole("button", {
+      within(mossCard).getByRole("button", {
         name: "Download MOSS-TTS-Nano-100M",
       }),
     );
@@ -451,6 +499,8 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
         model_id: "moss-tts-nano-100m",
       }),
     );
+    // Starting a download must NOT overwrite the user's active tts_model_id!
+    expect(fixture.settingsUpdates).toEqual([]);
 
     // Live local-tts SSE invalidation shows progressbar and Cancel
     fixture.view = ttsView({
@@ -481,7 +531,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       });
     });
 
-    const progress = await within(section).findByRole("progressbar", {
+    const progress = await within(mossCard).findByRole("progressbar", {
       name: /MOSS-TTS-Nano-100M download progress/u,
     });
     await waitFor(() =>
@@ -489,7 +539,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     );
 
     fireEvent.click(
-      within(section).getByRole("button", {
+      within(mossCard).getByRole("button", {
         name: "Cancel MOSS-TTS-Nano-100M",
       }),
     );
@@ -500,18 +550,9 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       }),
     );
 
-    // Switch to Qwen3-TTS 0.6B (Apache-2.0, opt_in_only: false -> direct download + RANK=3 GPU hint, no cloning notice)
+    // Download Qwen3-TTS 0.6B (Apache-2.0, opt_in_only: false -> direct download, no RANK=3, no tts_model_id mutation)
     fireEvent.click(
-      within(section).getByRole("combobox", { name: "TTS model" }),
-    );
-    fireEvent.click(
-      await screen.findByRole("option", { name: "Qwen3-TTS 0.6B" }),
-    );
-    expect(await within(section).findByText("speech.cpp")).toBeInTheDocument();
-    expect(within(section).getByText(/RANK=3/u)).toBeInTheDocument();
-    expect(within(section).queryByText(/GB 45438-2025/u)).toBeNull();
-    fireEvent.click(
-      within(section).getByRole("button", {
+      within(qwenCard).getByRole("button", {
         name: "Download Qwen3-TTS 0.6B",
       }),
     );
@@ -522,23 +563,55 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
         model_id: "qwen3-tts-0.6b-customvoice",
       }),
     );
+    expect(fixture.settingsUpdates).toEqual([]);
 
-    // Switch back to Kokoro (downloaded) and remove with confirmation dialog
-    fireEvent.click(
-      within(section).getByRole("combobox", { name: "TTS model" }),
+    // Once Qwen3-TTS 0.6B finishes downloading, clicking Use explicitly switches active model and reveals GPU coexistence.
+    fixture.view = ttsView({
+      models: [
+        kokoroModel(),
+        mossTtsModel(),
+        qwenTts06bModel({ state: "idle" }),
+        qwenTts17bModel(),
+      ],
+      observed_at: "2026-12-01T12:00:08Z",
+    });
+    act(() => {
+      fixture.runtime.events.emitSignal({
+        hint: { id: computerId, resource: "local-tts", tenant_id: tenantId },
+        type: "resource.invalidated",
+      });
+    });
+
+    const useQwen = await within(qwenCard).findByRole("button", {
+      name: "Use Qwen3-TTS 0.6B",
+    });
+    fireEvent.click(useQwen);
+    await waitFor(() =>
+      expect(fixture.settingsUpdates).toContainEqual({
+        tts_model_id: "qwen3-tts-0.6b-customvoice",
+        tts_voice: "vivian",
+      }),
     );
+    expect(
+      await within(section).findByRole("combobox", {
+        name: "Share GPU with chat model",
+      }),
+    ).toBeInTheDocument();
+    expect(within(section).queryByText(/RANK=3/u)).toBeNull();
+
+    // Expand Kokoro (downloaded) and remove via Remove from Computer with confirmation dialog
     fireEvent.click(
-      await screen.findByRole("option", { name: "Kokoro-82M v1.1-zh" }),
+      within(kokoroCard).getByRole("button", { name: "Kokoro-82M v1.1-zh" }),
     );
-    const removeButton = await within(section).findByRole("button", {
-      name: "Remove Kokoro-82M v1.1-zh",
+    const removeButton = within(kokoroCard).getByRole("button", {
+      name: "Remove from Computer Kokoro-82M v1.1-zh",
     });
     expect(removeButton).toHaveAttribute("data-voice-risk", "never");
     fireEvent.click(removeButton);
 
     const deleteDialog = await screen.findByRole("dialog");
     expect(
-      within(deleteDialog).getByText("Delete TTS model?"),
+      within(deleteDialog).getByText("Delete read-aloud model?"),
     ).toBeInTheDocument();
     fireEvent.click(
       within(deleteDialog).getByRole("button", { name: "Delete" }),
@@ -551,7 +624,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     );
   });
 
-  it("shows GB 45438-2025 notice only when a voice declares is_clone", async () => {
+  it("shows Voice cloning consent notice only when a voice declares is_clone", async () => {
     const fixture = setupTtsFixture({
       settings: {
         tts_model_id: "qwen3-tts-0.6b-customvoice",
@@ -561,6 +634,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
         models: [
           kokoroModel(),
           qwenTts06bModel({
+            state: "idle",
             voices: [
               {
                 gender: "female",
@@ -584,12 +658,17 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
 
     const section = await screen.findByRole("region", { name: "Read aloud" });
     expect(
-      await within(section).findByText(/GB 45438-2025/u),
+      await within(section).findByText("Voice cloning consent"),
+    ).toBeInTheDocument();
+    expect(
+      within(section).getByText(/speaker's clear permission/u),
     ).toBeInTheDocument();
   });
 
-  it("degrades gracefully for older localmodels kits and lets users switch to System speech", async () => {
-    const speak = vi.fn((utterance: { onend?: () => void }) => {
+  it("degrades gracefully for older localmodels kits and lets users switch to grouped System voice", async () => {
+    const spokenTexts: string[] = [];
+    const speak = vi.fn((utterance: { onend?: () => void; text: string }) => {
+      spokenTexts.push(utterance.text);
       queueMicrotask(() => utterance.onend?.());
     });
     const cancel = vi.fn();
@@ -599,7 +678,9 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
         addEventListener: vi.fn(),
         cancel,
         getVoices: () => [
+          { lang: "fr-FR", name: "Amelie", voiceURI: "Amelie" },
           { lang: "en-US", name: "Samantha", voiceURI: "Samantha" },
+          { lang: "zh-CN", name: "Tingting", voiceURI: "Tingting" },
         ],
         removeEventListener: vi.fn(),
         speak,
@@ -636,11 +717,13 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
 
     const section = await screen.findByRole("region", { name: "Read aloud" });
     expect(
-      await within(section).findByText("Local TTS requires a newer kit"),
+      await within(section).findByText(
+        "Update Linger Desktop to use local read-aloud models",
+      ),
     ).toBeInTheDocument();
 
     fireEvent.click(
-      within(section).getByRole("button", { name: "Use system speech" }),
+      within(section).getByRole("button", { name: "Use system voice" }),
     );
     await waitFor(() =>
       expect(fixture.settingsUpdates).toContainEqual({
@@ -649,9 +732,86 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       }),
     );
 
+    // Open grouped System voice picker: English group is pinned above Chinese & French in EN UI.
+    fireEvent.click(within(section).getByRole("combobox", { name: "Voice" }));
+    const groups = await screen.findAllByRole("group");
+    expect(groups[0]).toHaveAccessibleName("English");
+
+    // Pick Tingting (zh-CN) -> inline Preview speaks Chinese sample!
+    fireEvent.click(screen.getByRole("option", { name: /Tingting/u }));
+    await waitFor(() =>
+      expect(fixture.settingsUpdates).toContainEqual({ tts_voice: "Tingting" }),
+    );
     fireEvent.click(within(section).getByRole("button", { name: "Preview" }));
     await waitFor(() => expect(speak).toHaveBeenCalledTimes(1));
+    expect(spokenTexts[0]).toBe(
+      "\u4f60\u597d\uff0c\u8fd9\u662f Linger \u6717\u8bfb\u7684\u97f3\u8272\u8bd5\u542c\u793a\u4f8b\u3002",
+    );
     vi.unstubAllGlobals();
+  });
+
+  it("removes Cloud API from engine options and shows a 1-click migration notice for legacy tts_engine=cloud", async () => {
+    const fixture = setupTtsFixture({
+      settings: {
+        tts_engine: "cloud",
+      },
+    });
+    renderPage(fixture);
+
+    const section = await screen.findByRole("region", { name: "Read aloud" });
+    expect(
+      await within(section).findByText(
+        "Cloud read-aloud is no longer available",
+      ),
+    ).toBeInTheDocument();
+
+    // Engine combobox lists ONLY On-device (Local) and System voice.
+    fireEvent.click(
+      within(section).getByRole("combobox", { name: "Read-aloud engine" }),
+    );
+    const optionNames = (await screen.findAllByRole("option")).map(
+      (option) => option.textContent,
+    );
+    expect(optionNames).toEqual(["On-device (Local)", "System voice"]);
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Escape",
+    });
+
+    // 1-click migration to local engine selects the default voice for the local model.
+    fireEvent.click(
+      within(section).getByRole("button", { name: "Use on-device (Local)" }),
+    );
+    await waitFor(() =>
+      expect(fixture.settingsUpdates).toContainEqual({
+        tts_engine: "local",
+        tts_voice: "zf_001",
+      }),
+    );
+  });
+
+  it("hides GPU coexistence when use_gpu is false even for GPU-capable TTS models", async () => {
+    const fixture = setupTtsFixture({
+      settings: {
+        tts_model_id: "qwen3-tts-0.6b-customvoice",
+        tts_voice: "vivian",
+        use_gpu: false,
+      },
+      view: {
+        models: [
+          kokoroModel(),
+          qwenTts06bModel({ active: true, state: "idle" }),
+        ],
+      },
+    });
+    renderPage(fixture);
+
+    const section = await screen.findByRole("region", { name: "Read aloud" });
+    await within(section).findByText("Qwen3-TTS 0.6B");
+    expect(
+      within(section).queryByRole("combobox", {
+        name: "Share GPU with chat model",
+      }),
+    ).toBeNull();
   });
 
   it("exposes Refresh when local TTS is unavailable (NOT_REPORTED/TOOL_FAILED), surfaces idle runtime errors, omits unbacked unload_chat, and resets tts_voice on engine/model switch", async () => {
@@ -660,8 +820,8 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       settings: {
         // Legacy persisted unload_chat value should coerce cleanly to yield_to_llm
         tts_coexist_policy: "unload_chat",
-        tts_model_id: "kokoro-v1.1-zh",
-        tts_voice: "zf_001",
+        tts_model_id: "qwen3-tts-0.6b-customvoice",
+        tts_voice: "vivian",
       },
       view: {
         available: false,
@@ -691,30 +851,12 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     fireEvent.click(noticeRefreshButton);
     await waitFor(() => expect(refreshCalls).toHaveLength(1));
 
-    // Coexistence select only exposes backed options (no unload_chat).
-    fireEvent.click(
-      within(section).getByRole("combobox", { name: "Keep chat model loaded" }),
-    );
-    expect(
-      await screen.findByRole("option", {
-        name: "Yield to chat model (Recommended)",
-      }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("option", { name: "Keep loaded longer (15 min idle)" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("option", { name: /Unload chat model/u }),
-    ).toBeNull();
-    fireEvent.keyDown(document.activeElement ?? document.body, {
-      key: "Escape",
-    });
-
-    // Now transition to available with an idle model carrying a load/runtime error
-    // plus a second model with no default voice.
+    // Now transition to available with an idle GPU model carrying a load/runtime error
+    // plus a second downloaded model with no default voice.
     fixture.view = ttsView({
       models: [
-        kokoroModel({
+        qwenTts06bModel({
+          active: true,
           error: {
             code: "LOAD_FAILED",
             message: "ONNX runtime DLL failed to initialize",
@@ -723,19 +865,20 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
         }),
         mossTtsModel({
           default_voice: undefined,
+          state: "idle",
           voices: [],
         }),
       ],
       observed_at: "2026-12-01T12:00:10Z",
       runtime: {
-        active_model: "kokoro-v1.1-zh",
+        active_model: "qwen3-tts-0.6b-customvoice",
         active_sessions: 0,
-        default_voice: "zf_001",
+        default_voice: "vivian",
         effective_device: "cpu",
-        engine: "sherpa-onnx",
+        engine: "speech.cpp",
         keep_loaded_seconds: 600,
         ram_used_bytes: 0,
-        requested_device: "cpu",
+        requested_device: "gpu",
         running: false,
         state: "error",
         vram_used_bytes: 0,
@@ -756,12 +899,33 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       "ONNX runtime DLL failed to initialize",
     );
 
-    // Selecting a model with no default voice must explicitly clear tts_voice: null.
+    // Coexistence select only exposes backed options (no unload_chat).
     fireEvent.click(
-      within(section).getByRole("combobox", { name: "TTS model" }),
+      within(section).getByRole("combobox", {
+        name: "Share GPU with chat model",
+      }),
     );
+    expect(
+      await screen.findByRole("option", {
+        name: "Pause read aloud when GPU is busy (Recommended)",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("option", { name: "Keep both loaded (15 min idle)" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("option", { name: /Unload chat model/u }),
+    ).toBeNull();
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Escape",
+    });
+
+    // Switching to a downloaded model with no default voice explicitly clears tts_voice: null.
+    const mossCard = within(section)
+      .getByText("MOSS-TTS-Nano-100M")
+      .closest("[data-tts-model='moss-tts-nano-100m']") as HTMLElement;
     fireEvent.click(
-      await screen.findByRole("option", { name: "MOSS-TTS-Nano-100M" }),
+      within(mossCard).getByRole("button", { name: "Use MOSS-TTS-Nano-100M" }),
     );
     await waitFor(() =>
       expect(fixture.settingsUpdates).toContainEqual({
@@ -772,10 +936,10 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
 
     // Switching engine from local to system via engine select clears tts_voice: null.
     fireEvent.click(
-      within(section).getByRole("combobox", { name: "TTS engine" }),
+      within(section).getByRole("combobox", { name: "Read-aloud engine" }),
     );
     fireEvent.click(
-      await screen.findByRole("option", { name: "System speech" }),
+      await screen.findByRole("option", { name: "System voice" }),
     );
     await waitFor(() =>
       expect(fixture.settingsUpdates).toContainEqual({
@@ -817,15 +981,20 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
         await vi.advanceTimersByTimeAsync(100);
       });
       const section = screen.getByRole("region", { name: "Read aloud" });
+      const qwenCard = within(section)
+        .getByText("Qwen3-TTS 0.6B")
+        .closest(
+          "[data-tts-model='qwen3-tts-0.6b-customvoice']",
+        ) as HTMLElement;
       expect(
-        within(section).getByRole("button", {
+        within(qwenCard).getByRole("button", {
           name: "Download Qwen3-TTS 0.6B",
         }),
       ).toBeEnabled();
 
       // Click Download -> HTTP 202 accepted, snapshot still reports "absent" with stale observed_at.
       fireEvent.click(
-        within(section).getByRole("button", {
+        within(qwenCard).getByRole("button", {
           name: "Download Qwen3-TTS 0.6B",
         }),
       );
@@ -838,10 +1007,10 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
         include_gpu_engine: true,
         model_id: "qwen3-tts-0.6b-customvoice",
       });
-      expect(within(section).getByText("Downloading…")).toBeInTheDocument();
-      expect(within(section).queryByText(/Not downloaded/u)).toBeNull();
+      expect(within(qwenCard).getByText("Downloading…")).toBeInTheDocument();
+      expect(within(qwenCard).queryByText(/Not downloaded/u)).toBeNull();
       expect(
-        within(section).getByRole("button", {
+        within(qwenCard).getByRole("button", {
           name: "Cancel Qwen3-TTS 0.6B",
         }),
       ).toBeEnabled();
@@ -857,7 +1026,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       expect(
         fixture.runtime.server.requestsTo("GET", localTtsPath).length,
       ).toBeGreaterThan(readsAfterAccept);
-      expect(within(section).getByText("Downloading…")).toBeInTheDocument();
+      expect(within(qwenCard).getByText("Downloading…")).toBeInTheDocument();
 
       // Advancing model.state to "downloading" hands off to live download progress cleanly.
       fixture.view = ttsView({
@@ -881,7 +1050,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
         await vi.advanceTimersByTimeAsync(1_600);
       });
       expect(
-        within(section).getByRole("progressbar", {
+        within(qwenCard).getByRole("progressbar", {
           name: /Qwen3-TTS 0\.6B download progress/u,
         }),
       ).toHaveAttribute("aria-valuenow", "50");
@@ -899,7 +1068,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(1_600);
       });
-      expect(within(section).getByText(/^Downloaded ·/u)).toBeInTheDocument();
+      expect(within(qwenCard).getByText("In use")).toBeInTheDocument();
       const readsAtIdle = fixture.runtime.server.requestsTo(
         "GET",
         localTtsPath,
@@ -946,11 +1115,22 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
         await vi.advanceTimersByTimeAsync(100);
       });
       const section = screen.getByRole("region", { name: "Read aloud" });
+      const kokoroCard = within(section)
+        .getByText("Kokoro-82M v1.1-zh")
+        .closest("[data-tts-model='kokoro-v1.1-zh']") as HTMLElement;
+      const qwenCard = within(section)
+        .getByText("Qwen3-TTS 0.6B")
+        .closest(
+          "[data-tts-model='qwen3-tts-0.6b-customvoice']",
+        ) as HTMLElement;
 
-      // 1. Remove accepted (HTTP 202) keeps "Deleting…" and polls until observed_at advances.
+      // 1. Expand Kokoro and click Remove from Computer -> HTTP 202 keeps "Deleting…" until observed_at advances.
       fireEvent.click(
-        within(section).getByRole("button", {
-          name: "Remove Kokoro-82M v1.1-zh",
+        within(kokoroCard).getByRole("button", { name: "Kokoro-82M v1.1-zh" }),
+      );
+      fireEvent.click(
+        within(kokoroCard).getByRole("button", {
+          name: "Remove from Computer Kokoro-82M v1.1-zh",
         }),
       );
       fireEvent.click(
@@ -961,10 +1141,10 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(100);
       });
-      expect(within(section).getByText("Deleting…")).toBeInTheDocument();
+      expect(within(kokoroCard).getByText("Deleting…")).toBeInTheDocument();
       expect(
-        within(section).getByRole("button", {
-          name: "Remove Kokoro-82M v1.1-zh",
+        within(kokoroCard).getByRole("button", {
+          name: "Remove from Computer Kokoro-82M v1.1-zh",
         }),
       ).toBeDisabled();
 
@@ -981,45 +1161,37 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(1_600);
       });
-      expect(within(section).queryByText("Deleting…")).toBeNull();
+      expect(within(kokoroCard).queryByText("Deleting…")).toBeNull();
       expect(
-        within(section).getByRole("button", {
-          name: "Remove Kokoro-82M v1.1-zh",
+        within(kokoroCard).getByRole("button", {
+          name: "Remove from Computer Kokoro-82M v1.1-zh",
         }),
       ).toBeEnabled();
 
-      // 2. Switch to Qwen3-TTS 0.6B (absent) and verify 60s timeout clears stale
-      //    HTTP 202 pending state cleanly (stopping polling with no error banner),
+      // 2. Download Qwen3-TTS 0.6B directly on its card (without changing active model) and verify
+      //    60s timeout clears stale HTTP 202 pending state cleanly (stopping polling with no error banner),
       //    and surfaces the unconfirmed message when the action returned LOCAL_TTS_ACTION_UNCONFIRMED.
       fireEvent.click(
-        within(section).getByRole("combobox", { name: "TTS model" }),
-      );
-      fireEvent.click(screen.getByRole("option", { name: "Qwen3-TTS 0.6B" }));
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(100);
-      });
-
-      fireEvent.click(
-        within(section).getByRole("button", {
+        within(qwenCard).getByRole("button", {
           name: "Download Qwen3-TTS 0.6B",
         }),
       );
       await act(async () => {
         await vi.advanceTimersByTimeAsync(100);
       });
-      expect(within(section).getByText("Downloading…")).toBeInTheDocument();
+      expect(within(qwenCard).getByText("Downloading…")).toBeInTheDocument();
       await act(async () => {
         await vi.advanceTimersByTimeAsync(60_000);
       });
       await act(async () => {
         await vi.advanceTimersByTimeAsync(0);
       });
-      expect(within(section).queryByText("Downloading…")).toBeNull();
+      expect(within(qwenCard).queryByText("Downloading…")).toBeNull();
       expect(
         within(section).queryByText(/did not confirm the action in time/u),
       ).toBeNull();
       expect(
-        within(section).getByRole("button", {
+        within(qwenCard).getByRole("button", {
           name: "Download Qwen3-TTS 0.6B",
         }),
       ).toBeEnabled();
@@ -1047,14 +1219,14 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
         ),
       );
       fireEvent.click(
-        within(section).getByRole("button", {
+        within(qwenCard).getByRole("button", {
           name: "Download Qwen3-TTS 0.6B",
         }),
       );
       await act(async () => {
         await vi.advanceTimersByTimeAsync(100);
       });
-      expect(within(section).getByText("Downloading…")).toBeInTheDocument();
+      expect(within(qwenCard).getByText("Downloading…")).toBeInTheDocument();
       expect(
         within(section).queryByText(/did not confirm the action in time/u),
       ).toBeNull();
@@ -1063,12 +1235,12 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(60_000);
       });
-      expect(within(section).queryByText("Downloading…")).toBeNull();
+      expect(within(qwenCard).queryByText("Downloading…")).toBeNull();
       expect(
         within(section).getByText(/did not confirm the action in time/u),
       ).toBeInTheDocument();
       expect(
-        within(section).getByRole("button", {
+        within(qwenCard).getByRole("button", {
           name: "Download Qwen3-TTS 0.6B",
         }),
       ).toBeEnabled();
@@ -1087,19 +1259,19 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
         ),
       );
       fireEvent.click(
-        within(section).getByRole("button", {
+        within(qwenCard).getByRole("button", {
           name: "Download Qwen3-TTS 0.6B",
         }),
       );
       await act(async () => {
         await vi.advanceTimersByTimeAsync(100);
       });
-      expect(within(section).queryByText("Downloading…")).toBeNull();
+      expect(within(qwenCard).queryByText("Downloading…")).toBeNull();
       expect(
         within(section).getByText(/already running on this Computer/u),
       ).toBeInTheDocument();
       expect(
-        within(section).getByRole("button", {
+        within(qwenCard).getByRole("button", {
           name: "Download Qwen3-TTS 0.6B",
         }),
       ).toBeEnabled();

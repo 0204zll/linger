@@ -923,7 +923,7 @@ describe("VoiceLocalModelsSection", () => {
       }),
     );
     expect(await screen.findByRole("dialog")).toHaveTextContent(
-      "Delete speech model?",
+      "Delete dictation model?",
     );
 
     rerenderComputer(laptopId);

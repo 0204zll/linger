@@ -1,8 +1,4 @@
-import {
-  Download04Icon,
-  LinkSquare02Icon,
-  Mic01Icon,
-} from "@hugeicons/core-free-icons";
+import { Download01Icon, LinkSquare02Icon } from "@hugeicons/core-free-icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useInRouterContext } from "react-router";
@@ -18,6 +14,7 @@ import {
 } from "@/features/apps/provider-key-form";
 import { useDesktopComputer } from "@/features/local-computer/desktop-computer";
 import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
+import { SpeechModelBrandIcon } from "@/features/local-models/local-model-brand-icon";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
@@ -45,6 +42,7 @@ import {
   requiresLicenseDisclosure,
   speechActionErrorCopy,
   speechModelDescription,
+  speechModelDisplayName,
   speechModelQualityLabel,
 } from "@/features/voice-settings/voice-speech-copy";
 import { commonMessages } from "@/i18n/common.messages";
@@ -186,6 +184,10 @@ export function VoiceKeyDialog({
   // Set when the key is saved but the fresh policy did not turn voice on.
   const [turnOnFailed, setTurnOnFailed] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const [pendingLicense, setPendingLicense] = useState<{
+    model: TeamHubLocalSpeechModel;
+    onConfirm: () => void;
+  } | null>(null);
 
   const cloudProvider: TeamHubVoiceProvider =
     selection === "local" ? "soniox" : selection;
@@ -240,121 +242,185 @@ export function VoiceKeyDialog({
       : t(m.title, { provider: details.name });
 
   return (
-    <ModalDialog
-      closeOnBackdrop
-      description={
-        selection !== "local" &&
-        !turnOnFailed &&
-        status?.source === "stored" &&
-        status.can_save !== false
-          ? t(m.keyReplaceHint)
-          : undefined
-      }
-      footer={
-        turnOnFailed ? (
-          <>
-            <Button disabled={retrying} onClick={onClose} tone="secondary">
-              {t(commonMessages.cancel)}
-            </Button>
-            <Button
-              loading={retrying}
-              onClick={() => {
-                setRetrying(true);
-                void turnOn(cloudProvider).finally(() => setRetrying(false));
-              }}
-              tone="primary"
-            >
-              {t(commonMessages.tryAgain)}
-            </Button>
-          </>
-        ) : canSaveForm ? (
-          keyForm.actions
-        ) : undefined
-      }
-      onClose={onClose}
-      size={offerLocal ? "md" : "sm"}
-      title={dialogTitle}
-    >
-      <div className="space-y-4 px-5 py-4 text-sm text-app-body">
-        {turnOnFailed ? (
-          <p role="alert">{t(m.savedButOff)}</p>
-        ) : (
-          <>
-            {options.length > 1 ? (
-              <div
-                aria-label={t(m.voiceProvider)}
-                className="inline-flex w-fit flex-wrap gap-0.5 rounded-lg bg-muted p-0.5"
-                role="radiogroup"
+    <>
+      <ModalDialog
+        closeOnBackdrop
+        description={
+          selection !== "local" &&
+          !turnOnFailed &&
+          status?.source === "stored" &&
+          status.can_save !== false
+            ? t(m.keyReplaceHint)
+            : undefined
+        }
+        footer={
+          turnOnFailed ? (
+            <>
+              <Button disabled={retrying} onClick={onClose} tone="secondary">
+                {t(commonMessages.cancel)}
+              </Button>
+              <Button
+                loading={retrying}
+                onClick={() => {
+                  setRetrying(true);
+                  void turnOn(cloudProvider).finally(() => setRetrying(false));
+                }}
+                tone="primary"
               >
-                {options.map((option) => (
-                  <button
-                    aria-checked={option === selection}
-                    className={`h-7 rounded-md px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none ${
-                      option === selection
-                        ? "bg-card text-foreground shadow-sm"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
-                    key={option}
-                    onClick={() => setSelection(option)}
-                    role="radio"
-                    type="button"
-                  >
-                    {option === "local"
-                      ? `${t(vs.quickSetupLocalTab)} (${t(vs.quickSetupRecommended)})`
-                      : providerDetails[option].name}
-                  </button>
-                ))}
-              </div>
-            ) : null}
+                {t(commonMessages.tryAgain)}
+              </Button>
+            </>
+          ) : canSaveForm ? (
+            keyForm.actions
+          ) : undefined
+        }
+        onClose={onClose}
+        size={offerLocal ? "md" : "sm"}
+        title={dialogTitle}
+      >
+        <div className="space-y-4 px-5 py-4 text-sm text-app-body">
+          {turnOnFailed ? (
+            <p role="alert">{t(m.savedButOff)}</p>
+          ) : (
+            <>
+              {options.length > 1 ? (
+                <div
+                  aria-label={t(m.voiceProvider)}
+                  className="inline-flex w-fit flex-wrap gap-0.5 rounded-lg bg-muted p-0.5"
+                  role="radiogroup"
+                >
+                  {options.map((option) => (
+                    <button
+                      aria-checked={option === selection}
+                      className={`h-7 rounded-md px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none ${
+                        option === selection
+                          ? "bg-card text-foreground shadow-sm"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                      key={option}
+                      onClick={() => setSelection(option)}
+                      role="radio"
+                      type="button"
+                    >
+                      {option === "local"
+                        ? `${t(vs.quickSetupLocalTab)} (${t(vs.quickSetupRecommended)})`
+                        : providerDetails[option].name}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
 
-            {selection === "local" ? (
-              <LocalQuickSetupPanel
-                onClose={onClose}
-                onEnabled={(nextPolicy) => onReady("soniox", nextPolicy)}
-                preferLocal={preferLocal}
-                tenantId={tenantId}
-              />
-            ) : status?.source === "environment" ? (
-              <p className="text-muted-foreground">
-                <RichMessage
-                  message={m.keyFromEnvironmentNotice}
-                  tags={CODE_TAGS}
-                  values={{
-                    provider: details.name,
-                    variable: details.environmentVariable,
-                  }}
+              {selection === "local" ? (
+                <LocalQuickSetupPanel
+                  onClose={onClose}
+                  onEnabled={(nextPolicy) => onReady("soniox", nextPolicy)}
+                  onRequestLicense={(model, onConfirm) =>
+                    setPendingLicense({ model, onConfirm })
+                  }
+                  preferLocal={preferLocal}
+                  tenantId={tenantId}
                 />
-              </p>
-            ) : status?.can_save === false ? (
-              <p className="text-muted-foreground">
-                <RichMessage
-                  message={m.cannotSaveHere}
-                  tags={CODE_TAGS}
-                  values={{
-                    provider: details.name,
-                    storageVariable: STORAGE_VARIABLE,
-                    variable: details.environmentVariable,
-                  }}
-                />
-              </p>
-            ) : (
-              keyForm.fields
-            )}
-          </>
-        )}
-      </div>
-    </ModalDialog>
+              ) : status?.source === "environment" ? (
+                <p className="text-muted-foreground">
+                  <RichMessage
+                    message={m.keyFromEnvironmentNotice}
+                    tags={CODE_TAGS}
+                    values={{
+                      provider: details.name,
+                      variable: details.environmentVariable,
+                    }}
+                  />
+                </p>
+              ) : status?.can_save === false ? (
+                <p className="text-muted-foreground">
+                  <RichMessage
+                    message={m.cannotSaveHere}
+                    tags={CODE_TAGS}
+                    values={{
+                      provider: details.name,
+                      storageVariable: STORAGE_VARIABLE,
+                      variable: details.environmentVariable,
+                    }}
+                  />
+                </p>
+              ) : (
+                keyForm.fields
+              )}
+            </>
+          )}
+        </div>
+      </ModalDialog>
+      {pendingLicense ? (
+        <ModalDialog
+          closeOnBackdrop
+          footer={
+            <div className="flex justify-end gap-2">
+              <Button
+                onClick={() => setPendingLicense(null)}
+                size="compact"
+                tone="secondary"
+              >
+                {t(commonMessages.cancel)}
+              </Button>
+              <Button
+                onClick={() => {
+                  const confirm = pendingLicense.onConfirm;
+                  setPendingLicense(null);
+                  confirm();
+                }}
+                size="compact"
+                tone="primary"
+              >
+                {t(vs.licenseDialogConfirm)}
+              </Button>
+            </div>
+          }
+          onClose={() => setPendingLicense(null)}
+          size="sm"
+          title={t(vs.licenseDialogTitle)}
+        >
+          <div className="space-y-3 px-5 py-4 text-sm text-muted-foreground">
+            <p>
+              {t(vs.licenseDialogBody, {
+                license: formatLicenseDisplayName(pendingLicense.model.license),
+                name: speechModelDisplayName(pendingLicense.model.name),
+              })}
+            </p>
+            <a
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground underline underline-offset-2 hover:text-app-info focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              href={pendingLicense.model.license_url}
+              rel="noopener noreferrer"
+              target="_blank"
+            >
+              <span>
+                {t(vs.licenseDialogViewLink, {
+                  license: formatLicenseDisplayName(
+                    pendingLicense.model.license,
+                  ),
+                })}
+              </span>
+              <Icon icon={LinkSquare02Icon} size={12} />
+            </a>
+          </div>
+        </ModalDialog>
+      ) : null}
+    </>
   );
 }
 
 function LocalQuickSetupPanel({
   onClose,
   onEnabled,
+  onRequestLicense,
   preferLocal = false,
   tenantId,
 }: {
   onClose: () => void;
   onEnabled: (policy: TeamHubVoiceMediaPolicy) => void;
+  onRequestLicense: (
+    model: TeamHubLocalSpeechModel,
+    onConfirm: () => void,
+  ) => void;
   preferLocal?: boolean;
   tenantId: string;
 }) {
@@ -529,6 +595,14 @@ function LocalQuickSetupPanel({
     }
   }, [enablingModelId, t, triggerActivate, watchedModel, watchedObservedAt]);
 
+  function handleDownloadClick(model: TeamHubLocalSpeechModel) {
+    if (requiresLicenseDisclosure(model) && model.state === "absent") {
+      onRequestLicense(model, () => downloadMutation.mutate(model));
+      return;
+    }
+    downloadMutation.mutate(model);
+  }
+
   const models = speechQuery.data?.models ?? [];
 
   return (
@@ -556,29 +630,38 @@ function LocalQuickSetupPanel({
             const isActivating =
               activateModel.isPending && enablingModelId === model.id;
             const percent = formatSpeechDownloadPercent(model.download);
+            const displayName = speechModelDisplayName(model.name);
             const needsDisclosure = requiresLicenseDisclosure(model);
             const licenseName = formatLicenseDisplayName(model.license);
+            const progressBucket =
+              model.download?.step === "verify"
+                ? "verify"
+                : model.download && model.download.done_bytes > 0
+                  ? Math.floor(percent / 25) * 25
+                  : "starting";
+            const liveAnnouncement = isDownloading
+              ? model.download?.step === "verify"
+                ? `${displayName}: ${t(vs.downloadStepVerify)}`
+                : typeof progressBucket === "number"
+                  ? `${displayName}: ${progressBucket}%`
+                  : `${displayName}: ${t(vs.statusDownloading)}`
+              : "";
 
             return (
               <div
-                className="rounded-xl border border-border bg-card"
+                className="overflow-hidden rounded-2xl border border-border/60 bg-card shadow-xs"
                 data-quick-speech-model={model.id}
                 key={model.id}
               >
-                <div className="flex flex-col gap-2.5 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="flex min-w-0 flex-1 items-start gap-2.5">
-                    <span
-                      aria-hidden="true"
-                      className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground"
-                    >
-                      <Icon icon={Mic01Icon} size={15} />
-                    </span>
+                <div className="flex flex-col gap-2.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex min-w-0 flex-1 items-start gap-3">
+                    <SpeechModelBrandIcon modelId={model.id} />
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                         <span className="text-sm font-medium text-foreground">
-                          {model.name}
+                          {displayName}
                         </span>
-                        <span className="inline-flex h-[18px] items-center rounded-sm bg-muted px-1.5 text-[11px] font-medium text-secondary-foreground">
+                        <span className="inline-flex h-5 items-center rounded-md bg-muted/75 px-2 text-[11px] font-medium text-muted-foreground">
                           {speechModelQualityLabel(model, t)}
                         </span>
                         <span className="text-xs tabular-nums text-muted-foreground">
@@ -598,7 +681,7 @@ function LocalQuickSetupPanel({
                     </div>
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-2 pl-10 sm:pl-0">
+                  <div className="flex shrink-0 items-center gap-2 pl-11 sm:pl-0">
                     {isDownloading ? (
                       <Button
                         disabled={
@@ -641,15 +724,13 @@ function LocalQuickSetupPanel({
                     ) : (
                       <Button
                         disabled={Boolean(enablingModelId)}
-                        onClick={() => downloadMutation.mutate(model)}
+                        onClick={() => handleDownloadClick(model)}
                         size="compact"
                         tone={
-                          model.id === "sensevoice-small"
-                            ? "primary"
-                            : "secondary"
+                          model.id === "sensevoice-small" ? "primary" : "subtle"
                         }
                       >
-                        <Icon icon={Download04Icon} size={14} />
+                        <Icon icon={Download01Icon} size={13} />
                         {t(vs.quickSetupDownloadAndEnable)}
                       </Button>
                     )}
@@ -657,10 +738,10 @@ function LocalQuickSetupPanel({
                 </div>
 
                 {isDownloading ? (
-                  <div className="px-3.5 pb-3">
+                  <div className="px-4 pb-3">
                     <div
                       aria-label={t(vs.downloadProgressLabel, {
-                        name: model.name,
+                        name: displayName,
                       })}
                       aria-valuemax={100}
                       aria-valuemin={0}
@@ -669,15 +750,18 @@ function LocalQuickSetupPanel({
                       role="progressbar"
                     >
                       <div
-                        className="h-full rounded-full bg-app-info transition-[width] duration-200"
-                        style={{ width: `${percent}%` }}
+                        className="h-full w-full origin-left rounded-full bg-app-info transition-transform duration-200 motion-reduce:transition-none"
+                        style={{ transform: `scaleX(${percent / 100})` }}
                       />
                     </div>
+                    <span aria-live="polite" className="sr-only">
+                      {liveAnnouncement}
+                    </span>
                   </div>
                 ) : null}
 
                 {needsDisclosure ? (
-                  <div className="border-t border-border/70 bg-muted/25 px-3.5 py-2 text-xs text-muted-foreground">
+                  <div className="border-t border-border/50 bg-muted/25 px-4 py-2 text-xs text-muted-foreground">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                       <a
                         className="inline-flex items-center gap-1 font-medium text-foreground underline decoration-border underline-offset-2 hover:text-app-info"

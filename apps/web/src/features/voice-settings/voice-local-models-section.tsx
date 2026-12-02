@@ -1,6 +1,7 @@
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
+  Download01Icon,
   InformationCircleIcon,
   LinkSquare02Icon,
   RefreshIcon,
@@ -577,12 +578,12 @@ export function VoiceLocalModelsSection({
   ) : null;
 
   const fallbackLeadingCard = leadingRow ? (
-    <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
+    <div className="divide-y divide-border/50 overflow-hidden rounded-2xl border border-border/60 bg-card shadow-xs">
       {leadingRow}
     </div>
   ) : null;
   const fallbackTrailingCard = trailingRow ? (
-    <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
+    <div className="divide-y divide-border/50 overflow-hidden rounded-2xl border border-border/60 bg-card shadow-xs">
       {trailingRow}
     </div>
   ) : null;
@@ -620,7 +621,7 @@ export function VoiceLocalModelsSection({
         {fallbackLeadingCard}
         <div
           aria-busy="true"
-          className="space-y-2.5 rounded-xl border border-border bg-card p-4"
+          className="space-y-2.5 rounded-2xl border border-border/60 bg-card p-4 shadow-xs"
           role="status"
         >
           <Skeleton className="h-5 w-44" />
@@ -809,7 +810,7 @@ export function VoiceLocalModelsSection({
         />
       ) : null}
 
-      <div className="divide-y divide-border/50 overflow-hidden rounded-2xl bg-card shadow-sm">
+      <div className="divide-y divide-border/50 overflow-hidden rounded-2xl border border-border/60 bg-card shadow-xs">
         {leadingRow}
         {models.map((model) => {
           const downloaded =
@@ -1072,6 +1073,19 @@ function SpeechModelRow({
                     ? t(m.statusFailed)
                     : undefined;
 
+  const progressBucket = isVerifying
+    ? "verify"
+    : download && download.done_bytes > 0
+      ? Math.floor(progressPercent / 25) * 25
+      : "starting";
+  const liveAnnouncement = isDownloading
+    ? isVerifying
+      ? `${displayName}: ${t(m.downloadStepVerify)}`
+      : typeof progressBucket === "number"
+        ? `${displayName}: ${progressBucket}%`
+        : `${displayName}: ${t(m.statusDownloading)}`
+    : "";
+
   const rowClasses = cn(
     "overflow-hidden transition-colors duration-150 motion-reduce:transition-none has-[button:focus-visible]:bg-muted/35",
     isFailed || isLoadFailed
@@ -1111,30 +1125,49 @@ function SpeechModelRow({
                 </span>
               </Hint>
             </span>
-            <span className="mt-0.5 flex items-center gap-1.5 text-xs leading-snug tabular-nums text-muted-foreground">
-              {statusDotClass ? (
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "size-1.5 shrink-0 rounded-full",
-                    statusDotClass,
-                  )}
-                />
-              ) : null}
-              {statusLabel ? (
-                <span
-                  className={cn(
-                    isInUse && "font-medium text-app-success",
-                    (isFailed || isLoadFailed) && "text-app-danger",
-                    (isDownloading || isLoading) && "town-shimmer-text",
-                  )}
-                >
-                  {statusLabel}
-                </span>
-              ) : null}
-              {statusLabel ? <span>{"·"}</span> : null}
-              <span>{sizeLabel}</span>
-            </span>
+            {isDownloading ? (
+              <span className="mt-0.5 flex items-start gap-1.5 text-xs leading-snug tabular-nums text-muted-foreground">
+                {statusDotClass ? (
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "mt-1.5 size-1.5 shrink-0 rounded-full",
+                      statusDotClass,
+                    )}
+                  />
+                ) : null}
+                {statusLabel ? (
+                  <span className="min-w-0 town-shimmer-text">
+                    {statusLabel}
+                  </span>
+                ) : null}
+              </span>
+            ) : (
+              <span className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs leading-snug tabular-nums text-muted-foreground">
+                {statusDotClass ? (
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "size-1.5 shrink-0 rounded-full",
+                      statusDotClass,
+                    )}
+                  />
+                ) : null}
+                {statusLabel ? (
+                  <span
+                    className={cn(
+                      isInUse && "font-medium text-app-success",
+                      (isFailed || isLoadFailed) && "text-app-danger",
+                      isLoading && "town-shimmer-text",
+                    )}
+                  >
+                    {statusLabel}
+                  </span>
+                ) : null}
+                {statusLabel ? <span>{"·"}</span> : null}
+                <span>{sizeLabel}</span>
+              </span>
+            )}
           </span>
         </button>
 
@@ -1147,7 +1180,8 @@ function SpeechModelRow({
               size="compact"
               tone="subtle"
             >
-              {t(m.actionDownload)}
+              <Icon icon={Download01Icon} size={13} />
+              <span>{t(m.actionDownload)}</span>
             </Button>
           ) : null}
 
@@ -1178,7 +1212,7 @@ function SpeechModelRow({
           ) : null}
 
           {isInUse && deviceBadge ? (
-            <span className="inline-flex h-6 items-center rounded-full bg-muted/80 px-2 text-[11px] font-medium text-muted-foreground">
+            <span className="inline-flex h-5 items-center rounded-md bg-muted/75 px-2 text-[11px] font-medium text-muted-foreground">
               {deviceBadge}
             </span>
           ) : null}
@@ -1204,7 +1238,7 @@ function SpeechModelRow({
           >
             <Icon
               className={cn(
-                "transition-transform duration-150",
+                "transition-transform duration-150 motion-reduce:transition-none",
                 expanded ? "rotate-0" : "-rotate-90",
               )}
               icon={ArrowDown01Icon}
@@ -1226,13 +1260,16 @@ function SpeechModelRow({
           >
             <div
               className={cn(
-                "h-full rounded-full bg-app-info transition-[width] duration-200",
-                isVerifying && "animate-pulse",
+                "h-full rounded-full bg-app-info transition-[width] duration-200 motion-reduce:transition-none",
+                isVerifying && "animate-pulse motion-reduce:animate-none",
               )}
               data-download-step={download?.step}
               style={{ width: `${progressPercent}%` }}
             />
           </div>
+          <span aria-live="polite" className="sr-only">
+            {liveAnnouncement}
+          </span>
         </div>
       ) : null}
 
@@ -1427,7 +1464,7 @@ function RuntimeFailureCard({
   const detail = model?.error?.message;
   return (
     <div
-      className="rounded-xl border border-[var(--app-status-danger-border)] bg-card p-4"
+      className="rounded-2xl border border-[var(--app-status-danger-border)] bg-card p-5 shadow-xs"
       data-speech-runtime-error=""
       role="alert"
     >
@@ -1505,7 +1542,7 @@ function UnavailableCard({
   const t = useT();
   return (
     <div
-      className="rounded-xl border border-border bg-card p-5"
+      className="rounded-2xl border border-border/60 bg-card p-5 shadow-xs"
       data-tenant-id={tenantId}
     >
       <h3 className="text-sm font-medium text-foreground">{title}</h3>

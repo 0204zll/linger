@@ -22,7 +22,7 @@ import type {
   TeamHubVoiceTtsCoexistPolicy,
   TeamHubVoiceTtsEngine,
 } from "@/features/teamhub/teamhub-types";
-import { useT } from "@/i18n/use-translation";
+import { useTranslation } from "@/i18n/use-translation";
 
 import {
   requestedVoiceModelSnapshot,
@@ -35,13 +35,6 @@ import {
   localTtsQueryKey,
 } from "./voice-settings-queries";
 import {
-  actOnLocalComputerTts,
-  isValidLocalTtsVoiceId,
-  localTtsActionMutationKey,
-  localTtsQueryOptions,
-  refreshLocalComputerTts,
-} from "./voice-tts-queries";
-import {
   formatSpeedBadge,
   formatTtsCoexistHint,
   formatTtsVoiceLabel,
@@ -49,7 +42,9 @@ import {
   isCloningVoice,
   requiresTtsLicenseDisclosure,
   resolveSelectedTtsModel,
+  resolveTtsPreviewSample,
   ttsActionErrorCopy,
+  ttsModelRequiresGpuVram,
 } from "./voice-tts-copy";
 import { TtsModelDialogs, VoiceTtsModelRow } from "./voice-tts-model-row";
 import {
@@ -57,6 +52,14 @@ import {
   type TtsPlaybackState,
   type VoiceTtsPlayer,
 } from "./voice-tts-player";
+import {
+  actOnLocalComputerTts,
+  isValidLocalTtsVoiceId,
+  localTtsActionMutationKey,
+  localTtsQueryOptions,
+  refreshLocalComputerTts,
+} from "./voice-tts-queries";
+import { VoicePicker, type VoicePickerOption } from "./voice-tts-voice-picker";
 
 const SLIDER_DEBOUNCE_MS = 150;
 const MODEL_DEFAULT_VOICE = "__model_default__";
@@ -87,13 +90,13 @@ export interface VoiceTtsSectionProps {
     options?: { forwardTtsConfigure?: boolean },
   ) => void;
   savingSettings: boolean;
+  sectionRef?: React.Ref<HTMLElement>;
   settings: TeamHubVoiceSettings;
   tenantId: string;
 }
 
-interface SystemVoiceOption {
-  readonly label: string;
-  readonly value: string;
+interface SystemVoiceOption extends VoicePickerOption {
+  readonly lang: string;
 }
 
 function readSystemVoices(): SystemVoiceOption[] {
@@ -112,6 +115,7 @@ function readSystemVoices(): SystemVoiceOption[] {
     seen.add(id);
     options.push({
       label: voice.lang ? `${voice.name} (${voice.lang})` : voice.name,
+      lang: voice.lang || "",
       value: id,
     });
   }
@@ -119,9 +123,10 @@ function readSystemVoices(): SystemVoiceOption[] {
 }
 
 /**
- * Bottom "Read aloud" section inside Settings → Voice (approved Variant A:
- * single-page unified flow with inline model download/remove, VRAM coexistence
- * policy, voice selector, speed/volume sliders, and live preview).
+ * Bottom "Read aloud" section inside Settings › Voice (`#read-aloud`):
+ * toggles, engine selection, scannable local read-aloud model cards with
+ * non-mutating inspection, conditional GPU sharing control, grouped voice
+ * selector with inline audition, and speed/volume sliders.
  */
 export function VoiceTtsSection({
   computerId,
@@ -130,15 +135,17 @@ export function VoiceTtsSection({
   localSpeech,
   onUpdateSettings,
   savingSettings,
+  sectionRef,
   settings,
   tenantId,
 }: VoiceTtsSectionProps) {
-  const t = useT();
+  const { language: uiLocale, t } = useTranslation();
   const { client } = useTeamHubRuntime();
   const queryClient = useQueryClient();
 
   const engine: TeamHubVoiceTtsEngine =
     settings.tts_engine ?? DEFAULT_VOICE_SETTINGS.tts_engine ?? "local";
+  const isLegacyCloud = engine === "cloud";
   const coexistPolicy: TeamHubVoiceTtsCoexistPolicy =
     settings.tts_coexist_policy === "keep_both" ? "keep_both" : "yield_to_llm";
   const showReadButton =
@@ -421,14 +428,6 @@ export function VoiceTtsSection({
     },
   });
 
-  const selectedPendingAction = selectedModel
-    ? actionState.getRowPendingAction(selectedModel.id, view)
-    : undefined;
-  const effectivePendingAction =
-    selectedModel && selectedPendingAction
-      ? { action: selectedPendingAction, modelId: selectedModel.id }
-      : null;
-
   function startDownload(
     model: TeamHubLocalTtsModel,
     targetComputerId = computerId,
@@ -477,15 +476,38 @@ export function VoiceTtsSection({
     });
   }
 
-  function handleSelectModel(nextModelId: string) {
-    const model = models.find((item) => item.id === nextModelId);
-    const nextVoice = model?.default_voice ?? model?.voices?.[0]?.id ?? null;
+  // Only explicit "Use" on a downloaded model persists tts_model_id so
+  // inspecting or downloading another model never disrupts active playback.
+  function handleUseModel(model: TeamHubLocalTtsModel) {
+    const nextVoice = model.default_voice ?? model.voices?.[0]?.id ?? null;
+    playerRef.current?.stop();
+    setPlayback({ status: "idle" });
+    setPreviewError(null);
     onUpdateSettings(
       {
-        tts_model_id: nextModelId,
+        tts_model_id: model.id,
         tts_voice: nextVoice,
       },
       { forwardTtsConfigure: true },
+    );
+  }
+
+  function handleChangeEngine(nextEngine: "local" | "system") {
+    playerRef.current?.stop();
+    setPlayback({ status: "idle" });
+    setPreviewError(null);
+    const nextVoice =
+      nextEngine === "local"
+        ? (selectedModel?.default_voice ??
+          selectedModel?.voices?.[0]?.id ??
+          null)
+        : null;
+    onUpdateSettings(
+      {
+        tts_engine: nextEngine,
+        tts_voice: nextVoice,
+      },
+      { forwardTtsConfigure: nextEngine === "local" },
     );
   }
 
@@ -543,6 +565,24 @@ export function VoiceTtsSection({
     () => selectedModel?.voices ?? [],
     [selectedModel?.voices],
   );
+  const localVoiceOptions = useMemo<VoicePickerOption[]>(
+    () =>
+      localVoices.map((voice) => ({
+        label: formatTtsVoiceLabel(voice, t, uiLocale),
+        lang: voice.language,
+        value: voice.id,
+      })),
+    [localVoices, t, uiLocale],
+  );
+  const localVoiceHasMultipleLanguages = useMemo(() => {
+    const langs = new Set<string>();
+    for (const voice of localVoices) {
+      const primary = voice.language?.split(/[-_]/u)[0]?.toLowerCase();
+      if (primary) langs.add(primary);
+    }
+    return langs.size > 1;
+  }, [localVoices]);
+
   const activeLocalVoiceId = useMemo(() => {
     if (
       settings.tts_voice &&
@@ -570,8 +610,21 @@ export function VoiceTtsSection({
     return SYSTEM_DEFAULT_VOICE;
   }, [settings.tts_voice, systemVoices]);
 
+  const activeSystemVoice = useMemo(
+    () => systemVoices.find((voice) => voice.value === activeSystemVoiceId),
+    [activeSystemVoiceId, systemVoices],
+  );
+
   const showCloneReminder =
     engine === "local" && isCloningVoice(activeLocalVoice);
+
+  // Only show GPU coexistence when GPU acceleration is on AND the active local
+  // model actually uses GPU VRAM (hide for CPU-only models such as Kokoro).
+  const showGpuCoexistControl = Boolean(
+    engine === "local" &&
+    settings.use_gpu &&
+    ttsModelRequiresGpuVram(selectedModel),
+  );
 
   const localModelReady = Boolean(
     localSpeech &&
@@ -586,13 +639,11 @@ export function VoiceTtsSection({
     engine === "system" || (engine === "local" && localModelReady);
 
   const previewDisabledHint =
-    engine === "cloud"
-      ? t(m.ttsEngineCloudUnavailable)
-      : engine === "local" && !localModelReady
-        ? computerOffline || !computerId || !localSpeech
-          ? t(m.ttsPreviewNeedsOnlineComputer)
-          : t(m.ttsPreviewNeedsDownload)
-        : undefined;
+    engine === "local" && !localModelReady
+      ? computerOffline || !computerId || !localSpeech
+        ? t(m.ttsPreviewNeedsOnlineComputer)
+        : t(m.ttsPreviewNeedsDownload)
+      : undefined;
 
   async function handleTogglePreview() {
     const player = playerRef.current;
@@ -613,6 +664,13 @@ export function VoiceTtsSection({
           ? undefined
           : activeSystemVoiceId;
 
+    const voiceLanguage =
+      engine === "local" ? activeLocalVoice?.language : activeSystemVoice?.lang;
+    const sampleText = resolveTtsPreviewSample(
+      voiceLanguage,
+      t(m.ttsPreviewSample),
+    );
+
     try {
       await player.play({
         client,
@@ -623,7 +681,7 @@ export function VoiceTtsSection({
         sampleRate: selectedModel?.sample_rate,
         speed: displayedSpeed,
         tenantId,
-        text: t(m.ttsPreviewSample),
+        text: sampleText,
         useGpu: settings.use_gpu,
         voice: voiceParam,
         volume: displayedVolume,
@@ -647,14 +705,28 @@ export function VoiceTtsSection({
     }
   }
 
+  const previewStatusText =
+    playback.status === "synthesizing"
+      ? t(m.ttsPreviewLoading)
+      : playback.status === "playing"
+        ? playback.device
+          ? t(m.ttsPreviewPlayingDevice, {
+              device: playback.device.toUpperCase(),
+            })
+          : t(m.ttsPreviewPlaying)
+        : previewDisabledHint;
+
   return (
     <section
       aria-labelledby="voice-read-aloud-heading"
-      className="space-y-3"
+      className="scroll-mt-4 space-y-3 focus:outline-none"
       data-voice-tts-section
+      id="read-aloud"
+      ref={sectionRef}
+      tabIndex={-1}
     >
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
           <h2
             className="text-base font-medium text-foreground"
             id="voice-read-aloud-heading"
@@ -683,8 +755,8 @@ export function VoiceTtsSection({
         <FormFeedback tone="danger">{actionError}</FormFeedback>
       ) : null}
 
-      <div className="divide-y divide-border/50 rounded-2xl bg-card shadow-sm">
-        {/* Row 1: Read-aloud button toggle */}
+      {/* Card 1: Read-aloud toggles and engine */}
+      <div className="divide-y divide-border/50 rounded-2xl border border-border/60 bg-card shadow-xs">
         <div className="px-4 py-3.5">
           <label className="flex cursor-pointer items-center justify-between gap-4">
             <span className="min-w-0 flex-1">
@@ -711,7 +783,6 @@ export function VoiceTtsSection({
           </label>
         </div>
 
-        {/* Row 2: Auto-read replies toggle */}
         <div className="px-4 py-3.5">
           <label className="flex cursor-pointer items-center justify-between gap-4">
             <span className="min-w-0 flex-1">
@@ -738,7 +809,6 @@ export function VoiceTtsSection({
           </label>
         </div>
 
-        {/* Row 3: TTS engine selector */}
         <div className="space-y-2.5 px-4 py-3.5">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0 flex-1">
@@ -755,122 +825,101 @@ export function VoiceTtsSection({
                 className="w-full"
                 disabled={savingSettings}
                 onValueChange={(nextEngine) => {
-                  const typedEngine = nextEngine as TeamHubVoiceTtsEngine;
-                  playerRef.current?.stop();
-                  setPlayback({ status: "idle" });
-                  setPreviewError(null);
-                  const nextVoice =
-                    typedEngine === "local"
-                      ? (selectedModel?.default_voice ??
-                        selectedModel?.voices?.[0]?.id ??
-                        null)
-                      : null;
-                  onUpdateSettings(
-                    {
-                      tts_engine: typedEngine,
-                      tts_voice: nextVoice,
-                    },
-                    { forwardTtsConfigure: typedEngine === "local" },
-                  );
+                  if (nextEngine === "local" || nextEngine === "system") {
+                    handleChangeEngine(nextEngine);
+                  }
                 }}
-                value={engine}
+                placeholder={t(m.ttsEngineCloudMigrationPlaceholder)}
+                value={isLegacyCloud ? "" : engine}
               >
                 <SelectItem value="local">{t(m.ttsEngineLocal)}</SelectItem>
                 <SelectItem value="system">{t(m.ttsEngineSystem)}</SelectItem>
-                <SelectItem value="cloud">{t(m.ttsEngineCloud)}</SelectItem>
               </Select>
             </div>
           </div>
+
           {engine === "system" ? (
             <p className="text-xs text-muted-foreground">
               {t(m.ttsEngineSystemHint)}
             </p>
-          ) : engine === "cloud" ? (
-            <div className="rounded-xl border border-border/50 bg-muted/25 px-3.5 py-2.5 text-xs text-muted-foreground">
-              {t(m.ttsEngineCloudUnavailable)}
+          ) : isLegacyCloud ? (
+            <div
+              className="flex flex-col gap-3 rounded-xl border border-app-warning/40 bg-app-warning/10 px-3.5 py-3 text-xs text-foreground sm:flex-row sm:items-center sm:justify-between"
+              data-tts-cloud-migration=""
+              role="status"
+            >
+              <div className="min-w-0 space-y-0.5">
+                <p className="font-medium">
+                  {t(m.ttsEngineCloudMigrationTitle)}
+                </p>
+                <p className="leading-relaxed text-muted-foreground">
+                  {t(m.ttsEngineCloudMigrationBody)}
+                </p>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                {localSpeech ? (
+                  <Button
+                    disabled={savingSettings}
+                    onClick={() => handleChangeEngine("local")}
+                    size="compact"
+                    tone="primary"
+                  >
+                    {t(m.ttsSwitchToLocalAction)}
+                  </Button>
+                ) : null}
+                <Button
+                  disabled={savingSettings}
+                  onClick={() => handleChangeEngine("system")}
+                  size="compact"
+                  tone={localSpeech ? "secondary" : "primary"}
+                >
+                  {t(m.ttsSwitchToSystemAction)}
+                </Button>
+              </div>
             </div>
           ) : null}
         </div>
+      </div>
 
-        {/* Row 4: Inline TTS model selector + inline download/remove subrow */}
-        {engine === "local" ? (
-          <VoiceTtsModelRow
-            canAct={canAct}
-            canRefresh={canRefresh}
-            computerId={computerId}
-            computerName={computerName}
-            computerOffline={computerOffline}
-            isError={ttsQuery.isError}
-            isLoading={ttsQuery.isLoading}
-            localSpeech={localSpeech}
-            models={models}
-            onCancel={handleCancel}
-            onDownload={handleDownload}
-            onRefresh={() => {
-              if (computerId) refreshMutation.mutate(computerId);
-            }}
-            onRemoveRequest={(model) => {
-              if (computerId) setDeleteTarget({ computerId, model });
-            }}
-            onRetryQuery={() => void ttsQuery.refetch()}
-            onSelectModel={handleSelectModel}
-            onSwitchToSystem={() =>
-              onUpdateSettings({ tts_engine: "system", tts_voice: null })
-            }
-            pendingAction={effectivePendingAction}
-            refreshing={isRefreshing}
-            selectedModel={selectedModel}
-            tenantId={tenantId}
-            view={view}
-          />
-        ) : null}
+      {/* Card 2: Scannable local read-aloud model cards */}
+      {engine === "local" ? (
+        <VoiceTtsModelRow
+          activeModelId={selectedModel?.id}
+          canAct={canAct}
+          canRefresh={canRefresh}
+          computerId={computerId}
+          computerName={computerName}
+          computerOffline={computerOffline}
+          getRowPendingAction={(modelId) =>
+            actionState.getRowPendingAction(modelId, view)
+          }
+          isError={ttsQuery.isError}
+          isLoading={ttsQuery.isLoading}
+          localSpeech={localSpeech}
+          models={models}
+          onCancel={handleCancel}
+          onDownload={handleDownload}
+          onRefresh={() => {
+            if (computerId) refreshMutation.mutate(computerId);
+          }}
+          onRemoveRequest={(model) => {
+            if (computerId) setDeleteTarget({ computerId, model });
+          }}
+          onRetryQuery={() => void ttsQuery.refetch()}
+          onSwitchToSystem={() => handleChangeEngine("system")}
+          onUseModel={handleUseModel}
+          refreshing={isRefreshing}
+          savingSettings={savingSettings}
+          tenantId={tenantId}
+          view={view}
+        />
+      ) : null}
 
-        {/* Row 5: Keep chat model loaded coexistence policy */}
-        {engine === "local" ? (
-          <div className="space-y-2 px-4 py-3.5">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div className="min-w-0 flex-1">
-                <p className="text-sm font-medium text-foreground">
-                  {t(m.ttsCoexistLabel)}
-                </p>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  {t(m.ttsCoexistDescription)}
-                </p>
-              </div>
-              <div className="shrink-0 sm:w-80">
-                <Select
-                  aria-label={t(m.ttsCoexistLabel)}
-                  className="w-full"
-                  disabled={savingSettings}
-                  onValueChange={(nextPolicy) =>
-                    onUpdateSettings(
-                      {
-                        tts_coexist_policy:
-                          nextPolicy as TeamHubVoiceTtsCoexistPolicy,
-                      },
-                      { forwardTtsConfigure: true },
-                    )
-                  }
-                  value={coexistPolicy}
-                >
-                  <SelectItem value="yield_to_llm">
-                    {t(m.ttsCoexistYieldToLlm)}
-                  </SelectItem>
-                  <SelectItem value="keep_both">
-                    {t(m.ttsCoexistKeepBoth)}
-                  </SelectItem>
-                </Select>
-              </div>
-            </div>
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              {formatTtsCoexistHint(selectedModel, coexistPolicy, t)}
-            </p>
-          </div>
-        ) : null}
-
-        {/* Row 6: Voice selector + GB 45438-2025 cloning compliance reminder */}
-        {engine !== "cloud" ? (
-          <div className="space-y-3 px-4 py-3.5">
+      {/* Card 3: Voice + inline audition, speed, volume, and conditional GPU sharing */}
+      {!isLegacyCloud ? (
+        <div className="divide-y divide-border/50 rounded-2xl border border-border/60 bg-card shadow-xs">
+          {/* Voice selector + inline Preview button on the SAME row */}
+          <div className="space-y-2.5 px-4 py-3.5" data-tts-voice-row="">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0 flex-1">
                 <p className="text-sm font-medium text-foreground">
@@ -882,63 +931,100 @@ export function VoiceTtsSection({
                     : t(m.ttsVoiceDescriptionSystem)}
                 </p>
               </div>
-              <div className="shrink-0 sm:w-72">
-                {engine === "local" ? (
-                  <Select
-                    aria-label={t(m.ttsVoiceLabel)}
-                    className="w-full"
-                    disabled={savingSettings || localVoices.length === 0}
-                    onValueChange={(nextVoice) =>
-                      onUpdateSettings(
-                        {
+              <div className="flex min-w-0 flex-wrap items-center gap-2 sm:flex-nowrap">
+                <div className="min-w-0 flex-1 sm:w-64 sm:flex-none">
+                  {engine === "local" ? (
+                    <VoicePicker
+                      aria-label={t(m.ttsVoiceLabel)}
+                      className="w-full"
+                      defaultOption={
+                        localVoices.length === 0
+                          ? {
+                              label: t(m.ttsVoiceModelDefault),
+                              value: MODEL_DEFAULT_VOICE,
+                            }
+                          : undefined
+                      }
+                      disabled={savingSettings || localVoices.length === 0}
+                      groupByLanguage={localVoiceHasMultipleLanguages}
+                      onValueChange={(nextVoice) =>
+                        onUpdateSettings(
+                          {
+                            tts_voice:
+                              nextVoice === MODEL_DEFAULT_VOICE
+                                ? null
+                                : nextVoice,
+                          },
+                          { forwardTtsConfigure: true },
+                        )
+                      }
+                      options={localVoiceOptions}
+                      placeholder={t(m.ttsVoiceUnavailable)}
+                      uiLocale={uiLocale}
+                      value={activeLocalVoiceId}
+                    />
+                  ) : (
+                    <VoicePicker
+                      aria-label={t(m.ttsVoiceLabel)}
+                      className="w-full"
+                      defaultOption={{
+                        label: t(m.ttsVoiceSystemDefault),
+                        value: SYSTEM_DEFAULT_VOICE,
+                      }}
+                      disabled={savingSettings}
+                      groupByLanguage
+                      onValueChange={(nextVoice) =>
+                        onUpdateSettings({
                           tts_voice:
-                            nextVoice === MODEL_DEFAULT_VOICE
+                            nextVoice === SYSTEM_DEFAULT_VOICE
                               ? null
                               : nextVoice,
-                        },
-                        { forwardTtsConfigure: true },
-                      )
-                    }
-                    placeholder={t(m.ttsVoiceUnavailable)}
-                    value={activeLocalVoiceId}
-                  >
-                    {localVoices.length === 0 ? (
-                      <SelectItem value={MODEL_DEFAULT_VOICE}>
-                        {t(m.ttsVoiceModelDefault)}
-                      </SelectItem>
-                    ) : (
-                      localVoices.map((voice) => (
-                        <SelectItem key={voice.id} value={voice.id}>
-                          {formatTtsVoiceLabel(voice)}
-                        </SelectItem>
-                      ))
-                    )}
-                  </Select>
-                ) : (
-                  <Select
-                    aria-label={t(m.ttsVoiceLabel)}
-                    className="w-full"
-                    disabled={savingSettings}
-                    onValueChange={(nextVoice) =>
-                      onUpdateSettings({
-                        tts_voice:
-                          nextVoice === SYSTEM_DEFAULT_VOICE ? null : nextVoice,
-                      })
-                    }
-                    value={activeSystemVoiceId}
-                  >
-                    <SelectItem value={SYSTEM_DEFAULT_VOICE}>
-                      {t(m.ttsVoiceSystemDefault)}
-                    </SelectItem>
-                    {systemVoices.map((voice) => (
-                      <SelectItem key={voice.value} value={voice.value}>
-                        {voice.label}
-                      </SelectItem>
-                    ))}
-                  </Select>
-                )}
+                        })
+                      }
+                      options={systemVoices}
+                      uiLocale={uiLocale}
+                      value={activeSystemVoiceId}
+                    />
+                  )}
+                </div>
+
+                <Button
+                  className="shrink-0"
+                  disabled={!canPreview && playback.status === "idle"}
+                  onClick={() => void handleTogglePreview()}
+                  size="compact"
+                  tone={playback.status === "idle" ? "secondary" : "primary"}
+                >
+                  {playback.status === "playing" ? (
+                    <PreviewWave />
+                  ) : (
+                    <Icon
+                      icon={playback.status === "idle" ? PlayIcon : StopIcon}
+                      size={13}
+                    />
+                  )}
+                  <span>
+                    {playback.status === "idle"
+                      ? t(m.ttsPreviewAction)
+                      : t(m.ttsPreviewStop)}
+                  </span>
+                </Button>
               </div>
             </div>
+
+            {previewStatusText ? (
+              <p
+                aria-live="polite"
+                className="text-xs text-muted-foreground"
+                role="status"
+              >
+                {previewStatusText}
+              </p>
+            ) : null}
+
+            {previewError ? (
+              <FormFeedback tone="danger">{previewError}</FormFeedback>
+            ) : null}
 
             {showCloneReminder ? (
               <div
@@ -959,132 +1045,131 @@ export function VoiceTtsSection({
               </div>
             ) : null}
           </div>
-        ) : null}
 
-        {/* Row 7: Speed slider */}
-        <div className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-medium text-foreground">
-              {t(m.ttsSpeedLabel)}
-            </p>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              {t(m.ttsSpeedDescription)}
-            </p>
-          </div>
-          <div className="flex shrink-0 items-center gap-3 sm:w-64">
-            <input
-              aria-label={t(m.ttsSpeedLabel)}
-              aria-valuetext={formatSpeedBadge(displayedSpeed)}
-              className="voice-range-slider flex-1"
-              max={2}
-              min={0.5}
-              onBlur={() => {
-                if (draftSpeed && draftSpeed.base === savedSpeed) {
-                  commitSpeed(draftSpeed.value);
-                }
-              }}
-              onChange={(event) =>
-                handleSpeedChange(Number(event.target.value))
-              }
-              onPointerUp={() => {
-                if (draftSpeed && draftSpeed.base === savedSpeed) {
-                  commitSpeed(draftSpeed.value);
-                }
-              }}
-              step={0.05}
-              type="range"
-              value={displayedSpeed}
-            />
-            <span className="w-12 text-right font-mono text-xs font-medium tabular-nums text-foreground">
-              {formatSpeedBadge(displayedSpeed)}
-            </span>
-          </div>
-        </div>
-
-        {/* Row 8: Volume slider */}
-        <div className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-medium text-foreground">
-              {t(m.ttsVolumeLabel)}
-            </p>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              {t(m.ttsVolumeDescription)}
-            </p>
-          </div>
-          <div className="flex shrink-0 items-center gap-3 sm:w-64">
-            <input
-              aria-label={t(m.ttsVolumeLabel)}
-              aria-valuetext={formatVolumeBadge(displayedVolume)}
-              className="voice-range-slider flex-1"
-              max={100}
-              min={0}
-              onBlur={() => {
-                if (draftVolume && draftVolume.base === savedVolume) {
-                  commitVolume(draftVolume.value);
-                }
-              }}
-              onChange={(event) =>
-                handleVolumeChange(Number(event.target.value))
-              }
-              onPointerUp={() => {
-                if (draftVolume && draftVolume.base === savedVolume) {
-                  commitVolume(draftVolume.value);
-                }
-              }}
-              step={5}
-              type="range"
-              value={displayedVolume}
-            />
-            <span className="w-12 text-right font-mono text-xs font-medium tabular-nums text-foreground">
-              {formatVolumeBadge(displayedVolume)}
-            </span>
-          </div>
-        </div>
-
-        {/* Row 9: Preview voice */}
-        <div className="space-y-2.5 px-4 py-3.5">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          {/* Speed slider */}
+          <div className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0 flex-1">
               <p className="text-sm font-medium text-foreground">
-                {t(m.ttsPreviewLabel)}
+                {t(m.ttsSpeedLabel)}
               </p>
               <p className="mt-0.5 text-xs text-muted-foreground">
-                {playback.status === "synthesizing"
-                  ? t(m.ttsPreviewLoading)
-                  : playback.status === "playing"
-                    ? playback.device
-                      ? t(m.ttsPreviewPlayingDevice, {
-                          device: playback.device.toUpperCase(),
-                        })
-                      : t(m.ttsPreviewPlaying)
-                    : (previewDisabledHint ?? t(m.ttsPreviewDescription))}
+                {t(m.ttsSpeedDescription)}
               </p>
             </div>
-            <div className="shrink-0">
-              <Button
-                disabled={!canPreview && playback.status === "idle"}
-                onClick={() => void handleTogglePreview()}
-                size="compact"
-                tone={playback.status === "idle" ? "secondary" : "primary"}
-              >
-                <Icon
-                  icon={playback.status === "idle" ? PlayIcon : StopIcon}
-                  size={13}
-                />
-                <span>
-                  {playback.status === "idle"
-                    ? t(m.ttsPreviewAction)
-                    : t(m.ttsPreviewStop)}
-                </span>
-              </Button>
+            <div className="flex shrink-0 items-center gap-3 sm:w-64">
+              <input
+                aria-label={t(m.ttsSpeedLabel)}
+                aria-valuetext={formatSpeedBadge(displayedSpeed)}
+                className="voice-range-slider flex-1"
+                max={2}
+                min={0.5}
+                onBlur={() => {
+                  if (draftSpeed && draftSpeed.base === savedSpeed) {
+                    commitSpeed(draftSpeed.value);
+                  }
+                }}
+                onChange={(event) =>
+                  handleSpeedChange(Number(event.target.value))
+                }
+                onPointerUp={() => {
+                  if (draftSpeed && draftSpeed.base === savedSpeed) {
+                    commitSpeed(draftSpeed.value);
+                  }
+                }}
+                step={0.05}
+                type="range"
+                value={displayedSpeed}
+              />
+              <span className="w-12 text-right font-mono text-xs font-medium tabular-nums text-foreground">
+                {formatSpeedBadge(displayedSpeed)}
+              </span>
             </div>
           </div>
 
-          {previewError ? (
-            <FormFeedback tone="danger">{previewError}</FormFeedback>
+          {/* Volume slider */}
+          <div className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-medium text-foreground">
+                {t(m.ttsVolumeLabel)}
+              </p>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {t(m.ttsVolumeDescription)}
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-3 sm:w-64">
+              <input
+                aria-label={t(m.ttsVolumeLabel)}
+                aria-valuetext={formatVolumeBadge(displayedVolume)}
+                className="voice-range-slider flex-1"
+                max={100}
+                min={0}
+                onBlur={() => {
+                  if (draftVolume && draftVolume.base === savedVolume) {
+                    commitVolume(draftVolume.value);
+                  }
+                }}
+                onChange={(event) =>
+                  handleVolumeChange(Number(event.target.value))
+                }
+                onPointerUp={() => {
+                  if (draftVolume && draftVolume.base === savedVolume) {
+                    commitVolume(draftVolume.value);
+                  }
+                }}
+                step={5}
+                type="range"
+                value={displayedVolume}
+              />
+              <span className="w-12 text-right font-mono text-xs font-medium tabular-nums text-foreground">
+                {formatVolumeBadge(displayedVolume)}
+              </span>
+            </div>
+          </div>
+
+          {/* GPU coexistence policy — shown only for GPU-VRAM models when Use GPU is on */}
+          {showGpuCoexistControl ? (
+            <div className="space-y-2 px-4 py-3.5" data-tts-gpu-coexist="">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-medium text-foreground">
+                    {t(m.ttsCoexistLabel)}
+                  </p>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    {t(m.ttsCoexistDescription)}
+                  </p>
+                </div>
+                <div className="shrink-0 sm:w-80">
+                  <Select
+                    aria-label={t(m.ttsCoexistLabel)}
+                    className="w-full"
+                    disabled={savingSettings}
+                    onValueChange={(nextPolicy) =>
+                      onUpdateSettings(
+                        {
+                          tts_coexist_policy:
+                            nextPolicy as TeamHubVoiceTtsCoexistPolicy,
+                        },
+                        { forwardTtsConfigure: true },
+                      )
+                    }
+                    value={coexistPolicy}
+                  >
+                    <SelectItem value="yield_to_llm">
+                      {t(m.ttsCoexistYieldToLlm)}
+                    </SelectItem>
+                    <SelectItem value="keep_both">
+                      {t(m.ttsCoexistKeepBoth)}
+                    </SelectItem>
+                  </Select>
+                </div>
+              </div>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {formatTtsCoexistHint(selectedModel, coexistPolicy, t)}
+              </p>
+            </div>
           ) : null}
         </div>
-      </div>
+      ) : null}
 
       <TtsModelDialogs
         deleteTarget={activeDeleteTarget?.model ?? null}
@@ -1100,5 +1185,19 @@ export function VoiceTtsSection({
         }}
       />
     </section>
+  );
+}
+
+function PreviewWave() {
+  return (
+    <span
+      aria-hidden="true"
+      className="inline-flex h-3 items-end gap-0.5"
+      data-tts-preview-wave=""
+    >
+      <span className="h-2 w-0.5 animate-pulse rounded-full bg-current motion-reduce:animate-none" />
+      <span className="h-3 w-0.5 animate-pulse rounded-full bg-current [animation-delay:120ms] motion-reduce:animate-none" />
+      <span className="h-1.5 w-0.5 animate-pulse rounded-full bg-current [animation-delay:240ms] motion-reduce:animate-none" />
+    </span>
   );
 }

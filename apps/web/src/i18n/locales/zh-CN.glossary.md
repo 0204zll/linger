@@ -78,7 +78,18 @@ elsewhere.
 | Meeting notes                 | 会议纪要                   |                                                   |
 | Meeting summary               | 会议摘要                   |                                                   |
 | Voice Mode                    | 语音模式                   |                                                   |
-| Dictation                     | 听写                       | Speaking text into a note or the composer.        |
+| Dictation                     | 听写                       | Speaking text into a note, chat, or meeting.      |
+| Dictation model               | 听写模型                   | Local speech-to-text model.                       |
+| Cloud dictation (Soniox)      | 云端听写（Soniox）         | Avoid bare `Soniox 云端`.                         |
+| Read aloud                    | 朗读                       | Reading Agent replies aloud (avoid bare `TTS`).   |
+| Read-aloud engine             | 朗读引擎                   | Avoid `TTS 引擎`.                                 |
+| Read-aloud model              | 朗读模型                   | Avoid `TTS 模型`.                                 |
+| On-device (Local)             | 本地模型                   | Local read-aloud engine option.                   |
+| System voice                  | 系统语音                   | OS/browser built-in read-aloud voice.             |
+| Voice (of Read aloud)         | 音色                       | A speaker voice inside a read-aloud engine.       |
+| Preview (a voice)             | 试听                       | Auditioning a voice sample.                       |
+| Share GPU with chat model     | 与对话模型共享 GPU         | GPU memory coexistence setting for local models.  |
+| Voice cloning consent         | 声音克隆授权提示           | Keep regulatory numbers out of the headline.      |
 | Recording (of a meeting)      | 录音                       | The audio of a meeting.                           |
 | Summary (of a meeting)        | 摘要                       |                                                   |
 | Topics (of a meeting)         | 议题                       | Wiki Topics are 主题.                             |
@@ -219,7 +230,7 @@ elsewhere.
 | Drafting                      | 正在起草                   |                                                   |
 | Original file                 | 原文件                     |                                                   |
 | Float (a window)              | 悬浮                       | The floating Voice Mode window.                   |
-| Live voice                    | 实时语音                   |                                                   |
+| Live Voice                    | 实时语音                   | Real-time two-way voice (avoid `Grok`).           |
 | Speaker                       | 发言人                     |                                                   |
 | ASR provider                  | ASR 服务商                 | `语音服务商` is the Voice provider.               |
 | Selection (for Voice Mode)    | 选中内容                   | Text a person points Voice Mode at.               |
