@@ -27,6 +27,7 @@ const (
 	transcriptRecoveryBaseTimeout     = 10 * time.Minute
 	transcriptRecoveryFailureBudget   = 8
 	transcriptRecoveryUnavailableCode = "asr_recovery_unavailable"
+	localRecoveryForegroundYieldDelay = 15 * time.Second
 )
 
 func transcriptRecoveryTimeout(sourceDurationMS int64) time.Duration {
@@ -36,6 +37,7 @@ func transcriptRecoveryTimeout(sourceDurationMS int64) time.Duration {
 var errRecoveryWordTimingRequired = errors.New("archive overlap needs word timing")
 var errRecoveryBlockDiscontinuous = errors.New("recovery block does not continue the source cursor")
 var errRecoverySpliceConflict = errors.New("archive overlap cannot be aligned")
+var errLocalSpeechYieldForeground = errors.New("local speech recovery yielded to foreground voice activity")
 
 func (s *Service) queueTranscriptRecovery(ctx context.Context, job store.GetVoiceMediaMaterializationContextRow, duration int64) error {
 	tx, err := s.pool.Begin(ctx)
@@ -83,6 +85,17 @@ func (s *Service) recoverTranscriptStep(ctx context.Context, captureID string) (
 	if err == nil {
 		return JobDone, nil
 	}
+	if errors.Is(err, errLocalSpeechYieldForeground) {
+		cleanupCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer stop()
+		if deferErr := s.queries.DeferVoiceTranscriptRecovery(cleanupCtx, store.DeferVoiceTranscriptRecoveryParams{
+			CaptureSessionID: job.ID,
+			RetryDelay:       durationInterval(localRecoveryForegroundYieldDelay),
+		}); deferErr != nil {
+			return jobErrorWait, deferErr
+		}
+		return localRecoveryForegroundYieldDelay, nil
+	}
 	status, code := "pending", transcriptRecoveryUnavailableCode
 	var constraint *pgconn.PgError
 	if errors.Is(err, voicetranscription.ErrProviderRejected) || errors.Is(err, voicetranscription.ErrInvalidInput) || errors.Is(err, voicetranscription.ErrInvalidProviderPayload) || errors.Is(err, voicetranscription.ErrInvalidProviderResponse) || errors.Is(err, pgx.ErrNoRows) || (errors.As(err, &constraint) && constraint.Code == "23505") {
@@ -128,12 +141,32 @@ func (s *Service) recoverTranscript(ctx context.Context, provider recoveryAudioP
 	if err != nil {
 		return err
 	}
-	asr, blockOpts, concurrency, ready, err := s.resolveArchiveRecovery(ctx, captureID)
+	speechCfg, err := s.captureSpeechConfig(ctx, captureID)
+	if err != nil {
+		return err
+	}
+	asr, blockOpts, concurrency, ready, err := s.resolveArchiveRecoveryForSpeech(ctx, speechCfg)
 	if err != nil {
 		return err
 	}
 	if !ready || asr == nil {
 		return voicetranscription.ErrProviderNotConfigured
+	}
+	var shouldYield func(context.Context) error
+	if speechCfg.Provider == "local" && s.pool != nil {
+		shouldYield = func(checkCtx context.Context) error {
+			busy, busyErr := s.queries.HasForegroundLocalSpeechActivity(checkCtx, store.HasForegroundLocalSpeechActivityParams{
+				ComputerID:       speechCfg.ComputerID,
+				ExcludeCaptureID: captureID,
+			})
+			if busyErr == nil && busy {
+				return errLocalSpeechYieldForeground
+			}
+			return nil
+		}
+		if err := shouldYield(ctx); err != nil {
+			return err
+		}
 	}
 	if plan == nil {
 		if plan, err = s.planCaptureRecovery(ctx, capture, total); err != nil {
@@ -171,7 +204,7 @@ func (s *Service) recoverTranscript(ctx context.Context, provider recoveryAudioP
 		if err := skip(span.Start); err != nil {
 			return err
 		}
-		local, err := s.transcribeRecoveryBlocks(ctx, audio.file, captureID, cursor, span.End, accountID, asr, blockOpts, concurrency)
+		local, err := s.transcribeRecoveryBlocks(ctx, audio.file, captureID, cursor, span.End, accountID, asr, blockOpts, concurrency, shouldYield)
 		if err != nil {
 			return err
 		}
@@ -200,10 +233,16 @@ func (s *Service) transcribeRecoveryBlocks(
 	asr voicetranscription.ArchiveTranscriber,
 	blockOpts recoveryBlockOptions,
 	concurrency int,
+	shouldYield func(context.Context) error,
 ) ([]recoveryBlock, error) {
 	var blocks []recoveryBlock
 	var merged []voicetranscription.StreamingResult
 	transcribe := func(ctx context.Context, cursor, _ int64) (recoveryBlock, error) {
+		if shouldYield != nil {
+			if err := shouldYield(ctx); err != nil {
+				return recoveryBlock{}, err
+			}
+		}
 		if _, err := s.queries.GetCaptureSessionForAccount(ctx, store.GetCaptureSessionForAccountParams{ID: captureID, AccountID: pgtype.Text{String: accountID, Valid: true}}); err != nil {
 			return recoveryBlock{}, err
 		}

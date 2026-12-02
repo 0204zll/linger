@@ -2031,6 +2031,7 @@ type VoiceSession struct {
 	NextMediaEpoch             int32              `json:"next_media_epoch"`
 	SpeechConfig               []byte             `json:"speech_config"`
 	Client                     string             `json:"client"`
+	StatusChangedAt            pgtype.Timestamptz `json:"status_changed_at"`
 }
 
 type VoiceSetting struct {

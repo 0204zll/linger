@@ -454,7 +454,7 @@ func (q *Queries) GetVoiceLiveReplyAgent(ctx context.Context, arg GetVoiceLiveRe
 }
 
 const getVoiceLiveReplySessionContext = `-- name: GetVoiceLiveReplySessionContext :one
-SELECT voice.id, voice.tenant_id, voice.room_id, voice.created_by_actor_id, voice.status, voice.provider_room_name, voice.participant_identity, voice.credential_generation, voice.last_failure_code, voice.created_at, voice.updated_at, voice.closed_at, voice.latest_partial_text, voice.latest_partial_start_offset_ms, voice.latest_partial_end_offset_ms, voice.latest_partial_updated_at, voice.last_input_started_ms, voice.last_input_ended_ms, voice.purpose, voice.auth_session_id, voice.live_agent_actor_id, voice.live_lease_until, voice.next_media_epoch, voice.speech_config, voice.client,actor.account_id
+SELECT voice.id, voice.tenant_id, voice.room_id, voice.created_by_actor_id, voice.status, voice.provider_room_name, voice.participant_identity, voice.credential_generation, voice.last_failure_code, voice.created_at, voice.updated_at, voice.closed_at, voice.latest_partial_text, voice.latest_partial_start_offset_ms, voice.latest_partial_end_offset_ms, voice.latest_partial_updated_at, voice.last_input_started_ms, voice.last_input_ended_ms, voice.purpose, voice.auth_session_id, voice.live_agent_actor_id, voice.live_lease_until, voice.next_media_epoch, voice.speech_config, voice.client, voice.status_changed_at,actor.account_id
 FROM voice_sessions voice
 JOIN actors actor
   ON actor.id=voice.created_by_actor_id AND actor.tenant_id=voice.tenant_id AND actor.kind='human'
@@ -491,6 +491,7 @@ type GetVoiceLiveReplySessionContextRow struct {
 	NextMediaEpoch             int32              `json:"next_media_epoch"`
 	SpeechConfig               []byte             `json:"speech_config"`
 	Client                     string             `json:"client"`
+	StatusChangedAt            pgtype.Timestamptz `json:"status_changed_at"`
 	AccountID                  pgtype.Text        `json:"account_id"`
 }
 
@@ -525,6 +526,7 @@ func (q *Queries) GetVoiceLiveReplySessionContext(ctx context.Context, voiceSess
 		&i.NextMediaEpoch,
 		&i.SpeechConfig,
 		&i.Client,
+		&i.StatusChangedAt,
 		&i.AccountID,
 	)
 	return i, err

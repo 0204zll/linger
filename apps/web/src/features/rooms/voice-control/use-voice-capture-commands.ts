@@ -17,6 +17,7 @@ import {
 import {
   elapsedSessionMS,
   isActiveCapture,
+  isForegroundCapture,
   isRetryableVoiceRequestError,
   voiceTargetRoomPath,
 } from "./voice-control-helpers";
@@ -71,7 +72,10 @@ export function useVoiceCaptureCommands({
       controller.signal.throwIfAborted();
       const session = refs.voiceSessionRef.current;
       if (!session) throw new Error("VoiceSession is unavailable");
-      if (refs.captureRef.current && isActiveCapture(refs.captureRef.current))
+      if (
+        refs.captureRef.current &&
+        isForegroundCapture(refs.captureRef.current)
+      )
         return refs.captureRef.current;
       // Pausing mutes the shared microphone, and that outlives the Capture it
       // paused; a new Capture starts with the microphone on, as its window shows.
@@ -113,7 +117,7 @@ export function useVoiceCaptureCommands({
         refs.startPromiseRef.current = undefined;
         if (
           refs.mountedRef.current &&
-          !isActiveCapture(refs.captureRef.current)
+          !isForegroundCapture(refs.captureRef.current)
         )
           setCaptureSyncStatus("idle");
       }
@@ -139,7 +143,8 @@ export function useVoiceCaptureCommands({
     const previous = refs.captureRef.current;
     if (
       !previous ||
-      isActiveCapture(previous) ||
+      isForegroundCapture(previous) ||
+      previous.status === "finalizing" ||
       previous.status === "recovering"
     ) {
       await startCapture();
@@ -165,11 +170,7 @@ export function useVoiceCaptureCommands({
 
   const stopCapture = useCallback(() => {
     const capture = refs.captureRef.current;
-    if (
-      !capture ||
-      !isActiveCapture(capture) ||
-      capture.status === "finalizing"
-    )
+    if (!capture || !isForegroundCapture(capture))
       return Promise.resolve(capture);
     if (refs.stopPromiseRef.current?.captureId === capture.id)
       return refs.stopPromiseRef.current.promise;
@@ -190,7 +191,7 @@ export function useVoiceCaptureCommands({
       } catch (error) {
         if (!refs.mountedRef.current) throw error;
         const current = refs.captureRef.current;
-        if (current?.id !== capture.id || !isActiveCapture(current))
+        if (current?.id !== capture.id || !isForegroundCapture(current))
           return current;
         try {
           stopped = await requests.run((signal) =>
@@ -210,7 +211,7 @@ export function useVoiceCaptureCommands({
       if (
         refs.mountedRef.current &&
         refs.captureRef.current?.id === capture.id &&
-        isActiveCapture(refs.captureRef.current)
+        isForegroundCapture(refs.captureRef.current)
       )
         setCapture(stopped);
       return refs.captureRef.current;

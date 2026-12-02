@@ -205,6 +205,10 @@ type dictationCommitProvider interface {
 	CommitDictationTurn(context.Context, providerSession, string) error
 }
 
+type publisherDisconnector interface {
+	DisconnectPublisher(context.Context, providerSession) error
+}
+
 type materializer interface {
 	Materialize(context.Context, MaterializeRequest) (MaterializedAudio, error)
 }

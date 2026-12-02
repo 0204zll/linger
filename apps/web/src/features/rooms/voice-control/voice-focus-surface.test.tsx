@@ -817,9 +817,85 @@ describe("VoiceFocusSurface", () => {
     expect(screen.getByRole("status")).toHaveTextContent(
       "Generating recording and transcript files",
     );
+    expect(
+      screen.getByRole("button", { name: "Start new recording" }),
+    ).toBeEnabled();
     clickStop();
     await vi.waitFor(() => expect(onExit).toHaveBeenCalledOnce());
     expect(stopCapture).not.toHaveBeenCalled();
+  });
+
+  it("offers Start new recording during active recovery attempts and background finalizing, but not when Stop failed", async () => {
+    const startNewCapture = vi.fn(async () => undefined);
+    const runtime = createTestTeamHubRuntime();
+    const { rerender } = render(
+      <TeamHubRuntimeProvider runtime={runtime}>
+        <VoiceControlContext.Provider
+          value={voiceValue({
+            captureState: {
+              capture: {
+                ...capture(),
+                status: "recovering",
+                transcript_recovery_status: "running",
+                transcript_recovery_attempt: 2,
+                transcript_recovery_max_attempts: 8,
+              },
+              status: "recovering",
+            },
+            listenerStatus: "disabled",
+            startNewCapture,
+          })}
+        >
+          <VoiceFocusSurface onExit={vi.fn()} />
+        </VoiceControlContext.Provider>
+      </TeamHubRuntimeProvider>,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Start new recording" }),
+    );
+    await vi.waitFor(() => expect(startNewCapture).toHaveBeenCalledOnce());
+
+    rerender(
+      <TeamHubRuntimeProvider runtime={runtime}>
+        <VoiceControlContext.Provider
+          value={voiceValue({
+            captureState: {
+              capture: { ...capture(), status: "finalizing" },
+              status: "finalizing",
+            },
+            listenerStatus: "disabled",
+            startNewCapture,
+          })}
+        >
+          <VoiceFocusSurface onExit={vi.fn()} />
+        </VoiceControlContext.Provider>
+      </TeamHubRuntimeProvider>,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Start new recording" }),
+    );
+    await vi.waitFor(() => expect(startNewCapture).toHaveBeenCalledTimes(2));
+
+    rerender(
+      <TeamHubRuntimeProvider runtime={runtime}>
+        <VoiceControlContext.Provider
+          value={voiceValue({
+            captureState: {
+              capture: { ...capture(), status: "finalizing" },
+              status: "finalizing",
+            },
+            listenerStatus: "disabled",
+            retryStop: vi.fn(async () => undefined),
+            startNewCapture,
+          })}
+        >
+          <VoiceFocusSurface onExit={vi.fn()} />
+        </VoiceControlContext.Provider>
+      </TeamHubRuntimeProvider>,
+    );
+    expect(
+      screen.queryByRole("button", { name: "Start new recording" }),
+    ).not.toBeInTheDocument();
   });
 
   describe("microphone permission while starting", () => {

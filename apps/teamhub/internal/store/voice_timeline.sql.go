@@ -33,7 +33,10 @@ WITH stopped AS (
   WHERE capture.id=$2::text AND capture.status='finalizing'
   RETURNING capture.id,capture.voice_session_id
 ), closing AS (
-  UPDATE voice_sessions voice SET status='closing',last_failure_code='stopped_before_media',updated_at=clock_timestamp()
+  UPDATE voice_sessions voice
+  SET status='closing',last_failure_code='stopped_before_media',
+      status_changed_at=CASE WHEN voice.status='closing' THEN voice.status_changed_at ELSE clock_timestamp() END,
+      updated_at=clock_timestamp()
   FROM stopped WHERE voice.id=stopped.voice_session_id
     AND voice.status IN ('provisioning','connected','reconnecting')
 )

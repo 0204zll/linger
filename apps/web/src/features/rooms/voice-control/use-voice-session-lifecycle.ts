@@ -4,7 +4,7 @@ import { teamHubData } from "@/features/teamhub/teamhub-api";
 import type { TeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubVoiceSession } from "@/features/teamhub/teamhub-types";
 
-import { describeError, isActiveCapture } from "./voice-control-helpers";
+import { describeError, isForegroundCapture } from "./voice-control-helpers";
 import {
   deviceStorageKey,
   rememberVoiceListeningCapture,
@@ -148,7 +148,10 @@ export function useVoiceSessionLifecycle(
   }, [refs]);
 
   const disconnectDevice = useCallback(async () => {
-    if (refs.captureRef.current && isActiveCapture(refs.captureRef.current)) {
+    if (
+      refs.captureRef.current &&
+      isForegroundCapture(refs.captureRef.current)
+    ) {
       throw new Error(translate(m.stopBeforeDisconnect));
     }
     const session = refs.voiceSessionRef.current;

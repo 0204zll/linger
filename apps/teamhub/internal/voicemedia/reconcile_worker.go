@@ -26,6 +26,12 @@ const (
 	// on its own after its 15 s readiness wait. Marking it absent sooner
 	// makes the client end a session that was about to work.
 	voicePublisherJoinGrace = 30 * time.Second
+	// Universal non-terminal TTLs guarantee every VoiceSession and Capture
+	// converges to a terminal state regardless of failure code or provider error.
+	voiceSessionIdleTTL             = 2 * time.Minute
+	voiceSessionClosingHardTTL      = 5 * time.Minute
+	voiceCaptureStartingTTL         = time.Minute
+	voiceCaptureFinalizingSilentTTL = 5 * time.Minute
 )
 
 // stopCaptureStep stops the last recorder of a Capture whose stop committed,
@@ -112,6 +118,13 @@ func (s *Service) reconcileSession(ctx context.Context, record store.VoiceSessio
 				ID: record.ID, CredentialGeneration: record.CredentialGeneration,
 			})
 		}
+		if (record.Status == "provisioning" || record.Status == "reconnecting") &&
+			record.StatusChangedAt.Valid && time.Since(record.StatusChangedAt.Time) >= voiceSessionIdleTTL {
+			retired, retireErr := s.retireIdleSession(reconcileCtx, record)
+			if retired || retireErr != nil {
+				return retireErr
+			}
+		}
 		_, markErr := s.queries.MarkVoiceSessionReconnecting(context.WithoutCancel(ctx), store.MarkVoiceSessionReconnectingParams{
 			ID: record.ID, LastFailureCode: pgtype.Text{String: "runtime_dispatch_unavailable", Valid: true},
 		})
@@ -150,6 +163,48 @@ func (s *Service) retireUnpublishedSession(ctx context.Context, observed store.V
 	return s.reconcileClosingSession(ctx, current)
 }
 
+// retireIdleSession moves a provisioning or reconnecting session that exceeded
+// voiceSessionIdleTTL without an active recording Capture into background
+// closing drain, regardless of which failure code kept it from connecting.
+func (s *Service) retireIdleSession(ctx context.Context, observed store.VoiceSession) (bool, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	queries := s.queries.WithTx(tx)
+	current, err := queries.LockVoiceSession(ctx, observed.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if (current.Status != "provisioning" && current.Status != "reconnecting") ||
+		current.CredentialGeneration != observed.CredentialGeneration ||
+		!current.StatusChangedAt.Valid || !current.StatusChangedAt.Time.Equal(observed.StatusChangedAt.Time) {
+		return false, nil
+	}
+	capture, captureErr := queries.GetActiveLiveKitCaptureForVoiceSession(ctx, pgtype.Text{String: current.ID, Valid: true})
+	if captureErr == nil && (capture.Status == "starting" || capture.Status == "recording") {
+		return false, nil
+	}
+	if captureErr != nil && !errors.Is(captureErr, pgx.ErrNoRows) {
+		return false, captureErr
+	}
+	closing, err := queries.RequestVoiceSessionClose(ctx, current.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, s.reconcileClosingSession(ctx, closing)
+}
+
 // closeSignedOutSession ends a session whose login session was revoked, expired
 // or deleted the way a departed publisher's ends: a running recording is
 // stopped and saved, then the publisher is revoked. Logout, password changes
@@ -182,6 +237,11 @@ func (s *Service) reconcileClosingSession(ctx context.Context, record store.Voic
 		return nil
 	}
 	_, err = s.finishClosingVoiceSession(ctx, record)
+	if err != nil && record.StatusChangedAt.Valid && time.Since(record.StatusChangedAt.Time) >= voiceSessionClosingHardTTL {
+		slog.WarnContext(ctx, "voice.session_close_forced", "voice_session_id", record.ID, "error", err)
+		_, closeErr := s.queries.CloseVoiceSession(context.WithoutCancel(ctx), record.ID)
+		return closeErr
+	}
 	return err
 }
 
@@ -255,6 +315,25 @@ func (s *Service) reconcileCaptureEpoch(ctx context.Context, captureID string) (
 		// Until the Capture ends, its voice session stays closing and the
 		// recording stays finishing on screen.
 		ended, err := s.failUnsettledCapture(ctx, row)
+		if ended || err != nil {
+			return true, err
+		}
+	}
+	if row.CaptureStatus == "finalizing" && row.StopRequestedAt.Valid && time.Since(row.StopRequestedAt.Time) >= voiceCaptureFinalizingSilentTTL {
+		lastReport := row.CreatedAt.Time
+		if row.RecorderReportedAt.Valid {
+			lastReport = row.RecorderReportedAt.Time
+		}
+		if !lastReport.IsZero() && time.Since(lastReport) >= voiceCaptureFinalizingSilentTTL {
+			ended, err := s.failSilentFinalizingCapture(ctx, row)
+			if ended || err != nil {
+				return true, err
+			}
+		}
+	}
+	if row.CaptureStatus == "starting" && row.EpochIndex == 0 && !row.FirstArchivedMs.Valid && row.SegmentCount == 0 &&
+		row.CreatedAt.Valid && time.Since(row.CreatedAt.Time) >= voiceCaptureStartingTTL {
+		ended, err := s.failAbandonedStartingCapture(ctx, row)
 		if ended || err != nil {
 			return true, err
 		}
@@ -427,6 +506,42 @@ func (s *Service) reconcileCaptureEpoch(ctx context.Context, captureID string) (
 // used up its settle budget. It reports false, leaving the epoch to ordinary
 // reconciliation, when the epoch does not qualify.
 func (s *Service) failUnsettledCapture(ctx context.Context, row store.ListVoiceMediaEpochsForReconcileRow) (bool, error) {
+	return s.commitFailedCapture(ctx, row, "voice.capture_stop_unsettled", func(queries *store.Queries) (store.FailUnsettledVoiceCaptureRow, error) {
+		return queries.FailUnsettledVoiceCapture(ctx, row.ID)
+	})
+}
+
+// failSilentFinalizingCapture fails a stopped Capture whose recorder has sent
+// no reports for voiceCaptureFinalizingSilentTTL so a crashed recorder cannot
+// keep finalization stuck indefinitely.
+func (s *Service) failSilentFinalizingCapture(ctx context.Context, row store.ListVoiceMediaEpochsForReconcileRow) (bool, error) {
+	return s.commitFailedCapture(ctx, row, "voice.capture_stop_silent_timeout", func(queries *store.Queries) (store.FailUnsettledVoiceCaptureRow, error) {
+		failed, err := queries.FailSilentFinalizingVoiceCapture(ctx, store.FailSilentFinalizingVoiceCaptureParams{
+			EpochID:   row.ID,
+			SilentTtl: durationInterval(voiceCaptureFinalizingSilentTTL),
+		})
+		return store.FailUnsettledVoiceCaptureRow(failed), err
+	})
+}
+
+// failAbandonedStartingCapture fails a starting Capture whose initial recorder
+// never confirmed media before voiceCaptureStartingTTL.
+func (s *Service) failAbandonedStartingCapture(ctx context.Context, row store.ListVoiceMediaEpochsForReconcileRow) (bool, error) {
+	return s.commitFailedCapture(ctx, row, "voice.capture_start_timeout", func(queries *store.Queries) (store.FailUnsettledVoiceCaptureRow, error) {
+		failed, err := queries.FailAbandonedStartingVoiceCapture(ctx, store.FailAbandonedStartingVoiceCaptureParams{
+			EpochID:  row.ID,
+			StartTtl: durationInterval(voiceCaptureStartingTTL),
+		})
+		return store.FailUnsettledVoiceCaptureRow(failed), err
+	})
+}
+
+func (s *Service) commitFailedCapture(
+	ctx context.Context,
+	row store.ListVoiceMediaEpochsForReconcileRow,
+	eventName string,
+	failSQL func(*store.Queries) (store.FailUnsettledVoiceCaptureRow, error),
+) (bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -436,7 +551,7 @@ func (s *Service) failUnsettledCapture(ctx context.Context, row store.ListVoiceM
 	if _, err = queries.LockVoiceSession(ctx, row.VoiceSessionID); err != nil {
 		return false, err
 	}
-	failed, err := queries.FailUnsettledVoiceCapture(ctx, row.ID)
+	failed, err := failSQL(queries)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -454,7 +569,7 @@ func (s *Service) failUnsettledCapture(ctx context.Context, row store.ListVoiceM
 	if err = tx.Commit(ctx); err != nil {
 		return false, err
 	}
-	slog.ErrorContext(ctx, "voice.capture_stop_unsettled", "capture_session_id", failed.ID, "epoch_id", row.ID,
+	slog.ErrorContext(ctx, eventName, "capture_session_id", failed.ID, "epoch_id", row.ID,
 		"recorder_state", row.RecorderState.String, "last_failure_code", row.LastFailureCode.String)
 	return true, nil
 }

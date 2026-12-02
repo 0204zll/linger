@@ -4,7 +4,7 @@ import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { TeamHubError } from "@/features/teamhub/teamhub-client";
 import type { TeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 
-import { isActiveCapture } from "./voice-control-helpers";
+import { isForegroundCapture } from "./voice-control-helpers";
 import {
   readSelectedVoiceRoom,
   writeSelectedVoiceRoom,
@@ -137,7 +137,7 @@ export function useVoiceTargetSelection(
       const operation = (async () => {
         if (refs.targetRef.current?.roomId === roomId) return;
         if (
-          isActiveCapture(refs.captureRef.current) ||
+          isForegroundCapture(refs.captureRef.current) ||
           refs.startPromiseRef.current ||
           refs.enablePromiseRef.current
         )
@@ -151,7 +151,7 @@ export function useVoiceTargetSelection(
           throw new Error(translate(m.startInDirectChat));
         // Recheck after the authorization read: a recording may have started meanwhile.
         if (
-          isActiveCapture(refs.captureRef.current) ||
+          isForegroundCapture(refs.captureRef.current) ||
           refs.startPromiseRef.current ||
           refs.enablePromiseRef.current
         )

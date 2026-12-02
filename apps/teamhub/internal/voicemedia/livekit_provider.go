@@ -304,6 +304,20 @@ func (p *LiveKitProvider) RevokePublisher(ctx context.Context, session providerS
 	return err
 }
 
+// DisconnectPublisher removes only the human publisher from the LiveKit Room so
+// recorder and ASR workers can finish draining after Stop without deleting the
+// Room prematurely.
+func (p *LiveKitProvider) DisconnectPublisher(ctx context.Context, session providerSession) error {
+	_, err := p.rooms.RemoveParticipant(ctx, &livekit.RoomParticipantIdentity{
+		Room:     session.RoomName,
+		Identity: session.ParticipantIdentity,
+	})
+	if isLiveKitNotFound(err) {
+		return nil
+	}
+	return err
+}
+
 func hasVoiceRuntimeDispatch(
 	agent string,
 	dispatches []*livekit.AgentDispatch,

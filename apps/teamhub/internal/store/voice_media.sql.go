@@ -61,9 +61,11 @@ func (q *Queries) ActivateVoiceMediaEpoch(ctx context.Context, arg ActivateVoice
 
 const activateVoiceSession = `-- name: ActivateVoiceSession :one
 UPDATE voice_sessions
-SET status='connected',last_failure_code=NULL,updated_at=clock_timestamp()
+SET status='connected',last_failure_code=NULL,
+    status_changed_at=CASE WHEN status='connected' THEN status_changed_at ELSE clock_timestamp() END,
+    updated_at=clock_timestamp()
 WHERE id=$1 AND status IN ('provisioning','reconnecting')
-RETURNING id, tenant_id, room_id, created_by_actor_id, status, provider_room_name, participant_identity, credential_generation, last_failure_code, created_at, updated_at, closed_at, latest_partial_text, latest_partial_start_offset_ms, latest_partial_end_offset_ms, latest_partial_updated_at, last_input_started_ms, last_input_ended_ms, purpose, auth_session_id, live_agent_actor_id, live_lease_until, next_media_epoch, speech_config, client
+RETURNING id, tenant_id, room_id, created_by_actor_id, status, provider_room_name, participant_identity, credential_generation, last_failure_code, created_at, updated_at, closed_at, latest_partial_text, latest_partial_start_offset_ms, latest_partial_end_offset_ms, latest_partial_updated_at, last_input_started_ms, last_input_ended_ms, purpose, auth_session_id, live_agent_actor_id, live_lease_until, next_media_epoch, speech_config, client, status_changed_at
 `
 
 func (q *Queries) ActivateVoiceSession(ctx context.Context, id string) (VoiceSession, error) {
@@ -95,6 +97,7 @@ func (q *Queries) ActivateVoiceSession(ctx context.Context, id string) (VoiceSes
 		&i.NextMediaEpoch,
 		&i.SpeechConfig,
 		&i.Client,
+		&i.StatusChangedAt,
 	)
 	return i, err
 }
@@ -156,9 +159,11 @@ func (q *Queries) AdvanceVoiceMediaEpochObservation(ctx context.Context, arg Adv
 
 const advanceVoiceSessionCredentialGeneration = `-- name: AdvanceVoiceSessionCredentialGeneration :one
 UPDATE voice_sessions
-SET credential_generation=credential_generation+1,updated_at=clock_timestamp()
+SET credential_generation=credential_generation+1,
+    status_changed_at=clock_timestamp(),
+    updated_at=clock_timestamp()
 WHERE id=$1 AND status IN ('provisioning','connected','reconnecting')
-RETURNING id, tenant_id, room_id, created_by_actor_id, status, provider_room_name, participant_identity, credential_generation, last_failure_code, created_at, updated_at, closed_at, latest_partial_text, latest_partial_start_offset_ms, latest_partial_end_offset_ms, latest_partial_updated_at, last_input_started_ms, last_input_ended_ms, purpose, auth_session_id, live_agent_actor_id, live_lease_until, next_media_epoch, speech_config, client
+RETURNING id, tenant_id, room_id, created_by_actor_id, status, provider_room_name, participant_identity, credential_generation, last_failure_code, created_at, updated_at, closed_at, latest_partial_text, latest_partial_start_offset_ms, latest_partial_end_offset_ms, latest_partial_updated_at, last_input_started_ms, last_input_ended_ms, purpose, auth_session_id, live_agent_actor_id, live_lease_until, next_media_epoch, speech_config, client, status_changed_at
 `
 
 func (q *Queries) AdvanceVoiceSessionCredentialGeneration(ctx context.Context, id string) (VoiceSession, error) {
@@ -190,6 +195,7 @@ func (q *Queries) AdvanceVoiceSessionCredentialGeneration(ctx context.Context, i
 		&i.NextMediaEpoch,
 		&i.SpeechConfig,
 		&i.Client,
+		&i.StatusChangedAt,
 	)
 	return i, err
 }
@@ -273,7 +279,7 @@ WHERE id=$1::text
     WHEN last_failure_code='publisher_absent' AND status<>'closing' THEN interval '60 seconds'
     ELSE $2::interval
   END
-RETURNING id, tenant_id, room_id, created_by_actor_id, status, provider_room_name, participant_identity, credential_generation, last_failure_code, created_at, updated_at, closed_at, latest_partial_text, latest_partial_start_offset_ms, latest_partial_end_offset_ms, latest_partial_updated_at, last_input_started_ms, last_input_ended_ms, purpose, auth_session_id, live_agent_actor_id, live_lease_until, next_media_epoch, speech_config, client
+RETURNING id, tenant_id, room_id, created_by_actor_id, status, provider_room_name, participant_identity, credential_generation, last_failure_code, created_at, updated_at, closed_at, latest_partial_text, latest_partial_start_offset_ms, latest_partial_end_offset_ms, latest_partial_updated_at, last_input_started_ms, last_input_ended_ms, purpose, auth_session_id, live_agent_actor_id, live_lease_until, next_media_epoch, speech_config, client, status_changed_at
 `
 
 type ClaimVoiceSessionReconcileParams struct {
@@ -312,6 +318,7 @@ func (q *Queries) ClaimVoiceSessionReconcile(ctx context.Context, arg ClaimVoice
 		&i.NextMediaEpoch,
 		&i.SpeechConfig,
 		&i.Client,
+		&i.StatusChangedAt,
 	)
 	return i, err
 }
@@ -355,7 +362,7 @@ UPDATE voice_sessions
 SET latest_partial_text=NULL,latest_partial_start_offset_ms=NULL,
     latest_partial_end_offset_ms=NULL,latest_partial_updated_at=NULL,updated_at=clock_timestamp()
 WHERE id=$1
-RETURNING id, tenant_id, room_id, created_by_actor_id, status, provider_room_name, participant_identity, credential_generation, last_failure_code, created_at, updated_at, closed_at, latest_partial_text, latest_partial_start_offset_ms, latest_partial_end_offset_ms, latest_partial_updated_at, last_input_started_ms, last_input_ended_ms, purpose, auth_session_id, live_agent_actor_id, live_lease_until, next_media_epoch, speech_config, client
+RETURNING id, tenant_id, room_id, created_by_actor_id, status, provider_room_name, participant_identity, credential_generation, last_failure_code, created_at, updated_at, closed_at, latest_partial_text, latest_partial_start_offset_ms, latest_partial_end_offset_ms, latest_partial_updated_at, last_input_started_ms, last_input_ended_ms, purpose, auth_session_id, live_agent_actor_id, live_lease_until, next_media_epoch, speech_config, client, status_changed_at
 `
 
 func (q *Queries) ClearVoiceSessionPartialTranscript(ctx context.Context, id string) (VoiceSession, error) {
@@ -387,17 +394,20 @@ func (q *Queries) ClearVoiceSessionPartialTranscript(ctx context.Context, id str
 		&i.NextMediaEpoch,
 		&i.SpeechConfig,
 		&i.Client,
+		&i.StatusChangedAt,
 	)
 	return i, err
 }
 
 const closeVoiceSession = `-- name: CloseVoiceSession :one
 UPDATE voice_sessions
-SET status='closed',closed_at=coalesce(closed_at,clock_timestamp()),updated_at=clock_timestamp(),
+SET status='closed',closed_at=coalesce(closed_at,clock_timestamp()),
+    status_changed_at=CASE WHEN status='closed' THEN status_changed_at ELSE clock_timestamp() END,
+    updated_at=clock_timestamp(),
     latest_partial_text=NULL,latest_partial_start_offset_ms=NULL,
     latest_partial_end_offset_ms=NULL,latest_partial_updated_at=NULL
 WHERE id=$1 AND status IN ('provisioning','connected','reconnecting','closing','closed')
-RETURNING id, tenant_id, room_id, created_by_actor_id, status, provider_room_name, participant_identity, credential_generation, last_failure_code, created_at, updated_at, closed_at, latest_partial_text, latest_partial_start_offset_ms, latest_partial_end_offset_ms, latest_partial_updated_at, last_input_started_ms, last_input_ended_ms, purpose, auth_session_id, live_agent_actor_id, live_lease_until, next_media_epoch, speech_config, client
+RETURNING id, tenant_id, room_id, created_by_actor_id, status, provider_room_name, participant_identity, credential_generation, last_failure_code, created_at, updated_at, closed_at, latest_partial_text, latest_partial_start_offset_ms, latest_partial_end_offset_ms, latest_partial_updated_at, last_input_started_ms, last_input_ended_ms, purpose, auth_session_id, live_agent_actor_id, live_lease_until, next_media_epoch, speech_config, client, status_changed_at
 `
 
 // A closed session keeps no partial text (M11-N16).
@@ -430,6 +440,7 @@ func (q *Queries) CloseVoiceSession(ctx context.Context, id string) (VoiceSessio
 		&i.NextMediaEpoch,
 		&i.SpeechConfig,
 		&i.Client,
+		&i.StatusChangedAt,
 	)
 	return i, err
 }
@@ -537,7 +548,7 @@ func (q *Queries) CreateCaptureMediaRange(ctx context.Context, arg CreateCapture
 
 const createLiveKitCaptureSession = `-- name: CreateLiveKitCaptureSession :one
 WITH voice AS (
-  SELECT session.id, session.tenant_id, session.room_id, session.created_by_actor_id, session.status, session.provider_room_name, session.participant_identity, session.credential_generation, session.last_failure_code, session.created_at, session.updated_at, session.closed_at, session.latest_partial_text, session.latest_partial_start_offset_ms, session.latest_partial_end_offset_ms, session.latest_partial_updated_at, session.last_input_started_ms, session.last_input_ended_ms, session.purpose, session.auth_session_id, session.live_agent_actor_id, session.live_lease_until, session.next_media_epoch, session.speech_config, session.client
+  SELECT session.id, session.tenant_id, session.room_id, session.created_by_actor_id, session.status, session.provider_room_name, session.participant_identity, session.credential_generation, session.last_failure_code, session.created_at, session.updated_at, session.closed_at, session.latest_partial_text, session.latest_partial_start_offset_ms, session.latest_partial_end_offset_ms, session.latest_partial_updated_at, session.last_input_started_ms, session.last_input_ended_ms, session.purpose, session.auth_session_id, session.live_agent_actor_id, session.live_lease_until, session.next_media_epoch, session.speech_config, session.client, session.status_changed_at
   FROM voice_sessions session
   JOIN actors caller
     ON caller.id=session.created_by_actor_id
@@ -703,7 +714,7 @@ SELECT $1::text,authority.tenant_id,$2::text,authority.actor_id,
   'provisioning',$3::text,$4::text,
   $5::text,$6::text,$7::text,$8::jsonb
 FROM authority
-RETURNING id, tenant_id, room_id, created_by_actor_id, status, provider_room_name, participant_identity, credential_generation, last_failure_code, created_at, updated_at, closed_at, latest_partial_text, latest_partial_start_offset_ms, latest_partial_end_offset_ms, latest_partial_updated_at, last_input_started_ms, last_input_ended_ms, purpose, auth_session_id, live_agent_actor_id, live_lease_until, next_media_epoch, speech_config, client
+RETURNING id, tenant_id, room_id, created_by_actor_id, status, provider_room_name, participant_identity, credential_generation, last_failure_code, created_at, updated_at, closed_at, latest_partial_text, latest_partial_start_offset_ms, latest_partial_end_offset_ms, latest_partial_updated_at, last_input_started_ms, last_input_ended_ms, purpose, auth_session_id, live_agent_actor_id, live_lease_until, next_media_epoch, speech_config, client, status_changed_at
 `
 
 type CreateVoiceSessionParams struct {
@@ -757,6 +768,7 @@ func (q *Queries) CreateVoiceSession(ctx context.Context, arg CreateVoiceSession
 		&i.NextMediaEpoch,
 		&i.SpeechConfig,
 		&i.Client,
+		&i.StatusChangedAt,
 	)
 	return i, err
 }
@@ -865,6 +877,52 @@ func (q *Queries) CreateVoiceTranscriptSegment(ctx context.Context, arg CreateVo
 	return i, err
 }
 
+const failAbandonedStartingVoiceCapture = `-- name: FailAbandonedStartingVoiceCapture :one
+WITH failed_epoch AS (
+  UPDATE voice_media_epochs epoch
+  SET desired_state='sealed',observed_state='failed',last_failure_code='start_timeout',
+      restart_retry_at=NULL,updated_at=clock_timestamp()
+  WHERE epoch.id=$1::text AND epoch.epoch_index=0
+    AND epoch.first_archived_ms IS NULL AND epoch.segment_count=0
+    AND epoch.observed_state IN ('requested','unknown')
+    AND (epoch.recorder_state IS NULL OR epoch.recorder_state='failed')
+    AND EXISTS (SELECT 1 FROM capture_sessions capture
+      WHERE capture.id=epoch.capture_session_id AND capture.status='starting'
+        AND capture.created_at <= clock_timestamp()-$2::interval)
+  RETURNING epoch.capture_session_id
+)
+UPDATE capture_sessions capture SET status='failed',updated_at=clock_timestamp()
+FROM failed_epoch
+WHERE capture.id=failed_epoch.capture_session_id AND capture.status='starting'
+RETURNING capture.id,capture.tenant_id,capture.room_id,capture.created_by_actor_id
+`
+
+type FailAbandonedStartingVoiceCaptureParams struct {
+	EpochID  string          `json:"epoch_id"`
+	StartTtl pgtype.Interval `json:"start_ttl"`
+}
+
+type FailAbandonedStartingVoiceCaptureRow struct {
+	ID               string `json:"id"`
+	TenantID         string `json:"tenant_id"`
+	RoomID           string `json:"room_id"`
+	CreatedByActorID string `json:"created_by_actor_id"`
+}
+
+// Ends a starting Capture whose initial recorder never confirmed media before
+// the startup lease expired, regardless of failure code.
+func (q *Queries) FailAbandonedStartingVoiceCapture(ctx context.Context, arg FailAbandonedStartingVoiceCaptureParams) (FailAbandonedStartingVoiceCaptureRow, error) {
+	row := q.db.QueryRow(ctx, failAbandonedStartingVoiceCapture, arg.EpochID, arg.StartTtl)
+	var i FailAbandonedStartingVoiceCaptureRow
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.RoomID,
+		&i.CreatedByActorID,
+	)
+	return i, err
+}
+
 const failLiveKitCaptureTranscriptFinalization = `-- name: FailLiveKitCaptureTranscriptFinalization :one
 WITH failed_capture AS (
   UPDATE capture_sessions capture
@@ -966,6 +1024,53 @@ func (q *Queries) FailLiveKitCaptureTranscriptFinalization(ctx context.Context, 
 	return i, err
 }
 
+const failSilentFinalizingVoiceCapture = `-- name: FailSilentFinalizingVoiceCapture :one
+WITH failed_epoch AS (
+  UPDATE voice_media_epochs epoch
+  SET desired_state='sealed',observed_state='failed',last_failure_code='stop_unsettled',
+      restart_retry_at=NULL,updated_at=clock_timestamp()
+  WHERE epoch.id=$1::text
+    AND epoch.observed_state IN ('requested','active','sealing','unknown')
+    AND coalesce(epoch.recorder_reported_at,epoch.created_at) <= clock_timestamp()-$2::interval
+    AND EXISTS (SELECT 1 FROM capture_sessions capture
+      WHERE capture.id=epoch.capture_session_id AND capture.status='finalizing'
+        AND capture.stop_requested_at IS NOT NULL
+        AND capture.stop_requested_at <= clock_timestamp()-$2::interval)
+  RETURNING epoch.capture_session_id
+)
+UPDATE capture_sessions capture SET status='failed',updated_at=clock_timestamp()
+FROM failed_epoch
+WHERE capture.id=failed_epoch.capture_session_id AND capture.status='finalizing'
+RETURNING capture.id,capture.tenant_id,capture.room_id,capture.created_by_actor_id
+`
+
+type FailSilentFinalizingVoiceCaptureParams struct {
+	EpochID   string          `json:"epoch_id"`
+	SilentTtl pgtype.Interval `json:"silent_ttl"`
+}
+
+type FailSilentFinalizingVoiceCaptureRow struct {
+	ID               string `json:"id"`
+	TenantID         string `json:"tenant_id"`
+	RoomID           string `json:"room_id"`
+	CreatedByActorID string `json:"created_by_actor_id"`
+}
+
+// Ends a stopped Capture whose recorder stopped reporting past the silent
+// drain TTL so a crashed or unreachable recorder cannot strand finalization
+// forever. A recorder with a recent report stays protected.
+func (q *Queries) FailSilentFinalizingVoiceCapture(ctx context.Context, arg FailSilentFinalizingVoiceCaptureParams) (FailSilentFinalizingVoiceCaptureRow, error) {
+	row := q.db.QueryRow(ctx, failSilentFinalizingVoiceCapture, arg.EpochID, arg.SilentTtl)
+	var i FailSilentFinalizingVoiceCaptureRow
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.RoomID,
+		&i.CreatedByActorID,
+	)
+	return i, err
+}
+
 const failUnsettledVoiceCapture = `-- name: FailUnsettledVoiceCapture :one
 WITH failed_epoch AS (
   UPDATE voice_media_epochs epoch
@@ -1037,7 +1142,10 @@ WITH target AS MATERIALIZED (
     AND capture.status IN ('starting','recording','finalizing')
   RETURNING capture.id,capture.voice_session_id
 )
-UPDATE voice_sessions voice SET status='closing',last_failure_code='egress_failed_without_media',updated_at=clock_timestamp()
+UPDATE voice_sessions voice
+SET status='closing',last_failure_code='egress_failed_without_media',
+    status_changed_at=CASE WHEN voice.status='closing' THEN voice.status_changed_at ELSE clock_timestamp() END,
+    updated_at=clock_timestamp()
 FROM failed_capture WHERE voice.id=failed_capture.voice_session_id
   AND voice.status IN ('provisioning','connected','reconnecting')
 `
@@ -1165,7 +1273,7 @@ JOIN active_room_members membership
   ON membership.room_id=capture.room_id AND membership.actor_id=caller.id
 WHERE capture.room_id=$2::text
   AND (capture.status IN ('starting','recording','finalizing','recovering') OR (capture.status='finalized' AND capture.transcript_document_version_id IS NULL AND capture.voice_completion_failed_at IS NULL))
-ORDER BY (capture.status IN ('starting','recording','finalizing')) DESC,capture.created_at DESC
+ORDER BY (capture.status IN ('starting','recording')) DESC,(capture.status='finalizing') DESC,capture.created_at DESC
 LIMIT 1
 `
 
@@ -1221,7 +1329,7 @@ func (q *Queries) GetActiveLiveKitCaptureForAccountRoom(ctx context.Context, arg
 const getActiveLiveKitCaptureForVoiceSession = `-- name: GetActiveLiveKitCaptureForVoiceSession :one
 SELECT id, tenant_id, room_id, created_by_actor_id, status, created_at, updated_at, transcript_start_offset_ms, transcript_end_offset_ms, document_id, document_version_id, transcript_document_id, transcript_document_version_id, voice_session_id, transcript_integrity_lost, source_audio_document_id, source_audio_document_version_id, transcript_recovered_at, requested_transcript_start_offset_ms, voice_completion_attempts, voice_completion_failed_at, voice_completion_failure_code, staging_deleted_at, stop_requested_at, materialize_requested_at, materialize_attempts, materialize_retry_at, transcript_recovery_status, transcript_recovery_progress_ms, transcript_recovery_total_ms, transcript_recovery_failures, transcript_recovery_failure_code, transcript_recovery_retry_at, hidden_at, quick_notes_state, quick_notes FROM capture_sessions
 WHERE voice_session_id=$1
-  AND (status IN ('starting','recording','finalizing') OR (status='finalized' AND transcript_document_version_id IS NULL AND voice_completion_failed_at IS NULL))
+  AND status IN ('starting','recording','finalizing')
 LIMIT 1
 `
 
@@ -1270,7 +1378,7 @@ func (q *Queries) GetActiveLiveKitCaptureForVoiceSession(ctx context.Context, vo
 }
 
 const getActiveRecordingSessionForAuthSessionRoom = `-- name: GetActiveRecordingSessionForAuthSessionRoom :one
-SELECT voice.id, voice.tenant_id, voice.room_id, voice.created_by_actor_id, voice.status, voice.provider_room_name, voice.participant_identity, voice.credential_generation, voice.last_failure_code, voice.created_at, voice.updated_at, voice.closed_at, voice.latest_partial_text, voice.latest_partial_start_offset_ms, voice.latest_partial_end_offset_ms, voice.latest_partial_updated_at, voice.last_input_started_ms, voice.last_input_ended_ms, voice.purpose, voice.auth_session_id, voice.live_agent_actor_id, voice.live_lease_until, voice.next_media_epoch, voice.speech_config, voice.client
+SELECT voice.id, voice.tenant_id, voice.room_id, voice.created_by_actor_id, voice.status, voice.provider_room_name, voice.participant_identity, voice.credential_generation, voice.last_failure_code, voice.created_at, voice.updated_at, voice.closed_at, voice.latest_partial_text, voice.latest_partial_start_offset_ms, voice.latest_partial_end_offset_ms, voice.latest_partial_updated_at, voice.last_input_started_ms, voice.last_input_ended_ms, voice.purpose, voice.auth_session_id, voice.live_agent_actor_id, voice.live_lease_until, voice.next_media_epoch, voice.speech_config, voice.client, voice.status_changed_at
 FROM voice_sessions voice
 JOIN actors caller
   ON caller.id=voice.created_by_actor_id
@@ -1281,7 +1389,7 @@ JOIN active_room_members membership
 WHERE voice.room_id=$2::text
   AND voice.auth_session_id=$3::text
   AND voice.purpose='hardware_control'
-  AND voice.status IN ('provisioning','connected','reconnecting','closing')
+  AND voice.status IN ('provisioning','connected','reconnecting')
 `
 
 type GetActiveRecordingSessionForAuthSessionRoomParams struct {
@@ -1321,6 +1429,7 @@ func (q *Queries) GetActiveRecordingSessionForAuthSessionRoom(ctx context.Contex
 		&i.NextMediaEpoch,
 		&i.SpeechConfig,
 		&i.Client,
+		&i.StatusChangedAt,
 	)
 	return i, err
 }
@@ -1398,6 +1507,48 @@ func (q *Queries) GetFinalCaptureMediaOutput(ctx context.Context, captureSession
 		&i.DocumentID,
 		&i.DocumentVersionID,
 		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getForegroundVoiceSessionForAuthSession = `-- name: GetForegroundVoiceSessionForAuthSession :one
+SELECT id, tenant_id, room_id, created_by_actor_id, status, provider_room_name, participant_identity, credential_generation, last_failure_code, created_at, updated_at, closed_at, latest_partial_text, latest_partial_start_offset_ms, latest_partial_end_offset_ms, latest_partial_updated_at, last_input_started_ms, last_input_ended_ms, purpose, auth_session_id, live_agent_actor_id, live_lease_until, next_media_epoch, speech_config, client, status_changed_at FROM voice_sessions
+WHERE auth_session_id=$1::text
+  AND status IN ('provisioning','connected','reconnecting')
+ORDER BY created_at DESC
+LIMIT 1
+`
+
+func (q *Queries) GetForegroundVoiceSessionForAuthSession(ctx context.Context, authSessionID string) (VoiceSession, error) {
+	row := q.db.QueryRow(ctx, getForegroundVoiceSessionForAuthSession, authSessionID)
+	var i VoiceSession
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.RoomID,
+		&i.CreatedByActorID,
+		&i.Status,
+		&i.ProviderRoomName,
+		&i.ParticipantIdentity,
+		&i.CredentialGeneration,
+		&i.LastFailureCode,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ClosedAt,
+		&i.LatestPartialText,
+		&i.LatestPartialStartOffsetMs,
+		&i.LatestPartialEndOffsetMs,
+		&i.LatestPartialUpdatedAt,
+		&i.LastInputStartedMs,
+		&i.LastInputEndedMs,
+		&i.Purpose,
+		&i.AuthSessionID,
+		&i.LiveAgentActorID,
+		&i.LiveLeaseUntil,
+		&i.NextMediaEpoch,
+		&i.SpeechConfig,
+		&i.Client,
+		&i.StatusChangedAt,
 	)
 	return i, err
 }
@@ -1620,7 +1771,7 @@ const getVoiceMediaPolicyForAccount = `-- name: GetVoiceMediaPolicyForAccount :o
 SELECT caller.id AS actor_id,
   coalesce((SELECT voice.room_id FROM voice_sessions voice WHERE voice.created_by_actor_id=caller.id
     AND voice.auth_session_id=$1::text AND voice.purpose='hardware_control'
-    AND voice.status IN ('provisioning','connected','reconnecting','closing')
+    AND voice.status IN ('provisioning','connected','reconnecting')
     ORDER BY voice.created_at DESC LIMIT 1),'')::text AS livekit_room_id
 FROM actors caller
 WHERE caller.tenant_id=$2::text AND caller.account_id=$3::text AND caller.kind='human'
@@ -1645,7 +1796,7 @@ func (q *Queries) GetVoiceMediaPolicyForAccount(ctx context.Context, arg GetVoic
 }
 
 const getVoiceRuntimeSessionContext = `-- name: GetVoiceRuntimeSessionContext :one
-SELECT voice.id, voice.tenant_id, voice.room_id, voice.created_by_actor_id, voice.status, voice.provider_room_name, voice.participant_identity, voice.credential_generation, voice.last_failure_code, voice.created_at, voice.updated_at, voice.closed_at, voice.latest_partial_text, voice.latest_partial_start_offset_ms, voice.latest_partial_end_offset_ms, voice.latest_partial_updated_at, voice.last_input_started_ms, voice.last_input_ended_ms, voice.purpose, voice.auth_session_id, voice.live_agent_actor_id, voice.live_lease_until, voice.next_media_epoch, voice.speech_config, voice.client,actor.account_id
+SELECT voice.id, voice.tenant_id, voice.room_id, voice.created_by_actor_id, voice.status, voice.provider_room_name, voice.participant_identity, voice.credential_generation, voice.last_failure_code, voice.created_at, voice.updated_at, voice.closed_at, voice.latest_partial_text, voice.latest_partial_start_offset_ms, voice.latest_partial_end_offset_ms, voice.latest_partial_updated_at, voice.last_input_started_ms, voice.last_input_ended_ms, voice.purpose, voice.auth_session_id, voice.live_agent_actor_id, voice.live_lease_until, voice.next_media_epoch, voice.speech_config, voice.client, voice.status_changed_at,actor.account_id
 FROM voice_sessions voice
 JOIN actors actor
   ON actor.id=voice.created_by_actor_id AND actor.tenant_id=voice.tenant_id AND actor.kind='human'
@@ -1685,6 +1836,7 @@ type GetVoiceRuntimeSessionContextRow struct {
 	NextMediaEpoch             int32              `json:"next_media_epoch"`
 	SpeechConfig               []byte             `json:"speech_config"`
 	Client                     string             `json:"client"`
+	StatusChangedAt            pgtype.Timestamptz `json:"status_changed_at"`
 	AccountID                  pgtype.Text        `json:"account_id"`
 }
 
@@ -1717,13 +1869,14 @@ func (q *Queries) GetVoiceRuntimeSessionContext(ctx context.Context, id string) 
 		&i.NextMediaEpoch,
 		&i.SpeechConfig,
 		&i.Client,
+		&i.StatusChangedAt,
 		&i.AccountID,
 	)
 	return i, err
 }
 
 const getVoiceSessionForAccount = `-- name: GetVoiceSessionForAccount :one
-SELECT voice.id, voice.tenant_id, voice.room_id, voice.created_by_actor_id, voice.status, voice.provider_room_name, voice.participant_identity, voice.credential_generation, voice.last_failure_code, voice.created_at, voice.updated_at, voice.closed_at, voice.latest_partial_text, voice.latest_partial_start_offset_ms, voice.latest_partial_end_offset_ms, voice.latest_partial_updated_at, voice.last_input_started_ms, voice.last_input_ended_ms, voice.purpose, voice.auth_session_id, voice.live_agent_actor_id, voice.live_lease_until, voice.next_media_epoch, voice.speech_config, voice.client
+SELECT voice.id, voice.tenant_id, voice.room_id, voice.created_by_actor_id, voice.status, voice.provider_room_name, voice.participant_identity, voice.credential_generation, voice.last_failure_code, voice.created_at, voice.updated_at, voice.closed_at, voice.latest_partial_text, voice.latest_partial_start_offset_ms, voice.latest_partial_end_offset_ms, voice.latest_partial_updated_at, voice.last_input_started_ms, voice.last_input_ended_ms, voice.purpose, voice.auth_session_id, voice.live_agent_actor_id, voice.live_lease_until, voice.next_media_epoch, voice.speech_config, voice.client, voice.status_changed_at
 FROM voice_sessions voice
 JOIN actors caller
   ON caller.id=voice.created_by_actor_id AND caller.tenant_id=voice.tenant_id
@@ -1774,6 +1927,7 @@ func (q *Queries) GetVoiceSessionForAccount(ctx context.Context, arg GetVoiceSes
 		&i.NextMediaEpoch,
 		&i.SpeechConfig,
 		&i.Client,
+		&i.StatusChangedAt,
 	)
 	return i, err
 }
@@ -1848,7 +2002,9 @@ func (q *Queries) GetVoiceTranscriptSegmentByEvent(ctx context.Context, arg GetV
 const invalidateUnauthorizedVoiceSession = `-- name: InvalidateUnauthorizedVoiceSession :one
 WITH revoked AS (
   UPDATE voice_sessions voice
-  SET status='closing',last_failure_code='membership_revoked',updated_at=clock_timestamp()
+  SET status='closing',last_failure_code='membership_revoked',
+      status_changed_at=CASE WHEN voice.status='closing' THEN voice.status_changed_at ELSE clock_timestamp() END,
+      updated_at=clock_timestamp()
   WHERE voice.id=$1 AND voice.status IN ('provisioning','connected','reconnecting')
     AND NOT EXISTS (
       SELECT 1 FROM active_room_members member
@@ -1857,7 +2013,7 @@ WITH revoked AS (
       WHERE member.room_id=voice.room_id AND member.actor_id=voice.created_by_actor_id
         AND actor.kind='human' AND actor.account_id IS NOT NULL
     )
-  RETURNING voice.id, voice.tenant_id, voice.room_id, voice.created_by_actor_id, voice.status, voice.provider_room_name, voice.participant_identity, voice.credential_generation, voice.last_failure_code, voice.created_at, voice.updated_at, voice.closed_at, voice.latest_partial_text, voice.latest_partial_start_offset_ms, voice.latest_partial_end_offset_ms, voice.latest_partial_updated_at, voice.last_input_started_ms, voice.last_input_ended_ms, voice.purpose, voice.auth_session_id, voice.live_agent_actor_id, voice.live_lease_until, voice.next_media_epoch, voice.speech_config, voice.client
+  RETURNING voice.id, voice.tenant_id, voice.room_id, voice.created_by_actor_id, voice.status, voice.provider_room_name, voice.participant_identity, voice.credential_generation, voice.last_failure_code, voice.created_at, voice.updated_at, voice.closed_at, voice.latest_partial_text, voice.latest_partial_start_offset_ms, voice.latest_partial_end_offset_ms, voice.latest_partial_updated_at, voice.last_input_started_ms, voice.last_input_ended_ms, voice.purpose, voice.auth_session_id, voice.live_agent_actor_id, voice.live_lease_until, voice.next_media_epoch, voice.speech_config, voice.client, voice.status_changed_at
 ), failed_captures AS (
   UPDATE capture_sessions capture SET status='failed',updated_at=clock_timestamp()
   FROM revoked voice
@@ -2211,7 +2367,7 @@ func (q *Queries) ListVoiceTranscriptEventsForAccount(ctx context.Context, arg L
 }
 
 const lockVoiceSession = `-- name: LockVoiceSession :one
-SELECT id, tenant_id, room_id, created_by_actor_id, status, provider_room_name, participant_identity, credential_generation, last_failure_code, created_at, updated_at, closed_at, latest_partial_text, latest_partial_start_offset_ms, latest_partial_end_offset_ms, latest_partial_updated_at, last_input_started_ms, last_input_ended_ms, purpose, auth_session_id, live_agent_actor_id, live_lease_until, next_media_epoch, speech_config, client FROM voice_sessions WHERE id=$1 FOR NO KEY UPDATE
+SELECT id, tenant_id, room_id, created_by_actor_id, status, provider_room_name, participant_identity, credential_generation, last_failure_code, created_at, updated_at, closed_at, latest_partial_text, latest_partial_start_offset_ms, latest_partial_end_offset_ms, latest_partial_updated_at, last_input_started_ms, last_input_ended_ms, purpose, auth_session_id, live_agent_actor_id, live_lease_until, next_media_epoch, speech_config, client, status_changed_at FROM voice_sessions WHERE id=$1 FOR NO KEY UPDATE
 `
 
 // NO KEY: commit-time foreign-key checks from children take KEY SHARE on
@@ -2246,6 +2402,7 @@ func (q *Queries) LockVoiceSession(ctx context.Context, id string) (VoiceSession
 		&i.NextMediaEpoch,
 		&i.SpeechConfig,
 		&i.Client,
+		&i.StatusChangedAt,
 	)
 	return i, err
 }
@@ -2366,7 +2523,9 @@ func (q *Queries) MarkVoiceMediaEpochUnknown(ctx context.Context, arg MarkVoiceM
 
 const markVoiceSessionPublisherAbsent = `-- name: MarkVoiceSessionPublisherAbsent :exec
 UPDATE voice_sessions
-SET status='reconnecting',last_failure_code='publisher_absent',updated_at=clock_timestamp()
+SET status='reconnecting',last_failure_code='publisher_absent',
+    status_changed_at=CASE WHEN status='reconnecting' THEN status_changed_at ELSE clock_timestamp() END,
+    updated_at=clock_timestamp()
 WHERE id=$1 AND credential_generation=$2 AND status IN ('provisioning','connected','reconnecting')
 `
 
@@ -2382,9 +2541,11 @@ func (q *Queries) MarkVoiceSessionPublisherAbsent(ctx context.Context, arg MarkV
 
 const markVoiceSessionReconnecting = `-- name: MarkVoiceSessionReconnecting :one
 UPDATE voice_sessions
-SET status='reconnecting',last_failure_code=$2,updated_at=clock_timestamp()
+SET status='reconnecting',last_failure_code=$2,
+    status_changed_at=CASE WHEN status='reconnecting' THEN status_changed_at ELSE clock_timestamp() END,
+    updated_at=clock_timestamp()
 WHERE id=$1 AND status IN ('provisioning','connected','reconnecting')
-RETURNING id, tenant_id, room_id, created_by_actor_id, status, provider_room_name, participant_identity, credential_generation, last_failure_code, created_at, updated_at, closed_at, latest_partial_text, latest_partial_start_offset_ms, latest_partial_end_offset_ms, latest_partial_updated_at, last_input_started_ms, last_input_ended_ms, purpose, auth_session_id, live_agent_actor_id, live_lease_until, next_media_epoch, speech_config, client
+RETURNING id, tenant_id, room_id, created_by_actor_id, status, provider_room_name, participant_identity, credential_generation, last_failure_code, created_at, updated_at, closed_at, latest_partial_text, latest_partial_start_offset_ms, latest_partial_end_offset_ms, latest_partial_updated_at, last_input_started_ms, last_input_ended_ms, purpose, auth_session_id, live_agent_actor_id, live_lease_until, next_media_epoch, speech_config, client, status_changed_at
 `
 
 type MarkVoiceSessionReconnectingParams struct {
@@ -2421,6 +2582,7 @@ func (q *Queries) MarkVoiceSessionReconnecting(ctx context.Context, arg MarkVoic
 		&i.NextMediaEpoch,
 		&i.SpeechConfig,
 		&i.Client,
+		&i.StatusChangedAt,
 	)
 	return i, err
 }
@@ -2665,9 +2827,12 @@ func (q *Queries) RequestVoiceCaptureStop(ctx context.Context, id string) (Captu
 }
 
 const requestVoiceSessionClose = `-- name: RequestVoiceSessionClose :one
-UPDATE voice_sessions SET status='closing',updated_at=clock_timestamp()
+UPDATE voice_sessions
+SET status='closing',
+    status_changed_at=CASE WHEN status='closing' THEN status_changed_at ELSE clock_timestamp() END,
+    updated_at=clock_timestamp()
 WHERE id=$1 AND status IN ('provisioning','connected','reconnecting','closing')
-RETURNING id, tenant_id, room_id, created_by_actor_id, status, provider_room_name, participant_identity, credential_generation, last_failure_code, created_at, updated_at, closed_at, latest_partial_text, latest_partial_start_offset_ms, latest_partial_end_offset_ms, latest_partial_updated_at, last_input_started_ms, last_input_ended_ms, purpose, auth_session_id, live_agent_actor_id, live_lease_until, next_media_epoch, speech_config, client
+RETURNING id, tenant_id, room_id, created_by_actor_id, status, provider_room_name, participant_identity, credential_generation, last_failure_code, created_at, updated_at, closed_at, latest_partial_text, latest_partial_start_offset_ms, latest_partial_end_offset_ms, latest_partial_updated_at, last_input_started_ms, last_input_ended_ms, purpose, auth_session_id, live_agent_actor_id, live_lease_until, next_media_epoch, speech_config, client, status_changed_at
 `
 
 func (q *Queries) RequestVoiceSessionClose(ctx context.Context, id string) (VoiceSession, error) {
@@ -2699,6 +2864,7 @@ func (q *Queries) RequestVoiceSessionClose(ctx context.Context, id string) (Voic
 		&i.NextMediaEpoch,
 		&i.SpeechConfig,
 		&i.Client,
+		&i.StatusChangedAt,
 	)
 	return i, err
 }
@@ -2875,7 +3041,7 @@ UPDATE voice_sessions
 SET latest_partial_text=$2,latest_partial_start_offset_ms=$3,
     latest_partial_end_offset_ms=$4,latest_partial_updated_at=clock_timestamp(),updated_at=clock_timestamp()
 WHERE id=$1 AND status IN ('provisioning','connected','reconnecting','closing')
-RETURNING id, tenant_id, room_id, created_by_actor_id, status, provider_room_name, participant_identity, credential_generation, last_failure_code, created_at, updated_at, closed_at, latest_partial_text, latest_partial_start_offset_ms, latest_partial_end_offset_ms, latest_partial_updated_at, last_input_started_ms, last_input_ended_ms, purpose, auth_session_id, live_agent_actor_id, live_lease_until, next_media_epoch, speech_config, client
+RETURNING id, tenant_id, room_id, created_by_actor_id, status, provider_room_name, participant_identity, credential_generation, last_failure_code, created_at, updated_at, closed_at, latest_partial_text, latest_partial_start_offset_ms, latest_partial_end_offset_ms, latest_partial_updated_at, last_input_started_ms, last_input_ended_ms, purpose, auth_session_id, live_agent_actor_id, live_lease_until, next_media_epoch, speech_config, client, status_changed_at
 `
 
 type UpdateVoiceSessionPartialTranscriptParams struct {
@@ -2919,6 +3085,7 @@ func (q *Queries) UpdateVoiceSessionPartialTranscript(ctx context.Context, arg U
 		&i.NextMediaEpoch,
 		&i.SpeechConfig,
 		&i.Client,
+		&i.StatusChangedAt,
 	)
 	return i, err
 }

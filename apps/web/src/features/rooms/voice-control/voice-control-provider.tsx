@@ -16,7 +16,7 @@ import {
   VoiceControlContext,
   type VoiceControlContextValue,
 } from "./voice-control-context";
-import { isActiveCapture } from "./voice-control-helpers";
+import { isForegroundCapture } from "./voice-control-helpers";
 import {
   subscribeSpeechConfigChanged,
   subscribeVoiceMediaPolicy,
@@ -183,7 +183,7 @@ function useVoiceControlProviderValue(
         state.refs.enablePromiseRef.current ??
         state.refs.leavePromiseRef.current;
       if (
-        isActiveCapture(state.refs.captureRef.current) ||
+        isForegroundCapture(state.refs.captureRef.current) ||
         state.refs.composerLeaseRef.current ||
         busyPromise
       ) {
@@ -283,7 +283,7 @@ function useVoiceControlProviderValue(
   const applyCapture = useCallback(
     (next: TeamHubVoiceCapture) => {
       const current = state.refs.captureRef.current;
-      if (isActiveCapture(current) && current?.id !== next.id) return;
+      if (isForegroundCapture(current) && current?.id !== next.id) return;
       setCapture(next);
     },
     [setCapture, state.refs],

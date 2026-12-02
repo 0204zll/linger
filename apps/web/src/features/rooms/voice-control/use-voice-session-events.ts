@@ -5,6 +5,7 @@ import type { TeamHubVoiceTranscriptEventPage } from "@/features/teamhub/teamhub
 
 import {
   isActiveCapture,
+  isForegroundCapture,
   mergeVoiceTranscriptItems,
 } from "./voice-control-helpers";
 import type { VoiceControlState } from "./use-voice-control-state";
@@ -195,7 +196,7 @@ function createVoiceTranscriptProjector(
     if (includePartial) {
       const partial =
         !capture ||
-        (isActiveCapture(capture) &&
+        (isForegroundCapture(capture) &&
           (page.partial_end_offset_ms !== undefined
             ? page.partial_end_offset_ms > captureStart
             : page.partial_start_offset_ms === undefined ||

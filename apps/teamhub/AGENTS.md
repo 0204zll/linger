@@ -390,9 +390,21 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   reconciliation of an epoch whose recorder sent its terminal receipt spends
   the epoch's `stop_reconcile_failures` budget with the shared `voiceRetryDelay`
   backoff; an exhausted budget fails the Capture with that epoch so its voice
-  session can close. Never fail an epoch whose recorder may still write its
-  staging: it keeps its owed stop. A shutdown or not-yet-due deferral spends
-  nothing.
+  session can close. Never fail an epoch whose recorder recently reported active
+  writing: it keeps its owed stop; a stopped Capture whose recorder has gone
+  silent past the silent drain TTL (5 minutes) or an unconfirmed zero-media
+  `starting` Capture past its startup TTL (60 seconds) fails unconditionally. A
+  shutdown or not-yet-due deferral spends nothing. Foreground login-session
+  exclusivity (`voice_sessions_active_auth_session_idx`) covers only
+  `provisioning`, `connected`, and `reconnecting`; entering `closing` releases
+  the foreground slot immediately while keeping the LiveKit Room alive (human
+  publisher removed) until any `finalizing` Capture leaves LiveKit-dependent
+  drain. `CreateVoiceSession` immediately closes a failed initial `provisioning`
+  attempt and detaches a stale/reconnecting session with no `starting`/`recording`
+  Capture; idle `provisioning`/`reconnecting` sessions without active recording
+  expire after 2 minutes regardless of failure code, and `closing` sessions with
+  no remaining `finalizing` Capture force-close after 5 minutes even if LiveKit
+  remains unreachable.
 - A stopped Capture whose recorder saved no audio is not failed outright: its
   epoch fails with `audio_unavailable` and materialization finalizes the
   Capture from its live transcript, without an audio Document, once that
@@ -436,7 +448,9 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   recovery routes `provider: "local"` sessions back to local ASR (via Node
   Services `/internal/v1/voice/local-asr/transcribe` or `VOICE_LOCAL_ASR_URL`,
   serially on 25 s non-overlapping quiet-cut blocks without requiring a Soniox
-  key) while cloud sessions continue recovering through Soniox. `VoiceMediaPolicy` keeps
+  key, yielding 15 s without spending a failure attempt whenever the same
+  Computer has a foreground local recording or connected dictation) while cloud
+  sessions continue recovering through Soniox. `VoiceMediaPolicy` keeps
   `voice_media_supported` as the unified boolean while adding optional
   `active_speech_provider`, `local_speech_enabled`, `local_speech_available`,
   and `local_speech_ready`.

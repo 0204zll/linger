@@ -179,7 +179,11 @@ async function joinVoiceSession(
   connection.setVoiceSessionId(session.id);
   await connection.restoreActiveCapture(target.roomId, controller.signal);
   controller.signal.throwIfAborted();
-  if (refs.captureRef.current?.status === "finalizing") return;
+  if (
+    !refs.startPromiseRef.current &&
+    refs.captureRef.current?.status === "finalizing"
+  )
+    return;
   const { credential, room, track } = await publishVoiceMicrophone({
     livekit,
     client,

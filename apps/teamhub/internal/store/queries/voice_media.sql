@@ -58,7 +58,14 @@ JOIN active_room_members membership
 WHERE voice.room_id=sqlc.arg(room_id)::text
   AND voice.auth_session_id=sqlc.arg(auth_session_id)::text
   AND voice.purpose='hardware_control'
-  AND voice.status IN ('provisioning','connected','reconnecting','closing');
+  AND voice.status IN ('provisioning','connected','reconnecting');
+
+-- name: GetForegroundVoiceSessionForAuthSession :one
+SELECT * FROM voice_sessions
+WHERE auth_session_id=sqlc.arg(auth_session_id)::text
+  AND status IN ('provisioning','connected','reconnecting')
+ORDER BY created_at DESC
+LIMIT 1;
 
 -- name: VoiceSessionBelongsToAuthSession :one
 SELECT EXISTS (SELECT 1 FROM voice_sessions
@@ -76,19 +83,25 @@ SELECT EXISTS (SELECT 1 FROM auth_sessions
 
 -- name: ActivateVoiceSession :one
 UPDATE voice_sessions
-SET status='connected',last_failure_code=NULL,updated_at=clock_timestamp()
+SET status='connected',last_failure_code=NULL,
+    status_changed_at=CASE WHEN status='connected' THEN status_changed_at ELSE clock_timestamp() END,
+    updated_at=clock_timestamp()
 WHERE id=$1 AND status IN ('provisioning','reconnecting')
 RETURNING *;
 
 -- name: AdvanceVoiceSessionCredentialGeneration :one
 UPDATE voice_sessions
-SET credential_generation=credential_generation+1,updated_at=clock_timestamp()
+SET credential_generation=credential_generation+1,
+    status_changed_at=clock_timestamp(),
+    updated_at=clock_timestamp()
 WHERE id=$1 AND status IN ('provisioning','connected','reconnecting')
 RETURNING *;
 
 -- name: MarkVoiceSessionReconnecting :one
 UPDATE voice_sessions
-SET status='reconnecting',last_failure_code=$2,updated_at=clock_timestamp()
+SET status='reconnecting',last_failure_code=$2,
+    status_changed_at=CASE WHEN status='reconnecting' THEN status_changed_at ELSE clock_timestamp() END,
+    updated_at=clock_timestamp()
 WHERE id=$1 AND status IN ('provisioning','connected','reconnecting')
 RETURNING *;
 
@@ -126,13 +139,17 @@ RETURNING (next_media_epoch-1)::integer AS media_epoch;
 
 -- name: MarkVoiceSessionPublisherAbsent :exec
 UPDATE voice_sessions
-SET status='reconnecting',last_failure_code='publisher_absent',updated_at=clock_timestamp()
+SET status='reconnecting',last_failure_code='publisher_absent',
+    status_changed_at=CASE WHEN status='reconnecting' THEN status_changed_at ELSE clock_timestamp() END,
+    updated_at=clock_timestamp()
 WHERE id=$1 AND credential_generation=$2 AND status IN ('provisioning','connected','reconnecting');
 
 -- name: CloseVoiceSession :one
 -- A closed session keeps no partial text (M11-N16).
 UPDATE voice_sessions
-SET status='closed',closed_at=coalesce(closed_at,clock_timestamp()),updated_at=clock_timestamp(),
+SET status='closed',closed_at=coalesce(closed_at,clock_timestamp()),
+    status_changed_at=CASE WHEN status='closed' THEN status_changed_at ELSE clock_timestamp() END,
+    updated_at=clock_timestamp(),
     latest_partial_text=NULL,latest_partial_start_offset_ms=NULL,
     latest_partial_end_offset_ms=NULL,latest_partial_updated_at=NULL
 WHERE id=$1 AND status IN ('provisioning','connected','reconnecting','closing','closed')
@@ -145,14 +162,19 @@ RETURNING *;
 SELECT * FROM voice_sessions WHERE id=$1 FOR NO KEY UPDATE;
 
 -- name: RequestVoiceSessionClose :one
-UPDATE voice_sessions SET status='closing',updated_at=clock_timestamp()
+UPDATE voice_sessions
+SET status='closing',
+    status_changed_at=CASE WHEN status='closing' THEN status_changed_at ELSE clock_timestamp() END,
+    updated_at=clock_timestamp()
 WHERE id=$1 AND status IN ('provisioning','connected','reconnecting','closing')
 RETURNING *;
 
 -- name: InvalidateUnauthorizedVoiceSession :one
 WITH revoked AS (
   UPDATE voice_sessions voice
-  SET status='closing',last_failure_code='membership_revoked',updated_at=clock_timestamp()
+  SET status='closing',last_failure_code='membership_revoked',
+      status_changed_at=CASE WHEN voice.status='closing' THEN voice.status_changed_at ELSE clock_timestamp() END,
+      updated_at=clock_timestamp()
   WHERE voice.id=$1 AND voice.status IN ('provisioning','connected','reconnecting')
     AND NOT EXISTS (
       SELECT 1 FROM active_room_members member
@@ -201,7 +223,7 @@ RETURNING *;
 -- name: GetActiveLiveKitCaptureForVoiceSession :one
 SELECT * FROM capture_sessions
 WHERE voice_session_id=$1
-  AND (status IN ('starting','recording','finalizing') OR (status='finalized' AND transcript_document_version_id IS NULL AND voice_completion_failed_at IS NULL))
+  AND status IN ('starting','recording','finalizing')
 LIMIT 1;
 
 -- name: GetActiveLiveKitCaptureForAccountRoom :one
@@ -215,7 +237,7 @@ JOIN active_room_members membership
   ON membership.room_id=capture.room_id AND membership.actor_id=caller.id
 WHERE capture.room_id=sqlc.arg(room_id)::text
   AND (capture.status IN ('starting','recording','finalizing','recovering') OR (capture.status='finalized' AND capture.transcript_document_version_id IS NULL AND capture.voice_completion_failed_at IS NULL))
-ORDER BY (capture.status IN ('starting','recording','finalizing')) DESC,capture.created_at DESC
+ORDER BY (capture.status IN ('starting','recording')) DESC,(capture.status='finalizing') DESC,capture.created_at DESC
 LIMIT 1;
 
 -- name: TransitionLiveKitCaptureStatus :one
@@ -361,7 +383,10 @@ WITH target AS MATERIALIZED (
     AND capture.status IN ('starting','recording','finalizing')
   RETURNING capture.id,capture.voice_session_id
 )
-UPDATE voice_sessions voice SET status='closing',last_failure_code='egress_failed_without_media',updated_at=clock_timestamp()
+UPDATE voice_sessions voice
+SET status='closing',last_failure_code='egress_failed_without_media',
+    status_changed_at=CASE WHEN voice.status='closing' THEN voice.status_changed_at ELSE clock_timestamp() END,
+    updated_at=clock_timestamp()
 FROM failed_capture WHERE voice.id=failed_capture.voice_session_id
   AND voice.status IN ('provisioning','connected','reconnecting');
 
@@ -382,6 +407,49 @@ WITH failed_epoch AS (
 UPDATE capture_sessions capture SET status='failed',updated_at=clock_timestamp()
 FROM failed_epoch
 WHERE capture.id=failed_epoch.capture_session_id AND capture.status='finalizing'
+RETURNING capture.id,capture.tenant_id,capture.room_id,capture.created_by_actor_id;
+
+-- name: FailSilentFinalizingVoiceCapture :one
+-- Ends a stopped Capture whose recorder stopped reporting past the silent
+-- drain TTL so a crashed or unreachable recorder cannot strand finalization
+-- forever. A recorder with a recent report stays protected.
+WITH failed_epoch AS (
+  UPDATE voice_media_epochs epoch
+  SET desired_state='sealed',observed_state='failed',last_failure_code='stop_unsettled',
+      restart_retry_at=NULL,updated_at=clock_timestamp()
+  WHERE epoch.id=sqlc.arg(epoch_id)::text
+    AND epoch.observed_state IN ('requested','active','sealing','unknown')
+    AND coalesce(epoch.recorder_reported_at,epoch.created_at) <= clock_timestamp()-sqlc.arg(silent_ttl)::interval
+    AND EXISTS (SELECT 1 FROM capture_sessions capture
+      WHERE capture.id=epoch.capture_session_id AND capture.status='finalizing'
+        AND capture.stop_requested_at IS NOT NULL
+        AND capture.stop_requested_at <= clock_timestamp()-sqlc.arg(silent_ttl)::interval)
+  RETURNING epoch.capture_session_id
+)
+UPDATE capture_sessions capture SET status='failed',updated_at=clock_timestamp()
+FROM failed_epoch
+WHERE capture.id=failed_epoch.capture_session_id AND capture.status='finalizing'
+RETURNING capture.id,capture.tenant_id,capture.room_id,capture.created_by_actor_id;
+
+-- name: FailAbandonedStartingVoiceCapture :one
+-- Ends a starting Capture whose initial recorder never confirmed media before
+-- the startup lease expired, regardless of failure code.
+WITH failed_epoch AS (
+  UPDATE voice_media_epochs epoch
+  SET desired_state='sealed',observed_state='failed',last_failure_code='start_timeout',
+      restart_retry_at=NULL,updated_at=clock_timestamp()
+  WHERE epoch.id=sqlc.arg(epoch_id)::text AND epoch.epoch_index=0
+    AND epoch.first_archived_ms IS NULL AND epoch.segment_count=0
+    AND epoch.observed_state IN ('requested','unknown')
+    AND (epoch.recorder_state IS NULL OR epoch.recorder_state='failed')
+    AND EXISTS (SELECT 1 FROM capture_sessions capture
+      WHERE capture.id=epoch.capture_session_id AND capture.status='starting'
+        AND capture.created_at <= clock_timestamp()-sqlc.arg(start_ttl)::interval)
+  RETURNING epoch.capture_session_id
+)
+UPDATE capture_sessions capture SET status='failed',updated_at=clock_timestamp()
+FROM failed_epoch
+WHERE capture.id=failed_epoch.capture_session_id AND capture.status='starting'
 RETURNING capture.id,capture.tenant_id,capture.room_id,capture.created_by_actor_id;
 
 -- name: RequestSealVoiceMediaEpoch :one
@@ -688,7 +756,7 @@ RETURNING *;
 SELECT caller.id AS actor_id,
   coalesce((SELECT voice.room_id FROM voice_sessions voice WHERE voice.created_by_actor_id=caller.id
     AND voice.auth_session_id=sqlc.arg(auth_session_id)::text AND voice.purpose='hardware_control'
-    AND voice.status IN ('provisioning','connected','reconnecting','closing')
+    AND voice.status IN ('provisioning','connected','reconnecting')
     ORDER BY voice.created_at DESC LIMIT 1),'')::text AS livekit_room_id
 FROM actors caller
 WHERE caller.tenant_id=sqlc.arg(tenant_id)::text AND caller.account_id=sqlc.arg(account_id)::text AND caller.kind='human';

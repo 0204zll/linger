@@ -168,15 +168,17 @@ export function VoiceFocusSurface({
   const connected =
     voice.listenerStatus === "listening" ||
     voice.listenerStatus === "transcribing";
+  const backgroundDraining =
+    (finalizing && !stopFailed) || captureStatus === "recovering";
   const canStart =
     !captureActive &&
-    !finalizing &&
+    !stopFailed &&
     !standby &&
     armStatus !== "arming" &&
     !autoArming &&
     (idle ||
       captureFailed ||
-      recoveryFailed ||
+      backgroundDraining ||
       connected ||
       armStatus === "blocked" ||
       !voice.boundDevice);
@@ -550,7 +552,7 @@ export function VoiceFocusSurface({
                   <Button onClick={() => void arm()} tone="primary">
                     <Icon icon={Mic01Icon} size={16} />
                     {t(
-                      captureFailed || recoveryFailed
+                      captureFailed || backgroundDraining
                         ? m.startNewRecording
                         : m.startRecording,
                     )}

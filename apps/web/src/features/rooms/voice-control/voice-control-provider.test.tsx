@@ -2059,4 +2059,77 @@ describe("LiveKit voice input lifecycle", () => {
       view.unmount();
     }
   });
+
+  it("starts a new recording immediately while a previous capture is still finalizing in the background", async () => {
+    const runtime = createTestTeamHubRuntime();
+    acceptVoice(runtime);
+    const finalizingCapture: TeamHubVoiceCapture = {
+      id: "capture_bg_finalizing",
+      room_id: "room-another-me",
+      voice_session_id: "voice_session_old_closing",
+      status: "finalizing",
+      requested_start_offset_ms: 0,
+      gap_count: 0,
+      gap_duration_ms: 0,
+      created_at: "2026-09-19T00:00:00Z",
+      updated_at: "2026-09-19T00:00:01Z",
+    };
+    let latestCapture: TeamHubVoiceCapture = finalizingCapture;
+    runtime.server.on(
+      "GET",
+      "/v0/rooms/{roomId}/active-voice-capture",
+      () => latestCapture,
+    );
+    runtime.server.on(
+      "GET",
+      "/v0/voice-captures/{captureSessionId}",
+      () => latestCapture,
+    );
+    runtime.server.on(
+      "POST",
+      "/v0/voice-sessions/{voiceSessionId}/captures",
+      (request) => {
+        latestCapture = {
+          id: "capture_new_foreground",
+          room_id: "room-another-me",
+          voice_session_id: request.params.voiceSessionId!,
+          status: "recording",
+          requested_start_offset_ms: 0,
+          gap_count: 0,
+          gap_duration_ms: 0,
+          created_at: "2026-09-19T00:05:00Z",
+          updated_at: "2026-09-19T00:05:00Z",
+        };
+        return latestCapture;
+      },
+    );
+
+    const view = render(
+      <TeamHubRuntimeProvider runtime={runtime}>
+        <MemoryRouter>
+          <LiveKitVoiceControlProvider tenantId="tenant-northstar">
+            <ListenerState />
+            <VoiceFocusSurface onExit={vi.fn()} />
+          </LiveKitVoiceControlProvider>
+        </MemoryRouter>
+      </TeamHubRuntimeProvider>,
+    );
+    try {
+      await waitFor(() =>
+        expect(screen.getByLabelText("capture")).toHaveTextContent(
+          "finalizing:capture_bg_finalizing",
+        ),
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "Start new recording" }),
+      );
+      await waitFor(() =>
+        expect(screen.getByLabelText("capture")).toHaveTextContent(
+          "recording:capture_new_foreground",
+        ),
+      );
+    } finally {
+      view.unmount();
+    }
+  });
 });

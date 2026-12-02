@@ -9,7 +9,6 @@ import {
 import { translate } from "@/i18n/language";
 
 import {
-  isTranscriptRecoveryPaused,
   type VoiceCaptureState,
   type VoiceControlContextValue,
 } from "./voice-control-context";
@@ -87,16 +86,17 @@ export function useVoiceArming(input: {
     }
   }, [captureStatus, voice]);
 
-  // A terminal recording leaves its Capture on screen; entering again means a
-  // new recording, so it arms exactly like an idle Room does. A failed Capture
-  // remains durable server history but must not trap the next recording
-  // intent, and neither does one whose transcript recovery waits for Retry.
+  // Any non-foreground Capture (completed, failed, or draining in the
+  // background via finalizing/recovering) remains durable server history and
+  // must not trap a new recording intent once Stop has succeeded.
   const armable =
     Boolean(voice) &&
+    !voice?.retryStop &&
     (captureStatus === "idle" ||
       captureStatus === "completed" ||
       captureStatus === "failed" ||
-      (voice ? isTranscriptRecoveryPaused(voice.captureState) : false)) &&
+      captureStatus === "finalizing" ||
+      captureStatus === "recovering") &&
     voice?.listenerStatus !== "standby" &&
     !voice?.composerMicrophoneActive;
   const autoArming = autoStart && armable && status === "pending";

@@ -793,11 +793,13 @@ describe("continuous voice pending HTTP diagnosis", () => {
         "recovering",
       );
       expect(
-        screen.queryByRole("button", { name: "Start recording" }),
-      ).not.toBeInTheDocument();
+        screen.getByRole("button", { name: "Start new recording" }),
+      ).toBeEnabled();
       fireEvent.click(screen.getByRole("button", { name: "Enable voice" }));
       await advance();
-      fireEvent.click(screen.getByRole("button", { name: "Start recording" }));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Start new recording" }),
+      );
       await advance(failure === "retryable" ? 5_500 : 0);
       if (failure === "retryable") {
         expect(state.keys).toHaveLength(2);
@@ -814,7 +816,7 @@ describe("continuous voice pending HTTP diagnosis", () => {
           "New Start rejected",
         );
         expect(
-          screen.getByRole("button", { name: "Start recording" }),
+          screen.getByRole("button", { name: "Start new recording" }),
         ).toBeEnabled();
         await advance(10_000);
         expect(state.keys).toHaveLength(1);

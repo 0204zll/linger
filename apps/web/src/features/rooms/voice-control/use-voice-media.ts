@@ -8,7 +8,11 @@ import type { TeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { abortVoiceRequest } from "@/features/teamhub/voice-request-scope";
 
 import { listVoiceMicrophones } from "./microphone-devices";
-import { describeError, isActiveCapture } from "./voice-control-helpers";
+import {
+  describeError,
+  isActiveCapture,
+  isForegroundCapture,
+} from "./voice-control-helpers";
 import { deviceStorageKey, writeStorage } from "./voice-control-storage";
 import type { VoiceControlState } from "./use-voice-control-state";
 
@@ -98,7 +102,8 @@ export function useVoiceMedia(
           signal,
         );
         if (capture) {
-          if (refs.startPromiseRef.current && !isActiveCapture(capture)) return;
+          if (refs.startPromiseRef.current && !isForegroundCapture(capture))
+            return;
           setCapture(capture);
           return;
         }
