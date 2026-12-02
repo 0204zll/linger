@@ -1557,7 +1557,19 @@ terminal pastes; any other window gets it on the clipboard and receives
 `ctrl+v`, so a GTK field keeps the selection the paste replaces. `scroll` first moves the pointer to
 the middle of the active window when the pointer is outside it, because the
 wheel scrolls whatever is under the pointer. `press_key` accepts key names in any
-case, such as `f5` or `insert`. Text over 64 KiB is refused before any input.
+case, such as `f5` or `insert`, and `hotkey` sends multi-key chords while
+mapping cross-OS modifier aliases (`cmd`/`command`/`super`/`meta` -> `ctrl` in
+chords, bare `super`/`meta` -> `Super_L`, `option`/`opt` -> `alt`). Text over 64 KiB is refused before any
+input. `list_windows` enumerates open X11 top-level windows (with `pid`,
+`window_id`, `title`, `app_name`, bounds, and `active` flag) for `ui.app()`
+discovery; `focus_window` / `bring_to_front` activates a target window by
+`window_id`, `pid`, `title`, or `app` (failing closed on PID mismatch or
+unverifiable `_NET_WM_PID`, and reporting a confirmed `failed` status without
+write-latching the Operation when a modal dialog blocks focus). Targeted
+`get_window_state({pid, window_id})` verifies ownership and reads that window
+directly instead of falling back to an unrelated active X11 window. `set_value`
+resolves and validates the target editable control before `begin_input()` so
+pre-input target errors stay confirmed rather than latching unknown outcomes.
 
 Input goes to the active window, so input planned for the window the Agent
 last observed fails with `WINDOW_CHANGED` when another window, such as one the
@@ -1601,15 +1613,19 @@ record; a screenshot or window read that a Daemon crash interrupts sent
 nothing and leaves no block. When an Operation ends cleanly without unknown
 actions, the Daemon resets `local_linux.py` (clearing clipboards and held
 inputs) and retains it in a 1-slot idle pool (5 minutes) so subsequent
-Operations skip Python and AT-SPI startup. When the driver exits, as after a
-lost accessibility bus, the next call starts a new driver. `paste_text` detects
+Operations skip Python and AT-SPI startup. When the driver exits (such as after
+a lost accessibility bus or a hung read), read-only actions on the active lease
+confirm cleanup of the exited helper and respawn it automatically (or fail
+closed with `ErrCleanupUnconfirmed` if cleanup cannot be confirmed), while
+subsequent calls start a fresh driver. `paste_text` detects
 terminal windows by inspecting the active window's `WM_CLASS` via `libX11`
 directly rather than scanning all windows on the display.
 
-A window read walks at most 1,500 shown accessibility nodes, 30 levels deep, and
-skips hidden subtrees such as closed menus. A larger page still returns the
-browser toolbar and the top of the page, and the result says that part of the
-window was left out. GNOME's `toolkit-accessibility` setting is off by default,
+A window read walks at most 1,500 shown accessibility nodes, 30 levels deep,
+bounds large container children to 20 per container within a 4.0-second total
+read deadline, and skips hidden subtrees such as closed menus. A larger page
+still returns the browser toolbar and the top of the page, and the result marks
+`truncated` when part of the window was left out or the read deadline expired. GNOME's `toolkit-accessibility` setting is off by default,
 and then Firefox and Chrome expose no controls; a window without controls then
 tells the Agent to ask the user to turn it on. Screenshots are sent as JPEG
 unless the PNG is smaller, as on macOS and Windows.

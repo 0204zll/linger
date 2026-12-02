@@ -225,10 +225,13 @@ type operation struct {
 	browserUnknownUser bool
 	// live marks a Live call's Operation, which waits less for the profile.
 	live bool
-	// linux is the native X11 driver; linuxUnknown is its unresolved input.
-	// elements numbers the Linux desktop's accessibility elements.
-	linux        *mcpClient
-	linuxUnknown *actionReceipt
+	// linux is the native X11 driver; linuxUnconfirmed marks an unprobed or
+	// uncleaned helper whose cleanup must succeed before a replacement starts.
+	// linuxUnknown is its unresolved input. elements numbers the Linux
+	// desktop's accessibility elements.
+	linux            *mcpClient
+	linuxUnconfirmed bool
+	linuxUnknown     *actionReceipt
 	// linuxWindow is the X11 id of the window active in the Agent's last
 	// observation. Input waits for the Agent to see a window the user
 	// brought forward since.

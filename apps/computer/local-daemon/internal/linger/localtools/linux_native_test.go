@@ -25,24 +25,103 @@ import (
 )
 
 func TestNativeLinuxCatalogAndDragArguments(t *testing.T) {
-	found := false
-	for _, tool := range nativeLinuxTools() {
-		if tool.Name == "drag" {
-			found = true
-		}
-		if tool.Name == "open_application" && !bytes.Contains(tool.InputSchema, []byte("libreoffice-impress")) {
-			t.Fatal("missing native office applications")
+	byName := map[string]tool{}
+	for _, item := range nativeLinuxTools() {
+		byName[item.Name] = item
+		if strings.Contains(item.Description, "image()") {
+			t.Fatalf("tool %q description still references nonexistent image(): %s", item.Name, item.Description)
 		}
 	}
-	if !found {
-		t.Fatal("missing drag gesture")
+	for _, required := range []string{"list_windows", "focus_window", "bring_to_front", "hotkey", "drag", "get_window_state", "run_actions"} {
+		if _, ok := byName[required]; !ok {
+			t.Fatalf("missing native Linux tool %q", required)
+		}
 	}
+	if strings.Contains(resultNote, "image()") || !strings.Contains(resultNote, "observe({screenshot: true})") || !strings.Contains(resultNote, "screenshot()") {
+		t.Fatalf("resultNote should point to observe({screenshot: true}) / screenshot() instead of image(): %q", resultNote)
+	}
+	for _, readOnlyName := range []string{"list_windows", "get_window_state", "screenshot", "launch_app", "report_blocker"} {
+		if strings.Contains(byName[readOnlyName].Description, resultNote) {
+			t.Fatalf("read-only or special tool %q should not append resultNote", readOnlyName)
+		}
+	}
+	for _, inputName := range []string{"focus_window", "bring_to_front", "hotkey", "press_key", "click_element"} {
+		if !strings.Contains(byName[inputName].Description, resultNote) {
+			t.Fatalf("input tool %q missing resultNote", inputName)
+		}
+	}
+	openAppSchema := byName["open_application"].InputSchema
+	for _, app := range []string{"libreoffice-impress", "gnome-calculator", "chromium", "chromium-browser", "google-chrome", "eog", "evince", "gedit", "mousepad", "thunar", "nautilus"} {
+		if !bytes.Contains(openAppSchema, []byte(`"`+app+`"`)) {
+			t.Fatalf("open_application schema missing %q", app)
+		}
+	}
+	for _, app := range linuxApplications {
+		if !strings.Contains(nativeLinuxProgram, `"`+app+`":`) {
+			t.Fatalf("embedded local_linux.py APPS missing %q from linuxApplications", app)
+		}
+	}
+	runActionsSchema := byName["run_actions"].InputSchema
+	for _, stepTool := range []string{"focus_window", "bring_to_front", "hotkey"} {
+		if !bytes.Contains(runActionsSchema, []byte(`"`+stepTool+`"`)) {
+			t.Fatalf("run_actions schema missing step tool %q", stepTool)
+		}
+	}
+
 	action, err := parseDesktopAction("drag", json.RawMessage(`{"x":10,"y":20,"to_x":30,"to_y":40}`))
 	if err != nil || strings.Join(action.values, ",") != "10,20,30,40" {
 		t.Fatalf("drag: %v %v", action, err)
 	}
 	if _, err := parseDesktopAction("drag", json.RawMessage(`{"x":10,"y":20}`)); err == nil {
 		t.Fatal("accepted incomplete drag")
+	}
+}
+
+func TestNativeLinuxParseWindowAndHotkeyArguments(t *testing.T) {
+	action, err := parseDesktopAction("hotkey", json.RawMessage(`{"keys":["cmd","shift","s"],"pid":42,"window_id":1001}`))
+	if err != nil || action.command != "key" || strings.Join(action.values, ",") != "cmd+shift+s" || action.targetPID != 42 || action.targetWindowID != 1001 {
+		t.Fatalf("hotkey parse = %+v, err=%v", action, err)
+	}
+	action, err = parseDesktopAction("hotkey", json.RawMessage(`{"keys":["ctrl","+"]}`))
+	if err != nil || strings.Join(action.values, ",") != "ctrl++" {
+		t.Fatalf("hotkey plus parse = %+v, err=%v", action, err)
+	}
+	action, err = parseDesktopAction("hotkey", json.RawMessage(`{"keys":["ctrl"," "]}`))
+	if err != nil || strings.Join(action.values, ",") != "ctrl+space" {
+		t.Fatalf("hotkey space parse = %+v, err=%v", action, err)
+	}
+	for _, bad := range []string{`{}`, `{"keys":[]}`, `{"keys":["ctrl",""]}`, `{"keys":["ctrl","a"],"window_id":0}`, `{"keys":["ctrl","a"],"pid":0}`} {
+		if _, err := parseDesktopAction("hotkey", json.RawMessage(bad)); err == nil {
+			t.Fatalf("hotkey accepted invalid args %s", bad)
+		}
+	}
+
+	action, err = parseDesktopAction("press_key", json.RawMessage(`{"key":"s","modifiers":["cmd","shift"]}`))
+	if err != nil || action.command != "key" || strings.Join(action.values, ",") != "cmd+shift+s" {
+		t.Fatalf("press_key modifiers parse = %+v, err=%v", action, err)
+	}
+
+	for _, toolName := range []string{"focus_window", "bring_to_front"} {
+		action, err = parseDesktopAction(toolName, json.RawMessage(`{"window_id":16777220,"pid":1234}`))
+		if err != nil || action.command != "focus-window" || action.targetWindowID != 16777220 || action.targetPID != 1234 {
+			t.Fatalf("%s parse = %+v, err=%v", toolName, action, err)
+		}
+		action, err = parseDesktopAction(toolName, json.RawMessage(`{"title":"Window Beta"}`))
+		if err != nil || action.targetTitle != "Window Beta" {
+			t.Fatalf("%s title parse = %+v, err=%v", toolName, action, err)
+		}
+		if _, err := parseDesktopAction(toolName, json.RawMessage(`{}`)); err == nil {
+			t.Fatalf("%s accepted empty target", toolName)
+		}
+	}
+
+	action, err = parseDesktopAction("list_windows", json.RawMessage(`{"app":"gedit","pid":99}`))
+	if err != nil || action.command != "list-windows" || action.targetApp != "gedit" || action.targetPID != 99 {
+		t.Fatalf("list_windows parse = %+v, err=%v", action, err)
+	}
+	action, err = parseDesktopAction("get_window_state", json.RawMessage(`{"pid":55,"window_id":777,"include_screenshot":true,"include_accessibility_tree":false}`))
+	if err != nil || action.targetPID != 55 || action.targetWindowID != 777 || !action.includeScreen || !action.skipTree {
+		t.Fatalf("get_window_state parse = %+v, err=%v", action, err)
 	}
 }
 

@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,7 +46,7 @@ func (f *fakeLinuxDriver) inputCalls() []fakeDriverCall {
 	var inputs []fakeDriverCall
 	for _, call := range f.calls {
 		switch call.Command {
-		case "active-window", "window-title", "screenshot", "accessibility":
+		case "active-window", "window-title", "window-pid", "screenshot", "accessibility", "list-windows":
 			continue
 		case "semantic-ui":
 			if len(call.Args) == 1 && (strings.Contains(call.Args[0], `"kind":"state"`) || strings.Contains(call.Args[0], `"kind":"observe"`)) {
@@ -982,4 +984,1220 @@ func TestLinuxLaunchAppAcquiresDesktopLeaseAndJournal(t *testing.T) {
 	if launched {
 		t.Fatal("linuxAgentBrowserLaunch ran while desktop journal was blocked")
 	}
+}
+
+func TestLinuxListWindowsFiltersAndStaysReadOnly(t *testing.T) {
+	op, driver, manager := newFakeLinuxHarness(t, "1001", "Window Alpha")
+	driver.onAction = func(command string, _ []string) ([]byte, string) {
+		if command == "list-windows" {
+			return []byte(`[
+				{"window_id":1001,"pid":200,"title":"Window Alpha","app_name":"Linger Suite3OS Fixture","is_on_screen":true,"active":true,"z_index":3,"bounds":{"x":40,"y":60,"width":360,"height":140}},
+				{"window_id":1002,"pid":200,"title":"Window Beta","app_name":"Linger Suite3OS Fixture","is_on_screen":true,"active":false,"z_index":2,"bounds":{"x":440,"y":60,"width":400,"height":180}},
+				{"window_id":2001,"pid":300,"title":"notes.txt - gedit","app_name":"gedit","is_on_screen":true,"active":false,"z_index":1}
+			]`), ""
+		}
+		return nil, ""
+	}
+
+	// Hold browser focus to prove list_windows does NOT wait on focusGate.
+	_, releaseBrowser, err := manager.holdBrowserFocus(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseBrowser()
+
+	// Unfiltered list returns all 3 windows in structuredContent.windows.
+	raw, err := op.linuxComputerCall(t.Context(), "list_windows", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("list_windows({}) failed: %v", err)
+	}
+	var parsed struct {
+		Content           []struct{ Type, Text string } `json:"content"`
+		StructuredContent struct {
+			Windows []linuxWindowInfo `json:"windows"`
+		} `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatalf("unmarshal list_windows: %v (%s)", err, raw)
+	}
+	if len(parsed.StructuredContent.Windows) != 3 || parsed.StructuredContent.Windows[0].WindowID != 1001 {
+		t.Fatalf("unexpected windows: %+v", parsed.StructuredContent.Windows)
+	}
+	if len(parsed.Content) != 1 || !strings.Contains(parsed.Content[0].Text, "Window Alpha") || !strings.Contains(parsed.Content[0].Text, "Window Beta") {
+		t.Fatalf("unexpected text summary: %+v", parsed.Content)
+	}
+
+	// Filter by pid and by normalized app name.
+	rawByPID, err := op.linuxComputerCall(t.Context(), "list_windows", json.RawMessage(`{"pid":200}`))
+	if err != nil {
+		t.Fatalf("list_windows({pid}) failed: %v", err)
+	}
+	parsed.StructuredContent.Windows = nil
+	if err := json.Unmarshal(rawByPID, &parsed); err != nil || len(parsed.StructuredContent.Windows) != 2 {
+		t.Fatalf("pid filter got %+v, err=%v", parsed.StructuredContent.Windows, err)
+	}
+
+	rawByApp, err := op.linuxComputerCall(t.Context(), "list_windows", json.RawMessage(`{"app":"gedit"}`))
+	if err != nil {
+		t.Fatalf("list_windows({app}) failed: %v", err)
+	}
+	parsed.StructuredContent.Windows = nil
+	if err := json.Unmarshal(rawByApp, &parsed); err != nil || len(parsed.StructuredContent.Windows) != 1 || parsed.StructuredContent.Windows[0].WindowID != 2001 {
+		t.Fatalf("app filter got %+v, err=%v", parsed.StructuredContent.Windows, err)
+	}
+
+	// Empty match must serialize as [] rather than null.
+	rawEmpty, err := op.linuxComputerCall(t.Context(), "list_windows", json.RawMessage(`{"app":"no-such-app"}`))
+	if err != nil {
+		t.Fatalf("list_windows empty failed: %v", err)
+	}
+	if !strings.Contains(string(rawEmpty), `"windows":[]`) {
+		t.Fatalf("expected empty JSON array for windows, got %s", rawEmpty)
+	}
+
+	// A failed list-windows read must NOT block the action journal.
+	driver.onAction = func(command string, _ []string) ([]byte, string) {
+		if command == "list-windows" {
+			return nil, "X11 query failed"
+		}
+		return nil, ""
+	}
+	if _, err := op.linuxComputerCall(t.Context(), "list_windows", json.RawMessage(`{}`)); err == nil || errors.Is(err, errOutcomeUnknown) {
+		t.Fatalf("expected clean read error without errOutcomeUnknown, got %v", err)
+	}
+	if manager.journal.blocked() {
+		t.Fatal("failed list_windows read blocked the action journal")
+	}
+}
+
+func TestLinuxFocusWindowBringToFrontAndHotkeyRespectFocusGateAndJournal(t *testing.T) {
+	t.Run("multi-window-switch-and-hotkey-dispatch", func(t *testing.T) {
+		op, driver, manager := newFakeLinuxHarness(t, "1001", "Window Alpha")
+		op.linuxWindow = []byte("1001")
+		driver.onAction = func(command string, args []string) ([]byte, string) {
+			switch command {
+			case "list-windows":
+				return []byte(`[
+					{"window_id":1001,"pid":200,"title":"Window Alpha","app_name":"Fixture","is_on_screen":true,"active":true,"z_index":2},
+					{"window_id":1002,"pid":200,"title":"Window Beta","app_name":"Fixture","is_on_screen":true,"active":false,"z_index":1}
+				]`), ""
+			case "focus-window":
+				if len(args) >= 1 && args[0] == "1002" {
+					driver.setActive("1002", "Window Beta")
+					return []byte("1002"), ""
+				}
+				if len(args) >= 1 && args[0] == "1001" {
+					driver.setActive("1001", "Window Alpha")
+					return []byte("1001"), ""
+				}
+				return nil, "window_id not found"
+			}
+			return nil, ""
+		}
+
+		// Switch from Alpha to Beta by title even though Alpha was previously observed.
+		raw, err := op.linuxComputerCall(t.Context(), "focus_window", json.RawMessage(`{"title":"Window Beta"}`))
+		if err != nil {
+			t.Fatalf("focus_window by title failed: %v", err)
+		}
+		res := parseToolResult(t, raw)
+		if res.IsError {
+			t.Fatalf("focus_window errored: %s", raw)
+		}
+		report := parseReportMap(t, res)
+		if report["window"] != "Window Beta" || report["window_id"] != float64(1002) {
+			t.Fatalf("unexpected focus_window report: %v", report)
+		}
+		if string(op.linuxWindow) != "1002" {
+			t.Fatalf("op.linuxWindow = %q, want 1002", string(op.linuxWindow))
+		}
+
+		// Follow-up hotkey on newly focused Beta dispatches key chord cleanly.
+		driver.resetCalls()
+		raw, err = op.linuxComputerCall(t.Context(), "hotkey", json.RawMessage(`{"keys":["cmd","v"],"window_id":1002}`))
+		if err != nil || parseToolResult(t, raw).IsError {
+			t.Fatalf("hotkey failed: %s %v", raw, err)
+		}
+		inputs := driver.inputCalls()
+		if len(inputs) != 1 || inputs[0].Command != "key" || !slices.Equal(inputs[0].Args, []string{"cmd+v"}) {
+			t.Fatalf("expected [key cmd+v], got %+v", inputs)
+		}
+
+		// Mismatched explicit window_id on hotkey is refused with WINDOW_CHANGED.
+		driver.resetCalls()
+		raw, err = op.linuxComputerCall(t.Context(), "hotkey", json.RawMessage(`{"keys":["ctrl","s"],"window_id":1001}`))
+		if err != nil {
+			t.Fatalf("hotkey mismatch raw err: %v", err)
+		}
+		if res := parseToolResult(t, raw); !res.IsError || !strings.Contains(res.Content[0].Text, "WINDOW_CHANGED") {
+			t.Fatalf("expected WINDOW_CHANGED on mismatched window_id, got %s", raw)
+		}
+		if len(driver.inputCalls()) != 0 {
+			t.Fatalf("expected 0 driver inputs on window_id mismatch, got %+v", driver.inputCalls())
+		}
+
+		// bring_to_front alias switches back to Alpha by pid + window_id.
+		driver.resetCalls()
+		raw, err = op.linuxComputerCall(t.Context(), "bring_to_front", json.RawMessage(`{"pid":200,"window_id":1001}`))
+		if err != nil || parseToolResult(t, raw).IsError {
+			t.Fatalf("bring_to_front failed: %s %v", raw, err)
+		}
+		inputs = driver.inputCalls()
+		if len(inputs) != 1 || inputs[0].Command != "focus-window" || !slices.Equal(inputs[0].Args, []string{"1001", "200"}) {
+			t.Fatalf("expected [focus-window 1001 200], got %+v", inputs)
+		}
+
+		// run_actions chains focus_window -> hotkey without stopping on expected window change.
+		driver.resetCalls()
+		raw, err = op.linuxComputerCall(t.Context(), "run_actions", json.RawMessage(`{
+			"actions": [
+				{"tool": "focus_window", "window_id": 1002},
+				{"tool": "hotkey", "keys": ["ctrl", "a"]}
+			]
+		}`))
+		if err != nil || parseToolResult(t, raw).IsError {
+			t.Fatalf("run_actions focus->hotkey failed: %s %v", raw, err)
+		}
+		report = parseReportMap(t, parseToolResult(t, raw))
+		if report["completed_steps"] != float64(2) || report["total_steps"] != float64(2) {
+			t.Fatalf("expected 2/2 steps completed, got %v", report)
+		}
+
+		// run_actions stops before step 2 if step 2 names a different window_id than active.
+		driver.resetCalls()
+		raw, err = op.linuxComputerCall(t.Context(), "run_actions", json.RawMessage(`{
+			"actions": [
+				{"tool": "focus_window", "window_id": 1001},
+				{"tool": "hotkey", "window_id": 1002, "keys": ["ctrl", "s"]}
+			]
+		}`))
+		if err != nil {
+			t.Fatalf("run_actions mismatch raw err: %v", err)
+		}
+		report = parseReportMap(t, parseToolResult(t, raw))
+		stopped, _ := report["stopped"].(string)
+		if report["completed_steps"] != float64(1) || !strings.Contains(stopped, "WINDOW_CHANGED") {
+			t.Fatalf("expected step 2 WINDOW_CHANGED stop, got %v", report)
+		}
+		if manager.journal.blocked() {
+			t.Fatal("normal multi-window flow left journal blocked")
+		}
+	})
+
+	t.Run("hotkey-blocked-when-no-active-window", func(t *testing.T) {
+		op, driver, manager := newFakeLinuxHarness(t, "", "")
+		op.linuxWindow = []byte{}
+		raw, err := op.linuxComputerCall(t.Context(), "hotkey", json.RawMessage(`{"keys":["cmd","s"]}`))
+		assertNoActiveWindowError(t, raw, err)
+		if len(driver.inputCalls()) != 0 {
+			t.Fatalf("expected 0 driver inputs, got %+v", driver.inputCalls())
+		}
+		if manager.journal.blocked() {
+			t.Fatal("refused hotkey left journal blocked")
+		}
+	})
+
+	t.Run("focus-window-and-hotkey-respect-focusGate-and-journal", func(t *testing.T) {
+		op, driver, manager := newFakeLinuxHarness(t, "1001", "Window Alpha")
+		op.linuxWindow = []byte("1001")
+
+		// Hold browser focus gate: both focus_window and hotkey MUST wait and time out with errNotSent.
+		_, releaseBrowser, err := manager.holdBrowserFocus(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			tool string
+			args string
+		}{
+			{tool: "focus_window", args: `{"window_id":1001}`},
+			{tool: "bring_to_front", args: `{"window_id":1001}`},
+			{tool: "hotkey", args: `{"keys":["ctrl","s"]}`},
+		} {
+			waiting, cancel := context.WithTimeout(t.Context(), 80*time.Millisecond)
+			_, callErr := op.linuxComputerCall(waiting, tc.tool, json.RawMessage(tc.args))
+			cancel()
+			if !errors.Is(callErr, errNotSent) {
+				t.Fatalf("%s did not respect focusGate: err=%v", tc.tool, callErr)
+			}
+		}
+		releaseBrowser()
+		if len(driver.inputCalls()) != 0 {
+			t.Fatalf("focusGate-blocked tools dispatched driver inputs: %+v", driver.inputCalls())
+		}
+
+		// Blocked action journal MUST refuse focus_window, bring_to_front, and hotkey.
+		leaveUnknown(t, manager.journal)
+		for _, tc := range []struct {
+			tool string
+			args string
+		}{
+			{tool: "focus_window", args: `{"window_id":1001}`},
+			{tool: "bring_to_front", args: `{"window_id":1001}`},
+			{tool: "hotkey", args: `{"keys":["ctrl","s"]}`},
+		} {
+			if _, callErr := op.linuxComputerCall(t.Context(), tc.tool, json.RawMessage(tc.args)); callErr == nil || !strings.Contains(callErr.Error(), "COMPUTER_ACTION_UNKNOWN") {
+				t.Fatalf("%s did not respect blocked journal: err=%v", tc.tool, callErr)
+			}
+		}
+	})
+}
+
+func TestLinuxGetWindowStateTargetsWindowIDAndOptionalScreenshot(t *testing.T) {
+	op, driver, _ := newFakeLinuxHarness(t, "1001", "Window Alpha")
+	var lastSemanticReq string
+	driver.onAction = func(command string, args []string) ([]byte, string) {
+		if command == "semantic-ui" && len(args) == 1 {
+			lastSemanticReq = args[0]
+			payload, _ := json.Marshal(map[string]any{
+				"window":    "Window Beta",
+				"app":       "Fixture",
+				"pid":       200,
+				"window_id": "1002",
+				"elements": []map[string]any{
+					{"ref": map[string]any{"path": "/1"}, "role": "push button", "name": "One"},
+					{"ref": map[string]any{"path": "/2"}, "role": "push button", "name": "Two"},
+					{"ref": map[string]any{"path": "/3"}, "role": "push button", "name": "Three"},
+					{"ref": map[string]any{"path": "/4"}, "role": "push button", "name": "Four"},
+					{"ref": map[string]any{"path": "/5"}, "role": "push button", "name": "Five"},
+				},
+			})
+			return payload, ""
+		}
+		return nil, ""
+	}
+
+	raw, err := op.linuxComputerCall(t.Context(), "get_window_state", json.RawMessage(`{"pid":200,"window_id":1002,"include_screenshot":true}`))
+	if err != nil {
+		t.Fatalf("get_window_state failed: %v", err)
+	}
+	if !strings.Contains(lastSemanticReq, `"target":"atspi:200"`) || !strings.Contains(lastSemanticReq, `"window_id":"1002"`) {
+		t.Fatalf("semantic-ui request did not forward pid/window_id: %s", lastSemanticReq)
+	}
+	var parsed struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+			Data string `json:"data"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatalf("unmarshal get_window_state: %v", err)
+	}
+	hasImage := false
+	for _, item := range parsed.Content {
+		if item.Type == "image" && item.Data != "" {
+			hasImage = true
+		}
+	}
+	if !hasImage {
+		t.Fatalf("expected screenshot image when include_screenshot=true on 5-element window: %s", raw)
+	}
+	report := parseReportMap(t, parseToolResult(t, raw))
+	if report["window_id"] != float64(1002) || report["pid"] != float64(200) {
+		t.Fatalf("expected window_id=1002 pid=200 in report, got %v", report)
+	}
+}
+
+func TestLinuxGetWindowStateExplicitTargetErrorDoesNotPoisonLinuxWindow(t *testing.T) {
+	op, driver, manager := newFakeLinuxHarness(t, "1001", "Window Alpha")
+	op.linuxWindow = []byte("1001")
+
+	driver.onAction = func(command string, args []string) ([]byte, string) {
+		switch command {
+		case "semantic-ui":
+			if len(args) == 1 && strings.Contains(args[0], `"window_id":"99999"`) {
+				return nil, "COMPUTER_WINDOW_NOT_FOUND: window_id 99999 does not exist"
+			}
+			if len(args) == 1 && strings.Contains(args[0], `"window_id":"3001"`) {
+				return nil, "COMPUTER_WINDOW_MISMATCH: window_id 3001 belongs to pid 300, not 200"
+			}
+		case "window-title":
+			// Even if window-title would return a title for 3001, mismatch must never fall back to it.
+			if len(args) == 1 && args[0] == "3001" {
+				return []byte("Other App Window"), ""
+			}
+		case "window-pid":
+			if len(args) == 1 && args[0] == "3001" {
+				return []byte("300"), ""
+			}
+			return []byte(""), ""
+		}
+		return nil, ""
+	}
+
+	if _, err := op.linuxComputerCall(t.Context(), "get_window_state", json.RawMessage(`{"pid":200,"window_id":99999}`)); err == nil || !strings.Contains(err.Error(), "COMPUTER_WINDOW_NOT_FOUND") {
+		t.Fatalf("expected COMPUTER_WINDOW_NOT_FOUND, got err=%v", err)
+	}
+	if string(op.linuxWindow) != "1001" {
+		t.Fatalf("op.linuxWindow poisoned to %q, want preserved 1001", string(op.linuxWindow))
+	}
+
+	if _, err := op.linuxComputerCall(t.Context(), "get_window_state", json.RawMessage(`{"pid":200,"window_id":3001}`)); err == nil || !strings.Contains(err.Error(), "COMPUTER_WINDOW_MISMATCH") {
+		t.Fatalf("expected COMPUTER_WINDOW_MISMATCH, got err=%v", err)
+	}
+	if string(op.linuxWindow) != "1001" {
+		t.Fatalf("op.linuxWindow poisoned to %q, want preserved 1001", string(op.linuxWindow))
+	}
+
+	// skipTree (screenshot-only get_window_state) also enforces explicit window_id / pid ownership.
+	if _, err := op.linuxComputerCall(t.Context(), "get_window_state", json.RawMessage(`{"pid":200,"window_id":3001,"include_accessibility_tree":false,"include_screenshot":true}`)); err == nil || !strings.Contains(err.Error(), "COMPUTER_WINDOW_MISMATCH") {
+		t.Fatalf("expected COMPUTER_WINDOW_MISMATCH on skipTree screenshot, got err=%v", err)
+	}
+	if _, err := op.linuxComputerCall(t.Context(), "get_window_state", json.RawMessage(`{"window_id":99999,"include_accessibility_tree":false,"include_screenshot":true}`)); err == nil || !strings.Contains(err.Error(), "COMPUTER_WINDOW_NOT_FOUND") {
+		t.Fatalf("expected COMPUTER_WINDOW_NOT_FOUND on skipTree screenshot, got err=%v", err)
+	}
+	if manager.journal.blocked() {
+		t.Fatal("read-only get_window_state errors blocked the action journal")
+	}
+}
+
+func TestLinuxTargetPIDAndFocusWindowStealGuards(t *testing.T) {
+	t.Run("target-pid-mismatch-refuses-keyboard-input", func(t *testing.T) {
+		op, driver, manager := newFakeLinuxHarness(t, "1001", "Window A")
+		op.linuxWindow = []byte("1001")
+		driver.onAction = func(command string, args []string) ([]byte, string) {
+			if command == "window-pid" && len(args) == 1 && args[0] == "1001" {
+				return []byte("100"), ""
+			}
+			return nil, ""
+		}
+
+		for _, tc := range []struct {
+			tool string
+			args string
+		}{
+			{tool: "type_text", args: `{"pid":200,"text":"secret"}`},
+			{tool: "hotkey", args: `{"pid":200,"keys":["ctrl","w"]}`},
+			{tool: "press_key", args: `{"pid":200,"key":"Return"}`},
+		} {
+			op.linuxWindow = []byte("1001")
+			driver.resetCalls()
+			raw, err := op.linuxComputerCall(t.Context(), tc.tool, json.RawMessage(tc.args))
+			if err != nil {
+				t.Fatalf("%s raw err: %v", tc.tool, err)
+			}
+			res := parseToolResult(t, raw)
+			if !res.IsError || !strings.Contains(res.Content[0].Text, "WINDOW_CHANGED") {
+				t.Fatalf("%s with mismatched pid expected WINDOW_CHANGED, got %s", tc.tool, raw)
+			}
+			if len(driver.inputCalls()) != 0 {
+				t.Fatalf("%s dispatched input despite pid mismatch: %+v", tc.tool, driver.inputCalls())
+			}
+		}
+
+		// Matching pid succeeds cleanly.
+		driver.resetCalls()
+		raw, err := op.linuxComputerCall(t.Context(), "type_text", json.RawMessage(`{"pid":100,"text":"allowed"}`))
+		if err != nil || parseToolResult(t, raw).IsError {
+			t.Fatalf("matching pid type_text failed: %s %v", raw, err)
+		}
+		if inputs := driver.inputCalls(); len(inputs) != 1 || inputs[0].Command != "type" {
+			t.Fatalf("expected [type allowed], got %+v", inputs)
+		}
+		if manager.journal.blocked() {
+			t.Fatal("pid check left journal blocked")
+		}
+	})
+
+	t.Run("run-actions-stops-when-focus-stolen-after-focus-window", func(t *testing.T) {
+		op, driver, manager := newFakeLinuxHarness(t, "100", "Initial")
+		op.linuxWindow = []byte("100")
+		driver.onAction = func(command string, args []string) ([]byte, string) {
+			if command == "focus-window" && len(args) >= 1 && args[0] == "200" {
+				driver.setActive("200", "Target Window")
+				return []byte("200"), ""
+			}
+			return nil, ""
+		}
+
+		// Deterministically simulate another window (300) stealing focus during batchPause.
+		prevSleep := linuxSleep
+		linuxSleep = func(_ context.Context, _ time.Duration) error {
+			driver.setActive("300", "Unrelated Window")
+			return nil
+		}
+		t.Cleanup(func() { linuxSleep = prevSleep })
+
+		raw, err := op.linuxComputerCall(t.Context(), "run_actions", json.RawMessage(`{
+			"actions": [
+				{"tool": "focus_window", "window_id": 200},
+				{"tool": "type_text", "text": "secret"}
+			]
+		}`))
+		if err != nil {
+			t.Fatalf("run_actions raw err: %v", err)
+		}
+		res := parseToolResult(t, raw)
+		if res.IsError {
+			t.Fatalf("expected clean mid-batch stop, got error: %s", raw)
+		}
+		report := parseReportMap(t, res)
+		stopped, _ := report["stopped"].(string)
+		if report["completed_steps"] != float64(1) || !strings.Contains(stopped, "WINDOW_CHANGED") {
+			t.Fatalf("expected WINDOW_CHANGED stop after step 1, got %v", report)
+		}
+		inputs := driver.inputCalls()
+		if len(inputs) != 1 || inputs[0].Command != "focus-window" {
+			t.Fatalf("expected only focus-window dispatched before focus steal, got %+v", inputs)
+		}
+		if manager.journal.blocked() {
+			t.Fatal("mid-batch focus-steal stop left journal blocked")
+		}
+	})
+
+	t.Run("run-actions-stops-when-step-2-target-pid-mismatches", func(t *testing.T) {
+		op, driver, manager := newFakeLinuxHarness(t, "100", "Initial")
+		op.linuxWindow = []byte("100")
+		driver.onAction = func(command string, args []string) ([]byte, string) {
+			switch command {
+			case "focus-window":
+				driver.setActive("200", "Target Window")
+				return []byte("200"), ""
+			case "window-pid":
+				if len(args) == 1 && args[0] == "200" {
+					return []byte("500"), ""
+				}
+			}
+			return nil, ""
+		}
+
+		raw, err := op.linuxComputerCall(t.Context(), "run_actions", json.RawMessage(`{
+			"actions": [
+				{"tool": "focus_window", "window_id": 200},
+				{"tool": "type_text", "pid": 999, "text": "wrong pid"}
+			]
+		}`))
+		if err != nil {
+			t.Fatalf("run_actions raw err: %v", err)
+		}
+		report := parseReportMap(t, parseToolResult(t, raw))
+		stopped, _ := report["stopped"].(string)
+		if report["completed_steps"] != float64(1) || !strings.Contains(stopped, "WINDOW_CHANGED") {
+			t.Fatalf("expected step 2 pid mismatch WINDOW_CHANGED stop, got %v", report)
+		}
+		inputs := driver.inputCalls()
+		if len(inputs) != 1 || inputs[0].Command != "focus-window" {
+			t.Fatalf("expected only focus-window dispatched, got %+v", inputs)
+		}
+		if manager.journal.blocked() {
+			t.Fatal("step 2 pid mismatch left journal blocked")
+		}
+	})
+}
+
+func newPipeLinuxClientForTest(t *testing.T, handler func(cmd string, args []string) (receipt map[string]any, closeAfter bool, dropBeforeReply bool)) *mcpClient {
+	t.Helper()
+	clientToServerR, clientToServerW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverToClientR, serverToClientW, err := os.Pipe()
+	if err != nil {
+		_ = clientToServerR.Close()
+		_ = clientToServerW.Close()
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+
+	go func() {
+		defer close(exited)
+		defer serverToClientW.Close()
+		defer clientToServerR.Close()
+		scanner := bufio.NewScanner(clientToServerR)
+		scanner.Buffer(make([]byte, 64*1024), maxMCPBytes)
+		for scanner.Scan() {
+			var req struct {
+				ID     uint64 `json:"id"`
+				Method string `json:"method"`
+				Params struct {
+					Arguments struct {
+						Command string   `json:"command"`
+						Args    []string `json:"args"`
+					} `json:"arguments"`
+				} `json:"params"`
+			}
+			if json.Unmarshal(scanner.Bytes(), &req) != nil {
+				return
+			}
+			receipt, closeAfter, dropBefore := handler(req.Params.Arguments.Command, req.Params.Arguments.Args)
+			if dropBefore {
+				return
+			}
+			receiptJSON, _ := json.Marshal(receipt)
+			resp, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"content": []map[string]string{{"type": "text", "text": string(receiptJSON)}},
+				},
+			})
+			if _, err := serverToClientW.Write(append(resp, '\n')); err != nil {
+				return
+			}
+			if closeAfter {
+				return
+			}
+		}
+	}()
+
+	client := &mcpClient{
+		pending:   map[uint64]chan rpcReply{},
+		stdin:     clientToServerW,
+		stdout:    serverToClientR,
+		writeSlot: make(chan struct{}, 1),
+		done:      make(chan struct{}),
+		exited:    exited,
+		stop:      func() { _ = clientToServerW.Close() },
+	}
+	go client.read()
+	t.Cleanup(func() {
+		_ = client.close()
+		_ = clientToServerR.Close()
+		_ = clientToServerW.Close()
+		_ = serverToClientR.Close()
+		_ = serverToClientW.Close()
+	})
+	return client
+}
+
+func TestLinuxMidLeaseReadOnlyRespawnAndWriteUnknownSafety(t *testing.T) {
+	prevHost := linuxHost
+	linuxHost = func() bool { return true }
+	t.Cleanup(func() { linuxHost = prevHost })
+	shortenForTest(t, &inputPause, time.Millisecond)
+
+	t.Run("restart-receipt-during-get-window-state-respawns-cleanly", func(t *testing.T) {
+		manager, err := New(Options{StateDirectory: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if manager.journal == nil {
+			manager.journal, err = openJournal(t.TempDir() + "/action.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		deadClient := newPipeLinuxClientForTest(t, func(cmd string, _ []string) (map[string]any, bool, bool) {
+			if cmd == "semantic-ui" {
+				return map[string]any{"status": "unsupported", "error": "atspi_error: timeout from dbind (1)", "restart": true}, true, false
+			}
+			t.Errorf("unexpected call %q on exited helper", cmd)
+			return nil, true, true
+		})
+		liveClient := newPipeLinuxClientForTest(t, func(cmd string, _ []string) (map[string]any, bool, bool) {
+			switch cmd {
+			case "semantic-ui":
+				return map[string]any{"status": "unsupported", "error": "atspi_error: unavailable on replacement"}, false, false
+			case "window-title":
+				return map[string]any{"status": "confirmed", "output_base64": base64.StdEncoding.EncodeToString([]byte("Save File"))}, false, false
+			case "active-window":
+				return map[string]any{"status": "confirmed", "output_base64": base64.StdEncoding.EncodeToString([]byte("4194330"))}, false, false
+			case "accessibility":
+				return map[string]any{"status": "confirmed", "output_base64": ""}, false, false
+			case "screenshot":
+				return map[string]any{"status": "confirmed", "output_base64": base64.StdEncoding.EncodeToString([]byte("png"))}, false, false
+			default:
+				return map[string]any{"status": "confirmed", "output_base64": ""}, false, false
+			}
+		})
+		manager.idleLinux = &pooledLinuxClient{client: liveClient}
+		op := &operation{
+			manager:  manager,
+			ctx:      context.Background(),
+			label:    "respawn-test",
+			spec:     provider.OperationSpec{AgentID: "agent-1", WorkingDirectory: t.TempDir()},
+			identity: mcpproxy.OperationIdentity{OperationID: "op-respawn"},
+			linux:    deadClient,
+		}
+
+		raw, callErr := op.linuxComputerCall(t.Context(), "get_window_state", json.RawMessage(`{}`))
+		if callErr != nil {
+			t.Fatalf("get_window_state failed after restart receipt: %v", callErr)
+		}
+		res := parseToolResult(t, raw)
+		if res.IsError || !strings.Contains(string(raw), "Save File") {
+			t.Fatalf("expected fallback Save File observation with screenshot, got %s", raw)
+		}
+		if op.linux != liveClient {
+			t.Fatal("expected op.linux to advance to replacement helper")
+		}
+		if op.unknown || manager.journal.blocked() {
+			t.Fatal("read-only helper respawn must not mark operation unknown or block journal")
+		}
+	})
+
+	t.Run("mid-call-eof-retries-readonly-but-never-retries-write", func(t *testing.T) {
+		manager, err := New(Options{StateDirectory: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if manager.journal == nil {
+			manager.journal, err = openJournal(t.TempDir() + "/action.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Read-only screenshot recovers cleanly from an unexpected pipe close.
+		dropRead := newPipeLinuxClientForTest(t, func(_ string, _ []string) (map[string]any, bool, bool) {
+			return nil, true, true
+		})
+		liveRead := newPipeLinuxClientForTest(t, func(cmd string, _ []string) (map[string]any, bool, bool) {
+			if cmd == "active-window" {
+				return map[string]any{"status": "confirmed", "output_base64": base64.StdEncoding.EncodeToString([]byte("4194330"))}, false, false
+			}
+			return map[string]any{"status": "confirmed", "output_base64": base64.StdEncoding.EncodeToString([]byte("png"))}, false, false
+		})
+		manager.idleLinux = &pooledLinuxClient{client: liveRead}
+		op := &operation{
+			manager:  manager,
+			ctx:      context.Background(),
+			label:    "eof-read-test",
+			spec:     provider.OperationSpec{AgentID: "agent-1", WorkingDirectory: t.TempDir()},
+			identity: mcpproxy.OperationIdentity{OperationID: "op-eof-read"},
+			linux:    dropRead,
+		}
+		if _, callErr := op.linuxComputerCall(t.Context(), "screenshot", json.RawMessage(`{}`)); callErr != nil {
+			t.Fatalf("read-only screenshot did not recover from EOF: %v", callErr)
+		}
+
+		// Write (type_text) hitting EOF must NEVER retry and MUST latch unknown.
+		var writeAttempts atomic.Int32
+		dropWrite := newPipeLinuxClientForTest(t, func(cmd string, _ []string) (map[string]any, bool, bool) {
+			if cmd == "active-window" {
+				return map[string]any{"status": "confirmed", "output_base64": base64.StdEncoding.EncodeToString([]byte("4194330"))}, false, false
+			}
+			if cmd == "type" {
+				writeAttempts.Add(1)
+				return nil, true, true
+			}
+			return map[string]any{"status": "confirmed", "output_base64": ""}, false, false
+		})
+		backupWrite := newPipeLinuxClientForTest(t, func(cmd string, _ []string) (map[string]any, bool, bool) {
+			if cmd == "type" {
+				writeAttempts.Add(1)
+			}
+			return map[string]any{"status": "confirmed", "output_base64": ""}, false, false
+		})
+		manager.idleLinux = &pooledLinuxClient{client: backupWrite}
+		opWrite := &operation{
+			manager:     manager,
+			ctx:         context.Background(),
+			label:       "eof-write-test",
+			spec:        provider.OperationSpec{AgentID: "agent-1", WorkingDirectory: t.TempDir()},
+			identity:    mcpproxy.OperationIdentity{OperationID: "op-eof-write"},
+			linux:       dropWrite,
+			linuxWindow: []byte("4194330"),
+		}
+		_, writeErr := opWrite.linuxComputerCall(t.Context(), "type_text", json.RawMessage(`{"text":"hello"}`))
+		if !errors.Is(writeErr, errOutcomeUnknown) {
+			t.Fatalf("expected errOutcomeUnknown on write EOF, got %v", writeErr)
+		}
+		if got := writeAttempts.Load(); got != 1 {
+			t.Fatalf("write attempted %d times, want 1 (must never retry write on EOF)", got)
+		}
+		if !opWrite.unknown || !manager.journal.blocked() {
+			t.Fatal("write EOF must mark operation unknown and leave journal blocked")
+		}
+	})
+}
+
+func TestLinuxFocusWindowModalBlockedDoesNotLatchUnknown(t *testing.T) {
+	op, driver, manager := newFakeLinuxHarness(t, "1002", "Save File")
+	op.linuxWindow = []byte("1002")
+	driver.onAction = func(command string, args []string) ([]byte, string) {
+		if command == "focus-window" && len(args) >= 1 && args[0] == "1001" {
+			return nil, `window_id 1001 could not be focused because window_id 1002 "Save File" remained active (a modal dialog may be blocking it); act on the active window first`
+		}
+		return nil, ""
+	}
+
+	raw, err := op.linuxComputerCall(t.Context(), "focus_window", json.RawMessage(`{"window_id":1001}`))
+	if err != nil {
+		t.Fatalf("modal-blocked focus_window returned hard error %v; want recoverable tool error", err)
+	}
+	res := parseToolResult(t, raw)
+	if !res.IsError || !strings.Contains(string(raw), "Save File") {
+		t.Fatalf("expected tool error naming Save File, got %s", raw)
+	}
+	if op.unknown || manager.journal.blocked() {
+		t.Fatal("modal-blocked focus_window must not latch COMPUTER_ACTION_UNKNOWN or block journal")
+	}
+
+	// Subsequent writes on the active modal dialog continue working normally.
+	rawType, typeErr := op.linuxComputerCall(t.Context(), "type_text", json.RawMessage(`{"text":"report.txt"}`))
+	if typeErr != nil || parseToolResult(t, rawType).IsError {
+		t.Fatalf("type_text after modal-blocked focus_window failed: %s %v", rawType, typeErr)
+	}
+}
+
+func newBrokenOSPipeLinuxClientForTest(t *testing.T, closeWriterInstead bool) *mcpClient {
+	t.Helper()
+	stdinR, stdinW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdoutR, stdoutW, err := os.Pipe()
+	if err != nil {
+		_ = stdinR.Close()
+		_ = stdinW.Close()
+		t.Fatal(err)
+	}
+	// Keep stdoutW open until stop() so client.done is NOT yet closed when the
+	// first write runs, reproducing the production *os.File EPIPE / os.ErrClosed race.
+	if closeWriterInstead {
+		_ = stdinW.Close()
+	} else {
+		_ = stdinR.Close()
+	}
+	exited := make(chan struct{})
+	var stopOnce sync.Once
+	stop := func() {
+		stopOnce.Do(func() {
+			_ = stdinR.Close()
+			_ = stdinW.Close()
+			_ = stdoutW.Close()
+			close(exited)
+		})
+	}
+	client := &mcpClient{
+		pending:   map[uint64]chan rpcReply{},
+		stdin:     stdinW,
+		stdout:    stdoutR,
+		writeSlot: make(chan struct{}, 1),
+		done:      make(chan struct{}),
+		exited:    exited,
+		stop:      stop,
+	}
+	go client.read()
+	t.Cleanup(func() {
+		_ = client.close()
+		_ = stdoutR.Close()
+	})
+	return client
+}
+
+func TestLinuxMidLeaseRealOSPipeRespawnAndReadOnlyNoUnknownLeak(t *testing.T) {
+	prevHost := linuxHost
+	linuxHost = func() bool { return true }
+	t.Cleanup(func() { linuxHost = prevHost })
+	shortenForTest(t, &inputPause, time.Millisecond)
+
+	for _, tc := range []struct {
+		name               string
+		closeWriterInstead bool
+	}{
+		{name: "real-os-pipe-epipe", closeWriterInstead: false},
+		{name: "real-os-pipe-os-errclosed", closeWriterInstead: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manager, err := New(Options{StateDirectory: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if manager.journal == nil {
+				manager.journal, err = openJournal(t.TempDir() + "/action.json")
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			broken := newBrokenOSPipeLinuxClientForTest(t, tc.closeWriterInstead)
+			live := newPipeLinuxClientForTest(t, func(cmd string, _ []string) (map[string]any, bool, bool) {
+				if cmd == "active-window" {
+					return map[string]any{"status": "confirmed", "output_base64": base64.StdEncoding.EncodeToString([]byte("4194330"))}, false, false
+				}
+				return map[string]any{"status": "confirmed", "output_base64": base64.StdEncoding.EncodeToString([]byte("png"))}, false, false
+			})
+			manager.idleLinux = &pooledLinuxClient{client: live}
+			op := &operation{
+				manager:  manager,
+				ctx:      context.Background(),
+				label:    tc.name,
+				spec:     provider.OperationSpec{AgentID: "agent-1", WorkingDirectory: t.TempDir()},
+				identity: mcpproxy.OperationIdentity{OperationID: "op-" + tc.name},
+				linux:    broken,
+			}
+			if _, callErr := op.linuxComputerCall(t.Context(), "screenshot", json.RawMessage(`{}`)); callErr != nil {
+				t.Fatalf("read-only screenshot failed to respawn on %s: %v", tc.name, callErr)
+			}
+			if op.linux != live {
+				t.Fatalf("expected op.linux to advance to live replacement on %s", tc.name)
+			}
+			if op.unknown || manager.journal.blocked() {
+				t.Fatalf("%s respawn must not mark operation unknown or block journal", tc.name)
+			}
+		})
+	}
+
+	t.Run("failed-readonly-checkwindow-respawn-never-latches-unknown", func(t *testing.T) {
+		manager, err := New(Options{StateDirectory: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if manager.journal == nil {
+			manager.journal, err = openJournal(t.TempDir() + "/action.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		broken := newBrokenOSPipeLinuxClientForTest(t, false)
+		// Replacement helper also drops immediately during read-only active-window check.
+		alsoDrops := newPipeLinuxClientForTest(t, func(_ string, _ []string) (map[string]any, bool, bool) {
+			return nil, true, true
+		})
+		manager.idleLinux = &pooledLinuxClient{client: alsoDrops}
+		op := &operation{
+			manager:     manager,
+			ctx:         context.Background(),
+			label:       "readonly-checkwindow-fail",
+			spec:        provider.OperationSpec{AgentID: "agent-1", WorkingDirectory: t.TempDir()},
+			identity:    mcpproxy.OperationIdentity{OperationID: "op-readonly-checkwindow"},
+			linux:       broken,
+			linuxWindow: []byte("4194330"),
+		}
+		_, callErr := op.linuxComputerCall(t.Context(), "type_text", json.RawMessage(`{"text":"never sent"}`))
+		if callErr == nil {
+			t.Fatal("expected checkWindow failure when both helpers drop")
+		}
+		if errors.Is(callErr, errOutcomeUnknown) {
+			t.Fatalf("read-only checkWindow failure leaked errOutcomeUnknown: %v", callErr)
+		}
+		if op.unknown || manager.journal.blocked() {
+			t.Fatal("failed read-only checkWindow before any input must not latch op.unknown or block journal")
+		}
+	})
+
+	t.Run("stripOutcomeUnknown-preserves-cleanup-unconfirmed-and-underlying-sentinels", func(t *testing.T) {
+		joined := errors.Join(errOutcomeUnknown, mcpproxy.ErrCleanupUnconfirmed, io.ErrUnexpectedEOF)
+		cleaned := stripOutcomeUnknown(joined)
+		if errors.Is(cleaned, errOutcomeUnknown) {
+			t.Fatalf("errOutcomeUnknown was not stripped: %v", cleaned)
+		}
+		if !errors.Is(cleaned, mcpproxy.ErrCleanupUnconfirmed) {
+			t.Fatalf("mcpproxy.ErrCleanupUnconfirmed was lost: %v", cleaned)
+		}
+		if !errors.Is(cleaned, io.ErrUnexpectedEOF) {
+			t.Fatalf("io.ErrUnexpectedEOF was lost: %v", cleaned)
+		}
+	})
+
+	t.Run("pid-only-read-never-attaches-unrelated-active-window", func(t *testing.T) {
+		var calls []string
+		var mu sync.Mutex
+		clientErr := newPipeLinuxClientForTest(t, func(command string, _ []string) (map[string]any, bool, bool) {
+			mu.Lock()
+			calls = append(calls, command)
+			mu.Unlock()
+			switch command {
+			case "semantic-ui":
+				return map[string]any{"status": "confirmed", "error": "AT-SPI process is unavailable or ambiguous"}, false, false
+			case "window-title":
+				return map[string]any{"status": "confirmed", "output_base64": base64.StdEncoding.EncodeToString([]byte("Unrelated Active Window"))}, false, false
+			case "active-window":
+				return map[string]any{"status": "confirmed", "output_base64": base64.StdEncoding.EncodeToString([]byte("99999"))}, false, false
+			default:
+				return map[string]any{"status": "confirmed"}, false, false
+			}
+		})
+		lease := &localLinuxLease{ctx: t.Context(), client: clientErr}
+		if _, err := readWindowStateFor(lease, 777, 0); err == nil || !strings.Contains(err.Error(), "COMPUTER_WINDOW_NOT_FOUND") {
+			t.Fatalf("expected COMPUTER_WINDOW_NOT_FOUND for missing pid without falling back to active window, got err=%v calls=%v", err, calls)
+		}
+		mu.Lock()
+		gotCalls := append([]string(nil), calls...)
+		calls = nil
+		mu.Unlock()
+		for _, call := range gotCalls {
+			if call == "window-title" || call == "active-window" {
+				t.Fatalf("pid-only read must never call %s, calls=%v", call, gotCalls)
+			}
+		}
+
+		// When semantic-ui succeeds for explicit pid without window_id, never substitute active-window.
+		clientOK := newPipeLinuxClientForTest(t, func(command string, _ []string) (map[string]any, bool, bool) {
+			mu.Lock()
+			calls = append(calls, command)
+			mu.Unlock()
+			switch command {
+			case "semantic-ui":
+				return map[string]any{
+					"status":   "confirmed",
+					"window":   "Bg App",
+					"app":      "gedit",
+					"pid":      777,
+					"elements": []map[string]any{{"role": "push button", "name": "OK", "ref": map[string]any{"bus": ":1", "window": "/w", "path": "/b", "pid": 777}}},
+				}, false, false
+			case "active-window":
+				return map[string]any{"status": "confirmed", "output_base64": base64.StdEncoding.EncodeToString([]byte("88888"))}, false, false
+			default:
+				return map[string]any{"status": "confirmed"}, false, false
+			}
+		})
+		st, err := readWindowStateFor(&localLinuxLease{ctx: t.Context(), client: clientOK}, 777, 0)
+		if err != nil {
+			t.Fatalf("readWindowStateFor explicit pid failed: %v", err)
+		}
+		if len(st.windowID) != 0 {
+			t.Fatalf("explicit pid read with empty InlineWindowID must not attach unrelated active-window, got %q", string(st.windowID))
+		}
+		mu.Lock()
+		gotCalls2 := append([]string(nil), calls...)
+		mu.Unlock()
+		for _, call := range gotCalls2 {
+			if call == "active-window" {
+				t.Fatalf("explicit pid read must never call active-window, calls=%v", gotCalls2)
+			}
+		}
+	})
+
+	t.Run("skipTree-validates-pid-only-get-window-state", func(t *testing.T) {
+		live := newPipeLinuxClientForTest(t, func(command string, _ []string) (map[string]any, bool, bool) {
+			if command == "list-windows" {
+				return map[string]any{"status": "confirmed", "output_base64": base64.StdEncoding.EncodeToString([]byte(`[{"window_id":1001,"pid":111,"title":"Other"}]`))}, false, false
+			}
+			return map[string]any{"status": "confirmed", "output_base64": base64.StdEncoding.EncodeToString([]byte("png"))}, false, false
+		})
+		manager, err := New(Options{StateDirectory: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if manager.journal == nil {
+			manager.journal, err = openJournal(t.TempDir() + "/action.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		op := &operation{
+			manager:  manager,
+			ctx:      context.Background(),
+			label:    "skiptree-pid",
+			spec:     provider.OperationSpec{AgentID: "agent-1", WorkingDirectory: t.TempDir()},
+			identity: mcpproxy.OperationIdentity{OperationID: "op-skiptree-pid"},
+			linux:    live,
+		}
+		if _, callErr := op.linuxComputerCall(t.Context(), "get_window_state", json.RawMessage(`{"pid":999,"include_accessibility_tree":false}`)); callErr == nil || !strings.Contains(callErr.Error(), "COMPUTER_WINDOW_NOT_FOUND") {
+			t.Fatalf("expected COMPUTER_WINDOW_NOT_FOUND for skipTree missing pid, got %v", callErr)
+		}
+	})
+
+	t.Run("unconfirmed-linux-cleanup-aborts-respawn-and-fails-closed", func(t *testing.T) {
+		unclean := newBrokenOSPipeLinuxClientForTest(t, false)
+		unclean.mu.Lock()
+		unclean.err = errors.New("wait empty failed")
+		unclean.mu.Unlock()
+		op := &operation{
+			ctx:   context.Background(),
+			linux: unclean,
+		}
+		if closeErr := op.closeExitedLinux(unclean); !errors.Is(closeErr, mcpproxy.ErrCleanupUnconfirmed) {
+			t.Fatalf("expected ErrCleanupUnconfirmed from closeExitedLinux, got %v", closeErr)
+		}
+		if !op.linuxUnconfirmed {
+			t.Fatal("expected op.linuxUnconfirmed=true after failed cleanup")
+		}
+		if _, ensureErr := op.ensureLinux(t.Context()); !errors.Is(ensureErr, mcpproxy.ErrCleanupUnconfirmed) {
+			t.Fatalf("expected ensureLinux to fail closed with ErrCleanupUnconfirmed, got %v", ensureErr)
+		}
+	})
+
+	t.Run("beginDesktop-unconfirmed-records-linuxUnknown-and-closeLinux-settles-journal", func(t *testing.T) {
+		prevHost := linuxHost
+		linuxHost = func() bool { return true }
+		t.Cleanup(func() { linuxHost = prevHost })
+
+		manager, err := New(Options{StateDirectory: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if manager.journal == nil {
+			manager.journal, err = openJournal(t.TempDir() + "/action.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Case 1: beginDesktop(ctx, true) with linuxUnconfirmed=true stores op.linuxUnknown
+		// (without setting op.unknown); confirmed op.closeLinux() clears the journal so
+		// subsequent journal.begin() succeeds.
+		unclean := newBrokenOSPipeLinuxClientForTest(t, false)
+		unclean.mu.Lock()
+		unclean.err = errors.New("process stuck")
+		unclean.mu.Unlock()
+		op := &operation{
+			manager:          manager,
+			ctx:              context.Background(),
+			label:            "begin-unconfirmed",
+			spec:             provider.OperationSpec{AgentID: "agent-1", WorkingDirectory: t.TempDir()},
+			identity:         mcpproxy.OperationIdentity{OperationID: "op-begin-unconfirmed"},
+			linux:            unclean,
+			linuxUnconfirmed: true,
+		}
+		if _, beginErr := op.beginDesktop(t.Context(), true); !errors.Is(beginErr, mcpproxy.ErrCleanupUnconfirmed) {
+			t.Fatalf("expected ErrCleanupUnconfirmed from beginDesktop, got %v", beginErr)
+		}
+		if op.linuxUnknown == nil {
+			t.Fatal("expected beginDesktop to record op.linuxUnknown when cleanup is unconfirmed")
+		}
+		if op.unknown {
+			t.Fatal("beginDesktop must not set op.unknown before input ran")
+		}
+		if !manager.journal.blocked() {
+			t.Fatal("expected journal to remain blocked while cleanup is unconfirmed")
+		}
+		// Now let helper cleanup confirm so op.closeLinux() confirms cleanup and settles journal.
+		unclean.mu.Lock()
+		unclean.err = nil
+		unclean.mu.Unlock()
+		if closeErr := op.closeLinux(); closeErr != nil {
+			t.Fatalf("expected closeLinux to confirm cleanup and settle linuxUnknown, got %v", closeErr)
+		}
+		if op.linuxUnknown != nil || op.linuxUnconfirmed || manager.journal.blocked() {
+			t.Fatalf("expected journal unblocked after closeLinux, got unknown=%v unconfirmed=%v blocked=%v", op.linuxUnknown != nil, op.linuxUnconfirmed, manager.journal.blocked())
+		}
+		nextReceipt, beginNextErr := manager.journal.begin(t.Context(), actionIdentity{AgentID: "agent-1", OperationID: "op-after", Session: "after-linux"})
+		if beginNextErr != nil {
+			t.Fatalf("expected subsequent journal.begin() to succeed, got %v", beginNextErr)
+		}
+		if err := nextReceipt.finish(true); err != nil {
+			t.Fatalf("finish nextReceipt: %v", err)
+		}
+
+		// Case 2: if a read-only ensureLinux already closed and cleared op.linux (op.linux == nil)
+		// while op.linuxUnknown != nil, closeLinux() must still settle op.linuxUnknown.
+		pendingReceipt, err := manager.journal.begin(t.Context(), actionIdentity{AgentID: "agent-1", OperationID: "op-nil-linux", Session: "nil-linux"})
+		if err != nil {
+			t.Fatalf("begin pendingReceipt: %v", err)
+		}
+		_ = pendingReceipt.finish(false)
+		opNil := &operation{
+			manager:      manager,
+			ctx:          context.Background(),
+			linux:        nil,
+			linuxUnknown: pendingReceipt,
+		}
+		if closeErr := opNil.closeLinux(); closeErr != nil {
+			t.Fatalf("expected closeLinux with op.linux==nil to settle linuxUnknown, got %v", closeErr)
+		}
+		if opNil.linuxUnknown != nil || manager.journal.blocked() {
+			t.Fatalf("expected opNil.linuxUnknown cleared and journal unblocked, got unknown=%v blocked=%v", opNil.linuxUnknown != nil, manager.journal.blocked())
+		}
+		afterNil, err := manager.journal.begin(t.Context(), actionIdentity{AgentID: "agent-1", OperationID: "op-after-nil", Session: "after-nil"})
+		if err != nil {
+			t.Fatalf("expected journal.begin() after opNil.closeLinux() to succeed, got %v", err)
+		}
+		if err := afterNil.finish(true); err != nil {
+			t.Fatalf("finish afterNil: %v", err)
+		}
+	})
+
+	t.Run("window-title-fallback-verifies-pid-ownership", func(t *testing.T) {
+		var sawTitle atomic.Bool
+		client := newPipeLinuxClientForTest(t, func(command string, args []string) (map[string]any, bool, bool) {
+			switch command {
+			case "semantic-ui":
+				return map[string]any{"status": "unsupported", "error": "D-Bus transient error"}, false, false
+			case "window-pid":
+				return map[string]any{"status": "confirmed", "output_base64": base64.StdEncoding.EncodeToString([]byte("300"))}, false, false
+			case "window-title":
+				sawTitle.Store(true)
+				return map[string]any{"status": "confirmed", "output_base64": base64.StdEncoding.EncodeToString([]byte("Secret Window"))}, false, false
+			default:
+				return map[string]any{"status": "confirmed"}, false, false
+			}
+		})
+		_, readErr := readWindowStateFor(&localLinuxLease{ctx: t.Context(), client: client}, 200, 3001)
+		if readErr == nil || !strings.Contains(readErr.Error(), "COMPUTER_WINDOW_MISMATCH") {
+			t.Fatalf("expected COMPUTER_WINDOW_MISMATCH on mismatched fallback window_id, got %v", readErr)
+		}
+		if sawTitle.Load() {
+			t.Fatal("window-title must not be read for a window owned by a different PID")
+		}
+	})
+
+	t.Run("targeted-background-read-preserves-active-linuxWindow", func(t *testing.T) {
+		var sawActiveWindow atomic.Bool
+		live := newPipeLinuxClientForTest(t, func(command string, _ []string) (map[string]any, bool, bool) {
+			switch command {
+			case "semantic-ui":
+				return map[string]any{
+					"status":    "confirmed",
+					"window":    "Background App",
+					"app":       "gedit",
+					"pid":       200,
+					"window_id": "2002",
+					"active":    false,
+					"elements":  []map[string]any{{"role": "push button", "name": "OK", "ref": map[string]any{"bus": ":1", "window": "/w", "path": "/b", "pid": 200}}},
+				}, false, false
+			case "active-window":
+				sawActiveWindow.Store(true)
+				return map[string]any{"status": "confirmed", "output_base64": base64.StdEncoding.EncodeToString([]byte("1001"))}, false, false
+			default:
+				return map[string]any{"status": "confirmed"}, false, false
+			}
+		})
+		manager, err := New(Options{StateDirectory: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if manager.journal == nil {
+			manager.journal, err = openJournal(t.TempDir() + "/action.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		op := &operation{
+			manager:     manager,
+			ctx:         context.Background(),
+			label:       "bg-read",
+			spec:        provider.OperationSpec{AgentID: "agent-1", WorkingDirectory: t.TempDir()},
+			identity:    mcpproxy.OperationIdentity{OperationID: "op-bg-read"},
+			linux:       live,
+			linuxWindow: []byte("1001"),
+		}
+		out, callErr := op.linuxComputerCall(t.Context(), "get_window_state", json.RawMessage(`{"pid":200,"window_id":2002}`))
+		if callErr != nil {
+			t.Fatalf("targeted background get_window_state failed: %v", callErr)
+		}
+		if !strings.Contains(string(out), "Background App") || !strings.Contains(string(out), "OK") {
+			t.Fatalf("expected parsed semantic-ui window state in output, got %s", out)
+		}
+		if sawActiveWindow.Load() {
+			t.Fatal("active-window must not be called when semantic-ui already supplies active=false")
+		}
+		if string(op.linuxWindow) != "1001" {
+			t.Fatalf("background get_window_state overwrote active op.linuxWindow: got %q, want 1001", string(op.linuxWindow))
+		}
+
+		// When InlineActive is omitted (fallback path) and active-window is empty
+		// (e.g. GNOME Activities Overview), fail closed and keep op.linuxWindow.
+		fallbackClient := newPipeLinuxClientForTest(t, func(command string, _ []string) (map[string]any, bool, bool) {
+			switch command {
+			case "semantic-ui":
+				return map[string]any{"status": "unsupported", "error": "temporary at-spi error"}, false, false
+			case "window-pid":
+				return map[string]any{"status": "confirmed", "output_base64": base64.StdEncoding.EncodeToString([]byte("200"))}, false, false
+			case "window-title":
+				return map[string]any{"status": "confirmed", "output_base64": base64.StdEncoding.EncodeToString([]byte("Background Fallback"))}, false, false
+			case "active-window":
+				return map[string]any{"status": "confirmed", "output_base64": base64.StdEncoding.EncodeToString([]byte(""))}, false, false
+			default:
+				return map[string]any{"status": "confirmed", "output_base64": base64.StdEncoding.EncodeToString([]byte("png"))}, false, false
+			}
+		})
+		opFallback := &operation{
+			manager:     manager,
+			ctx:         context.Background(),
+			label:       "bg-read-fallback",
+			spec:        provider.OperationSpec{AgentID: "agent-1", WorkingDirectory: t.TempDir()},
+			identity:    mcpproxy.OperationIdentity{OperationID: "op-bg-read-fallback"},
+			linux:       fallbackClient,
+			linuxWindow: []byte("1001"),
+		}
+		if _, fbErr := opFallback.linuxComputerCall(t.Context(), "get_window_state", json.RawMessage(`{"window_id":2002}`)); fbErr != nil {
+			t.Fatalf("fallback targeted get_window_state failed: %v", fbErr)
+		}
+		if string(opFallback.linuxWindow) != "1001" {
+			t.Fatalf("empty active-window on targeted fallback overwrote op.linuxWindow: got %q, want 1001", string(opFallback.linuxWindow))
+		}
+	})
 }

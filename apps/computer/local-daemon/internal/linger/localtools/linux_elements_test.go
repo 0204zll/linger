@@ -76,6 +76,7 @@ func TestWindowStateKeepsScreenshotOnlyWhereTextCannotDescribeIt(t *testing.T) {
 	}{
 		{nil, true},
 		{fixtureState(t, "mousepad", "a", ""), true},
+		{fixtureState(t, "mousepad", "Save", "(unnamed push button at 12,8)"), true},
 		{fixtureState(t, "mousepad", "Failed to save", "OK"), false},
 		{fixtureState(t, "mousepad", five...), false},
 		{fixtureState(t, "Google Chrome", five...), true},
