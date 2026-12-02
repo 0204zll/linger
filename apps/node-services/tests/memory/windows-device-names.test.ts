@@ -36,13 +36,15 @@ it("keeps a Windows device name out of a published page's file name", async () =
   );
 });
 
-it("keeps the superscript device numbers out too", async () => {
+it("keeps superscript device numbers, console aliases, and space-before-dot names out too", async () => {
   const root = await fixture();
-  // Windows reserves COM¹ / LPT³ as well as COM1. The CLI pattern is the one this
-  // reader now matches, so both copies agree on the superscripts; the console
-  // aliases CONIN$/CONOUT$ are the daemon's own extra rule and are not checked
-  // here.
-  const titles = ["COM\u00b9", "com\u00b3"];
+  const titles = [
+    "COM\u00b9",
+    "com\u00b3",
+    "CONIN$",
+    "conout$.txt",
+    "CON .txt",
+  ];
   await publishMemoryWiki(
     root,
     "alice",
@@ -56,7 +58,15 @@ it("keeps the superscript device numbers out too", async () => {
     (
       await fs.readdir(path.join(root, "alice/memory/knowledge/projects"))
     ).sort(),
-  ).toEqual(["_COM\u00b9.md", "_com\u00b3.md"].sort());
+  ).toEqual(
+    [
+      "_COM\u00b9.md",
+      "_CON .txt.md",
+      "_CONIN$.md",
+      "_com\u00b3.md",
+      "_conout$.txt.md",
+    ].sort(),
+  );
 });
 
 it("leaves names that only look like a device name alone", async () => {

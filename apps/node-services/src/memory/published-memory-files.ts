@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isWindowsReservedName } from "@linger/service-kit";
 import { withDirectoryLock } from "./filesystem-lock.js";
 import {
   markMemoryChanged,
@@ -24,13 +25,6 @@ const folders = new Map([
   ["sessions", "timeline/meetings"],
 ]);
 
-// Windows resolves these names to devices whatever the extension, so a page
-// titled `CON`, `nul.txt` or `com¹` cannot name a file there. The same pattern
-// guards a working copy in the CLI (`teamhub-workspace-files.ts`), including the
-// reserved superscript digits.
-const RESERVED_DEVICE_NAME =
-  /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/iu;
-
 function readableName(value: string): string {
   const clean = value
     .normalize("NFC")
@@ -40,7 +34,7 @@ function readableName(value: string): string {
     .replace(/^[. ]+|[. ]+$/gu, "");
   // Keep room for the date, extension and a disambiguating ID even for CJK titles.
   const name = [...clean].slice(0, 48).join("") || "Untitled";
-  return RESERVED_DEVICE_NAME.test(name) ? `_${name}` : name;
+  return isWindowsReservedName(name) ? `_${name}` : name;
 }
 
 /** Published page IDs stay stable. Only filenames in the reader's tree use titles. */

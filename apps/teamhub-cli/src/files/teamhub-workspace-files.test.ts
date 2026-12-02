@@ -106,7 +106,10 @@ describe("native TeamHub workspace paths", () => {
     "folder \\report",
     "NUL",
     "CON.txt",
+    "CON .txt",
+    "CONIN$",
     "COM1.log",
+    "COM\u00b9.log",
     "name?",
     "folder\\\\file",
   ])("rejects Windows aliases and traversal %s", async (relative) => {

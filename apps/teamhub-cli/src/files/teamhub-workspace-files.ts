@@ -9,6 +9,7 @@ import {
   rm,
 } from "node:fs/promises";
 import path from "node:path";
+import { isWindowsReservedName } from "@linger/service-kit";
 import {
   createHostFileExclusive,
   isWindowsFileSharingError,
@@ -500,7 +501,7 @@ const invalidWindowsSegment = (segment: string): boolean =>
   /[<>:"|?*]/u.test(segment) ||
   [...segment].some((character) => character.charCodeAt(0) < 32) ||
   /[. ]$/u.test(segment) ||
-  /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/iu.test(segment);
+  isWindowsReservedName(segment);
 
 const invalidStateDirectory = () =>
   new TeamHubFileError(

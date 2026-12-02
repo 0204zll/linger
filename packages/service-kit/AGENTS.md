@@ -10,9 +10,11 @@ installation core.
 ## Structure
 
 - `src/index.ts`: isomorphic entry (`isRecord`, `isNodeError`, `asError`,
-  `displayText`, `sleep`, fetch test-double text helpers, and `sourceRegion`
+  `displayText`, `sleep`, fetch test-double text helpers, `sourceRegion`
   / `orderByRegion`, which order mirrors of one download by the
-  `SIMPLEX_REGION` contract in `scripts/installs/README.md`). It must not import
+  `SIMPLEX_REGION` contract in `scripts/installs/README.md`, and
+  `isWindowsReservedName`, which matches Win32 reserved device names across
+  apps). It must not import
   `node:` modules because the Web app bundles it, and it stays free of relative
   `.js` imports so raw Node type-stripping can load it directly.
 - `src/byok-endpoint.ts`: isomorphic BYOK address entry (`byokProtocolFor`,

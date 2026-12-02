@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { Transform } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
-import { sleep } from "@linger/service-kit";
+import { isWindowsReservedName, sleep } from "@linger/service-kit";
 import { x as extract, type ReadEntry } from "tar";
 import {
   cachedRegion,
@@ -108,7 +108,7 @@ function safeRelative(name: string): boolean {
           !p ||
           [...p].some((c) => c.charCodeAt(0) < 32) ||
           /[. ]$/.test(p) ||
-          /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(p),
+          isWindowsReservedName(p),
       )
   );
 }

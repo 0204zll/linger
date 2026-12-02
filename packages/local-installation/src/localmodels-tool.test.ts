@@ -424,6 +424,14 @@ for (const [label, add] of [
     (kit: string) =>
       link(path.join(kit, "tool.json"), path.join(kit, "tool-copy.json")),
   ],
+  [
+    "a Windows superscript device name",
+    (kit: string) => writeFile(path.join(kit, "COM\u00b9.py"), "x\n"),
+  ],
+  [
+    "a Windows console alias",
+    (kit: string) => writeFile(path.join(kit, "CONIN$.txt"), "x\n"),
+  ],
 ] as const)
   test.skipIf(process.platform === "win32")(
     `rejects a kit archive holding ${label} instead of hanging`,
