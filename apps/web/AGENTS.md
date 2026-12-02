@@ -181,13 +181,21 @@ build:assets` to check the initial JS budget.
   unified `Read aloud` (`VoiceTtsSection`) section (`tts_show_read_button`,
   `tts_auto_read_reply`, `tts_engine` for local/system/cloud, inline local TTS
   model selector + metadata pills + download/cancel/remove subrow driven by
-  `local-tts` invalidations, `tts_coexist_policy` with contextual VRAM
-  admission guidance, `tts_voice` with GB 45438-2025 compliance notice on
-  cloning voices, `tts_speed`, `tts_volume`, and live Preview via local TTS
-  synthesis or `window.speechSynthesis`). Room timelines wire the assistant
-  message read-aloud action button and opt-in auto-read for newly arriving
-  completed Agent replies through `use-room-read-aloud.ts`, lazy-loading
-  `voice-tts-player.ts` on demand.
+  `local-tts` invalidations whose accepted actions hold pending state and active
+  polling until the snapshot advances or 60 seconds pass, `tts_coexist_policy`
+  with contextual VRAM admission guidance, `tts_voice` with GB 45438-2025
+  compliance notice on cloning voices, `tts_speed`, `tts_volume`, and live
+  Preview via local TTS synthesis or `window.speechSynthesis`). Shared
+  `Language` and `Use GPU` controls also forward `configure` to local TTS when
+  local TTS is available and selected, and local synthesis requests carry
+  `use_gpu`. Room timelines wire the assistant message read-aloud action button
+  and opt-in auto-read for newly arriving completed Agent replies through
+  `use-room-read-aloud.ts`, lazy-loading `voice-tts-player.ts` on demand while
+  suppressing auto-read during active Voice Mode sessions (Live Voice and
+  dictation, including cross-room sessions and closing teardown) and retaining
+  unsettled Live Voice replies for the 60-second post-close persistence window
+  so late `settledLiveReplyMessageIds` are skipped without replaying after call
+  teardown.
 - `src/i18n`: the interface languages (English and Simplified Chinese).
   `messages.ts` re-exports the React-free core from
   `@linger/service-kit/messages`, which the desktop shell shares,

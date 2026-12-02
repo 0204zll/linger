@@ -400,6 +400,7 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       expect(fixture.synthesizeRequests).toContainEqual(
         expect.objectContaining({
           model_id: "kokoro-v1.1-zh",
+          use_gpu: true,
           voice: "zf_001",
         }),
       ),
@@ -782,5 +783,457 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
         tts_voice: null,
       }),
     );
+  });
+
+  it("keeps Download pending and polling after HTTP 202 while snapshot stays absent, then clears once state advances", async () => {
+    vi.useFakeTimers();
+    try {
+      const fixture = setupTtsFixture({
+        settings: {
+          tts_model_id: "qwen3-tts-0.6b-customvoice",
+          tts_voice: "vivian",
+        },
+      });
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      // Render without TeamHubEventSync so only local-tts polling updates state.
+      render(
+        <QueryClientProvider client={queryClient}>
+          <TeamHubRuntimeProvider runtime={fixture.runtime}>
+            <MemoryRouter initialEntries={[`/t/${tenantId}/settings/voice`]}>
+              <Routes>
+                <Route
+                  element={<VoiceSettingsPage />}
+                  path="/t/:tenantId/settings/voice"
+                />
+              </Routes>
+            </MemoryRouter>
+          </TeamHubRuntimeProvider>
+        </QueryClientProvider>,
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      const section = screen.getByRole("region", { name: "Read aloud" });
+      expect(
+        within(section).getByRole("button", {
+          name: "Download Qwen3-TTS 0.6B",
+        }),
+      ).toBeEnabled();
+
+      // Click Download -> HTTP 202 accepted, snapshot still reports "absent" with stale observed_at.
+      fireEvent.click(
+        within(section).getByRole("button", {
+          name: "Download Qwen3-TTS 0.6B",
+        }),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+
+      expect(fixture.actions).toContainEqual({
+        action: "download",
+        include_gpu_engine: true,
+        model_id: "qwen3-tts-0.6b-customvoice",
+      });
+      expect(within(section).getByText("Downloading…")).toBeInTheDocument();
+      expect(within(section).queryByText(/Not downloaded/u)).toBeNull();
+      expect(
+        within(section).getByRole("button", {
+          name: "Cancel Qwen3-TTS 0.6B",
+        }),
+      ).toBeEnabled();
+
+      // Polling continues while snapshot remains stale "absent".
+      const readsAfterAccept = fixture.runtime.server.requestsTo(
+        "GET",
+        localTtsPath,
+      ).length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_600);
+      });
+      expect(
+        fixture.runtime.server.requestsTo("GET", localTtsPath).length,
+      ).toBeGreaterThan(readsAfterAccept);
+      expect(within(section).getByText("Downloading…")).toBeInTheDocument();
+
+      // Advancing model.state to "downloading" hands off to live download progress cleanly.
+      fixture.view = ttsView({
+        models: [
+          kokoroModel(),
+          mossTtsModel(),
+          qwenTts06bModel({
+            download: {
+              bytes_per_second: 10_485_760,
+              done_bytes: 606_664_130,
+              step: "download",
+              total_bytes: 1_213_328_261,
+            },
+            state: "downloading",
+          }),
+          qwenTts17bModel(),
+        ],
+        observed_at: "2026-12-01T12:00:05Z",
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_600);
+      });
+      expect(
+        within(section).getByRole("progressbar", {
+          name: /Qwen3-TTS 0\.6B download progress/u,
+        }),
+      ).toHaveAttribute("aria-valuenow", "50");
+
+      // Completing download to "idle" stops polling cleanly.
+      fixture.view = ttsView({
+        models: [
+          kokoroModel(),
+          mossTtsModel(),
+          qwenTts06bModel({ state: "idle" }),
+          qwenTts17bModel(),
+        ],
+        observed_at: "2026-12-01T12:00:10Z",
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_600);
+      });
+      expect(within(section).getByText(/^Downloaded ·/u)).toBeInTheDocument();
+      const readsAtIdle = fixture.runtime.server.requestsTo(
+        "GET",
+        localTtsPath,
+      ).length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(
+        fixture.runtime.server.requestsTo("GET", localTtsPath).length,
+      ).toBe(readsAtIdle);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears Cancel/Remove pending state when observed_at advances, clears stale pending state after 60s timeout, and clears immediately on hard error", async () => {
+    vi.useFakeTimers();
+    try {
+      const fixture = setupTtsFixture({
+        settings: {
+          tts_model_id: "kokoro-v1.1-zh",
+          tts_voice: "zf_001",
+        },
+      });
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <TeamHubRuntimeProvider runtime={fixture.runtime}>
+            <MemoryRouter initialEntries={[`/t/${tenantId}/settings/voice`]}>
+              <Routes>
+                <Route
+                  element={<VoiceSettingsPage />}
+                  path="/t/:tenantId/settings/voice"
+                />
+              </Routes>
+            </MemoryRouter>
+          </TeamHubRuntimeProvider>
+        </QueryClientProvider>,
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      const section = screen.getByRole("region", { name: "Read aloud" });
+
+      // 1. Remove accepted (HTTP 202) keeps "Deleting…" and polls until observed_at advances.
+      fireEvent.click(
+        within(section).getByRole("button", {
+          name: "Remove Kokoro-82M v1.1-zh",
+        }),
+      );
+      fireEvent.click(
+        within(screen.getByRole("dialog")).getByRole("button", {
+          name: "Delete",
+        }),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(within(section).getByText("Deleting…")).toBeInTheDocument();
+      expect(
+        within(section).getByRole("button", {
+          name: "Remove Kokoro-82M v1.1-zh",
+        }),
+      ).toBeDisabled();
+
+      // Advancing observed_at clears the pending Remove state cleanly.
+      fixture.view = ttsView({
+        models: [
+          kokoroModel({ state: "idle" }),
+          mossTtsModel(),
+          qwenTts06bModel(),
+          qwenTts17bModel(),
+        ],
+        observed_at: "2026-12-01T12:00:08Z",
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_600);
+      });
+      expect(within(section).queryByText("Deleting…")).toBeNull();
+      expect(
+        within(section).getByRole("button", {
+          name: "Remove Kokoro-82M v1.1-zh",
+        }),
+      ).toBeEnabled();
+
+      // 2. Switch to Qwen3-TTS 0.6B (absent) and verify 60s timeout clears stale
+      //    HTTP 202 pending state cleanly (stopping polling with no error banner),
+      //    and surfaces the unconfirmed message when the action returned LOCAL_TTS_ACTION_UNCONFIRMED.
+      fireEvent.click(
+        within(section).getByRole("combobox", { name: "TTS model" }),
+      );
+      fireEvent.click(screen.getByRole("option", { name: "Qwen3-TTS 0.6B" }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+
+      fireEvent.click(
+        within(section).getByRole("button", {
+          name: "Download Qwen3-TTS 0.6B",
+        }),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(within(section).getByText("Downloading…")).toBeInTheDocument();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(within(section).queryByText("Downloading…")).toBeNull();
+      expect(
+        within(section).queryByText(/did not confirm the action in time/u),
+      ).toBeNull();
+      expect(
+        within(section).getByRole("button", {
+          name: "Download Qwen3-TTS 0.6B",
+        }),
+      ).toBeEnabled();
+      const readsAfterAcceptedTimeout = fixture.runtime.server.requestsTo(
+        "GET",
+        localTtsPath,
+      ).length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(
+        fixture.runtime.server.requestsTo("GET", localTtsPath).length,
+      ).toBe(readsAfterAcceptedTimeout);
+
+      fixture.runtime.server.on("POST", localTtsActionPath, () =>
+        Response.json(
+          {
+            error: {
+              code: "LOCAL_TTS_ACTION_UNCONFIRMED",
+              message: "The Computer did not confirm the TTS action in time",
+              request_id: "req-unconfirmed",
+            },
+          },
+          { status: 504 },
+        ),
+      );
+      fireEvent.click(
+        within(section).getByRole("button", {
+          name: "Download Qwen3-TTS 0.6B",
+        }),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(within(section).getByText("Downloading…")).toBeInTheDocument();
+      expect(
+        within(section).queryByText(/did not confirm the action in time/u),
+      ).toBeNull();
+
+      // After 60 seconds with no snapshot advance, pending state clears and error appears.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(within(section).queryByText("Downloading…")).toBeNull();
+      expect(
+        within(section).getByText(/did not confirm the action in time/u),
+      ).toBeInTheDocument();
+      expect(
+        within(section).getByRole("button", {
+          name: "Download Qwen3-TTS 0.6B",
+        }),
+      ).toBeEnabled();
+
+      // 3. Hard non-LOCAL_TTS_ACTION_UNCONFIRMED error clears pending state immediately.
+      fixture.runtime.server.on("POST", localTtsActionPath, () =>
+        Response.json(
+          {
+            error: {
+              code: "LOCAL_TTS_JOB_RUNNING",
+              message: "The Computer is already working on a TTS model job",
+              request_id: "req-job-running",
+            },
+          },
+          { status: 409 },
+        ),
+      );
+      fireEvent.click(
+        within(section).getByRole("button", {
+          name: "Download Qwen3-TTS 0.6B",
+        }),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(within(section).queryByText("Downloading…")).toBeNull();
+      expect(
+        within(section).getByText(/already running on this Computer/u),
+      ).toBeInTheDocument();
+      expect(
+        within(section).getByRole("button", {
+          name: "Download Qwen3-TTS 0.6B",
+        }),
+      ).toBeEnabled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps Cancel pending until observed_at advances and ignores stale out-of-order Download settlements", async () => {
+    vi.useFakeTimers();
+    try {
+      const fixture = setupTtsFixture({
+        settings: {
+          tts_model_id: "qwen3-tts-0.6b-customvoice",
+          tts_voice: "vivian",
+        },
+      });
+      let resolveDownload!: (response: Response) => void;
+      let resolveCancel!: (response: Response) => void;
+      const downloadPromise = new Promise<Response>((resolve) => {
+        resolveDownload = resolve;
+      });
+      const cancelPromise = new Promise<Response>((resolve) => {
+        resolveCancel = resolve;
+      });
+      fixture.runtime.server.on("POST", localTtsActionPath, ({ body }) => {
+        fixture.actions.push(body);
+        const parsed = body as { action: string };
+        return parsed.action === "cancel" ? cancelPromise : downloadPromise;
+      });
+
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <TeamHubRuntimeProvider runtime={fixture.runtime}>
+            <MemoryRouter initialEntries={[`/t/${tenantId}/settings/voice`]}>
+              <Routes>
+                <Route
+                  element={<VoiceSettingsPage />}
+                  path="/t/:tenantId/settings/voice"
+                />
+              </Routes>
+            </MemoryRouter>
+          </TeamHubRuntimeProvider>
+        </QueryClientProvider>,
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      const section = screen.getByRole("region", { name: "Read aloud" });
+
+      // Start Download (stays in flight), then immediately click Cancel before Download settles.
+      fireEvent.click(
+        within(section).getByRole("button", {
+          name: "Download Qwen3-TTS 0.6B",
+        }),
+      );
+      expect(within(section).getByText("Downloading…")).toBeInTheDocument();
+
+      fireEvent.click(
+        within(section).getByRole("button", {
+          name: "Cancel Qwen3-TTS 0.6B",
+        }),
+      );
+      expect(within(section).getByText("Cancelling…")).toBeInTheDocument();
+      expect(
+        within(section).getByRole("button", {
+          name: "Cancel Qwen3-TTS 0.6B",
+        }),
+      ).toBeDisabled();
+
+      // Newer Cancel POST settles FIRST (HTTP 202) while snapshot observed_at is still stale.
+      resolveCancel(
+        Response.json(
+          {
+            action: "cancel",
+            computer_id: computerId,
+            model_id: "qwen3-tts-0.6b-customvoice",
+          },
+          { status: 202 },
+        ),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(within(section).getByText("Cancelling…")).toBeInTheDocument();
+
+      // Earlier Download POST settles LATE with 504 LOCAL_TTS_ACTION_UNCONFIRMED:
+      // must NOT overwrite Cancelling… back to Downloading… or raise a stale error.
+      resolveDownload(
+        Response.json(
+          {
+            error: {
+              code: "LOCAL_TTS_ACTION_UNCONFIRMED",
+              message: "The Computer did not confirm the TTS action in time",
+              request_id: "req-stale-download",
+            },
+          },
+          { status: 504 },
+        ),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(within(section).getByText("Cancelling…")).toBeInTheDocument();
+      expect(within(section).queryByText("Downloading…")).toBeNull();
+      expect(
+        within(section).queryByText(/did not confirm the action in time/u),
+      ).toBeNull();
+
+      // Advancing observed_at clears the Cancel pending state cleanly.
+      fixture.view = ttsView({
+        models: [
+          kokoroModel(),
+          mossTtsModel(),
+          qwenTts06bModel({ state: "absent" }),
+          qwenTts17bModel(),
+        ],
+        observed_at: "2026-12-01T12:00:12Z",
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_600);
+      });
+      expect(within(section).queryByText("Cancelling…")).toBeNull();
+      expect(
+        within(section).getByRole("button", {
+          name: "Download Qwen3-TTS 0.6B",
+        }),
+      ).toBeEnabled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

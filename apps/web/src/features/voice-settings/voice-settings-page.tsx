@@ -53,6 +53,7 @@ import { teamHubData } from "@/features/teamhub/teamhub-api";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
+  TeamHubLocalTtsView,
   TeamHubUpdateVoiceSettingsRequest,
   TeamHubVoiceProviderKeyStatus,
   TeamHubVoiceSettings,
@@ -194,23 +195,30 @@ export function VoiceSettingsPage() {
         speechQuery.data?.available &&
         speechQuery.data.viewer_is_owner,
       );
-      if (shouldForward && computerId) {
-        await configureLocalComputerSpeech(
-          client,
-          tenantId,
-          computerId,
-          updated,
-        );
-      }
+      const ttsView = computerId
+        ? queryClient.getQueryData<TeamHubLocalTtsView>(
+            localTtsQueryKey(tenantId, computerId),
+          )
+        : undefined;
+      const effectiveTtsEngine =
+        updated.tts_engine ?? DEFAULT_VOICE_SETTINGS.tts_engine ?? "local";
       const shouldForwardTts = Boolean(
         forwardTtsConfigure &&
         localSpeech &&
         computerId &&
-        resolvedComputer?.status === "online",
+        resolvedComputer?.status === "online" &&
+        effectiveTtsEngine === "local" &&
+        ttsView?.available &&
+        ttsView.viewer_is_owner,
       );
-      if (shouldForwardTts && computerId) {
-        await configureLocalComputerTts(client, tenantId, computerId, updated);
-      }
+      await Promise.all([
+        shouldForward && computerId
+          ? configureLocalComputerSpeech(client, tenantId, computerId, updated)
+          : undefined,
+        shouldForwardTts && computerId
+          ? configureLocalComputerTts(client, tenantId, computerId, updated)
+          : undefined,
+      ]);
       return {
         forwarded: shouldForward,
         forwardedTts: shouldForwardTts,
@@ -399,6 +407,7 @@ export function VoiceSettingsPage() {
                 onValueChange={(nextLanguage) =>
                   settingsMutation.mutate({
                     forwardConfigure: true,
+                    forwardTtsConfigure: true,
                     patch: { language: nextLanguage },
                   })
                 }
@@ -432,6 +441,7 @@ export function VoiceSettingsPage() {
                   onChange={(event) =>
                     settingsMutation.mutate({
                       forwardConfigure: true,
+                      forwardTtsConfigure: true,
                       patch: { use_gpu: event.target.checked },
                     })
                   }

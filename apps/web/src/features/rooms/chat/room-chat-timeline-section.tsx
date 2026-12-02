@@ -55,10 +55,13 @@ export function RoomChatTimelineSection({
     timeline,
     voiceLiveDraft,
     voiceLiveReplies,
+    voiceSessionActive,
   } = state;
   const readAloud = useRoomReadAloud({
     messages: presentedMessages,
     roomId: room.id,
+    skippedAutoReadMessageIds: settledLiveReplyMessageIds,
+    suppressAutoRead: voiceSessionActive,
     tenantId,
   });
   const terminalNotice =

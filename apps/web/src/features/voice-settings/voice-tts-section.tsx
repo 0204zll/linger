@@ -16,6 +16,7 @@ import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
   TeamHubLocalTtsActionRequest,
   TeamHubLocalTtsModel,
+  TeamHubLocalTtsView,
   TeamHubUpdateVoiceSettingsRequest,
   TeamHubVoiceSettings,
   TeamHubVoiceTtsCoexistPolicy,
@@ -23,6 +24,11 @@ import type {
 } from "@/features/teamhub/teamhub-types";
 import { useT } from "@/i18n/use-translation";
 
+import {
+  requestedVoiceModelSnapshot,
+  type RequestedVoiceModelSnapshot,
+  useVoiceModelActionState,
+} from "./use-voice-model-action-state";
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
 import {
   DEFAULT_VOICE_SETTINGS,
@@ -52,10 +58,24 @@ import {
   type VoiceTtsPlayer,
 } from "./voice-tts-player";
 
-const ACTIVE_DOWNLOAD_POLL_MS = 1_500;
 const SLIDER_DEBOUNCE_MS = 150;
 const MODEL_DEFAULT_VOICE = "__model_default__";
 const SYSTEM_DEFAULT_VOICE = "__system_default__";
+
+interface LocalTtsActionVariables {
+  computerId: string;
+  request: TeamHubLocalTtsActionRequest;
+}
+
+interface LocalTtsActionContext {
+  requestedFrom: RequestedVoiceModelSnapshot;
+  seq?: number;
+}
+
+interface ScopedTtsModelTarget {
+  computerId: string;
+  model: TeamHubLocalTtsModel;
+}
 
 export interface VoiceTtsSectionProps {
   computerId?: string;
@@ -134,16 +154,23 @@ export function VoiceTtsSection({
   const savedVolume =
     settings.tts_volume ?? DEFAULT_VOICE_SETTINGS.tts_volume ?? 100;
 
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<TeamHubLocalTtsModel | null>(
+  const [actionErrorByComputer, setActionErrorByComputer] = useState<
+    Record<string, string>
+  >({});
+  const [deleteTarget, setDeleteTarget] = useState<ScopedTtsModelTarget | null>(
     null,
   );
   const [licenseTarget, setLicenseTarget] =
-    useState<TeamHubLocalTtsModel | null>(null);
-  const [pendingAction, setPendingAction] = useState<{
-    action: string;
-    modelId: string;
-  } | null>(null);
+    useState<ScopedTtsModelTarget | null>(null);
+  const [dialogComputerId, setDialogComputerId] = useState(computerId);
+  if (dialogComputerId !== computerId) {
+    setDialogComputerId(computerId);
+    if (deleteTarget !== null) setDeleteTarget(null);
+    if (licenseTarget !== null) setLicenseTarget(null);
+  }
+  const [refreshingByComputer, setRefreshingByComputer] = useState<
+    Record<string, number>
+  >({});
   const [systemVoices, setSystemVoices] = useState<SystemVoiceOption[]>(() =>
     readSystemVoices(),
   );
@@ -163,6 +190,55 @@ export function VoiceTtsSection({
   const playerRef = useRef<VoiceTtsPlayer | null>(null);
   const speedTimerRef = useRef<number | null>(null);
   const volumeTimerRef = useRef<number | null>(null);
+
+  const actionError = computerId
+    ? (actionErrorByComputer[computerId] ?? null)
+    : null;
+  const activeDeleteTarget =
+    deleteTarget && deleteTarget.computerId === computerId
+      ? deleteTarget
+      : null;
+  const activeLicenseTarget =
+    licenseTarget && licenseTarget.computerId === computerId
+      ? licenseTarget
+      : null;
+  const isRefreshing = Boolean(
+    computerId && (refreshingByComputer[computerId] ?? 0) > 0,
+  );
+
+  function setComputerActionError(targetComputerId: string, message: string) {
+    if (!targetComputerId) return;
+    setActionErrorByComputer((current) =>
+      current[targetComputerId] === message
+        ? current
+        : { ...current, [targetComputerId]: message },
+    );
+  }
+
+  function clearComputerActionError(targetComputerId: string) {
+    if (!targetComputerId) return;
+    setActionErrorByComputer((current) => {
+      if (!(targetComputerId in current)) return current;
+      const { [targetComputerId]: _cleared, ...rest } = current;
+      return rest;
+    });
+  }
+
+  const actionState = useVoiceModelActionState<
+    TeamHubLocalTtsActionRequest["action"]
+  >({
+    computerId,
+    getLatestView: (targetComputerId) =>
+      queryClient.getQueryData<TeamHubLocalTtsView>(
+        localTtsQueryKey(tenantId, targetComputerId),
+      ),
+    onUnconfirmedTimeout: (targetComputerId) => {
+      setComputerActionError(
+        targetComputerId,
+        ttsActionErrorCopy("LOCAL_TTS_ACTION_UNCONFIRMED", t),
+      );
+    },
+  });
 
   useEffect(() => {
     const player = createVoiceTtsPlayer();
@@ -197,17 +273,7 @@ export function VoiceTtsSection({
   const ttsQuery = useQuery({
     ...localTtsQueryOptions(client, tenantId, computerId ?? ""),
     enabled: localSpeech && Boolean(computerId),
-    refetchInterval: (query) => {
-      const models = query.state.data?.models;
-      if (
-        models?.some(
-          (model) => model.state === "downloading" || model.state === "loading",
-        )
-      ) {
-        return ACTIVE_DOWNLOAD_POLL_MS;
-      }
-      return false;
-    },
+    refetchInterval: (query) => actionState.pollInterval(query.state.data),
   });
 
   const view = ttsQuery.data;
@@ -222,81 +288,192 @@ export function VoiceTtsSection({
   );
   const canAct = Boolean(canRefresh && view?.available);
 
-  const refreshMutation = useMutation({
-    mutationFn: async () => {
-      if (!computerId) throw new Error("No computer selected");
-      return refreshLocalComputerTts(client, tenantId, computerId);
+  const refreshMutation = useMutation<unknown, Error, string>({
+    mutationFn: async (targetComputerId) => {
+      if (!targetComputerId) throw new Error("No computer selected");
+      return refreshLocalComputerTts(client, tenantId, targetComputerId);
     },
-    onError: (error) => {
+    onError: (error, targetComputerId) => {
       const code = error instanceof TeamHubError ? error.code : undefined;
-      setActionError(ttsActionErrorCopy(code, t));
+      setComputerActionError(targetComputerId, ttsActionErrorCopy(code, t));
     },
-    onMutate: () => setActionError(null),
-    onSettled: () => {
-      if (computerId) {
+    onMutate: (targetComputerId) => {
+      clearComputerActionError(targetComputerId);
+      if (targetComputerId) {
+        setRefreshingByComputer((current) => ({
+          ...current,
+          [targetComputerId]: (current[targetComputerId] ?? 0) + 1,
+        }));
+      }
+    },
+    onSettled: (_data, _error, targetComputerId) => {
+      if (targetComputerId) {
+        setRefreshingByComputer((current) => {
+          const remaining = (current[targetComputerId] ?? 1) - 1;
+          if (remaining > 0)
+            return { ...current, [targetComputerId]: remaining };
+          const { [targetComputerId]: _done, ...rest } = current;
+          return rest;
+        });
         void queryClient.invalidateQueries({
-          queryKey: localTtsQueryKey(tenantId, computerId),
+          queryKey: localTtsQueryKey(tenantId, targetComputerId),
         });
       }
     },
   });
 
-  const actionMutation = useMutation({
-    mutationFn: async (body: TeamHubLocalTtsActionRequest) => {
-      if (!computerId) throw new Error("No computer selected");
-      return actOnLocalComputerTts(client, tenantId, computerId, body);
+  const actionMutation = useMutation<
+    unknown,
+    Error,
+    LocalTtsActionVariables,
+    LocalTtsActionContext
+  >({
+    mutationFn: async ({ computerId: targetComputerId, request }) => {
+      if (!targetComputerId) throw new Error("No computer selected");
+      return actOnLocalComputerTts(client, tenantId, targetComputerId, request);
     },
     mutationKey: localTtsActionMutationKey(tenantId, computerId ?? ""),
-    onError: (error) => {
+    onError: (error, { computerId: targetComputerId, request }, context) => {
+      if (
+        request.model_id &&
+        !actionState.isLatestSeq(
+          targetComputerId,
+          request.model_id,
+          context?.seq,
+        )
+      ) {
+        return;
+      }
       const code = error instanceof TeamHubError ? error.code : undefined;
-      setActionError(ttsActionErrorCopy(code, t));
+      if (
+        code === "LOCAL_TTS_ACTION_UNCONFIRMED" &&
+        request.model_id &&
+        context &&
+        request.action === "download"
+      ) {
+        // A slow kit start misses the answer deadline but keeps running, so
+        // the row waits for the Computer's snapshot like an accepted action.
+        actionState.recordAccepted({
+          action: request.action,
+          computerId: targetComputerId,
+          modelId: request.model_id,
+          requestedFrom: context.requestedFrom,
+          seq: context.seq,
+          unconfirmed: true,
+        });
+        return;
+      }
+      setComputerActionError(targetComputerId, ttsActionErrorCopy(code, t));
     },
-    onMutate: (body) => {
-      setActionError(null);
-      if (body.model_id) {
-        setPendingAction({ action: body.action, modelId: body.model_id });
+    onMutate: ({ computerId: targetComputerId, request }) => {
+      clearComputerActionError(targetComputerId);
+      const seq = request.model_id
+        ? actionState.beginAction(
+            targetComputerId,
+            request.model_id,
+            request.action,
+          )
+        : undefined;
+      const targetView = queryClient.getQueryData<TeamHubLocalTtsView>(
+        localTtsQueryKey(tenantId, targetComputerId),
+      );
+      return {
+        requestedFrom: requestedVoiceModelSnapshot(
+          targetView ?? (targetComputerId === computerId ? view : undefined),
+          request.model_id,
+        ),
+        seq,
+      };
+    },
+    onSuccess: (
+      _accepted,
+      { computerId: targetComputerId, request },
+      context,
+    ) => {
+      if (request.model_id) {
+        actionState.recordAccepted({
+          action: request.action,
+          computerId: targetComputerId,
+          modelId: request.model_id,
+          requestedFrom: context.requestedFrom,
+          seq: context.seq,
+        });
       }
     },
-    onSettled: () => {
-      setPendingAction(null);
-      if (computerId) {
+    onSettled: (
+      _data,
+      _error,
+      { computerId: targetComputerId, request },
+      context,
+    ) => {
+      if (request.model_id) {
+        actionState.clearPending(
+          targetComputerId,
+          request.model_id,
+          context?.seq,
+        );
+      }
+      if (targetComputerId) {
         void queryClient.invalidateQueries({
-          queryKey: localTtsQueryKey(tenantId, computerId),
+          queryKey: localTtsQueryKey(tenantId, targetComputerId),
         });
       }
     },
   });
 
-  function startDownload(model: TeamHubLocalTtsModel) {
+  const selectedPendingAction = selectedModel
+    ? actionState.getRowPendingAction(selectedModel.id, view)
+    : undefined;
+  const effectivePendingAction =
+    selectedModel && selectedPendingAction
+      ? { action: selectedPendingAction, modelId: selectedModel.id }
+      : null;
+
+  function startDownload(
+    model: TeamHubLocalTtsModel,
+    targetComputerId = computerId,
+  ) {
+    if (!targetComputerId) return;
     actionMutation.mutate({
-      action: "download",
-      include_gpu_engine: model.gpu_supported && settings.use_gpu,
-      model_id: model.id,
+      computerId: targetComputerId,
+      request: {
+        action: "download",
+        include_gpu_engine: model.gpu_supported && settings.use_gpu,
+        model_id: model.id,
+      },
     });
   }
 
   function handleDownload(model: TeamHubLocalTtsModel) {
+    if (!computerId) return;
     if (requiresTtsLicenseDisclosure(model)) {
-      setLicenseTarget(model);
+      setLicenseTarget({ computerId, model });
       return;
     }
-    startDownload(model);
+    startDownload(model, computerId);
   }
 
   function handleCancel(model: TeamHubLocalTtsModel) {
+    if (!computerId) return;
     actionMutation.mutate({
-      action: "cancel",
-      model_id: model.id,
+      computerId,
+      request: {
+        action: "cancel",
+        model_id: model.id,
+      },
     });
   }
 
   function handleConfirmDelete() {
-    if (!deleteTarget) return;
-    const target = deleteTarget;
+    if (!activeDeleteTarget) return;
+    const { computerId: targetComputerId, model } = activeDeleteTarget;
     setDeleteTarget(null);
     actionMutation.mutate({
-      action: "remove",
-      model_id: target.id,
+      computerId: targetComputerId,
+      request: {
+        action: "remove",
+        model_id: model.id,
+      },
     });
   }
 
@@ -447,6 +624,7 @@ export function VoiceTtsSection({
         speed: displayedSpeed,
         tenantId,
         text: t(m.ttsPreviewSample),
+        useGpu: settings.use_gpu,
         voice: voiceParam,
         volume: displayedVolume,
       });
@@ -487,18 +665,16 @@ export function VoiceTtsSection({
             {t(m.ttsSectionDescription)}
           </p>
         </div>
-        {canRefresh ? (
+        {canRefresh && computerId ? (
           <Button
             aria-label={t(m.ttsRefreshAction)}
-            loading={refreshMutation.isPending}
-            onClick={() => refreshMutation.mutate()}
+            loading={isRefreshing}
+            onClick={() => refreshMutation.mutate(computerId)}
             size="compact"
             title={t(m.ttsRefreshAction)}
             tone="ghost"
           >
-            {refreshMutation.isPending ? null : (
-              <Icon icon={RefreshIcon} size={14} />
-            )}
+            {isRefreshing ? null : <Icon icon={RefreshIcon} size={14} />}
           </Button>
         ) : null}
       </div>
@@ -630,15 +806,19 @@ export function VoiceTtsSection({
             models={models}
             onCancel={handleCancel}
             onDownload={handleDownload}
-            onRefresh={() => refreshMutation.mutate()}
-            onRemoveRequest={setDeleteTarget}
+            onRefresh={() => {
+              if (computerId) refreshMutation.mutate(computerId);
+            }}
+            onRemoveRequest={(model) => {
+              if (computerId) setDeleteTarget({ computerId, model });
+            }}
             onRetryQuery={() => void ttsQuery.refetch()}
             onSelectModel={handleSelectModel}
             onSwitchToSystem={() =>
               onUpdateSettings({ tts_engine: "system", tts_voice: null })
             }
-            pendingAction={pendingAction}
-            refreshing={refreshMutation.isPending}
+            pendingAction={effectivePendingAction}
+            refreshing={isRefreshing}
             selectedModel={selectedModel}
             tenantId={tenantId}
             view={view}
@@ -907,16 +1087,16 @@ export function VoiceTtsSection({
       </div>
 
       <TtsModelDialogs
-        deleteTarget={deleteTarget}
-        licenseTarget={licenseTarget}
+        deleteTarget={activeDeleteTarget?.model ?? null}
+        licenseTarget={activeLicenseTarget?.model ?? null}
         onCloseDelete={() => setDeleteTarget(null)}
         onCloseLicense={() => setLicenseTarget(null)}
         onConfirmDelete={handleConfirmDelete}
         onConfirmLicense={() => {
-          if (!licenseTarget) return;
-          const target = licenseTarget;
+          if (!activeLicenseTarget) return;
+          const { computerId: targetComputerId, model } = activeLicenseTarget;
           setLicenseTarget(null);
-          startDownload(target);
+          startDownload(model, targetComputerId);
         }}
       />
     </section>

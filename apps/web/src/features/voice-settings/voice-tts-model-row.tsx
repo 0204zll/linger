@@ -301,12 +301,17 @@ function TtsModelInlineSubrow({
 }) {
   const t = useT();
   const displayName = speechModelDisplayName(model.name);
+  const isCancelling = pendingAction === "cancel";
+  const isRemoving = pendingAction === "remove";
   const isDownloading =
     model.state === "downloading" || pendingAction === "download";
-  const isFailed = model.state === "failed" && pendingAction !== "download";
-  const isAbsent = model.state === "absent" && pendingAction !== "download";
+  const isFailed =
+    model.state === "failed" && pendingAction !== "download" && !isCancelling;
+  const isAbsent =
+    model.state === "absent" && pendingAction !== "download" && !isCancelling;
   const isLoadFailed =
     !isDownloading &&
+    !isCancelling &&
     !isAbsent &&
     !isFailed &&
     (runtimeFailed || Boolean(model.error?.message));
@@ -321,6 +326,17 @@ function TtsModelInlineSubrow({
   const sampleRateKhz = model.sample_rate
     ? Math.round(model.sample_rate / 1000)
     : undefined;
+  const statusText = isCancelling
+    ? t(m.endingCancel)
+    : isRemoving
+      ? t(m.endingRemove)
+      : isDownloading
+        ? t(m.ttsModelStatusDownloading)
+        : isLoading
+          ? t(m.ttsModelStatusLoading)
+          : isLoadFailed
+            ? t(m.statusLoadFailed)
+            : formatTtsModelStatus(model, t);
 
   return (
     <div
@@ -335,10 +351,10 @@ function TtsModelInlineSubrow({
               "size-2 shrink-0 rounded-full",
               hasError
                 ? "bg-app-danger"
-                : isDownloaded
-                  ? "bg-app-success"
-                  : isDownloading || isLoading
-                    ? "bg-app-info"
+                : isDownloading || isLoading || isCancelling || isRemoving
+                  ? "bg-app-info"
+                  : isDownloaded
+                    ? "bg-app-success"
                     : "bg-muted-foreground/45",
             )}
           />
@@ -347,14 +363,12 @@ function TtsModelInlineSubrow({
               "font-medium",
               hasError
                 ? "text-app-danger"
-                : isDownloaded
+                : isDownloaded && !isRemoving && !isCancelling
                   ? "text-app-success"
                   : "text-foreground",
             )}
           >
-            {isLoadFailed
-              ? t(m.statusLoadFailed)
-              : formatTtsModelStatus(model, t)}
+            {statusText}
           </span>
           {model.state === "loaded" &&
           !isLoadFailed &&
@@ -368,29 +382,29 @@ function TtsModelInlineSubrow({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          {isDownloading ? (
+          {isDownloading || isCancelling ? (
             <Button
               aria-label={`${t(m.ttsModelActionCancel)} ${displayName}`}
-              disabled={!canAct || pendingAction === "cancel"}
-              loading={pendingAction === "cancel"}
+              disabled={!canAct || isCancelling}
+              loading={isCancelling}
               onClick={onCancel}
               size="compact"
               tone="ghost"
             >
-              <Icon icon={Cancel01Icon} size={13} />
+              {isCancelling ? null : <Icon icon={Cancel01Icon} size={13} />}
               <span>{t(m.ttsModelActionCancel)}</span>
             </Button>
           ) : isDownloaded || isLoadFailed ? (
             <Button
               aria-label={`${t(m.ttsModelActionRemove)} ${displayName}`}
               data-voice-risk="never"
-              disabled={!canAct || pendingAction === "remove"}
-              loading={pendingAction === "remove"}
+              disabled={!canAct || isRemoving}
+              loading={isRemoving}
               onClick={onRemoveRequest}
               size="compact"
               tone="ghost"
             >
-              <Icon icon={Delete02Icon} size={13} />
+              {isRemoving ? null : <Icon icon={Delete02Icon} size={13} />}
               <span>{t(m.ttsModelActionRemove)}</span>
             </Button>
           ) : isFailed ? (
@@ -413,7 +427,7 @@ function TtsModelInlineSubrow({
               size="compact"
               tone="primary"
             >
-              <Icon icon={Download01Icon} size={13} />
+              {isLoading ? null : <Icon icon={Download01Icon} size={13} />}
               <span>{t(m.ttsModelActionDownload)}</span>
             </Button>
           )}

@@ -25,6 +25,7 @@ export interface TtsPlayOptions {
   readonly speed: number;
   readonly tenantId?: string;
   readonly text: string;
+  readonly useGpu?: boolean;
   readonly voice?: string;
   readonly volume: number;
 }
@@ -488,6 +489,9 @@ export function createVoiceTtsPlayer(): VoiceTtsPlayer {
             ...(options.modelId ? { model_id: options.modelId } : {}),
             response_format: "wav",
             speed: clamp(options.speed, 0.5, 2.0),
+            ...(options.useGpu !== undefined
+              ? { use_gpu: options.useGpu }
+              : {}),
             ...(options.voice ? { voice: options.voice } : {}),
           },
           abortController.signal,
@@ -562,6 +566,7 @@ export async function playRoomMessageAloud({
         speed,
         tenantId,
         text: plainText,
+        useGpu: settings.use_gpu,
         voice: isValidLocalTtsVoiceId(settings.tts_voice)
           ? settings.tts_voice
           : undefined,

@@ -6,7 +6,7 @@ import {
   RefreshIcon,
 } from "@hugeicons/core-free-icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
 
 import { AutoHeight } from "@/components/ui/auto-height";
@@ -37,6 +37,12 @@ import { commonMessages } from "@/i18n/common.messages";
 import { RichMessage, useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
+import {
+  requestedVoiceModelSnapshot,
+  type RequestedVoiceModelSnapshot,
+  useVoiceModelActionState,
+  voiceModelRowKey,
+} from "./use-voice-model-action-state";
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
 import {
   activateLocalSpeechModel,
@@ -86,48 +92,6 @@ export interface VoiceLocalModelsSectionProps {
   trailingRow?: ReactNode;
 }
 
-const activeDownloadPollMs = 1_500;
-// A Computer that accepted an action but never reports its effect stops
-// holding the row's pending state after this long.
-const unreportedActionLimitMs = 60_000;
-
-function speechRowKey(computerId: string, modelId: string): string {
-  return `${computerId}\0${modelId}`;
-}
-
-interface PendingSpeechAction {
-  action: TeamHubLocalSpeechActionRequest["action"] | "use";
-  seq: number;
-}
-
-/**
- * A library action TeamHub accepted, with the snapshot shown when it was
- * requested. Until the Computer reports a newer snapshot or the model's state
- * moves, the list cannot show the action's effect, so the row keeps the
- * action's pending state and the list polls instead of waiting for a realtime
- * hint, which a hidden or reconnecting page never receives. The state check
- * covers a report that lands within the same observed_at second. A download
- * waits for the model itself to move: the Computer may report snapshots
- * before its download job starts, and those must not flip the row back to
- * Not downloaded.
- */
-interface AcceptedSpeechAction {
-  action: TeamHubLocalSpeechActionRequest["action"];
-  computerId: string;
-  expiresAt: number;
-  modelId: string;
-  requestedFrom: RequestedSpeechSnapshot;
-  seq: number;
-  /** The Computer missed the answer deadline; say so if nothing moves. */
-  unconfirmed?: boolean;
-}
-
-interface RequestedSpeechSnapshot {
-  modelError: string | undefined;
-  modelState: TeamHubLocalSpeechModel["state"] | undefined;
-  observedAt: string | undefined;
-}
-
 interface LocalSpeechActionVariables {
   clearSelectedModelOnSuccess?: boolean;
   computerId: string;
@@ -135,7 +99,7 @@ interface LocalSpeechActionVariables {
 }
 
 interface LocalSpeechActionContext {
-  requestedFrom: RequestedSpeechSnapshot;
+  requestedFrom: RequestedVoiceModelSnapshot;
   seq?: number;
 }
 
@@ -151,44 +115,6 @@ interface UseLocalSpeechModelContext {
 interface ScopedSpeechModelTarget {
   computerId: string;
   model: TeamHubLocalSpeechModel;
-}
-
-function requestedSpeechSnapshot(
-  view: TeamHubLocalSpeechView | undefined,
-  modelId: string | undefined,
-): RequestedSpeechSnapshot {
-  const model = view?.models.find((item) => item.id === modelId);
-  return {
-    modelError: model?.error?.message,
-    modelState: model?.state,
-    observedAt: view?.observed_at,
-  };
-}
-
-function isUnreportedSpeechAction(
-  accepted: AcceptedSpeechAction,
-  view: TeamHubLocalSpeechView | undefined,
-) {
-  const now = requestedSpeechSnapshot(view, accepted.modelId);
-  const unmoved =
-    now.modelState === accepted.requestedFrom.modelState &&
-    now.modelError === accepted.requestedFrom.modelError;
-  if (accepted.action === "download") return unmoved;
-  return unmoved && now.observedAt === accepted.requestedFrom.observedAt;
-}
-
-/** Every row on the current Computer still waiting for its action's effect. */
-function unreportedSpeechActions(
-  acceptedByModel: Record<string, AcceptedSpeechAction>,
-  computerId: string | undefined,
-  view: TeamHubLocalSpeechView | undefined,
-): AcceptedSpeechAction[] {
-  if (!computerId) return [];
-  return Object.values(acceptedByModel).filter(
-    (accepted) =>
-      accepted.computerId === computerId &&
-      isUnreportedSpeechAction(accepted, view),
-  );
 }
 
 /**
@@ -227,20 +153,9 @@ export function VoiceLocalModelsSection({
     if (deleteTarget !== null) setDeleteTarget(null);
     if (licenseTarget !== null) setLicenseTarget(null);
   }
-  // Keyed by Computer and model so one row settling or switching Computers
-  // never clears or bleeds another row's pending or unreported state.
-  const [pendingByModel, setPendingByModel] = useState<
-    Record<string, PendingSpeechAction>
-  >({});
-  const [acceptedByModel, setAcceptedByModel] = useState<
-    Record<string, AcceptedSpeechAction>
-  >({});
   const [refreshingByComputer, setRefreshingByComputer] = useState<
     Record<string, number>
   >({});
-  // Monotonic per-row mutation sequence so out-of-order responses from an
-  // earlier action never overwrite or error a newer action on the same row.
-  const latestRowSeqRef = useRef<Map<string, number>>(new Map());
 
   const actionError = computerId
     ? (actionErrorByComputer[computerId] ?? null)
@@ -253,12 +168,6 @@ export function VoiceLocalModelsSection({
     licenseTarget && licenseTarget.computerId === computerId
       ? licenseTarget
       : null;
-
-  function nextRowSeq(rowKey: string): number {
-    const seq = (latestRowSeqRef.current.get(rowKey) ?? 0) + 1;
-    latestRowSeqRef.current.set(rowKey, seq);
-    return seq;
-  }
 
   function setComputerActionError(targetComputerId: string, message: string) {
     if (!targetComputerId) return;
@@ -278,6 +187,23 @@ export function VoiceLocalModelsSection({
     });
   }
 
+  const actionState = useVoiceModelActionState<
+    TeamHubLocalSpeechActionRequest["action"] | "use",
+    TeamHubLocalSpeechActionRequest["action"]
+  >({
+    computerId,
+    getLatestView: (targetComputerId) =>
+      queryClient.getQueryData<TeamHubLocalSpeechView>(
+        localSpeechQueryKey(tenantId, targetComputerId),
+      ),
+    onUnconfirmedTimeout: (targetComputerId) => {
+      setComputerActionError(
+        targetComputerId,
+        speechActionErrorCopy("LOCAL_SPEECH_ACTION_UNCONFIRMED", t),
+      );
+    },
+  });
+
   const settingsQuery = useQuery(voiceSettingsQueryOptions(client, tenantId));
   const settings: TeamHubVoiceSettings =
     settingsQuery.data ?? DEFAULT_VOICE_SETTINGS;
@@ -285,90 +211,10 @@ export function VoiceLocalModelsSection({
   const speechQuery = useQuery({
     ...localSpeechQueryOptions(client, tenantId, computerId ?? ""),
     enabled: Boolean(computerId),
-    refetchInterval: (query) => {
-      if (
-        unreportedSpeechActions(acceptedByModel, computerId, query.state.data)
-          .length
-      ) {
-        return activeDownloadPollMs;
-      }
-      const models = query.state.data?.models;
-      if (
-        models?.some(
-          (model) => model.state === "downloading" || model.state === "loading",
-        )
-      ) {
-        return activeDownloadPollMs;
-      }
-      return false;
-    },
+    refetchInterval: (query) => actionState.pollInterval(query.state.data),
   });
 
   const view = speechQuery.data;
-  const unreportedActions = unreportedSpeechActions(
-    acceptedByModel,
-    computerId,
-    view,
-  );
-
-  // Track the earliest per-row deadline with a single timer so accepting a
-  // later row never extends an earlier row's window.
-  useEffect(() => {
-    const entries = Object.values(acceptedByModel);
-    if (!entries.length) return;
-    const nextExpiry = Math.min(...entries.map((entry) => entry.expiresAt));
-    const timer = setTimeout(
-      () => {
-        const cutoff = Math.max(Date.now(), nextExpiry);
-        const expired = entries.filter((entry) => entry.expiresAt <= cutoff);
-        setAcceptedByModel((current) => {
-          let changed = false;
-          let next = current;
-          for (const entry of expired) {
-            const key = speechRowKey(entry.computerId, entry.modelId);
-            if (current[key] !== entry) continue;
-            if (!changed) {
-              next = { ...current };
-              changed = true;
-            }
-            delete next[key];
-          }
-          return changed ? next : current;
-        });
-        if (!computerId) return;
-        const activeUnconfirmed = expired.filter(
-          (entry) =>
-            entry.unconfirmed &&
-            entry.computerId === computerId &&
-            latestRowSeqRef.current.get(
-              speechRowKey(entry.computerId, entry.modelId),
-            ) === entry.seq,
-        );
-        if (!activeUnconfirmed.length) return;
-        // Only inspect the actively polled Computer's cache; an inactive
-        // Computer's cache is frozen while viewing another Computer.
-        const latest = queryClient.getQueryData<TeamHubLocalSpeechView>(
-          localSpeechQueryKey(tenantId, computerId),
-        );
-        const hasUnconfirmed = activeUnconfirmed.some((entry) =>
-          isUnreportedSpeechAction(entry, latest),
-        );
-        if (hasUnconfirmed) {
-          const message = speechActionErrorCopy(
-            "LOCAL_SPEECH_ACTION_UNCONFIRMED",
-            t,
-          );
-          setActionErrorByComputer((current) =>
-            current[computerId] === message
-              ? current
-              : { ...current, [computerId]: message },
-          );
-        }
-      },
-      Math.max(0, nextExpiry - Date.now()),
-    );
-    return () => clearTimeout(timer);
-  }, [acceptedByModel, computerId, queryClient, t, tenantId]);
   const resolvedComputerName =
     computerName ?? view?.computer.display_name ?? "";
   const isOffline =
@@ -392,56 +238,51 @@ export function VoiceLocalModelsSection({
     },
     mutationKey: localSpeechActionMutationKey(tenantId, computerId ?? ""),
     onError: (error, { computerId: targetComputerId, request }, context) => {
-      if (request.model_id) {
-        const rowKey = speechRowKey(targetComputerId, request.model_id);
-        if (latestRowSeqRef.current.get(rowKey) !== context?.seq) return;
+      if (
+        request.model_id &&
+        !actionState.isLatestSeq(
+          targetComputerId,
+          request.model_id,
+          context?.seq,
+        )
+      ) {
+        return;
       }
       const code = error instanceof TeamHubError ? error.code : undefined;
-      const seq = context?.seq;
       if (
         code === "LOCAL_SPEECH_ACTION_UNCONFIRMED" &&
         request.model_id &&
         context &&
-        seq !== undefined &&
         (request.action === "download" || request.action === "load")
       ) {
         // A slow kit start misses the answer deadline but keeps running, so
         // the row waits for the Computer's snapshot like an accepted action.
-        const modelId = request.model_id;
-        const rowKey = speechRowKey(targetComputerId, modelId);
-        setAcceptedByModel((accepted) => ({
-          ...accepted,
-          [rowKey]: {
-            action: request.action,
-            computerId: targetComputerId,
-            expiresAt: Date.now() + unreportedActionLimitMs,
-            modelId,
-            requestedFrom: context.requestedFrom,
-            seq,
-            unconfirmed: true,
-          },
-        }));
+        actionState.recordAccepted({
+          action: request.action,
+          computerId: targetComputerId,
+          modelId: request.model_id,
+          requestedFrom: context.requestedFrom,
+          seq: context.seq,
+          unconfirmed: true,
+        });
         return;
       }
       setComputerActionError(targetComputerId, speechActionErrorCopy(code, t));
     },
     onMutate: ({ computerId: targetComputerId, request }) => {
       clearComputerActionError(targetComputerId);
-      let seq: number | undefined;
-      if (request.model_id) {
-        const rowKey = speechRowKey(targetComputerId, request.model_id);
-        const nextSeq = nextRowSeq(rowKey);
-        seq = nextSeq;
-        setPendingByModel((pending) => ({
-          ...pending,
-          [rowKey]: { action: request.action, seq: nextSeq },
-        }));
-      }
+      const seq = request.model_id
+        ? actionState.beginAction(
+            targetComputerId,
+            request.model_id,
+            request.action,
+          )
+        : undefined;
       const targetView = queryClient.getQueryData<TeamHubLocalSpeechView>(
         localSpeechQueryKey(tenantId, targetComputerId),
       );
       return {
-        requestedFrom: requestedSpeechSnapshot(
+        requestedFrom: requestedVoiceModelSnapshot(
           targetView ?? (targetComputerId === computerId ? view : undefined),
           request.model_id,
         ),
@@ -454,22 +295,13 @@ export function VoiceLocalModelsSection({
       context,
     ) => {
       if (request.model_id) {
-        const modelId = request.model_id;
-        const rowKey = speechRowKey(targetComputerId, modelId);
-        const seq = context.seq;
-        if (seq !== undefined && latestRowSeqRef.current.get(rowKey) === seq) {
-          setAcceptedByModel((accepted) => ({
-            ...accepted,
-            [rowKey]: {
-              action: request.action,
-              computerId: targetComputerId,
-              expiresAt: Date.now() + unreportedActionLimitMs,
-              modelId,
-              requestedFrom: context.requestedFrom,
-              seq,
-            },
-          }));
-        }
+        actionState.recordAccepted({
+          action: request.action,
+          computerId: targetComputerId,
+          modelId: request.model_id,
+          requestedFrom: context.requestedFrom,
+          seq: context.seq,
+        });
       }
       if (clearSelectedModelOnSuccess) {
         const latestSettings =
@@ -508,12 +340,11 @@ export function VoiceLocalModelsSection({
       context,
     ) => {
       if (request.model_id) {
-        const rowKey = speechRowKey(targetComputerId, request.model_id);
-        setPendingByModel((pending) => {
-          if (pending[rowKey]?.seq !== context?.seq) return pending;
-          const { [rowKey]: _settled, ...rest } = pending;
-          return rest;
-        });
+        actionState.clearPending(
+          targetComputerId,
+          request.model_id,
+          context?.seq,
+        );
       }
       if (targetComputerId) {
         void queryClient.invalidateQueries({
@@ -541,8 +372,9 @@ export function VoiceLocalModelsSection({
       );
     },
     onError: (error, { computerId: targetComputerId, model }, context) => {
-      const rowKey = speechRowKey(targetComputerId, model.id);
-      if (latestRowSeqRef.current.get(rowKey) !== context?.seq) return;
+      if (!actionState.isLatestSeq(targetComputerId, model.id, context?.seq)) {
+        return;
+      }
       const code = error instanceof TeamHubError ? error.code : undefined;
       setComputerActionError(
         targetComputerId,
@@ -551,12 +383,7 @@ export function VoiceLocalModelsSection({
     },
     onMutate: ({ computerId: targetComputerId, model }) => {
       clearComputerActionError(targetComputerId);
-      const rowKey = speechRowKey(targetComputerId, model.id);
-      const seq = nextRowSeq(rowKey);
-      setPendingByModel((pending) => ({
-        ...pending,
-        [rowKey]: { action: "use", seq },
-      }));
+      const seq = actionState.beginAction(targetComputerId, model.id, "use");
       return { seq };
     },
     onSettled: (
@@ -565,12 +392,7 @@ export function VoiceLocalModelsSection({
       { computerId: targetComputerId, model },
       context,
     ) => {
-      const rowKey = speechRowKey(targetComputerId, model.id);
-      setPendingByModel((pending) => {
-        if (pending[rowKey]?.seq !== context?.seq) return pending;
-        const { [rowKey]: _settled, ...rest } = pending;
-        return rest;
-      });
+      actionState.clearPending(targetComputerId, model.id, context?.seq);
       void queryClient.invalidateQueries({
         queryKey: voiceSettingsQueryKey(tenantId),
       });
@@ -974,13 +796,7 @@ export function VoiceLocalModelsSection({
           onUse={handleUse}
           retrying={
             failedModel !== undefined &&
-            (pendingByModel[speechRowKey(computerId, failedModel.id)]
-              ?.action === "load" ||
-              unreportedActions.some(
-                (accepted) =>
-                  accepted.modelId === failedModel.id &&
-                  accepted.action === "load",
-              ))
+            actionState.getRowPendingAction(failedModel.id, view) === "load"
           }
         />
       ) : null}
@@ -999,15 +815,12 @@ export function VoiceLocalModelsSection({
             settings.local_model_id !== undefined
               ? settings.local_model_id === model.id
               : model.active);
-          const pendingAction =
-            pendingByModel[speechRowKey(computerId, model.id)]?.action ??
-            unreportedActions.find((accepted) => accepted.modelId === model.id)
-              ?.action;
+          const pendingAction = actionState.getRowPendingAction(model.id, view);
           return (
             <SpeechModelRow
               canAct={canAct}
               isSelected={isSelected}
-              key={speechRowKey(computerId, model.id)}
+              key={voiceModelRowKey(computerId, model.id)}
               loadFailed={runtimeFailed && model.id === failedModelId}
               model={model}
               onCancel={() => handleCancel(model)}

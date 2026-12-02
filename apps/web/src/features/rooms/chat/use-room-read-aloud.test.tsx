@@ -281,12 +281,14 @@ describe("useRoomReadAloud", () => {
     });
     expect(synthesizeCalls).toHaveLength(0);
 
-    // Playing normally forwards to local TTS WITHOUT the invalid system voice.
+    // Playing normally forwards to local TTS WITHOUT the invalid system voice,
+    // and includes the persisted use_gpu preference.
     act(() => {
       result.current.toggleMessage(msg);
     });
     await waitFor(() => expect(synthesizeCalls).toHaveLength(1));
     expect(synthesizeCalls[0]).not.toHaveProperty("voice");
+    expect(synthesizeCalls[0]).toMatchObject({ use_gpu: true });
 
     // Unmounting mid-start must not throw or trigger playback.
     act(() => {
@@ -297,5 +299,212 @@ describe("useRoomReadAloud", () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
     expect(synthesizeCalls).toHaveLength(1);
+  });
+
+  it("suppresses auto-read during active Live Voice calls, skips settled live replies after teardown, keeps manual clicks working, and resumes for later replies", async () => {
+    const spoken: string[] = [];
+    const cancel = vi.fn();
+    Object.defineProperty(window, "speechSynthesis", {
+      configurable: true,
+      value: {
+        cancel,
+        getVoices: () => [],
+        speak: vi.fn((utterance: { onend?: () => void; text: string }) => {
+          spoken.push(utterance.text);
+          queueMicrotask(() => utterance.onend?.());
+        }),
+      },
+    });
+    vi.stubGlobal(
+      "SpeechSynthesisUtterance",
+      class FakeUtterance {
+        lang = "";
+        onend: (() => void) | null = null;
+        onerror: ((event: unknown) => void) | null = null;
+        rate = 1;
+        text: string;
+        voice: unknown = null;
+        volume = 1;
+        constructor(text: string) {
+          this.text = text;
+        }
+      },
+    );
+
+    const runtime = createTestTeamHubRuntime();
+    const settings: TeamHubVoiceSettings = {
+      keep_loaded_seconds: 900,
+      language: "auto",
+      silence_timeout_seconds: 0,
+      speech_provider: "auto",
+      tts_auto_read_reply: true,
+      tts_coexist_policy: "yield_to_llm",
+      tts_engine: "system",
+      tts_show_read_button: true,
+      tts_speed: 1,
+      tts_volume: 100,
+      use_gpu: true,
+    };
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/voice-settings",
+      () => settings,
+    );
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          {children}
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>
+    );
+
+    const msg1 = makeMessage(
+      "msg-1",
+      "agent",
+      "Earlier reply",
+      "2026-12-01T12:00:00Z",
+    );
+    const { rerender, result } = renderHook(
+      ({
+        messages,
+        skippedAutoReadMessageIds,
+        suppressAutoRead,
+      }: {
+        messages: readonly TeamHubMessage[];
+        skippedAutoReadMessageIds?: ReadonlySet<string>;
+        suppressAutoRead?: boolean;
+      }) =>
+        useRoomReadAloud({
+          messages,
+          roomId: "room-1",
+          skippedAutoReadMessageIds,
+          suppressAutoRead,
+          tenantId,
+        }),
+      {
+        initialProps: {
+          messages: [msg1],
+          skippedAutoReadMessageIds: new Set<string>(),
+          suppressAutoRead: false,
+        },
+        wrapper,
+      },
+    );
+
+    await waitFor(() => expect(result.current.showButton).toBe(true));
+
+    // Active Live Voice call suppresses auto-read when the live reply persists.
+    const msg2 = makeMessage(
+      "msg-2",
+      "agent",
+      "Live spoken reply",
+      "2026-12-01T12:00:05Z",
+    );
+    act(() => {
+      rerender({
+        messages: [msg1, msg2],
+        skippedAutoReadMessageIds: new Set<string>(),
+        suppressAutoRead: true,
+      });
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(spoken).toEqual([]);
+
+    // Ending the Live Voice call must NOT replay messages seen during the call.
+    act(() => {
+      rerender({
+        messages: [msg1, msg2],
+        skippedAutoReadMessageIds: new Set<string>(),
+        suppressAutoRead: false,
+      });
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(spoken).toEqual([]);
+
+    // Manual "Read aloud" clicks still work normally during an active call.
+    act(() => {
+      rerender({
+        messages: [msg1, msg2],
+        skippedAutoReadMessageIds: new Set<string>(),
+        suppressAutoRead: true,
+      });
+    });
+    act(() => {
+      result.current.toggleMessage(msg2);
+    });
+    await waitFor(() => expect(spoken).toEqual(["Live spoken reply"]));
+
+    // End the call again; a message arriving in settledLiveReplyMessageIds right
+    // after call teardown is skipped and never replayed once the set clears.
+    const msg3 = makeMessage(
+      "msg-3",
+      "agent",
+      "Settled live transcript reply",
+      "2026-12-01T12:00:10Z",
+    );
+    act(() => {
+      rerender({
+        messages: [msg1, msg2, msg3],
+        skippedAutoReadMessageIds: new Set(["msg-3"]),
+        suppressAutoRead: false,
+      });
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(spoken).toEqual(["Live spoken reply"]);
+
+    act(() => {
+      rerender({
+        messages: [msg1, msg2, msg3],
+        skippedAutoReadMessageIds: new Set<string>(),
+        suppressAutoRead: false,
+      });
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(spoken).toEqual(["Live spoken reply"]);
+
+    // Normal agent replies arriving after Live Voice teardown still auto-read.
+    const msg4 = makeMessage(
+      "msg-4",
+      "agent",
+      "Post-call text reply",
+      "2026-12-01T12:00:15Z",
+    );
+    act(() => {
+      rerender({
+        messages: [msg1, msg2, msg3, msg4],
+        skippedAutoReadMessageIds: new Set<string>(),
+        suppressAutoRead: false,
+      });
+    });
+    await waitFor(() =>
+      expect(spoken).toEqual(["Live spoken reply", "Post-call text reply"]),
+    );
+
+    // Entering Live Voice while playback is active cancels in-flight speech.
+    const cancelCountBefore = cancel.mock.calls.length;
+    act(() => {
+      rerender({
+        messages: [msg1, msg2, msg3, msg4],
+        skippedAutoReadMessageIds: new Set<string>(),
+        suppressAutoRead: true,
+      });
+    });
+    expect(cancel.mock.calls.length).toBeGreaterThan(cancelCountBefore);
   });
 });

@@ -181,10 +181,21 @@ describe("voice-tts-player", () => {
       speed: 1,
       tenantId: "tenant-1",
       text: "Interrupt me mid playback.",
+      useGpu: false,
       voice: "zf_001",
       volume: 100,
     });
     await playStarted;
+    expect(fakeClient?.api.POST).toHaveBeenCalledWith(
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-tts/synthesize",
+      expect.objectContaining({
+        body: expect.objectContaining({
+          model_id: "kokoro-v1.1-zh",
+          use_gpu: false,
+          voice: "zf_001",
+        }),
+      }),
+    );
     player.stop();
     await expect(localPlayPromise).resolves.toBeUndefined();
     expect(pauseSpy).toHaveBeenCalled();

@@ -20,6 +20,8 @@ import type { VoiceTtsPlayer } from "@/features/voice-settings/voice-tts-player"
 export interface UseRoomReadAloudOptions {
   readonly messages: readonly TeamHubMessage[];
   readonly roomId: string;
+  readonly skippedAutoReadMessageIds?: ReadonlySet<string>;
+  readonly suppressAutoRead?: boolean;
   readonly tenantId: string;
 }
 
@@ -47,6 +49,8 @@ function maxMessageTimestampMs(messages: readonly TeamHubMessage[]): number {
 export function useRoomReadAloud({
   messages,
   roomId,
+  skippedAutoReadMessageIds,
+  suppressAutoRead = false,
   tenantId,
 }: UseRoomReadAloudOptions): RoomReadAloudState {
   const { client } = useTeamHubRuntime();
@@ -74,6 +78,7 @@ export function useRoomReadAloud({
   const seenRoomIdRef = useRef<string>(roomId);
   const seenMessageIdsRef = useRef<Set<string> | null>(null);
   const tailCreatedAtMsRef = useRef(0);
+  const prevSuppressAutoReadRef = useRef(suppressAutoRead);
 
   useEffect(() => {
     return () => {
@@ -145,11 +150,15 @@ export function useRoomReadAloud({
     void playMessage(message);
   });
 
-  const onRoomChanged = useEffectEvent(() => {
+  const onStopPlayback = useEffectEvent(() => {
     stopPlayback();
   });
 
   useEffect(() => {
+    const enteredSuppress =
+      !prevSuppressAutoReadRef.current && suppressAutoRead;
+    prevSuppressAutoReadRef.current = suppressAutoRead;
+
     if (
       seenRoomIdRef.current !== roomId ||
       seenMessageIdsRef.current === null
@@ -158,10 +167,14 @@ export function useRoomReadAloud({
       seenRoomIdRef.current = roomId;
       seenMessageIdsRef.current = new Set(messages.map((item) => item.id));
       tailCreatedAtMsRef.current = maxMessageTimestampMs(messages);
-      if (switchedRoom) {
-        onRoomChanged();
+      if (switchedRoom || enteredSuppress) {
+        onStopPlayback();
       }
       return;
+    }
+
+    if (enteredSuppress) {
+      onStopPlayback();
     }
 
     const seen = seenMessageIdsRef.current;
@@ -192,6 +205,7 @@ export function useRoomReadAloud({
         tailCreatedAtMsRef.current = messageMs;
       }
       if (i <= lastSeenIndex || olderThanWatermark) continue;
+      if (skippedAutoReadMessageIds?.has(message.id)) continue;
       if (
         message.author.kind === "agent" &&
         message.message_kind !== "room_notice" &&
@@ -200,10 +214,10 @@ export function useRoomReadAloud({
         newestAgentReply = message;
       }
     }
-    if (autoRead && newestAgentReply) {
+    if (autoRead && !suppressAutoRead && newestAgentReply) {
       onAutoReadMessage(newestAgentReply);
     }
-  }, [autoRead, messages, roomId]);
+  }, [autoRead, messages, roomId, skippedAutoReadMessageIds, suppressAutoRead]);
 
   return {
     playingMessageId,
