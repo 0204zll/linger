@@ -35,6 +35,7 @@ type AnotherMePlacement = components["schemas"]["AnotherMePlacement"];
 
 export type ModelCallEffort = ModelInvoke["reasoning_effort"];
 export const modelCallEfforts: readonly ModelCallEffort[] = [
+  "none",
   "low",
   "medium",
   "high",

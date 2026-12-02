@@ -4,8 +4,11 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"testing"
+
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 )
 
 func TestProviderCatalogRejectsChangedEntryUntilDiscoveryReplacesInstallation(t *testing.T) {
@@ -50,9 +53,32 @@ func TestProviderCatalogRejectsChangedEntryUntilDiscoveryReplacesInstallation(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	catalog.Replace(map[string]ProviderInstallation{"claude": {Type: "claude", EntryPath: entry, ExecutablePath: resolved}})
+	models := []provider.RuntimeModel{{
+		ID:                     "gpt-5.4",
+		Label:                  "GPT-5.4",
+		AllowedReasoningEffort: []string{"none", "low", "high"},
+		DefaultReasoningEffort: "low",
+		IsDefault:              true,
+	}}
+	catalog.Replace(map[string]ProviderInstallation{"claude": {Type: "claude", EntryPath: entry, ExecutablePath: resolved, Models: models}})
+	models[0].AllowedReasoningEffort[0] = "mutated"
 	got, ok, err := catalog.Lookup(context.Background(), "claude")
 	if err != nil || !ok || got.ExecutablePath != resolved {
 		t.Fatalf("refreshed lookup: %+v %v %v", got, ok, err)
+	}
+	wantModels := []provider.RuntimeModel{{
+		ID:                     "gpt-5.4",
+		Label:                  "GPT-5.4",
+		AllowedReasoningEffort: []string{"none", "low", "high"},
+		DefaultReasoningEffort: "low",
+		IsDefault:              true,
+	}}
+	if !reflect.DeepEqual(got.Models, wantModels) {
+		t.Fatalf("catalog models = %+v, want %+v", got.Models, wantModels)
+	}
+	got.Models[0].AllowedReasoningEffort[0] = "changed"
+	again, ok, err := catalog.Lookup(context.Background(), "claude")
+	if err != nil || !ok || !reflect.DeepEqual(again.Models, wantModels) {
+		t.Fatalf("lookup mutated catalog models = %+v, want %+v", again.Models, wantModels)
 	}
 }

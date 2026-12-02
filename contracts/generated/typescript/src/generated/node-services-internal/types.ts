@@ -825,7 +825,7 @@ export interface components {
      * @description Reasoning effort for the Runtime's default model; omitted, low.
      * @enum {string}
      */
-    ModelCallEffort: "low" | "medium" | "high";
+    ModelCallEffort: "none" | "low" | "medium" | "high";
     /**
      * @description An approval borrows its Run's place on the same endpoint or queues first. Recording questions and notes go before chat, can use the reserved place and swap out a running Run of lower priority. All three calls stop waiting when their caller leaves and never answer pending.
      * @enum {string}

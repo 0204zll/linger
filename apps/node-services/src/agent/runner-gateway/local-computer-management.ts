@@ -131,6 +131,11 @@ export const FIRST_LOCAL_MODELS_FORCE_LOAD_COMPUTER_VERSION = "0.70.0";
 // connection commands and emits optional pairing fields on status.
 export const FIRST_BROWSER_PAIRING_COMPUTER_VERSION = "0.71.0";
 
+// The first release that decodes `"none"` in `ModelInvoke.reasoning_effort`.
+// Older Computers reject `"none"` and fail or close the connection, so Agent
+// Service downgrades `"none"` to `"low"` for releases below this floor.
+export const FIRST_MODEL_INVOKE_NONE_EFFORT_COMPUTER_VERSION = "0.72.0";
+
 const COMPUTER_RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 /** Source builds report `dev` and follow the current wire contract. */

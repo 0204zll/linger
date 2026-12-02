@@ -300,6 +300,12 @@ take precedence.
   `wake_local_model: true` and receive extra cold-load wait grace
   (`MODEL_INVOKE_LOCAL_LOAD_GRACE_MS`) when targeting an unloaded local Pi
   model.
+- Reasoning effort `"none"` on `execute` `model_invoke` goes only to Computer
+  0.72.0 or later (`FIRST_MODEL_INVOKE_NONE_EFFORT_COMPUTER_VERSION`), because
+  older Computers reject `"none"` and fail or close the connection; Agent
+  Service downgrades `"none"` to `"low"` for older releases, while `0.72.0`+
+  Daemons clamp `"none"` per model against discovered reasoning efforts (or pass
+  `--thinking disabled` on Claude when the model omits effort options).
 - For local Pi Run selection and prompt sizing:
   `runtimeModelCatalogForComputer()` overlays `runner.local_models`
   `effective_posture.context_tokens` when `state === "loaded"` and restores

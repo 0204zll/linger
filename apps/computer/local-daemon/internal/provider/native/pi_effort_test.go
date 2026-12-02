@@ -294,4 +294,53 @@ func TestInvokePiModelClampsViaRPCState(t *testing.T) {
 			t.Fatalf("unexpected set_thinking_level RPC when effort already allowed: %q", commands)
 		}
 	})
+
+	t.Run("keeps none as off when supported", func(t *testing.T) {
+		commandsFile := filepath.Join(t.TempDir(), "commands")
+		argvFile := filepath.Join(t.TempDir(), "argv")
+		outcome, model, err := InvokePiModel(t.Context(), Profile{
+			Program: program,
+			Env: map[string]string{
+				piFakeEnv:     "invoke-clamp",
+				piFakeLogEnv:  commandsFile,
+				piFakeArgvEnv: argvFile,
+			},
+		}, t.TempDir(), "", "", "hello", "none")
+		if err != nil || outcome.Status != statusCompleted || model != "localmodels/Spark-X2.6-4B-Q8_0" {
+			t.Fatalf("InvokePiModel = %+v, %q, %v", outcome, model, err)
+		}
+		if !strings.Contains(outcome.Output, `"effort":"off"`) {
+			t.Fatalf("output = %q; want off effort", outcome.Output)
+		}
+		argv, _ := os.ReadFile(argvFile)
+		if !strings.Contains(string(argv), "--thinking\noff") {
+			t.Fatalf("argv = %q; want --thinking off", argv)
+		}
+		commands, _ := os.ReadFile(commandsFile)
+		if strings.Contains(string(commands), "set_thinking_level") {
+			t.Fatalf("unexpected set_thinking_level RPC when off is supported: %q", commands)
+		}
+	})
+
+	t.Run("clamps none to low via set_thinking_level when off is disabled", func(t *testing.T) {
+		commandsFile := filepath.Join(t.TempDir(), "commands")
+		outcome, model, err := InvokePiModel(t.Context(), Profile{
+			Program: program,
+			Env: map[string]string{
+				piFakeEnv:             "invoke-clamp",
+				piFakeLogEnv:          commandsFile,
+				"PI_FAKE_DISABLE_OFF": "1",
+			},
+		}, t.TempDir(), "", "", "hello", "none")
+		if err != nil || outcome.Status != statusCompleted || model != "localmodels/Spark-X2.6-4B-Q8_0" {
+			t.Fatalf("InvokePiModel = %+v, %q, %v", outcome, model, err)
+		}
+		if !strings.Contains(outcome.Output, `"effort":"low"`) {
+			t.Fatalf("output = %q; want clamped low effort", outcome.Output)
+		}
+		commands, _ := os.ReadFile(commandsFile)
+		if !strings.Contains(string(commands), "set_thinking_level:low\n") {
+			t.Fatalf("commands = %q; want set_thinking_level:low before prompt", commands)
+		}
+	})
 }

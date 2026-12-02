@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -114,6 +115,10 @@ type ModelInvokeRuntime struct {
 	// DefaultModel is the model the Runtime's own catalog marks as its
 	// default for the signed-in account; empty when it marks none.
 	DefaultModel string
+	// Models lists the Runtime's discovered models and their supported
+	// reasoning efforts so Codex and Claude invocations clamp requested efforts
+	// against the effective model.
+	Models []RuntimeModel
 }
 
 // ModelInvokeFile is one workspace file, relative to the working directory.
@@ -327,7 +332,7 @@ func (m ModelInvoker) invoke(ctx context.Context, request ModelInvokeRequest, in
 	if request.RuntimeType == "codex" {
 		invocation, err = codexModelInvocation(request, environment, root, work, installed, m.codexModelsCache())
 	} else {
-		invocation, err = claudeModelInvocation(request, environment, m.ClaudeConfigRoot, m.TempBase)
+		invocation, err = claudeModelInvocation(request, environment, m.ClaudeConfigRoot, m.TempBase, installed)
 	}
 	if err != nil {
 		var unavailable modelInvokeUnavailableError
@@ -444,6 +449,8 @@ func (m ModelInvoker) sessionInvoke(ctx context.Context, request ModelInvokeRequ
 	if named != "" {
 		args = append(args, "--config", fmt.Sprintf("model=%q", named))
 	}
+	effectiveModel := cmp.Or(named, prepared.Model)
+	effort := clampModelInvokeEffort("codex", installed.Models, effectiveModel, request.ReasoningEffort)
 	args = append(args, codexInvokeSandboxConfig(runtime.GOOS)...)
 	for _, feature := range codexInvokeDisabledFeatures {
 		args = append(args, "--config", "features."+feature+"=false")
@@ -451,11 +458,11 @@ func (m ModelInvoker) sessionInvoke(ctx context.Context, request ModelInvokeRequ
 	invokeCtx, cancel := context.WithTimeout(ctx, modelInvokeTimeout(request.Timeout))
 	defer cancel()
 	answer, err := sessions.Run(invokeCtx, native.CodexModelRuntime{
-		Executable: installed.ExecutablePath, Version: installed.Version, Model: cmp.Or(named, prepared.Model),
+		Executable: installed.ExecutablePath, Version: installed.Version, Model: effectiveModel,
 		Environment: environment, Dir: work, Args: args,
 	}, native.CodexModelCall{
 		Session: request.SessionKey, Instructions: request.Instructions, Input: request.Input,
-		OutputSchema: request.OutputSchema, Effort: request.ReasoningEffort, MaxOutputChars: request.MaxOutputChars,
+		OutputSchema: request.OutputSchema, Effort: effort, MaxOutputChars: request.MaxOutputChars,
 	})
 	model := cmp.Or(answer.Model, named, prepared.Model)
 	answerOut := max(answer.Output, 0)
@@ -576,6 +583,8 @@ func codexModelInvocation(request ModelInvokeRequest, environment map[string]str
 		return modelInvocation{}, modelInvokeUnavailableError{ModelInvokeAuthRequired, "Codex is not signed in"}
 	}
 	named := codexInvokeModel(request.Model, prepared.Model, installed.DefaultModel)
+	effectiveModel := cmp.Or(named, prepared.Model)
+	effort := clampModelInvokeEffort("codex", installed.Models, effectiveModel, request.ReasoningEffort)
 	environment["CODEX_HOME"] = home
 	schemaPath := ""
 	if request.Mode == ModelInvokeStructured {
@@ -587,10 +596,10 @@ func codexModelInvocation(request ModelInvokeRequest, environment map[string]str
 	lastPath := filepath.Join(root, "last.txt")
 	events := &codexInvokeEvents{}
 	return modelInvocation{
-		args:        codexModelInvokeArgs(request.Mode, request.ReasoningEffort, named, work, schemaPath, lastPath),
+		args:        codexModelInvokeArgs(request.Mode, effort, named, work, schemaPath, lastPath),
 		environment: environment,
 		stdout:      events,
-		model:       cmp.Or(named, prepared.Model),
+		model:       effectiveModel,
 		reply: func() (ModelInvokeResult, error) {
 			text, err := readModelInvokeReply(lastPath)
 			if err != nil {
@@ -617,6 +626,55 @@ func codexInvokeModel(requested, configured, catalogDefault string) string {
 		return ""
 	}
 	return catalogDefault
+}
+
+// clampModelInvokeEffort clamps requested against the effective model's
+// advertised reasoning efforts, falling back to the catalog's default model
+// when no model ID is given.
+func clampModelInvokeEffort(runtimeType string, models []RuntimeModel, modelID, requested string) string {
+	requested = strings.TrimSpace(requested)
+	if requested == "" || len(models) == 0 {
+		return requested
+	}
+	selected, ok := catalogModelForEffort(models, strings.TrimSpace(modelID))
+	if !ok || len(selected.AllowedReasoningEffort) == 0 {
+		return requested
+	}
+	allowed := make([]string, 0, len(selected.AllowedReasoningEffort))
+	for _, raw := range selected.AllowedReasoningEffort {
+		if trimmed := strings.TrimSpace(raw); ValidRuntimeReasoningEffort(trimmed) {
+			allowed = append(allowed, trimmed)
+		}
+	}
+	if len(allowed) == 0 {
+		return requested
+	}
+	normalized := native.NormalizeReasoningEffort(requested, allowed, selected.DefaultReasoningEffort)
+	if normalized != requested {
+		slog.Info("runner.model.invoke.effort_normalized", "runtime_type", runtimeType,
+			"model", selected.ID, "requested", requested, "normalized", normalized)
+	}
+	return normalized
+}
+
+func catalogModelForEffort(models []RuntimeModel, modelID string) (RuntimeModel, bool) {
+	if modelID != "" {
+		for _, model := range models {
+			if model.ID == modelID {
+				return model, true
+			}
+		}
+		return RuntimeModel{}, false
+	}
+	for _, model := range models {
+		if model.IsDefault {
+			return model, true
+		}
+	}
+	if len(models) == 1 {
+		return models[0], true
+	}
+	return RuntimeModel{}, false
 }
 
 // codexModelInvokeArgs builds the codex exec argv; an empty model leaves the
@@ -764,7 +822,7 @@ func (e *codexInvokeEvents) diagnostics() (string, native.RuntimeFailureDiagnost
 	return "", e.lastDiagnostics
 }
 
-func claudeModelInvocation(request ModelInvokeRequest, environment map[string]string, configRoot, tempBase string) (modelInvocation, error) {
+func claudeModelInvocation(request ModelInvokeRequest, environment map[string]string, configRoot, tempBase string, installed ModelInvokeRuntime) (modelInvocation, error) {
 	var prepared map[string]string
 	var release func()
 	var err error
@@ -796,8 +854,9 @@ func claudeModelInvocation(request ModelInvokeRequest, environment map[string]st
 		return parseErr
 	}
 	requestedModel := strings.TrimSpace(request.Model)
+	effort := clampModelInvokeEffort("claude", installed.Models, cmp.Or(requestedModel, installed.DefaultModel), request.ReasoningEffort)
 	return modelInvocation{
-		args:        claudeModelInvokeArgs(request.Mode, request.ReasoningEffort, requestedModel, request.OutputSchema),
+		args:        claudeModelInvokeArgs(request.Mode, effort, requestedModel, request.OutputSchema),
 		environment: prepared,
 		stdout:      stdout,
 		model:       requestedModel,

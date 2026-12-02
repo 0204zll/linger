@@ -274,13 +274,20 @@ func TestProviderInstallationsKeepDiscoveredContextWindows(t *testing.T) {
 }
 
 func TestProviderInstallationsKeepTheCatalogDefaultModel(t *testing.T) {
+	models := []provider.RuntimeModel{
+		{ID: "gpt-other", AllowedReasoningEffort: []string{"low", "high"}, DefaultReasoningEffort: "low"},
+		{ID: "gpt-account-default", AllowedReasoningEffort: []string{"none", "low", "high"}, DefaultReasoningEffort: "low", IsDefault: true},
+	}
 	discovered := provider.DiscoveryResult{Installations: map[string]provider.RuntimeDiagnostic{"codex": {
 		Type: "codex", ExecutablePath: "/bin/codex",
-		Models: []provider.RuntimeModel{{ID: "gpt-other"}, {ID: "gpt-account-default", IsDefault: true}},
+		Models: models,
 	}}}
 	installations, _ := providerInstallations(discovered, nil, "")
 	if model := installations["codex"].DefaultModel; model != "gpt-account-default" {
 		t.Fatalf("default model = %q", model)
+	}
+	if !reflect.DeepEqual(installations["codex"].Models, models) {
+		t.Fatalf("installation models = %+v, want %+v", installations["codex"].Models, models)
 	}
 }
 

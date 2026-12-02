@@ -31,6 +31,9 @@ type ProviderInstallation struct {
 	// DefaultModel is the model the Runtime's catalog marks as its default
 	// for the signed-in account; empty when it marks none.
 	DefaultModel string
+	// Models lists the Runtime's discovered models and their supported
+	// reasoning efforts for per-model effort normalization.
+	Models []provider.RuntimeModel
 	// ModelGateway marks a Runtime whose model is served through the
 	// localmodels gateway (local models or BYOK). Those models have no
 	// provider-hosted web search, so the Runtime's own web tools stay off and

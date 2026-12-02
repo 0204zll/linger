@@ -744,3 +744,357 @@ func TestClaudeModelInvokeDisablesNonessentialTrafficAndPreservesOverride(t *tes
 		})
 	}
 }
+
+func TestModelInvokerClampsCodexNoneEffortAndKeepsSupported(t *testing.T) {
+	codexModels := []RuntimeModel{
+		{
+			ID:                     "gpt-with-none",
+			AllowedReasoningEffort: []string{"none", "low", "medium", "high"},
+			DefaultReasoningEffort: "medium",
+			IsDefault:              true,
+		},
+		{
+			ID:                     "gpt-no-none",
+			AllowedReasoningEffort: []string{"low", "medium", "high"},
+			DefaultReasoningEffort: "medium",
+		},
+	}
+
+	var observedArgs []string
+	fixture := newCodexInvokeFixture(t, func(_ context.Context, command *exec.Cmd) error {
+		observedArgs = append([]string(nil), command.Args...)
+		return os.WriteFile(argValue(command.Args, "-o"), []byte(`{"answer":"ok"}`), 0o600)
+	})
+	lookup := fixture.invoker.Lookup
+	fixture.invoker.Lookup = func(ctx context.Context, runtimeType string) (ModelInvokeRuntime, bool, error) {
+		installed, ok, err := lookup(ctx, runtimeType)
+		installed.DefaultModel = "gpt-with-none"
+		installed.Models = codexModels
+		return installed, ok, err
+	}
+
+	// 1. Explicit model offering "none" keeps "none".
+	req := structuredRequest()
+	req.Model = "gpt-with-none"
+	req.ReasoningEffort = "none"
+	if res := fixture.invoker.Invoke(context.Background(), req); res.Outcome != ModelInvokeCompleted {
+		t.Fatalf("supported none result = %+v", res)
+	}
+	if !slices.Contains(observedArgs, `model_reasoning_effort="none"`) {
+		t.Fatalf("args = %q; want model_reasoning_effort=\"none\"", observedArgs)
+	}
+
+	// 2. Explicit model omitting "none" clamps to "low".
+	req.Model = "gpt-no-none"
+	if res := fixture.invoker.Invoke(context.Background(), req); res.Outcome != ModelInvokeCompleted {
+		t.Fatalf("clamped explicit result = %+v", res)
+	}
+	if !slices.Contains(observedArgs, `model_reasoning_effort="low"`) {
+		t.Fatalf("args = %q; want model_reasoning_effort=\"low\"", observedArgs)
+	}
+
+	// 3. Omitted request.Model resolves config.toml model ("gpt-no-none") and clamps to "low".
+	writeCodexConfig(t, fixture, "model = \"gpt-no-none\"\n")
+	req.Model = ""
+	if res := fixture.invoker.Invoke(context.Background(), req); res.Outcome != ModelInvokeCompleted {
+		t.Fatalf("clamped config.toml result = %+v", res)
+	}
+	if !slices.Contains(observedArgs, `model_reasoning_effort="low"`) {
+		t.Fatalf("args = %q; want model_reasoning_effort=\"low\" for config.toml model", observedArgs)
+	}
+
+	// 4. Omitted request.Model with empty config.toml uses installed.DefaultModel ("gpt-with-none") and keeps "none".
+	writeCodexConfig(t, fixture, "")
+	if res := fixture.invoker.Invoke(context.Background(), req); res.Outcome != ModelInvokeCompleted {
+		t.Fatalf("default model none result = %+v", res)
+	}
+	if !slices.Contains(observedArgs, `model_reasoning_effort="none"`) {
+		t.Fatalf("args = %q; want model_reasoning_effort=\"none\" for default model", observedArgs)
+	}
+
+	// 5. Omitted request.Model with DefaultModel lacking "none" still preserves "none" when config.toml names a supporting model.
+	withDefaultModel(&fixture, "gpt-no-none")
+	writeCodexConfig(t, fixture, "model = \"gpt-with-none\"\n")
+	if res := fixture.invoker.Invoke(context.Background(), req); res.Outcome != ModelInvokeCompleted {
+		t.Fatalf("config.toml overriding default none result = %+v", res)
+	}
+	if !slices.Contains(observedArgs, `model_reasoning_effort="none"`) {
+		t.Fatalf("args = %q; want model_reasoning_effort=\"none\" when config.toml model supports none", observedArgs)
+	}
+}
+
+func TestModelInvokerNormalizesCodexEfforts(t *testing.T) {
+	tests := []struct {
+		name      string
+		model     RuntimeModel
+		requested string
+		want      string
+	}{
+		{
+			name: "clamps medium to declared high default",
+			model: RuntimeModel{
+				ID:                     "custom-model",
+				AllowedReasoningEffort: []string{"low", "high"},
+				DefaultReasoningEffort: "high",
+				IsDefault:              true,
+			},
+			requested: "medium",
+			want:      "high",
+		},
+		{
+			name: "clamps medium to declared low default on tie",
+			model: RuntimeModel{
+				ID:                     "custom-model",
+				AllowedReasoningEffort: []string{"low", "high"},
+				DefaultReasoningEffort: "low",
+				IsDefault:              true,
+			},
+			requested: "medium",
+			want:      "low",
+		},
+		{
+			name: "filters malformed effort tokens from allowed list",
+			model: RuntimeModel{
+				ID:                     "custom-model",
+				AllowedReasoningEffort: []string{"low", "-invalid", "bad effort"},
+				IsDefault:              true,
+			},
+			requested: "high",
+			want:      "low",
+		},
+		{
+			name: "preserves dynamically advertised ultra effort",
+			model: RuntimeModel{
+				ID:                     "custom-model",
+				AllowedReasoningEffort: []string{"ultra"},
+				DefaultReasoningEffort: "ultra",
+				IsDefault:              true,
+			},
+			requested: "high",
+			want:      "ultra",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var observedArgs []string
+			fixture := newCodexInvokeFixture(t, func(_ context.Context, command *exec.Cmd) error {
+				observedArgs = append([]string(nil), command.Args...)
+				return os.WriteFile(argValue(command.Args, "-o"), []byte(`{"answer":"ok"}`), 0o600)
+			})
+			lookup := fixture.invoker.Lookup
+			fixture.invoker.Lookup = func(ctx context.Context, runtimeType string) (ModelInvokeRuntime, bool, error) {
+				installed, ok, err := lookup(ctx, runtimeType)
+				installed.DefaultModel = tc.model.ID
+				installed.Models = []RuntimeModel{tc.model}
+				return installed, ok, err
+			}
+			writeCodexConfig(t, fixture, "")
+			req := structuredRequest()
+			req.Model = ""
+			req.ReasoningEffort = tc.requested
+			if res := fixture.invoker.Invoke(context.Background(), req); res.Outcome != ModelInvokeCompleted {
+				t.Fatalf("invoke result = %+v", res)
+			}
+			if !slices.Contains(observedArgs, fmt.Sprintf("model_reasoning_effort=%q", tc.want)) {
+				t.Fatalf("args = %q; want model_reasoning_effort=%q", observedArgs, tc.want)
+			}
+		})
+	}
+}
+
+func TestModelInvokerRunsClaudeWithNoneEffort(t *testing.T) {
+	home := t.TempDir()
+	claudeDir := filepath.Join(home, ".claude")
+	if err := os.MkdirAll(claudeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(claudeDir, ".credentials.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var observedArgs []string
+	invoker := ModelInvoker{
+		TempBase: filepath.Join(t.TempDir(), "operation-tmp"),
+		Lookup: func(_ context.Context, runtimeType string) (ModelInvokeRuntime, bool, error) {
+			return ModelInvokeRuntime{
+				ExecutablePath: "/fixture/claude",
+				Version:        "2.1.309",
+				Environment:    map[string]string{"HOME": home, "CLAUDE_CONFIG_DIR": claudeDir, "PATH": "/usr/bin"},
+			}, runtimeType == "claude", nil
+		},
+		Run: func(_ context.Context, command *exec.Cmd) error {
+			observedArgs = append([]string(nil), command.Args...)
+			_, _ = io.WriteString(command.Stdout, `{"type":"result","is_error":false,"result":"OK"}`)
+			return nil
+		},
+	}
+	res := invoker.Invoke(context.Background(), ModelInvokeRequest{
+		RuntimeType:     "claude",
+		Mode:            ModelInvokeText,
+		ReasoningEffort: "none",
+		Input:           "hello",
+		Timeout:         time.Minute,
+	})
+	if res.Outcome != ModelInvokeCompleted {
+		t.Fatalf("claude none result = %+v", res)
+	}
+	if slices.Contains(observedArgs, "--effort") || argValue(observedArgs, "--thinking") != "disabled" {
+		t.Fatalf("claude args = %q; want --thinking disabled without --effort", observedArgs)
+	}
+}
+
+func TestModelInvokerClampsClaudeEfforts(t *testing.T) {
+	home := t.TempDir()
+	claudeDir := filepath.Join(home, ".claude")
+	if err := os.MkdirAll(claudeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(claudeDir, ".credentials.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name         string
+		defaultModel string
+		models       []RuntimeModel
+		requestModel string
+		requested    string
+		wantFlag     string
+		wantValue    string
+	}{
+		{
+			name: "preserves dynamically advertised custom effort token",
+			models: []RuntimeModel{{
+				ID:                     "claude-custom",
+				AllowedReasoningEffort: []string{"custom_2"},
+				DefaultReasoningEffort: "custom_2",
+				IsDefault:              true,
+			}},
+			requested: "medium",
+			wantFlag:  "--effort",
+			wantValue: "custom_2",
+		},
+		{
+			name: "preserves supported none effort via thinking disabled",
+			models: []RuntimeModel{{
+				ID:                     "claude-with-none",
+				AllowedReasoningEffort: []string{"none", "low", "high"},
+				DefaultReasoningEffort: "low",
+				IsDefault:              true,
+			}},
+			requested: "none",
+			wantFlag:  "--thinking",
+			wantValue: "disabled",
+		},
+		{
+			name: "clamps unsupported none effort to low",
+			models: []RuntimeModel{{
+				ID:                     "claude-sonnet",
+				AllowedReasoningEffort: []string{"low", "medium", "high"},
+				IsDefault:              true,
+			}},
+			requested: "none",
+			wantFlag:  "--effort",
+			wantValue: "low",
+		},
+		{
+			name: "model without effort options preserves none via thinking disabled",
+			models: []RuntimeModel{{
+				ID:                     "claude-haiku",
+				AllowedReasoningEffort: []string{},
+				IsDefault:              true,
+			}},
+			requested: "none",
+			wantFlag:  "--thinking",
+			wantValue: "disabled",
+		},
+		{
+			name: "none-only model normalizes medium to none",
+			models: []RuntimeModel{{
+				ID:                     "claude-none",
+				AllowedReasoningEffort: []string{"none"},
+				IsDefault:              true,
+			}},
+			requested: "medium",
+			wantFlag:  "--thinking",
+			wantValue: "disabled",
+		},
+		{
+			name: "clamps against requested model rather than catalog default",
+			models: []RuntimeModel{
+				{ID: "claude-default", IsDefault: true, AllowedReasoningEffort: []string{"low", "medium"}, DefaultReasoningEffort: "low"},
+				{ID: "claude-high-only", AllowedReasoningEffort: []string{"high"}, DefaultReasoningEffort: "high"},
+			},
+			requestModel: "claude-high-only",
+			requested:    "low",
+			wantFlag:     "--effort",
+			wantValue:    "high",
+		},
+		{
+			name:         "falls back to DefaultModel ID when IsDefault is unset",
+			defaultModel: "claude-sonnet",
+			models: []RuntimeModel{
+				{ID: "claude-sonnet", AllowedReasoningEffort: []string{"low", "high"}},
+				{ID: "claude-opus", AllowedReasoningEffort: []string{"none", "high"}},
+			},
+			requested: "none",
+			wantFlag:  "--effort",
+			wantValue: "low",
+		},
+		{
+			name: "unlisted explicit model avoids clamping against default model",
+			models: []RuntimeModel{{
+				ID:                     "claude-default",
+				AllowedReasoningEffort: []string{"low", "medium"},
+				IsDefault:              true,
+			}},
+			requestModel: "claude-future-model",
+			requested:    "none",
+			wantFlag:     "--thinking",
+			wantValue:    "disabled",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var observedArgs []string
+			invoker := ModelInvoker{
+				TempBase: filepath.Join(t.TempDir(), "operation-tmp"),
+				Lookup: func(_ context.Context, runtimeType string) (ModelInvokeRuntime, bool, error) {
+					return ModelInvokeRuntime{
+						ExecutablePath: "/fixture/claude",
+						Version:        "2.1.309",
+						DefaultModel:   tc.defaultModel,
+						Models:         tc.models,
+						Environment:    map[string]string{"HOME": home, "CLAUDE_CONFIG_DIR": claudeDir, "PATH": "/usr/bin"},
+					}, runtimeType == "claude", nil
+				},
+				Run: func(_ context.Context, command *exec.Cmd) error {
+					observedArgs = append([]string(nil), command.Args...)
+					_, _ = io.WriteString(command.Stdout, `{"type":"result","is_error":false,"result":"OK"}`)
+					return nil
+				},
+			}
+			res := invoker.Invoke(context.Background(), ModelInvokeRequest{
+				RuntimeType:     "claude",
+				Model:           tc.requestModel,
+				Mode:            ModelInvokeText,
+				ReasoningEffort: tc.requested,
+				Input:           "hello",
+				Timeout:         time.Minute,
+			})
+			if res.Outcome != ModelInvokeCompleted {
+				t.Fatalf("claude result = %+v", res)
+			}
+			if got := argValue(observedArgs, tc.wantFlag); got != tc.wantValue {
+				t.Fatalf("claude args = %q; want %s %s", observedArgs, tc.wantFlag, tc.wantValue)
+			}
+			if tc.wantFlag == "--thinking" && slices.Contains(observedArgs, "--effort") {
+				t.Fatalf("claude args = %q; unexpected --effort alongside --thinking", observedArgs)
+			}
+			if tc.wantFlag == "--effort" && slices.Contains(observedArgs, "--thinking") {
+				t.Fatalf("claude args = %q; unexpected --thinking alongside --effort", observedArgs)
+			}
+		})
+	}
+}

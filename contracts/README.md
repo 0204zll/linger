@@ -159,6 +159,9 @@ Progress and outcomes travel back only as snapshots:
    when omitted; sent only to Computer 0.69.0 and later,
    `FIRST_MODEL_INVOKE_WAKE_LOCAL_MODEL_COMPUTER_VERSION`) so passive
    background maintenance calls do not wake standby local models.
+   `execute` `model_invoke` accepts `reasoning_effort: "none"` on Computer
+   0.72.0 and later (`FIRST_MODEL_INVOKE_NONE_EFFORT_COMPUTER_VERSION`); Agent
+   Service downgrades `"none"` to `"low"` for older Computers.
 2. Agent Service records it through TeamHub `recordAgentRuntimeLocalModels`
    (`POST /v0/agent-runtime/local-computers/local-models`). TeamHub keeps the
    latest snapshot per Computer, so an offline Computer shows what it last

@@ -1698,7 +1698,7 @@ components:
           minLength: 1
     ModelCallEffort:
       type: string
-      enum: [low, medium, high]
+      enum: [none, low, medium, high]
       description: Reasoning effort for the Runtime's default model; omitted, low.
     ModelCallKind:
       type: string

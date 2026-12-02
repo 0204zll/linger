@@ -30,6 +30,43 @@ import {
 
 const WORKSPACE_TOOLS = "Read,Write,Edit,Glob,Grep";
 
+export interface ClaudeModelCallArgsOptions {
+  model: string;
+  mode: "structured" | "text" | "workspace";
+  effort?: ModelCallEffort;
+  outputSchema?: Readonly<Record<string, unknown>>;
+}
+
+/** Builds CLI flags for one `claude -p` invocation. */
+export function buildClaudeModelCallArgs(
+  options: ClaudeModelCallArgsOptions,
+): string[] {
+  const args = ["-p", "--output-format", "json", "--model", options.model];
+  if (options.mode === "structured") {
+    args.push("--json-schema", JSON.stringify(options.outputSchema));
+  }
+  if (options.mode === "workspace") {
+    args.push(
+      "--tools",
+      WORKSPACE_TOOLS,
+      "--restricted",
+      "--permission-mode",
+      "acceptEdits",
+    );
+  } else {
+    args.push("--tools", "", "--permission-mode", "dontAsk");
+  }
+  const effort = options.effort ?? "low";
+  args.push(
+    "--safe-mode",
+    "--strict-mcp-config",
+    "--no-session-persistence",
+    "--disable-slash-commands",
+    ...(effort === "none" ? ["--thinking", "disabled"] : ["--effort", effort]),
+  );
+  return args;
+}
+
 export interface ClaudeCallRecord {
   mode: "structured" | "text" | "workspace";
   kind: string;
@@ -119,26 +156,12 @@ export async function createClaudeModelCall(
         await mkdir(dirname(join(work, file.path)), { recursive: true });
         await writeFile(join(work, file.path), file.content);
       }
-      const args = ["-p", "--output-format", "json", "--model", model];
-      if (request.mode === "structured")
-        args.push("--json-schema", JSON.stringify(request.outputSchema));
-      if (request.mode === "workspace")
-        args.push(
-          "--tools",
-          WORKSPACE_TOOLS,
-          "--restricted",
-          "--permission-mode",
-          "acceptEdits",
-        );
-      else args.push("--tools", "", "--permission-mode", "dontAsk");
-      args.push(
-        "--safe-mode",
-        "--strict-mcp-config",
-        "--no-session-persistence",
-        "--disable-slash-commands",
-        "--effort",
-        request.effort ?? "low",
-      );
+      const args = buildClaudeModelCallArgs({
+        model,
+        mode: request.mode,
+        effort: request.effort,
+        outputSchema: request.outputSchema,
+      });
       const prompt = request.instructions
         ? `${request.instructions}\n\n<input>\n${request.input}\n</input>\n`
         : request.input;

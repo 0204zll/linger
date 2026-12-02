@@ -303,6 +303,11 @@ export class RunnerModelInvocation {
       computerId,
       connectionEpoch,
     );
+    const reasoningEffort =
+      request.reasoningEffort === "none" &&
+      !connections.supportsModelInvokeNoneEffort(computerId, connectionEpoch)
+        ? "low"
+        : request.reasoningEffort;
     const command = parseAgentToDaemonEnvelope({
       type: "execute",
       kind: "model_invoke",
@@ -317,7 +322,7 @@ export class RunnerModelInvocation {
       runtime_type: request.runtimeType,
       ...(includeModel ? { model: request.model } : {}),
       mode: request.mode,
-      reasoning_effort: request.reasoningEffort,
+      reasoning_effort: reasoningEffort,
       ...(request.instructions ? { instructions: request.instructions } : {}),
       input: request.input,
       ...(request.outputSchema ? { output_schema: request.outputSchema } : {}),

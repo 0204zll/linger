@@ -648,16 +648,20 @@ func piFakeInvokeClamp(args []string) int {
 		}
 		switch command.Type {
 		case "get_state":
+			thinkingMap := map[string]any{
+				"minimal": nil,
+				"low":     "low",
+				"medium":  nil,
+				"high":    "high",
+			}
+			if os.Getenv("PI_FAKE_DISABLE_OFF") == "1" {
+				thinkingMap["off"] = nil
+			}
 			modelData := map[string]any{
-				"provider":  "localmodels",
-				"id":        "Spark-X2.6-4B-Q8_0",
-				"reasoning": true,
-				"thinkingLevelMap": map[string]any{
-					"minimal": nil,
-					"low":     "low",
-					"medium":  nil,
-					"high":    "high",
-				},
+				"provider":         "localmodels",
+				"id":               "Spark-X2.6-4B-Q8_0",
+				"reasoning":        true,
+				"thinkingLevelMap": thinkingMap,
 			}
 			if rawWindow := os.Getenv("PI_FAKE_CONTEXT_WINDOW"); rawWindow != "" {
 				if window, err := strconv.Atoi(rawWindow); err == nil && window > 0 {

@@ -1279,6 +1279,7 @@ const (
 	High   ModelCallEffort = "high"
 	Low    ModelCallEffort = "low"
 	Medium ModelCallEffort = "medium"
+	None   ModelCallEffort = "none"
 )
 
 // Valid indicates whether the value is a known member of the ModelCallEffort enum.
@@ -1289,6 +1290,8 @@ func (e ModelCallEffort) Valid() bool {
 	case Low:
 		return true
 	case Medium:
+		return true
+	case None:
 		return true
 	default:
 		return false

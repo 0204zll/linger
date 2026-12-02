@@ -143,15 +143,17 @@ optional `error`.
 ## One-shot model calls
 
 The Daemon accepts `execute` (kind `model_invoke`). `internal/daemon/model_invoke.go`
-handles admission and a concurrency limit of 3 (beyond it the reply is `busy`;
+handles admission, validates reasoning efforts `"none" | "low" | "medium" | "high"`,
+enforces a concurrency limit of 3 (beyond it the reply is `busy`;
 `priority` only orders the Agent side's queue, and the Daemon accepts it without
 distinguishing), cancels on disconnect and drain, loads a named Pi library model
-on demand through `ensureLocalModel` (matching `run.start`), clamps reasoning
-effort against the requested model, and checks before sending that
+on demand through `ensureLocalModel` (matching `run.start`), and checks before sending that
 the encoded `executed` (kind `model_invoke`) fits the 4 MiB frame limit (otherwise
-it reports `failed`). `internal/provider/model_invoke.go`, `internal/provider/pi_model_invoke.go`,
-and `internal/provider/antigravity_model_invoke.go` run one `codex exec`,
-`claude -p`, ephemeral `pi` RPC turn, or isolated tool-disabled `agy acp` turn
+it reports `failed`). `internal/provider/model_invoke.go` clamps Codex and Claude
+against their installed model catalogs after effective model resolution, while
+`internal/provider/pi_model_invoke.go` and `internal/provider/antigravity_model_invoke.go`
+clamp live against Pi's `get_state` and Antigravity's ACP session catalog; they
+run one `codex exec`, `claude -p`, ephemeral `pi` RPC turn, or isolated tool-disabled `agy acp` turn
 in a temporary directory, passing the requested `model` explicitly when
 supplied: the prompt goes through stdin or ACP, tools and user customization
 are off, and it refuses workspace files at the root named `AGENTS.md`,

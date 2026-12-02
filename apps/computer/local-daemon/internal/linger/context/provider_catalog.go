@@ -2,6 +2,7 @@ package lingercontext
 
 import (
 	"context"
+	"slices"
 	"sync"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
@@ -22,6 +23,7 @@ func (c *ProviderCatalog) Replace(values map[string]ProviderInstallation) {
 	next := make(map[string]ProviderInstallation, len(values))
 	for key, value := range values {
 		value.Environment = cloneEnvironment(value.Environment)
+		value.Models = cloneRuntimeModels(value.Models)
 		next[key] = value
 	}
 	c.mu.Lock()
@@ -39,5 +41,19 @@ func (c *ProviderCatalog) Lookup(_ context.Context, runtimeType string) (Provide
 		}
 	}
 	value.Environment = cloneEnvironment(value.Environment)
+	value.Models = cloneRuntimeModels(value.Models)
 	return value, ok, nil
+}
+
+func cloneRuntimeModels(models []provider.RuntimeModel) []provider.RuntimeModel {
+	if len(models) == 0 {
+		return nil
+	}
+	cloned := slices.Clone(models)
+	for i := range cloned {
+		if cloned[i].AllowedReasoningEffort != nil {
+			cloned[i].AllowedReasoningEffort = slices.Clone(cloned[i].AllowedReasoningEffort)
+		}
+	}
+	return cloned
 }

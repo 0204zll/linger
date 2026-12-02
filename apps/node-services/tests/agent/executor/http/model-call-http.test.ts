@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { answerModelCall } from "../../../../src/agent/executor/http/model-call-http.js";
+import {
+  answerModelCall,
+  readModelCallRequest,
+} from "../../../../src/agent/executor/http/model-call-http.js";
 import type { ModelCall } from "../../../../src/runtime-model-call.js";
 import { stubModelCall } from "../../../model-call-stub.js";
 
@@ -44,5 +47,32 @@ describe("answerModelCall", () => {
     );
     leave.abort(new Error("client closed"));
     await expect(answer).rejects.toThrow("client closed");
+  });
+});
+
+describe("readModelCallRequest", () => {
+  it("accepts none reasoning effort and rejects unknown effort values", () => {
+    expect(
+      readModelCallRequest({
+        kind: "memory",
+        key: "k",
+        input: "x",
+        effort: "none",
+      }),
+    ).toEqual({
+      kind: "memory",
+      key: "k",
+      input: "x",
+      effort: "none",
+    });
+
+    expect(
+      readModelCallRequest({
+        kind: "memory",
+        key: "k",
+        input: "x",
+        effort: "xhigh",
+      }),
+    ).toBeUndefined();
   });
 });

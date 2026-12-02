@@ -6,14 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/transport"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/protocol"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
-	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
@@ -140,7 +138,7 @@ func (d *Daemon) modelInvokeBlocked(command protocol.Command, request modelInvok
 // the Agent should never send fails instead of running.
 func invalidModelInvokeRequest(request modelInvokeRequest) string {
 	switch request.ReasoningEffort {
-	case "low", "medium", "high":
+	case "none", "low", "medium", "high":
 	default:
 		return "Model invocation reasoning effort is invalid"
 	}
@@ -202,14 +200,13 @@ func (d *Daemon) runModelInvoke(ctx context.Context, stream transport.Stream, co
 
 func (d *Daemon) invokeModelWithLease(ctx context.Context, command protocol.Command, request modelInvokeRequest, entry *modelInvoke, releaseLocalModel func()) provider.ModelInvokeResult {
 	defer releaseLocalModel()
-	effort := d.normalizeModelInvokeEffort(command.RuntimeType, request.Model, request.ReasoningEffort)
 	piDir, model := d.managedPiDirForModel(command.RuntimeType, request.Model)
 	var envOverrides map[string]string
 	if piDir != "" {
 		envOverrides = map[string]string{"PI_CODING_AGENT_DIR": piDir}
 	}
 	result := d.modelInvoker.Invoke(ctx, provider.ModelInvokeRequest{
-		RuntimeType: command.RuntimeType, Model: model, Mode: request.Mode, ReasoningEffort: effort,
+		RuntimeType: command.RuntimeType, Model: model, Mode: request.Mode, ReasoningEffort: request.ReasoningEffort,
 		Instructions: request.Instructions, Input: request.Input, OutputSchema: request.OutputSchema,
 		WorkspaceFiles: request.WorkspaceFiles, Timeout: time.Duration(request.TimeoutMS) * time.Millisecond,
 		SessionKey: request.SessionKey, MaxOutputChars: request.MaxOutputChars,
@@ -253,88 +250,6 @@ func modelGatewayInvokeFailure(ctx context.Context, failureCode string, err erro
 		return provider.ModelInvokeResult{Outcome: provider.ModelInvokeUnavailable, Reason: reason}
 	}
 	return provider.ModelInvokeResult{Outcome: provider.ModelInvokeRuntimeUnavailable, Reason: reason}
-}
-
-// normalizeModelInvokeEffort clamps requested reasoning effort for Codex,
-// Claude, and Antigravity against the requested model (falling back to the
-// Runtime's discovered default model when omitted). Pi clamps live from its
-// own get_state model metadata inside InvokePiModel.
-func (d *Daemon) normalizeModelInvokeEffort(runtimeType, requestedModel, requested string) string {
-	if runtimeType != "codex" && runtimeType != "claude" && runtimeType != "antigravity" {
-		return requested
-	}
-	d.inventoryMu.RLock()
-	raw := append(json.RawMessage(nil), d.runtimeDiagnostics...)
-	d.inventoryMu.RUnlock()
-	if len(raw) == 0 {
-		return requested
-	}
-	var diagnostics []provider.RuntimeDiagnostic
-	if json.Unmarshal(raw, &diagnostics) != nil {
-		return requested
-	}
-	for _, diag := range diagnostics {
-		if diag.Type != runtimeType {
-			continue
-		}
-		model, ok := runtimeModelForEffort(diag.Models, requestedModel)
-		if !ok || len(model.AllowedReasoningEffort) == 0 {
-			return requested
-		}
-		allowed := filterModelInvokeEfforts(runtimeType, model.AllowedReasoningEffort)
-		if len(allowed) == 0 {
-			return requested
-		}
-		normalized := native.NormalizeReasoningEffort(requested, allowed, model.DefaultReasoningEffort)
-		if normalized != requested {
-			slog.Info("runner.model.invoke.effort_normalized", "runtime_type", runtimeType,
-				"model", model.ID, "requested", requested, "normalized", normalized)
-		}
-		return normalized
-	}
-	return requested
-}
-
-func runtimeModelForEffort(models []provider.RuntimeModel, requestedModel string) (provider.RuntimeModel, bool) {
-	if requestedModel != "" {
-		for _, model := range models {
-			if model.ID == requestedModel {
-				return model, true
-			}
-		}
-	}
-	return defaultRuntimeModel(models)
-}
-
-func filterModelInvokeEfforts(runtimeType string, efforts []string) []string {
-	supported := make([]string, 0, len(efforts))
-	for _, raw := range efforts {
-		value := strings.TrimSpace(raw)
-		if validModelInvokeEffort(runtimeType, value) {
-			supported = append(supported, value)
-		}
-	}
-	return supported
-}
-
-func validModelInvokeEffort(runtimeType, effort string) bool {
-	switch runtimeType {
-	case "claude", "codex", "antigravity":
-		return provider.ValidRuntimeReasoningEffort(effort)
-	}
-	return false
-}
-
-func defaultRuntimeModel(models []provider.RuntimeModel) (provider.RuntimeModel, bool) {
-	for _, model := range models {
-		if model.IsDefault {
-			return model, true
-		}
-	}
-	if len(models) == 1 {
-		return models[0], true
-	}
-	return provider.RuntimeModel{}, false
 }
 
 // cancelModelInvoke cancels one in-flight model call; its canceled receipt

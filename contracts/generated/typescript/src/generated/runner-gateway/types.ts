@@ -1274,7 +1274,7 @@ export interface ModelInvoke {
    */
   model?: string;
   mode: "structured" | "text" | "workspace";
-  reasoning_effort: "low" | "medium" | "high";
+  reasoning_effort: "none" | "low" | "medium" | "high";
   instructions?: string;
   input: string;
   output_schema?: OpaqueObject;

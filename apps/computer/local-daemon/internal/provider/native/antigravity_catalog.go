@@ -760,7 +760,7 @@ func antigravityCatalog(session acpSession, windows map[string]int) ModelList {
 
 // antigravityLevels are the product reasoning efforts Antigravity also
 // names, in ascending order.
-var antigravityLevels = []string{"low", "medium", "high", "xhigh", "max"}
+var antigravityLevels = []string{"none", "low", "medium", "high", "xhigh", "max"}
 
 // withACPProcess runs exchange against a fresh `agy acp` in dir, then
 // reaps the process tree. ctx bounds the exchange only.

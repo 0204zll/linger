@@ -119,6 +119,118 @@ func TestInvokeAntigravityModelIsolatedAndClampsEffort(t *testing.T) {
 	if thoughtValue != "medium" {
 		t.Fatalf("thought_level=%q, want clamped medium", thoughtValue)
 	}
+
+	// gemini-pro in agyFakeSession offers ["low", "high"]; requesting "none" must clamp to "low".
+	noneRecordPath := filepath.Join(base, "requests-none.jsonl")
+	noneWorkDir := t.TempDir()
+	noneScratchDir := t.TempDir()
+	noneEnv := map[string]string{
+		"HOME":           userHome,
+		agyFakeEnv:       "model-invoke",
+		agyFakeRecordEnv: noneRecordPath,
+	}
+	noneOutcome, noneModel, err := InvokeAntigravityModel(
+		t.Context(),
+		Profile{Program: program, Env: noneEnv},
+		noneWorkDir,
+		noneScratchDir,
+		"",
+		"gemini-pro",
+		"hello none",
+		"none",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if noneOutcome.Status != statusCompleted || noneModel != "gemini-pro" {
+		t.Fatalf("none outcome=%+v model=%q", noneOutcome, noneModel)
+	}
+	noneThought := ""
+	for _, req := range readAgyRequests(t, noneRecordPath)["session/set_config_option"] {
+		params := req["params"].(map[string]any)
+		if params["configId"] == "thought_level" {
+			noneThought, _ = params["value"].(string)
+		}
+	}
+	if noneThought != "low" {
+		t.Fatalf("none thought_level=%q, want clamped low", noneThought)
+	}
+
+	// gemini-lite advertises gemini-lite-none and gemini-lite-low in ACP availableModels;
+	// antigravityCatalog must parse "none" so InvokeAntigravityModel preserves thought_level="none".
+	supportedRecordPath := filepath.Join(base, "requests-none-supported.jsonl")
+	supportedWorkDir := t.TempDir()
+	supportedScratchDir := t.TempDir()
+	supportedEnv := map[string]string{
+		"HOME":                userHome,
+		agyFakeEnv:            "model-invoke",
+		agyFakeRecordEnv:      supportedRecordPath,
+		agyFakeExtraModelsEnv: "gemini-lite",
+		agyFakeExtraPairsEnv:  "gemini-lite-none,gemini-lite-low",
+	}
+	supportedOutcome, supportedModel, err := InvokeAntigravityModel(
+		t.Context(),
+		Profile{Program: program, Env: supportedEnv},
+		supportedWorkDir,
+		supportedScratchDir,
+		"",
+		"gemini-lite",
+		"hello supported none",
+		"none",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if supportedOutcome.Status != statusCompleted || supportedModel != "gemini-lite" {
+		t.Fatalf("supported none outcome=%+v model=%q", supportedOutcome, supportedModel)
+	}
+	supportedThought := ""
+	for _, req := range readAgyRequests(t, supportedRecordPath)["session/set_config_option"] {
+		params := req["params"].(map[string]any)
+		if params["configId"] == "thought_level" {
+			supportedThought, _ = params["value"].(string)
+		}
+	}
+	if supportedThought != "none" {
+		t.Fatalf("supported none thought_level=%q, want none", supportedThought)
+	}
+}
+
+func TestAntigravityClampModelInvokeEffort(t *testing.T) {
+	var session acpSession
+	raw := []byte(`{
+		"sessionId": "session-1",
+		"models": {
+			"availableModels": [
+				{"modelId": "gemini-lite-none", "name": "Gemini Lite (None)"},
+				{"modelId": "gemini-lite-low", "name": "Gemini Lite (Low)"},
+				{"modelId": "gemini-pro-low", "name": "Gemini Pro (Low)"},
+				{"modelId": "gemini-pro-high", "name": "Gemini Pro (High)"}
+			],
+			"currentModelId": "gemini-lite-low"
+		},
+		"configOptions": [
+			{
+				"id": "model",
+				"category": "model",
+				"currentValue": "gemini-lite",
+				"options": [
+					{"value": "gemini-lite", "name": "Gemini Lite"},
+					{"value": "gemini-pro", "name": "Gemini Pro"}
+				]
+			}
+		]
+	}`)
+	if err := json.Unmarshal(raw, &session); err != nil {
+		t.Fatal(err)
+	}
+	catalog := antigravityCatalog(session, nil)
+	if got, listed := antigravityClampModelInvokeEffort(catalog, "gemini-lite", "none"); got != "none" || !listed {
+		t.Fatalf("supported none = (%q, %v), want (none, true)", got, listed)
+	}
+	if got, listed := antigravityClampModelInvokeEffort(catalog, "gemini-pro", "none"); got != "low" || !listed {
+		t.Fatalf("clamped none = (%q, %v), want (low, true)", got, listed)
+	}
 }
 
 func TestInvokeAntigravityModelDeniesToolsAndPermissions(t *testing.T) {

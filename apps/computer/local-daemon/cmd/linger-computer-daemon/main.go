@@ -554,7 +554,7 @@ func run(args []string) (resultErr error) {
 				installed, ok, err := providerCatalog.Lookup(ctx, runtimeType)
 				return provider.ModelInvokeRuntime{
 					ExecutablePath: installed.ExecutablePath, Environment: installed.Environment, Version: installed.Version,
-					DefaultModel: installed.DefaultModel,
+					DefaultModel: installed.DefaultModel, Models: installed.Models,
 				}, ok, err
 			},
 		},
@@ -1030,7 +1030,7 @@ func providerInstallations(discovered provider.DiscoveryResult, environment map[
 		providers[runtimeType] = lingercontext.ProviderInstallation{
 			Type: runtimeType, ExecutablePath: diagnostic.ExecutablePath, EntryPath: diagnostic.EntryPath,
 			Environment: runtimeEnvironment, Version: diagnostic.Version, ContextWindows: contextWindows,
-			DefaultModel: defaultModel, ModelGateway: gateway,
+			DefaultModel: defaultModel, Models: slices.Clone(diagnostic.Models), ModelGateway: gateway,
 			APILink: gateway || slices.ContainsFunc(diagnostic.Models, provider.RuntimeModel.OnAPILink),
 		}
 		runtimes = append(runtimes, runtimeType)

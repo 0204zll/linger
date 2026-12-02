@@ -1707,6 +1707,36 @@ func TestAntigravityProbeEmptyCatalogRecoveryAndSkipWindows(t *testing.T) {
 	})
 }
 
+func TestAntigravityCatalogDiscoversNoneEffort(t *testing.T) {
+	h := newAgyHarness(t, "turn", map[string]string{
+		agyFakeExtraModelsEnv: "gemini-lite",
+		agyFakeExtraPairsEnv:  "gemini-lite-none,gemini-lite-low",
+	})
+	probe, err := ProbeAntigravityWithOptions(t.Context(), h.inv, AntigravityProbeOptions{
+		SkipContextWindows: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var liteModel *ModelOption
+	for i := range probe.Models.Models {
+		if probe.Models.Models[i].ID == "gemini-lite" {
+			liteModel = &probe.Models.Models[i]
+			break
+		}
+	}
+	if liteModel == nil || liteModel.Effort == nil {
+		t.Fatalf("gemini-lite = %+v, want discovered model with effort options", liteModel)
+	}
+	var options []string
+	for _, option := range liteModel.Effort.Options {
+		options = append(options, option.Value)
+	}
+	if !reflect.DeepEqual(options, []string{"none", "low"}) {
+		t.Fatalf("gemini-lite effort options = %v, want [none low]", options)
+	}
+}
+
 func TestAntigravityOutcomeCompactionCount(t *testing.T) {
 	t.Run("zero_when_no_checkpoints", func(t *testing.T) {
 		runtimeHome := t.TempDir()

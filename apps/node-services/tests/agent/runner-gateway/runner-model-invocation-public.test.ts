@@ -1203,6 +1203,53 @@ describe("RunnerGateway model invocation", () => {
     }
   });
 
+  it("forwards none reasoning_effort on 0.72.0+ or dev and downgrades to low on older Daemons", async () => {
+    for (const daemonVersion of ["0.72.0", "dev"]) {
+      const supported = await connect({
+        ...invokingHello(),
+        daemon_version: daemonVersion,
+      });
+      try {
+        const pending = supported.gateway.invokeModel(
+          "runner-local",
+          request({ reasoningEffort: "none" }),
+        );
+        await vi.waitFor(() =>
+          expect(sentInvocations(supported.peer)).toHaveLength(1),
+        );
+        expect(sentInvocations(supported.peer)[0]!.reasoning_effort).toBe(
+          "none",
+        );
+        await invoked(
+          supported.connection,
+          sentInvocations(supported.peer)[0]!,
+        );
+        await expect(pending).resolves.toMatchObject({ outcome: "completed" });
+      } finally {
+        supported.connection.disconnect();
+      }
+    }
+
+    const older = await connect({
+      ...invokingHello(),
+      daemon_version: "0.71.0",
+    });
+    try {
+      const pending = older.gateway.invokeModel(
+        "runner-local",
+        request({ reasoningEffort: "none" }),
+      );
+      await vi.waitFor(() =>
+        expect(sentInvocations(older.peer)).toHaveLength(1),
+      );
+      expect(sentInvocations(older.peer)[0]!.reasoning_effort).toBe("low");
+      await invoked(older.connection, sentInvocations(older.peer)[0]!);
+      await expect(pending).resolves.toMatchObject({ outcome: "completed" });
+    } finally {
+      older.connection.disconnect();
+    }
+  });
+
   it("grants extra cold-load wait grace to interactive Pi calls targeting a standby local model", async () => {
     const standbyPiModel = "localmodels-lib-qwen3-4b/Qwen3-4B-Q4_K_M";
     const legacyStandbyPiModel = `localmodels-library/${standbyPiModel}`;

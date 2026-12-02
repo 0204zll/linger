@@ -36,6 +36,7 @@ const (
 	agyFakeCompactUsageEnv        = "AGY_FAKE_COMPACT_USAGE"
 	agyFakeUsageWindowsEnv        = "AGY_FAKE_USAGE_WINDOWS"
 	agyFakeExtraModelsEnv         = "AGY_FAKE_EXTRA_MODELS"
+	agyFakeExtraPairsEnv          = "AGY_FAKE_EXTRA_PAIRS"
 	agyFakeFailModelEnv           = "AGY_FAKE_FAIL_MODEL"
 	agyFakeSilentModelEnv         = "AGY_FAKE_SILENT_MODEL"
 	agyFakeInitialUsageDelayEnv   = "AGY_FAKE_INITIAL_USAGE_DELAY_MS"
@@ -128,15 +129,23 @@ func agyFakeSession(id string) map[string]any {
 	if os.Getenv(agyFakeNoDefaultsEnv) == "1" {
 		configOptions = []any{}
 	}
+	availableModels := []any{
+		map[string]any{"modelId": "gemini-pro-high", "name": "Gemini Pro (High)"},
+		map[string]any{"modelId": "gemini-pro-low", "name": "Gemini Pro (Low)"},
+		map[string]any{"modelId": "gemini-flash-medium", "name": "Gemini Flash (Medium)"},
+	}
+	if extraPairs := strings.TrimSpace(os.Getenv(agyFakeExtraPairsEnv)); extraPairs != "" {
+		for _, pair := range strings.Split(extraPairs, ",") {
+			if modelID := strings.TrimSpace(pair); modelID != "" {
+				availableModels = append(availableModels, map[string]any{"modelId": modelID, "name": modelID})
+			}
+		}
+	}
 	return map[string]any{
 		"sessionId": id,
 		"models": map[string]any{
-			"availableModels": []any{
-				map[string]any{"modelId": "gemini-pro-high", "name": "Gemini Pro (High)"},
-				map[string]any{"modelId": "gemini-pro-low", "name": "Gemini Pro (Low)"},
-				map[string]any{"modelId": "gemini-flash-medium", "name": "Gemini Flash (Medium)"},
-			},
-			"currentModelId": "gemini-pro-low",
+			"availableModels": availableModels,
+			"currentModelId":  "gemini-pro-low",
 		},
 		"configOptions": configOptions,
 	}
