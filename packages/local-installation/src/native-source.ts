@@ -1648,7 +1648,7 @@ async function runNativeSource(
                     byokGateway = await callRestoreByokSource(installedDaemon);
                     signal.throwIfAborted();
                     if (await hasPendingLibraryModelsToRestore(home))
-                      await restoreSavedLocalModel(installedDaemon);
+                      await restoreSavedLocalModel(installedDaemon, false);
                   };
                   return;
                 }

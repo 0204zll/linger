@@ -181,7 +181,7 @@ function isPiScopedSwitch(
   mode: ModelSourceMode,
   directPi: boolean | undefined,
 ) {
-  return directPi !== false && (mode === "byok" || mode === "local");
+  return directPi === true && (mode === "byok" || mode === "local");
 }
 
 function switchedNotice(view: ModelSourceView, t: Translate) {

@@ -2201,6 +2201,7 @@ describe("Model source", () => {
     const fixture = setup([labView()]);
     const { switches } = withSource(fixture, {
       ...byokStatus,
+      direct_pi: true,
       mode: "local",
       runtime: "pi",
     });
@@ -2227,7 +2228,7 @@ describe("Model source", () => {
       return Response.json({
         computer_id: "computer-lab",
         online: true,
-        status: byokStatus,
+        status: { ...byokStatus, direct_pi: true },
         terminated_run_count: 1,
         updated_agent_count: 2,
         viewer_is_owner: true,
@@ -2240,7 +2241,9 @@ describe("Model source", () => {
     const dialog = await screen.findByRole("dialog", {
       name: "End running tasks?",
     });
-    expect(dialog).toHaveTextContent("Research agent is working on tasks");
+    expect(dialog).toHaveTextContent(
+      "Research agent is working on tasks on lab-118. Switching Pi's model source ends them for good",
+    );
     fireEvent.click(
       within(dialog).getByRole("button", { name: "Terminate tasks & Switch" }),
     );
@@ -2256,6 +2259,62 @@ describe("Model source", () => {
       ...(switches[0] as object),
       force_terminate: true,
     });
+  });
+
+  it("uses computer-wide confirmation and notice copy when direct_pi is omitted", async () => {
+    const fixture = setup([labView()]);
+    withSource(fixture, {
+      ...byokStatus,
+      mode: "local",
+      runtime: "pi",
+    });
+    fixture.runtime.server.on("POST", switchPath, ({ body }) => {
+      if (!(body as { force_terminate?: boolean }).force_terminate)
+        return Response.json(
+          {
+            error: {
+              code: "AGENT_HAS_ACTIVE_RUNS",
+              details: [
+                {
+                  code: "AGENT_HAS_ACTIVE_RUNS",
+                  field: "agent",
+                  reason: "Research agent",
+                },
+              ],
+              message: "busy",
+              request_id: "test-busy-legacy",
+            },
+          },
+          { status: 409 },
+        );
+      return Response.json({
+        computer_id: "computer-lab",
+        online: true,
+        status: byokStatus,
+        terminated_run_count: 1,
+        updated_agent_count: 2,
+        viewer_is_owner: true,
+      });
+    });
+    await renderPage(fixture);
+
+    fireEvent.click(await screen.findByRole("tab", { name: /BYOK/u }));
+    fireEvent.click(await screen.findByRole("button", { name: "Switch" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "End running tasks?",
+    });
+    expect(dialog).toHaveTextContent(
+      "Research agent is working on tasks on lab-118. Switching the model source ends them for good",
+    );
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Terminate tasks & Switch" }),
+    );
+
+    expect(
+      await screen.findByText(
+        "Agents now use BYOK · vendor/model. 2 Agents were moved. 1 task was ended.",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("shows what the Computer serves after a switch fails", async () => {
