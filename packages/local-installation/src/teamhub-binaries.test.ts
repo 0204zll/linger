@@ -5,6 +5,7 @@ import {
   mkdtemp,
   readFile,
   rm,
+  stat,
   utimes,
   writeFile,
 } from "node:fs/promises";
@@ -62,6 +63,7 @@ import {
   installTeamhubBinaries,
   parseTeamhubBinaries,
   TEAMHUB_BINARY_DIRECTORY,
+  TEAMHUB_BINARY_MANIFEST,
   TEAMHUB_COMMANDS,
   teamhubBinaryStampsFile,
   verifyTeamhubBinaries,
@@ -393,11 +395,16 @@ test("verifyTeamhubBinaries drains sibling read streams before rejecting and bef
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(phase1.isClosed()).toBe(false);
   expect(settled).toBe(false);
-  phase1.hold.end("teamhub for windowz");
+  const changed = "teamhub for windowz";
+  const actual = createHash("sha256").update(changed).digest("hex");
+  const expectedDigest = parsed.binaries.teamhub.sha256;
+  phase1.hold.end(changed);
   const error = await pendingError;
   expect(phase1.isClosed()).toBe(true);
   expect(error).toBeInstanceOf(Error);
-  expect((error as Error).message).toContain("teamhub.exe does not match");
+  expect((error as Error).message).toBe(
+    `TeamHub binary "teamhub.exe" has SHA-256 ${actual}, expected ${expectedDigest}.`,
+  );
 
   // Phase 2: checkTeamhubBinaries closes sibling read streams before rm runs.
   const phase2 = holdTeamhubRead();
@@ -417,4 +424,155 @@ test("verifyTeamhubBinaries drains sibling read streams before rejecting and bef
   expect(events).toEqual(["teamhub-read-closed", "rm-destination"]);
   expect(existsSync(dir)).toBe(false);
   expect(existsSync(stampFile)).toBe(false);
+});
+
+test("reports both digests when removing TeamHub binaries with a same-size changed file", async () => {
+  const f = await bundle();
+  const parsed = parseTeamhubBinaries(f.manifest);
+  await installTeamhubBinaries(f.from, f.repo, { target, sourceArchiveSha256 });
+  const dir = path.join(f.repo, TEAMHUB_BINARY_DIRECTORY);
+  const stampFile = teamhubBinaryStampsFile(dir);
+  const changed = "teamhub for windowz";
+  const actual = createHash("sha256").update(changed).digest("hex");
+  const expectedDigest = parsed.binaries.teamhub.sha256;
+  await writeFile(path.join(dir, "teamhub.exe"), changed);
+  const diagnostics: string[] = [];
+  expect(
+    await checkTeamhubBinaries(f.repo, {
+      target,
+      rejected: (reason: string) => diagnostics.push(reason),
+    }),
+  ).toBe("removed");
+  expect(diagnostics).toEqual([
+    `TeamHub binary "teamhub.exe" has SHA-256 ${actual}, expected ${expectedDigest}.`,
+  ]);
+  expect(existsSync(dir)).toBe(false);
+  expect(existsSync(stampFile)).toBe(false);
+});
+
+test("reports actual and expected byte sizes when removing TeamHub binaries with a resized file", async () => {
+  const f = await bundle();
+  const parsed = parseTeamhubBinaries(f.manifest);
+  await installTeamhubBinaries(f.from, f.repo, { target, sourceArchiveSha256 });
+  const dir = path.join(f.repo, TEAMHUB_BINARY_DIRECTORY);
+  const stampFile = teamhubBinaryStampsFile(dir);
+  const changed = "changed";
+  await writeFile(path.join(dir, "migrate.exe"), changed);
+  const rejected = vi.fn();
+  expect(await checkTeamhubBinaries(f.repo, { target, rejected })).toBe(
+    "removed",
+  );
+  expect(rejected).toHaveBeenCalledExactlyOnceWith(
+    `TeamHub binary "migrate.exe" has ${changed.length} bytes, expected ${parsed.binaries.migrate.bytes}.`,
+  );
+  expect(existsSync(dir)).toBe(false);
+  expect(existsSync(stampFile)).toBe(false);
+});
+
+test("reports a missing file when removing TeamHub binaries", async () => {
+  const f = await bundle();
+  await installTeamhubBinaries(f.from, f.repo, { target, sourceArchiveSha256 });
+  const dir = path.join(f.repo, TEAMHUB_BINARY_DIRECTORY);
+  const stampFile = teamhubBinaryStampsFile(dir);
+  await rm(path.join(dir, "account.exe"));
+  const rejected = vi.fn();
+  expect(await checkTeamhubBinaries(f.repo, { target, rejected })).toBe(
+    "removed",
+  );
+  expect(rejected).toHaveBeenCalledExactlyOnceWith(
+    'TeamHub binary "account.exe" is missing, unreadable or not a regular file.',
+  );
+  expect(existsSync(dir)).toBe(false);
+  expect(existsSync(stampFile)).toBe(false);
+});
+
+test("reports platform mismatch when removing TeamHub binaries built for another platform", async () => {
+  const f = await bundle();
+  await installTeamhubBinaries(f.from, f.repo, { target, sourceArchiveSha256 });
+  const dir = path.join(f.repo, TEAMHUB_BINARY_DIRECTORY);
+  const stampFile = teamhubBinaryStampsFile(dir);
+  const rejected = vi.fn();
+  expect(
+    await checkTeamhubBinaries(f.repo, { target: "linux-x64", rejected }),
+  ).toBe("removed");
+  expect(rejected).toHaveBeenCalledExactlyOnceWith(
+    "The TeamHub binaries were built for another platform.",
+  );
+  expect(existsSync(dir)).toBe(false);
+  expect(existsSync(stampFile)).toBe(false);
+});
+
+test("reports a safe diagnostic for a corrupt TeamHub binary manifest", async () => {
+  const f = await bundle();
+  await installTeamhubBinaries(f.from, f.repo, { target, sourceArchiveSha256 });
+  const dir = path.join(f.repo, TEAMHUB_BINARY_DIRECTORY);
+  const stampFile = teamhubBinaryStampsFile(dir);
+  await writeFile(path.join(dir, TEAMHUB_BINARY_MANIFEST), "{invalid");
+  const rejected = vi.fn();
+  expect(await checkTeamhubBinaries(f.repo, { target, rejected })).toBe(
+    "removed",
+  );
+  expect(rejected).toHaveBeenCalledExactlyOnceWith(
+    "The TeamHub binary manifest or its files could not be read or validated.",
+  );
+  expect(existsSync(dir)).toBe(false);
+  expect(existsSync(stampFile)).toBe(false);
+});
+
+test("checkTeamhubBinaries honors AbortSignal without removing binaries or reporting rejection", async () => {
+  const f = await bundle();
+  await installTeamhubBinaries(f.from, f.repo, { target, sourceArchiveSha256 });
+  const dir = path.join(f.repo, TEAMHUB_BINARY_DIRECTORY);
+  const stampFile = teamhubBinaryStampsFile(dir);
+  const teamhubBody = await readFile(path.join(f.from, "teamhub.exe"));
+
+  // Pre-aborted signal rejects without touching binaries or calling rejected.
+  const preAborted = new AbortController();
+  const preReason = new Error("pre-aborted");
+  preAborted.abort(preReason);
+  const rejected = vi.fn();
+  await expect(
+    checkTeamhubBinaries(f.repo, {
+      target,
+      signal: preAborted.signal,
+      rejected,
+    }),
+  ).rejects.toBe(preReason);
+  expect(rejected).not.toHaveBeenCalled();
+  expect(existsSync(dir)).toBe(true);
+  expect(existsSync(stampFile)).toBe(true);
+
+  // Abort while hashing a binary leaves directory and stamps untouched and does not call rejected.
+  const midAbort = new AbortController();
+  const midReason = new Error("mid-aborted");
+  const hold = new PassThrough();
+  let resolveOpened!: () => void;
+  const opened = new Promise<void>((resolve) => {
+    resolveOpened = resolve;
+  });
+  fsHooks.wrapReadStream = (file, stream) => {
+    if (!file.endsWith("teamhub.exe")) return stream;
+    stream.destroy();
+    resolveOpened();
+    return hold;
+  };
+  // Shift teamhub.exe's mtime so settledStampMatches stays false even if more
+  // than STAMP_SETTLE_MS elapses before checkTeamhubBinaries runs, forcing
+  // createReadStream to open without deleting stampFile.
+  const teamhubFile = path.join(dir, "teamhub.exe");
+  const shifted = new Date((await stat(teamhubFile)).mtimeMs - 10_000);
+  await utimes(teamhubFile, shifted, shifted);
+  await writeFile(path.join(dir, "account.exe"), "short");
+  const pending = checkTeamhubBinaries(f.repo, {
+    target,
+    signal: midAbort.signal,
+    rejected,
+  });
+  await opened;
+  midAbort.abort(midReason);
+  hold.end(teamhubBody);
+  await expect(pending).rejects.toBe(midReason);
+  expect(rejected).not.toHaveBeenCalled();
+  expect(existsSync(dir)).toBe(true);
+  expect(existsSync(stampFile)).toBe(true);
 });

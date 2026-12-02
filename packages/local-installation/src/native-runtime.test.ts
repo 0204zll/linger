@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 
 import {
   checkNativeRuntime,
@@ -88,32 +88,60 @@ test("reports a checkout without a runtime as absent", async () => {
   );
 });
 
-test("removes a runtime with a changed file", async () => {
+test("reports both digests when removing a runtime with a changed file", async () => {
   const f = await checkout();
-  await writeFile(
-    path.join(f.directory, "node-services/dist/main.js"),
-    "contents of node-services/dist/mainXjs",
-  );
-  expect(await checkNativeRuntime(f.repo, { target: "win32-x64" })).toBe(
-    "removed",
-  );
+  const file = "node-services/dist/main.js";
+  const changed = "contents of node-services/dist/mainXjs";
+  const actual = createHash("sha256").update(changed).digest("hex");
+  const expected = f.manifest.files[file]!.sha256;
+  await writeFile(path.join(f.directory, file), changed);
+  const diagnostics: string[] = [];
+  expect(
+    await checkNativeRuntime(f.repo, {
+      target: "win32-x64",
+      rejected: (reason: string) => diagnostics.push(reason),
+    }),
+  ).toBe("removed");
+  expect(diagnostics).toEqual([
+    `Native runtime file "${file}" has SHA-256 ${actual}, expected ${expected}.`,
+  ]);
   expect(existsSync(f.directory)).toBe(false);
 });
 
 test("removes a runtime with a missing file", async () => {
   const f = await checkout();
-  await rm(
-    path.join(f.directory, "node-services/node_modules/sharp/package.json"),
-  );
-  expect(await checkNativeRuntime(f.repo, { target: "win32-x64" })).toBe(
-    "removed",
+  const file = "node-services/node_modules/sharp/package.json";
+  await rm(path.join(f.directory, file));
+  const rejected = vi.fn();
+  expect(
+    await checkNativeRuntime(f.repo, { target: "win32-x64", rejected }),
+  ).toBe("removed");
+  expect(rejected).toHaveBeenCalledExactlyOnceWith(
+    `Native runtime file "${file}" is missing, unreadable or not a regular file.`,
   );
 });
 
 test("removes a runtime built for another computer", async () => {
   const f = await checkout("linux-x64");
-  expect(await checkNativeRuntime(f.repo, { target: "win32-x64" })).toBe(
-    "removed",
+  const rejected = vi.fn();
+  expect(
+    await checkNativeRuntime(f.repo, { target: "win32-x64", rejected }),
+  ).toBe("removed");
+  expect(rejected).toHaveBeenCalledExactlyOnceWith(
+    "The Native runtime was built for another platform.",
+  );
+  expect(existsSync(f.directory)).toBe(false);
+});
+
+test("reports a safe diagnostic for a corrupt native runtime manifest", async () => {
+  const f = await checkout();
+  await writeFile(path.join(f.directory, NATIVE_RUNTIME_FILES), "{invalid");
+  const rejected = vi.fn();
+  expect(
+    await checkNativeRuntime(f.repo, { target: "win32-x64", rejected }),
+  ).toBe("removed");
+  expect(rejected).toHaveBeenCalledExactlyOnceWith(
+    "The Native runtime manifest or its files could not be read or validated.",
   );
   expect(existsSync(f.directory)).toBe(false);
 });

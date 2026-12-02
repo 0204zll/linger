@@ -554,6 +554,11 @@ Native runtime and localmodels kit verification (`native-runtime.ts` and
 for every active verification worker to finish before reporting failure.
 Recovery moves or removes an invalid runtime or kit only after those
 workers have released their file handles.
+When bundled Native services (`native-runtime.ts`) or bundled TeamHub binaries
+(`teamhub-binaries.ts`) fail verification, the installer logs the first
+failure and includes it in the fail-fast error for releases that cannot build
+or compile from source. File mismatches name the manifest entry and show the
+expected and actual size or SHA-256 when compared.
 
 Every download offered by both a global host and a mainland-China mirror
 goes through `downloadInRegion` (`region.ts`), which tries the home's

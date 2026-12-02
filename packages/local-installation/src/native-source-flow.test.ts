@@ -2708,8 +2708,15 @@ test("bundled TeamHub binaries that verify spare the Go toolchain", async () => 
     false,
   );
   // A changed binary is dropped, and Native compiles TeamHub with Go.
-  await writeFile(path.join(directory, "migrate.exe"), "migrate binarY");
-  expect(await install()).toContain(
+  const changed = "migrate binarY";
+  const actual = createHash("sha256").update(changed).digest("hex");
+  const expected = createHash("sha256").update("migrate binary").digest("hex");
+  await writeFile(path.join(directory, "migrate.exe"), changed);
+  const fallbackLogs = await install();
+  expect(fallbackLogs).toContain(
+    `Could not verify the bundled TeamHub binaries. TeamHub binary "migrate.exe" has SHA-256 ${actual}, expected ${expected}.\n`,
+  );
+  expect(fallbackLogs).toContain(
     "The bundled TeamHub binaries do not verify; compiling TeamHub instead.\n",
   );
   expect(vi.mocked(prepareNativeDependencies).mock.lastCall?.[0].go).toBe(true);
@@ -2937,6 +2944,9 @@ test("bundled services that do not verify fall back to installing packages", asy
     signal: new AbortController().signal,
     onEvent: (event) => logs.push(event.message),
   });
+  expect(logs).toContain(
+    'Could not verify the bundled Native services. Native runtime file "web/dist/index.html" has 7 bytes, expected 19.\n',
+  );
   expect(logs).toContain(
     "The bundled Native services do not verify; installing the checkout's packages instead.\n",
   );
@@ -5885,8 +5895,11 @@ test("minimal 8-file release skeleton fails fast without Go or pnpm fallback whe
       onEvent: (event) => logs.push(event.message),
     });
     expect(outcome.code).toBe(1);
+    expect(logs).toContain(
+      'Could not verify the bundled TeamHub binaries. TeamHub binary "migrate.exe" has 9 bytes, expected 14.\n',
+    );
     expect(outcome.message).toContain(
-      "The bundled TeamHub binaries are damaged and could not be verified. Reinstall Linger to restore them.",
+      'The bundled TeamHub binaries are damaged and could not be verified. TeamHub binary "migrate.exe" has 9 bytes, expected 14. Reinstall Linger to restore them.',
     );
     expect(logs).not.toContain(
       "The bundled TeamHub binaries do not verify; compiling TeamHub instead.\n",
@@ -5936,7 +5949,7 @@ test("minimal 8-file release skeleton fails fast without Go or pnpm fallback whe
     });
     expect(outcome.code).toBe(1);
     expect(outcome.message).toContain(
-      "The bundled offline Linger services are damaged and could not be verified. Reinstall Linger to restore them.",
+      'The bundled offline Linger services are damaged and could not be verified. Native runtime file "web/dist/index.html" has 8 bytes, expected 19. Reinstall Linger to restore them.',
     );
     expect(logs).not.toContain(
       "The bundled Native services do not verify; installing the checkout's packages instead.\n",
