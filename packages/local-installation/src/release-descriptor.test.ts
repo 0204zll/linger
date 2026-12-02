@@ -280,6 +280,7 @@ writeFileSync(${JSON.stringify(observedFile)}, JSON.stringify({
   composio: process.env.COMPOSIO_API_KEY,
   xai: process.env.XAI_API_KEY,
   soniox: process.env.SONIOX_API_KEY,
+  previewOrigin: process.env.TEAMHUB_DOCUMENT_PREVIEW_PUBLIC_ORIGIN,
   path: process.env.PATH,
   pid: process.pid,
 }));
@@ -404,6 +405,7 @@ setInterval(() => {}, 60_000);
             composio: string;
             xai: string;
             soniox: string;
+            previewOrigin: string;
             path: string;
           };
           expect(observed.webRoot).toBe(webDistDir);
@@ -412,6 +414,7 @@ setInterval(() => {}, 60_000);
           expect(observed.composio).toBe("comp-019");
           expect(observed.xai).toBe("xai-019");
           expect(observed.soniox).toBe("soniox-019");
+          expect(observed.previewOrigin).toBe("http://localhost:3100");
           expect(observed.path.split(path.delimiter)[0]).toBe(voiceBin);
         },
         { timeout: 3_000 },

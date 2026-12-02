@@ -77,7 +77,7 @@ func TestLoadDefaultsAndEnvironmentCompatibility(t *testing.T) {
 	if cfg.SSEHeartbeatInterval != 15*time.Second || cfg.SSEQueueCapacity != 64 || cfg.SSEReplayBatchSize != 200 {
 		t.Fatalf("unexpected SSE defaults: %+v", cfg)
 	}
-	if cfg.ArtifactStorageRoot != ".local/teamhub/artifacts" || cfg.ArtifactMaxBytes != 50<<20 || cfg.DocumentPreviewPublicOrigin != "http://localhost:8080" {
+	if cfg.ArtifactStorageRoot != ".local/teamhub/artifacts" || cfg.ArtifactMaxBytes != 50<<20 || cfg.DocumentPreviewPublicOrigin != "http://localhost:3000" {
 		t.Fatalf("unexpected artifact defaults: %+v", cfg)
 	}
 	if cfg.CaptureMaxBytes != 1<<30 {
@@ -111,7 +111,7 @@ func TestLoadDerivesCookieSecureAndCORSFromPublicURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.PublicWebURL != "https://app.example.test" || !cfg.CookieSecure || !reflect.DeepEqual(cfg.CORSAllowedOrigins, []string{"https://app.example.test"}) {
+	if cfg.PublicWebURL != "https://app.example.test" || !cfg.CookieSecure || cfg.DocumentPreviewPublicOrigin != "https://app.example.test" || !reflect.DeepEqual(cfg.CORSAllowedOrigins, []string{"https://app.example.test"}) {
 		t.Fatalf("unexpected derived settings: %+v", cfg)
 	}
 }
@@ -548,7 +548,7 @@ func TestForTestStartsFromDefaults(t *testing.T) {
 		cfg.Jobs.SoftStopTimeout != Default().Jobs.SoftStopTimeout {
 		t.Fatalf("ForTest dropped a default or an edit: %+v", cfg)
 	}
-	if cfg.ArtifactStorageRoot == Default().ArtifactStorageRoot || cfg.DocumentPreviewPublicOrigin != "http://localhost:8080" ||
+	if cfg.ArtifactStorageRoot == Default().ArtifactStorageRoot || cfg.DocumentPreviewPublicOrigin != "http://localhost:3000" ||
 		cfg.Jobs.PollInterval >= Default().Jobs.PollInterval {
 		t.Fatalf("ForTest root=%q origin=%q poll=%s", cfg.ArtifactStorageRoot, cfg.DocumentPreviewPublicOrigin, cfg.Jobs.PollInterval)
 	}

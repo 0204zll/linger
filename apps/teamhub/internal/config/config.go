@@ -4,7 +4,6 @@ package config
 import (
 	"errors"
 	"fmt"
-	"net"
 	"net/netip"
 	"net/url"
 	"os"
@@ -270,20 +269,6 @@ func applyLocalServiceDefaults(cfg *Config) {
 			*link.url = link.local
 		}
 	}
-	if cfg.DocumentPreviewPublicOrigin == "" {
-		cfg.DocumentPreviewPublicOrigin = LocalPreviewOrigin(cfg.HTTPAddress)
-	}
-}
-
-// LocalPreviewOrigin is the single-host Document preview origin: TeamHub
-// itself on its listening port. A deployment names a separate origin through
-// TEAMHUB_DOCUMENT_PREVIEW_PUBLIC_ORIGIN.
-func LocalPreviewOrigin(httpAddress string) string {
-	_, port, err := net.SplitHostPort(httpAddress)
-	if err != nil || port == "" {
-		port = "8080"
-	}
-	return "http://localhost:" + port
 }
 
 // LoadMigration reads the migration runner's narrow environment contract.
@@ -326,7 +311,7 @@ const (
 func ForTest(edits ...func(*Config)) Config {
 	cfg := Default()
 	cfg.ArtifactStorageRoot = filepath.Join(os.TempDir(), "teamhub-artifacts")
-	cfg.DocumentPreviewPublicOrigin = LocalPreviewOrigin(cfg.HTTPAddress)
+	cfg.DocumentPreviewPublicOrigin = cfg.PublicWebURL
 	cfg.Jobs.PollInterval = 25 * time.Millisecond
 	// Building voice media needs LiveKit and ffmpeg; a voice test turns it on.
 	cfg.Voice.MediaEnabled = false
@@ -339,7 +324,8 @@ func ForTest(edits ...func(*Config)) Config {
 // Default returns the configuration Load starts from before reading the
 // environment.
 func Default() Config {
-	// CookieSecure and CORS origins are derived from WEB_PUBLIC_ORIGIN in validate.
+	// CookieSecure, CORS origins, and the default Document preview origin are
+	// derived from WEB_PUBLIC_ORIGIN in validate.
 	return Config{
 		HTTPAddress:                 "127.0.0.1:8080",
 		ShutdownTimeout:             20 * time.Second,
@@ -426,6 +412,9 @@ func applyEnvironment(cfg *Config) {
 func validate(cfg *Config) error {
 	if err := validatePublicURL(cfg); err != nil {
 		return err
+	}
+	if cfg.DocumentPreviewPublicOrigin == "" {
+		cfg.DocumentPreviewPublicOrigin = cfg.PublicWebURL
 	}
 	for _, value := range cfg.TrustedProxies {
 		if _, err := netip.ParsePrefix(strings.TrimSpace(value)); err != nil {

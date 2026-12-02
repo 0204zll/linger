@@ -3529,10 +3529,15 @@ async function loadSwitchServiceEnvironment(
     parsedNativeEnv.SIMPLEX_REGION ||
     process.env.SIMPLEX_REGION ||
     (await readCachedRegion(home).catch(() => undefined));
+  const documentPreviewOrigin =
+    parsedNativeEnv.TEAMHUB_DOCUMENT_PREVIEW_PUBLIC_ORIGIN ||
+    parsedNativeEnv.WEB_PUBLIC_ORIGIN ||
+    instance.origin;
   const baseEnv: NodeJS.ProcessEnv = {
     ...process.env,
     ...parsedNativeEnv,
     ...userEnv,
+    TEAMHUB_DOCUMENT_PREVIEW_PUBLIC_ORIGIN: documentPreviewOrigin,
     ...(region ? { SIMPLEX_REGION: region } : {}),
     ...(liveKit && voiceBin
       ? {

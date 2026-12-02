@@ -130,7 +130,7 @@ func TestDocumentFolderPreview(t *testing.T) {
 
 	t.Run("unrelated invalid sibling does not block a valid entry", func(t *testing.T) {
 		status, _, invalidFolderBody := env.request(alice, http.MethodPost, "/v0/tenants/"+acmeTenant+"/me/document-folders",
-			map[string]any{"name": "percent%folder"}, "preview-invalid-folder-"+unique)
+			map[string]any{"name": "percent%2efolder"}, "preview-invalid-folder-"+unique)
 		if status != http.StatusCreated {
 			t.Fatalf("create invalid-path sibling Folder status=%d body=%s", status, invalidFolderBody)
 		}
