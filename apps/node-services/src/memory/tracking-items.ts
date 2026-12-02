@@ -150,7 +150,7 @@ export async function updateTrackingItems(
       user: JSON.stringify({ ...context, phase: "extract" }),
       schemaName: "tracking_extract",
       schema: objectSchema({ create: arrayOf(objectSchema(fields)) }),
-      reasoningEffort: "medium",
+      reasoningEffort: "low",
     })) as { create: Evidence[] };
     if (!Array.isArray(extracted.create) || extracted.create.length > 200)
       throw new Error("Invalid Tracking Item extraction");
@@ -220,7 +220,7 @@ export async function updateTrackingItems(
               )
             : { type: "array", maxItems: 0, items: { type: "string" } },
         }),
-        reasoningEffort: "medium",
+        reasoningEffort: "low",
       })) as {
         matched: string[];
         update: (Evidence & { id: string; status: "open" | "done" })[];
@@ -380,7 +380,7 @@ export async function refreshPocketNoteTrackingItems(
           items: { type: "string", enum: fromNote.map((item) => item.id) },
         },
       }),
-      reasoningEffort: "medium",
+      reasoningEffort: "low",
     })) as { retract: string[] };
     if (!Array.isArray(result.retract))
       throw new Error("Invalid Tracking Item retraction");

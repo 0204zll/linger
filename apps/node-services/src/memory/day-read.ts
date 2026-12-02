@@ -343,7 +343,7 @@ function dayReadTask(
     maxSteps: LIMITS.steps,
     maxActions: LIMITS.actions,
     maxResultChars: LIMITS.result * 3,
-    effort: "medium",
+    effort: "low",
     timeoutMs: STEP_TIMEOUT_MS,
   };
 }

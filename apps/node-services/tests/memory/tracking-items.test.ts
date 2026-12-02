@@ -278,13 +278,13 @@ describe("daytime Pocket Note refresh", () => {
       items: [{ ...kept, id: "ti_".padEnd(35, "f"), content: "Call Bob" }],
       deleted: [removed.id],
     });
-    const phases: string[] = [];
+    const phases: Array<{ phase: string; reasoningEffort?: string }> = [];
     await refreshPocketNoteTrackingItems(
       refresh("- Send pricing\n- Call Bob"),
       store,
-      async ({ user }) => {
+      async ({ user, reasoningEffort }) => {
         const request = JSON.parse(user);
-        phases.push(request.phase);
+        phases.push({ phase: request.phase, reasoningEffort });
         if (request.phase === "retract") {
           // Only the note and the open items it gave are asked about.
           expect(request.sessions).toHaveLength(1);
@@ -315,7 +315,11 @@ describe("daytime Pocket Note refresh", () => {
         return { matched: ["C1"], update: [] };
       },
     );
-    expect(phases).toEqual(["retract", "extract", "reconcile"]);
+    expect(phases).toEqual([
+      { phase: "retract", reasoningEffort: "low" },
+      { phase: "extract", reasoningEffort: "low" },
+      { phase: "reconcile", reasoningEffort: "low" },
+    ]);
     const changes = apply.mock.calls[0]![1];
     expect(changes.delete).toEqual([{ id: removed.id, expected_revision: 3 }]);
     expect(changes.create).toEqual([

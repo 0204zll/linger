@@ -300,7 +300,7 @@ export async function dreamProactiveGuideline(
     }),
     schemaName: "proactive_guideline_update",
     schema: dreamSchema,
-    reasoningEffort: "medium",
+    reasoningEffort: "low",
   })) as DreamOutput;
   const next = nextGuideline(current, output, today);
   await store.save(owner, next, output.change_note.slice(0, 2_000));

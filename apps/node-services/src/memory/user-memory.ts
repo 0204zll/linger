@@ -443,7 +443,7 @@ export async function updateUserMemory(
       }),
       schemaName: "user_memory_update",
       schema: userMemoryEditSchema(refs),
-      reasoningEffort: "medium",
+      reasoningEffort: "low",
       validate: (output) => {
         latest = output as unknown as UserMemoryProposal;
         try {

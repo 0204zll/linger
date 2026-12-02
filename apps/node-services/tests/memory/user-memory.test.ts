@@ -385,6 +385,7 @@ describe("updateUserMemory", () => {
       { text: "Prefers short replies", date: "2026-11-03" },
     ]);
     expect(reasons).toEqual([expect.stringContaining("matches no entry")]);
+    expect(request.mock.calls[0]![0].reasoningEffort).toBe("low");
     const sent = JSON.parse(request.mock.calls[0]![0].user);
     expect(sent.human).toBe("Alice");
     expect(sent.evidence[0]).toEqual({

@@ -180,6 +180,7 @@ describe("runDayRead", () => {
       "day-read/1",
       "day-read/2",
     ]);
+    expect(requests.map((request) => request.effort)).toEqual(["low", "low"]);
     expect(requests[0]!.instructions).toContain(
       "the memory.md edits, then the Daily report",
     );

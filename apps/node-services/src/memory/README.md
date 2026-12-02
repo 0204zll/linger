@@ -673,7 +673,7 @@ subject's lane is free, so a subject still busy with its own earlier work does n
   only dated arrangements from meetings and the Human's own words (appointments, classes, trips, bookings), promises
   between people, unanswered questions, things blocked on outside conditions and things the Human explicitly asked to
   track; ordinary tasks given to Agents, finished items and Agents' requests and suggestions are left out. The call
-  always uses medium reasoning effort, and its input carries the program-computed dates and weekdays of the next 14
+  always uses low reasoning effort, and its input carries the program-computed dates and weekdays of the next 14
   days plus the end dates of this week, next week and this month; a relative period always resolves to its last day.
   When the day's Sessions exceed 100,000 characters in total, they are read in parts (a very large single Session is
   split by lines), each part seeing the items left by the previous one, and only the net result is written in one
