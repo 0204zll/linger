@@ -220,7 +220,6 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   cloudNotConfiguredHint:
     "Add a Soniox API key to enable cloud dictation and transcription.",
 
-  microphoneHeading: "Microphone",
   inputLabel: "Microphone",
   inputDescription: "Browser-only microphone choice.",
   inputSystemDefault: "System default",
@@ -251,7 +250,6 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   quickSetupNoOnlineComputer:
     "No online Computer with local dictation was found. You can still use Cloud dictation.",
 
-  voiceInputEyebrow: "Dictation",
   ttsSectionHeading: "Read aloud",
   ttsSectionDescription:
     "Read Agent replies aloud with local models or system voices.",
@@ -272,7 +270,6 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   ttsEngineCloudMigrationPlaceholder: "Choose a read-aloud engine",
   ttsSwitchToLocalAction: "Use on-device (Local)",
   ttsModelLabel: "Read-aloud models",
-  ttsModelDescription: "Downloaded locally on your Computer.",
   ttsModelRecommended: "Recommended",
   ttsModelStatusInUse: "In use",
   ttsModelStatusDownloaded: "Downloaded",

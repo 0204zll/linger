@@ -24,6 +24,12 @@ import type {
   TeamHubVoiceProvider,
   TeamHubVoiceProviderKeyStatus,
 } from "@/features/teamhub/teamhub-types";
+import { ModelLicenseDialog } from "@/features/voice-settings/model-license-dialog";
+import {
+  describeVoiceProviderSaveError,
+  VOICE_KEY_STORAGE_VARIABLE,
+  VOICE_PROVIDER_DETAILS,
+} from "@/features/voice-settings/voice-provider-keys";
 import { voiceSettingsMessages as vs } from "@/features/voice-settings/voice-settings.messages";
 import {
   activateLocalSpeechModel,
@@ -35,6 +41,7 @@ import {
   voiceSettingsQueryOptions,
 } from "@/features/voice-settings/voice-settings-queries";
 import {
+  formatDownloadLiveAnnouncement,
   formatLicenseDisplayName,
   formatSpeechDownloadPercent,
   formatSpeechDownloadStats,
@@ -46,45 +53,17 @@ import {
   speechModelQualityLabel,
 } from "@/features/voice-settings/voice-speech-copy";
 import { commonMessages } from "@/i18n/common.messages";
-import type { Translate } from "@/i18n/language";
-import type { Message } from "@/i18n/messages";
 import { RichMessage, useT } from "@/i18n/use-translation";
 
 import { publishVoiceMediaPolicy } from "./use-voice-media-policy";
 import { voiceKeyMessages as m } from "./voice-key.messages";
 
-// Where TeamHub keeps saved keys; a server without it can only read keys
-// from its environment.
-const STORAGE_VARIABLE = "TEAMHUB_SECRET_ENCRYPTION_KEY";
 const QUICK_DOWNLOAD_POLL_MS = 1_500;
 
 type DialogSelection = "local" | TeamHubVoiceProvider;
 
 const CODE_TAGS = {
   code: (text: string) => <code className="font-mono">{text}</code>,
-};
-
-const providerDetails: Record<
-  TeamHubVoiceProvider,
-  {
-    environmentVariable: string;
-    href: string;
-    name: string;
-    purpose: Message<string>;
-  }
-> = {
-  soniox: {
-    environmentVariable: "SONIOX_API_KEY",
-    href: "https://console.soniox.com/",
-    name: "Soniox",
-    purpose: m.sonioxPurpose,
-  },
-  xai: {
-    environmentVariable: "XAI_API_KEY",
-    href: "https://console.x.ai/",
-    name: "xAI",
-    purpose: m.xaiPurpose,
-  },
 };
 
 function voiceProviderKeyStatus(
@@ -102,37 +81,6 @@ function voiceReady(
   return provider === "soniox"
     ? policy.voice_media_supported
     : policy.live_supported === true;
-}
-
-function describeSaveError(
-  error: Error,
-  provider: TeamHubVoiceProvider,
-  t: Translate,
-) {
-  const { environmentVariable, name } = providerDetails[provider];
-  switch (error instanceof TeamHubError ? error.code : undefined) {
-    case "INVALID_REQUEST":
-      return t(m.invalidKey);
-    case "VOICE_KEY_REJECTED":
-      return t(m.keyRejected, { provider: name });
-    case "VOICE_KEY_NO_BALANCE":
-      return t(m.noBalance, { provider: name });
-    case "VOICE_KEY_NO_REALTIME_PERMISSION":
-      return t(m.noRealtimePermission, { provider: name });
-    case "VOICE_KEY_FROM_ENVIRONMENT":
-      return t(m.keyFromEnvironment, {
-        provider: name,
-        variable: environmentVariable,
-      });
-    case "VOICE_KEY_STORAGE_UNAVAILABLE":
-      return t(m.storageUnavailable, { storageVariable: STORAGE_VARIABLE });
-    case "VOICE_PROVIDER_UNAVAILABLE":
-      return t(m.providerUnreachable, { provider: name });
-    case "VOICE_MEDIA_OFF":
-      return t(m.voiceOff);
-    default:
-      return t(m.saveFailed);
-  }
 }
 
 /**
@@ -207,7 +155,7 @@ export function VoiceKeyDialog({
     setTurnOnFailed(true);
   }
 
-  const details = providerDetails[cloudProvider];
+  const details = VOICE_PROVIDER_DETAILS[cloudProvider];
   const status = voiceProviderKeyStatus(policy, cloudProvider);
   const canSaveForm =
     selection !== "local" &&
@@ -217,7 +165,8 @@ export function VoiceKeyDialog({
   // One form for every provider: switching starts a new draft instead of
   // remounting it, so focus stays on the provider switch.
   const keyForm = useProviderKeyForm({
-    describeError: (error) => describeSaveError(error, cloudProvider, t),
+    describeError: (error) =>
+      describeVoiceProviderSaveError(error, cloudProvider, t),
     helper: t(details.purpose),
     label: t(m.apiKey, { provider: details.name }),
     labelAction: <ProviderKeyLink href={details.href} />,
@@ -304,7 +253,7 @@ export function VoiceKeyDialog({
                     >
                       {option === "local"
                         ? `${t(vs.quickSetupLocalTab)} (${t(vs.quickSetupRecommended)})`
-                        : providerDetails[option].name}
+                        : VOICE_PROVIDER_DETAILS[option].name}
                     </button>
                   ))}
                 </div>
@@ -338,7 +287,7 @@ export function VoiceKeyDialog({
                     tags={CODE_TAGS}
                     values={{
                       provider: details.name,
-                      storageVariable: STORAGE_VARIABLE,
+                      storageVariable: VOICE_KEY_STORAGE_VARIABLE,
                       variable: details.environmentVariable,
                     }}
                   />
@@ -351,58 +300,17 @@ export function VoiceKeyDialog({
         </div>
       </ModalDialog>
       {pendingLicense ? (
-        <ModalDialog
-          closeOnBackdrop
-          footer={
-            <div className="flex justify-end gap-2">
-              <Button
-                onClick={() => setPendingLicense(null)}
-                size="compact"
-                tone="secondary"
-              >
-                {t(commonMessages.cancel)}
-              </Button>
-              <Button
-                onClick={() => {
-                  const confirm = pendingLicense.onConfirm;
-                  setPendingLicense(null);
-                  confirm();
-                }}
-                size="compact"
-                tone="primary"
-              >
-                {t(vs.licenseDialogConfirm)}
-              </Button>
-            </div>
-          }
+        <ModelLicenseDialog
+          license={pendingLicense.model.license}
+          licenseUrl={pendingLicense.model.license_url}
+          modelName={pendingLicense.model.name}
           onClose={() => setPendingLicense(null)}
-          size="sm"
-          title={t(vs.licenseDialogTitle)}
-        >
-          <div className="space-y-3 px-5 py-4 text-sm text-muted-foreground">
-            <p>
-              {t(vs.licenseDialogBody, {
-                license: formatLicenseDisplayName(pendingLicense.model.license),
-                name: speechModelDisplayName(pendingLicense.model.name),
-              })}
-            </p>
-            <a
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground underline underline-offset-2 hover:text-app-info focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              href={pendingLicense.model.license_url}
-              rel="noopener noreferrer"
-              target="_blank"
-            >
-              <span>
-                {t(vs.licenseDialogViewLink, {
-                  license: formatLicenseDisplayName(
-                    pendingLicense.model.license,
-                  ),
-                })}
-              </span>
-              <Icon icon={LinkSquare02Icon} size={12} />
-            </a>
-          </div>
-        </ModalDialog>
+          onConfirm={() => {
+            const confirm = pendingLicense.onConfirm;
+            setPendingLicense(null);
+            confirm();
+          }}
+        />
       ) : null}
     </>
   );
@@ -633,19 +541,14 @@ function LocalQuickSetupPanel({
             const displayName = speechModelDisplayName(model.name);
             const needsDisclosure = requiresLicenseDisclosure(model);
             const licenseName = formatLicenseDisplayName(model.license);
-            const progressBucket =
-              model.download?.step === "verify"
-                ? "verify"
-                : model.download && model.download.done_bytes > 0
-                  ? Math.floor(percent / 25) * 25
-                  : "starting";
-            const liveAnnouncement = isDownloading
-              ? model.download?.step === "verify"
-                ? `${displayName}: ${t(vs.downloadStepVerify)}`
-                : typeof progressBucket === "number"
-                  ? `${displayName}: ${progressBucket}%`
-                  : `${displayName}: ${t(vs.statusDownloading)}`
-              : "";
+            const liveAnnouncement = formatDownloadLiveAnnouncement({
+              displayName,
+              download: model.download,
+              isDownloading,
+              progressPercent: percent,
+              statusDownloadingText: t(vs.statusDownloading),
+              t,
+            });
 
             return (
               <div

@@ -1422,7 +1422,7 @@ describe("VoiceLocalModelsSection", () => {
     expect(within(row).getByText("~30 languages")).toBeInTheDocument();
     expect(within(row).getByText("20+ Chinese dialects")).toBeInTheDocument();
     expect(within(row).getByText("Qwen")).toBeInTheDocument();
-    expect(within(row).getByText("sherpa-onnx")).toBeInTheDocument();
+    expect(within(row).queryByText("sherpa-onnx")).toBeNull();
     expect(within(row).getByText("CPU only")).toBeInTheDocument();
     expect(within(row).getByText("INT8")).toBeInTheDocument();
     expect(within(row).getByText("Speech")).toBeInTheDocument();

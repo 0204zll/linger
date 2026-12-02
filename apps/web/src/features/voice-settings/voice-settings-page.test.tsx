@@ -319,7 +319,7 @@ describe("VoiceSettingsPage", () => {
     expect(within(senseRow).getByText("600 MB")).toBeInTheDocument();
     expect(within(senseRow).getByText("5 languages")).toBeInTheDocument();
     expect(within(senseRow).getByText("FunAudioLLM")).toBeInTheDocument();
-    expect(within(senseRow).getByText("sherpa-onnx")).toBeInTheDocument();
+    expect(within(senseRow).queryByText("sherpa-onnx")).toBeNull();
     expect(within(senseRow).getByText("CPU only")).toBeInTheDocument();
     expect(within(senseRow).getByText("INT8")).toBeInTheDocument();
     expect(within(senseRow).getByText("Speech")).toBeInTheDocument();
@@ -349,7 +349,7 @@ describe("VoiceSettingsPage", () => {
     expect(within(whisperRow).getByText("809M")).toBeInTheDocument();
     expect(within(whisperRow).getByText("~99 languages")).toBeInTheDocument();
     expect(within(whisperRow).getByText("OpenAI")).toBeInTheDocument();
-    expect(within(whisperRow).getByText("whisper.cpp")).toBeInTheDocument();
+    expect(within(whisperRow).queryByText("whisper.cpp")).toBeNull();
     expect(within(whisperRow).getByText("GPU / CPU")).toBeInTheDocument();
     expect(within(whisperRow).getByText("Q5_0")).toBeInTheDocument();
     expect(
@@ -1037,7 +1037,8 @@ describe("VoiceSettingsPage", () => {
     });
     await within(ttsSection).findByText("Qwen3-TTS 0.6B");
 
-    // Toggle Use GPU off (shared hardware bar) -> forwards configure to both local speech and local TTS.
+    // Toggle Use GPU off (shared hardware bar) -> forwards configure to both local speech and local TTS
+    // without leaking dictation language into local TTS.
     const ttsReadsBefore = fixture.runtime.server.requestsTo(
       "GET",
       localTtsPath,
@@ -1052,6 +1053,7 @@ describe("VoiceSettingsPage", () => {
         }),
       ),
     );
+    expect(ttsActions.at(-1)).not.toHaveProperty("language");
     await waitFor(() =>
       expect(
         fixture.runtime.server.requestsTo("GET", localTtsPath).length,
@@ -1158,6 +1160,17 @@ describe("VoiceSettingsPage", () => {
     } finally {
       HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
     }
+  });
+
+  it("ignores unknown or Object.prototype hash fragments without throwing", async () => {
+    const fixture = setupFixture();
+    renderVoicePage(fixture, {
+      initialEntry: `/t/${tenantId}/settings/voice#constructor`,
+    });
+
+    expect(
+      await screen.findByText("Whisper Large v3 Turbo"),
+    ).toBeInTheDocument();
   });
 
   it("prioritizes local speech models above Soniox Cloud and focuses the section on ?tab=local", async () => {

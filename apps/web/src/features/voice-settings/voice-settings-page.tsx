@@ -57,16 +57,19 @@ import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type {
   TeamHubLocalTtsView,
   TeamHubUpdateVoiceSettingsRequest,
-  TeamHubVoiceProvider,
   TeamHubVoiceProviderKeyStatus,
   TeamHubVoiceSettings,
 } from "@/features/teamhub/teamhub-types";
-import type { Translate } from "@/i18n/language";
 import { RichMessage, useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
 import { useMicrophoneTest } from "./use-microphone-test";
 import { VoiceLocalModelsSection } from "./voice-local-models-section";
+import {
+  describeVoiceProviderSaveError,
+  VOICE_KEY_STORAGE_VARIABLE,
+  VOICE_PROVIDER_DETAILS,
+} from "./voice-provider-keys";
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
 import {
   configureLocalComputerSpeech,
@@ -89,50 +92,9 @@ import { configureLocalComputerTts } from "./voice-tts-queries";
 import { VoiceTtsSection } from "./voice-tts-section";
 
 const SYSTEM_DEFAULT_DEVICE_VALUE = "__system_default__";
-const SONIOX_CONSOLE_URL = "https://console.soniox.com/";
-const XAI_CONSOLE_URL = "https://console.x.ai/";
-const STORAGE_VARIABLE = "TEAMHUB_SECRET_ENCRYPTION_KEY";
-
-const VOICE_PROVIDER_META: Record<
-  TeamHubVoiceProvider,
-  { readonly envVar: string; readonly name: string }
-> = {
-  soniox: { envVar: "SONIOX_API_KEY", name: "Soniox" },
-  xai: { envVar: "XAI_API_KEY", name: "xAI" },
-};
-
-function describeVoiceProviderSaveError(
-  error: Error,
-  provider: TeamHubVoiceProvider,
-  t: Translate,
-): string {
-  const { envVar, name } = VOICE_PROVIDER_META[provider];
-  switch (error instanceof TeamHubError ? error.code : undefined) {
-    case "INVALID_REQUEST":
-      return t(voiceKeyMessages.invalidKey);
-    case "VOICE_KEY_REJECTED":
-      return t(voiceKeyMessages.keyRejected, { provider: name });
-    case "VOICE_KEY_NO_BALANCE":
-      return t(voiceKeyMessages.noBalance, { provider: name });
-    case "VOICE_KEY_NO_REALTIME_PERMISSION":
-      return t(voiceKeyMessages.noRealtimePermission, { provider: name });
-    case "VOICE_KEY_FROM_ENVIRONMENT":
-      return t(voiceKeyMessages.keyFromEnvironment, {
-        provider: name,
-        variable: envVar,
-      });
-    case "VOICE_KEY_STORAGE_UNAVAILABLE":
-      return t(voiceKeyMessages.storageUnavailable, {
-        storageVariable: STORAGE_VARIABLE,
-      });
-    case "VOICE_PROVIDER_UNAVAILABLE":
-      return t(voiceKeyMessages.providerUnreachable, { provider: name });
-    case "VOICE_MEDIA_OFF":
-      return t(voiceKeyMessages.voiceOff);
-    default:
-      return t(voiceKeyMessages.saveFailed);
-  }
-}
+const SONIOX_CONSOLE_URL = VOICE_PROVIDER_DETAILS.soniox.href;
+const XAI_CONSOLE_URL = VOICE_PROVIDER_DETAILS.xai.href;
+const STORAGE_VARIABLE = VOICE_KEY_STORAGE_VARIABLE;
 
 /**
  * Single-authority Settings › Voice page (`/t/:tenantId/settings/voice`),
@@ -156,6 +118,7 @@ export function VoiceSettingsPage() {
 
   const policy = useVoiceMediaPolicy(tenantId, true);
   const localSpeech = policy?.local_speech_enabled === true;
+  const showLiveVoiceSection = policy?.voice_available === true;
 
   const localHardwareRef = useRef<HTMLElement>(null);
   const dictationRef = useRef<HTMLElement>(null);
@@ -178,17 +141,33 @@ export function VoiceSettingsPage() {
       section.focus({ preventScroll: true });
       return;
     }
-    const targetByAnchor: Record<string, HTMLElement | null> = {
-      dictation: dictationRef.current,
-      "live-voice": liveVoiceRef.current,
-      "local-hardware": localSpeech ? localHardwareRef.current : null,
-      "read-aloud": readAloudRef.current,
-    };
-    const target = anchorId ? targetByAnchor[anchorId] : null;
+    let target: HTMLElement | null;
+    switch (anchorId) {
+      case "dictation":
+        target = dictationRef.current;
+        break;
+      case "live-voice":
+        target = showLiveVoiceSection ? liveVoiceRef.current : null;
+        break;
+      case "local-hardware":
+        target = localSpeech ? localHardwareRef.current : null;
+        break;
+      case "read-aloud":
+        target = readAloudRef.current;
+        break;
+      default:
+        target = null;
+    }
     if (!target) return;
     target.scrollIntoView?.({ block: "start" });
     target.focus({ preventScroll: true });
-  }, [anchorId, localSpeech, requestedCloud, requestedLocal]);
+  }, [
+    anchorId,
+    localSpeech,
+    requestedCloud,
+    requestedLocal,
+    showLiveVoiceSection,
+  ]);
 
   const settingsQuery = useQuery(voiceSettingsQueryOptions(client, tenantId));
   const settings: TeamHubVoiceSettings =
@@ -382,8 +361,6 @@ export function VoiceSettingsPage() {
       tenantId={tenantId}
     />
   );
-
-  const showLiveVoiceSection = policy?.voice_available !== false;
 
   return (
     <main className="mx-auto flex min-h-0 w-full max-w-(--app-settings-width) flex-col gap-8 pb-6">

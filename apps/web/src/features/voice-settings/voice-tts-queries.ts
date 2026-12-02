@@ -121,7 +121,6 @@ export async function configureLocalComputerTts(
   await actOnLocalComputerTts(client, tenantId, computerId, {
     action: "configure",
     keep_loaded_seconds: keepLoadedSeconds,
-    language: settings.language,
     ...(resolvedModelId ? { model_id: resolvedModelId } : {}),
     response_format: "wav",
     speed: settings.tts_speed ?? DEFAULT_VOICE_SETTINGS.tts_speed,

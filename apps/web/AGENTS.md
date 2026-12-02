@@ -138,66 +138,83 @@ build:assets` to check the initial JS budget.
 - `src/features/voice-settings`: Settings › Voice (`settings/voice`) and the
   shared `VoiceLocalModelsSection` mounted in Settings › Voice, the orthogonal
   `Voice` tab of Settings › Models, and the `Voice model` subsection under
-  Settings › Models › Local model. Settings › Voice renders `Soniox Cloud` and
-  local speech models in one unified list without provider tabs (configured
-  Soniox Cloud first, unconfigured last; `?tab=local` prioritizes local speech
-  models above `Soniox Cloud` and scrolls/focuses them into view), sharing the
-  same 3-part expanded spec
-  layout (`SpecTile` / `MetaItem`), `Remove from Computer` inside expanded
-  local rows, inline Refresh in the heading row, and shared Language + Use GPU
-  controls (silence auto-stop and idle-unload TTL are fixed to defaults of `0`
-  and `900s`). Manages local speech models (`local-speech` invalidation hints,
-  background `load` prewarm on selection, GPU/CPU badges and fallback notices,
-  and a mandatory pre-download license confirmation dialog for custom-licensed
-  models), Soniox cloud setup, and browser-local microphone selection
-  (`localStorage` only) with clash-safe live level testing
-  (`use-microphone-test.ts`). Changing speech config or active speech provider
-  retires idle live `VoiceControlProvider` sessions so the next recording picks
-  up the new provider/model immediately without interrupting active captures. A
-  runtime in state `error` shows a danger card naming the model, with the
-  Computer's detail folded under Technical details, and Try again (a `load`
-  action), Use another downloaded model, Switch to Cloud and Save diagnostics,
-  and that model's row reads Failed to load instead of In use; the Models
-  `Voice` tab's dot then turns red (Speech model failed to load) instead of In
-  use. The microphone test is labelled as an input level check only (not
-  transcription). An accepted download stays Downloading until its model leaves
-  the state it was requested from (or 60 seconds pass), reads Starting
-  download until the first bytes arrive, and never shows progress running
-  backwards: bytes that restart after Verifying keep showing Verifying. A
-  download or load answered `LOCAL_SPEECH_ACTION_UNCONFIRMED` (the kit
-  started after the answer deadline) waits the same way, and says the
-  action was not confirmed only if nothing moved. Progress shows sizes and
-  speed in KB below 1 MB, plus the time left. Every local speech
-  entry (the Models `Voice` tab, `Voice model` under `Local model`, the local
-  speech rows and Use GPU switch in Settings › Voice, and local quick setup in
-  the voice key dialog) shows only when the Voice media policy reports
-  `local_speech_enabled: true`; otherwise Settings › Voice is cloud setup,
-  language and microphone only. Every `useVoiceMediaPolicy` reader reads the
-  policy again on its Tenant's `computers` and `local-speech` hints and on a
-  stream resync, and a Voice Mode click whose policy offers no mode reads it
-  again and, while the saved choice is local speech, waits up to 15 seconds for
-  the Computer to report it (the button's hint says so) before asking for a
-  cloud key, so a Room opened before the Computer reconnects after a restart
-  still starts local speech.
-  Below the Voice input and Microphone sections, Settings › Voice renders a
-  unified `Read aloud` (`VoiceTtsSection`) section (`tts_show_read_button`,
-  `tts_auto_read_reply`, `tts_engine` for local/system/cloud, inline local TTS
-  model selector + metadata pills + download/cancel/remove subrow driven by
-  `local-tts` invalidations whose accepted actions hold pending state and active
-  polling until the snapshot advances or 60 seconds pass, `tts_coexist_policy`
-  with contextual VRAM admission guidance, `tts_voice` with GB 45438-2025
-  compliance notice on cloning voices, `tts_speed`, `tts_volume`, and live
-  Preview via local TTS synthesis or `window.speechSynthesis`). Shared
-  `Language` and `Use GPU` controls also forward `configure` to local TTS when
-  local TTS is available and selected, and local synthesis requests carry
-  `use_gpu`. Room timelines wire the assistant message read-aloud action button
-  and opt-in auto-read for newly arriving completed Agent replies through
-  `use-room-read-aloud.ts`, lazy-loading `voice-tts-player.ts` on demand while
-  suppressing auto-read during active Voice Mode sessions (Live Voice and
-  dictation, including cross-room sessions and closing teardown) and retaining
-  unsettled Live Voice replies for the 60-second post-close persistence window
-  so late `settledLiveReplyMessageIds` are skipped without replaying after call
-  teardown.
+  Settings › Models › Local model. Settings › Voice organizes controls into four
+  semantic anchor sections (`#local-hardware`, `#dictation`, `#live-voice`,
+  `#read-aloud`) with hash scroll-and-focus support while keeping legacy
+  `?tab=local` and `?tab=cloud` links working:
+  1. `Local computer` (`#local-hardware`, shown only when `local_speech_enabled`
+     is true): shared Computer picker/status and `Use GPU` switch applying to
+     both local dictation and local read-aloud models.
+  2. `Dictation` (`#dictation`): unified dictation model cards (`Cloud dictation
+(Soniox)` and local dictation models without provider tabs; configured
+     Soniox first, unconfigured last; `?tab=local` prioritizes local models and
+     scrolls/focuses them into view), sharing a consistent expanded spec layout
+     (`SpecTile` / `MetaItem`, hiding raw internal engine slugs), `Remove from
+Computer` inside expanded local rows, inline Refresh in the heading row,
+     a dictation-only `Dictation language` selector (never forwarded to local
+     TTS; silence auto-stop and idle-unload TTL stay fixed at `0` and `900s`),
+     and browser-local `Microphone` selection (`localStorage` only) with
+     clash-safe live level testing (`use-microphone-test.ts`). Manages local
+     speech models (`local-speech` invalidation hints, background `load`
+     prewarm on selection, GPU/CPU badges and fallback notices, and the shared
+     `ModelLicenseDialog` pre-download confirmation for custom-licensed models
+     reused by `LocalQuickSetupPanel`). Changing speech config or active speech
+     provider retires idle live `VoiceControlProvider` sessions so the next
+     recording picks up the new provider/model immediately without interrupting
+     active captures. A runtime in state `error` shows a danger card naming the
+     model, with the Computer's detail folded under Technical details, and Try
+     again (a `load` action), Use another downloaded model, Switch to Cloud and
+     Save diagnostics, and that model's row reads Failed to load instead of In
+     use; the Models `Voice` tab's dot then turns red (Speech model failed to
+     load) instead of In use. The microphone test is labelled as an input level
+     check only (not transcription). An accepted download stays Downloading
+     until its model leaves the state it was requested from (or 60 seconds
+     pass), reads Starting download until the first bytes arrive, and uses
+     `steadyModelDownload` so progress never runs backwards: bytes that restart
+     after Verifying keep showing Verifying. A download or load answered
+     `LOCAL_SPEECH_ACTION_UNCONFIRMED` (the kit started after the answer
+     deadline) waits the same way, and says the action was not confirmed only
+     if nothing moved. Progress shows sizes and speed in KB below 1 MB, plus
+     the time left, with throttled 25%-step `aria-live="polite"` announcements.
+     Every local speech entry (the Models `Voice` tab, `Voice model` under
+     `Local model`, the `#local-hardware` section, local dictation rows, and
+     local quick setup in the voice key dialog) shows only when the Voice media
+     policy reports `local_speech_enabled: true`; otherwise Settings › Voice
+     shows Cloud dictation, Dictation language, Microphone, Live Voice (when
+     `voice_available` is true), and Read aloud. Every `useVoiceMediaPolicy`
+     reader reads the policy again on its Tenant's `computers` and
+     `local-speech` hints and on a stream resync, and a Voice Mode click whose
+     policy offers no mode reads it again and, while the saved choice is local
+     speech, waits up to 15 seconds for the Computer to report it (the button's
+     hint says so) before asking for a cloud key, so a Room opened before the
+     Computer reconnects after a restart still starts local speech.
+  3. `Live Voice` (`#live-voice`, shown when `voice_available` is true): inline
+     `xAI real-time voice` key configuration reusing
+     `PUT /v0/voice-provider-keys/{provider}` and the voice media policy cache.
+  4. `Read aloud` (`#read-aloud`, `VoiceTtsSection`): `tts_show_read_button`,
+     `tts_auto_read_reply`, `tts_engine` (`On-device (Local)` or `System voice`,
+     with a one-click migration notice when persisted `tts_engine === "cloud"`),
+     scannable local read-aloud model cards (`VoiceTtsModelRow`, driven by
+     `local-tts` invalidations with 60-second accepted-action tracking and
+     polling; inspecting or downloading never overwrites `tts_model_id` until
+     explicit `Use`, removing the active model clears `tts_model_id` and
+     `tts_voice`, and `Remove from Computer` lives inside expanded details),
+     conditional `Share GPU with chat model` (`tts_coexist_policy`, shown only
+     when `use_gpu` is true and the active model requires GPU VRAM), grouped
+     and searchable `VoicePicker` (`voice-tts-voice-picker.tsx`, pinning the
+     current UI language at the top and surfacing gender/clone metadata with a
+     voice cloning consent reminder on `is_clone` voices) paired inline with a
+     language-matched `Preview` button, plus `tts_speed` and `tts_volume`
+     sliders. Only the shared `Use GPU` switch forwards `configure` to local
+     TTS (omitting dictation `language`), and local synthesis requests carry
+     `use_gpu`. Room timelines wire the Agent message read-aloud action button
+     and opt-in auto-read for newly arriving completed Agent replies through
+     `use-room-read-aloud.ts`, lazy-loading `voice-tts-player.ts` on demand while
+     suppressing auto-read during active Voice Mode sessions (Live Voice and
+     dictation, including cross-room sessions and closing teardown) and retaining
+     unsettled Live Voice replies for the 60-second post-close persistence window
+     so late `settledLiveReplyMessageIds` are skipped without replaying after call
+     teardown.
 - `src/i18n`: the interface languages (English and Simplified Chinese).
   `messages.ts` re-exports the React-free core from
   `@linger/service-kit/messages`, which the desktop shell shares,

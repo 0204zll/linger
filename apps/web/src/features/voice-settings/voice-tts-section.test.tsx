@@ -624,6 +624,166 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     );
   });
 
+  it("marks only the failing model on runtime error without active_model so healthy models keep Use", async () => {
+    const fixture = setupTtsFixture({
+      settings: {
+        tts_model_id: "kokoro-v1.1-zh",
+        tts_voice: "zf_001",
+      },
+      view: {
+        config: {
+          keep_loaded_seconds: 600,
+          language: "auto",
+          model_id: "kokoro-v1.1-zh",
+          response_format: "wav",
+          speed: 1,
+          use_gpu: false,
+          voice: "zf_001",
+        },
+        models: [
+          kokoroModel({ state: "idle" }),
+          qwenTts06bModel({ active: false, state: "idle" }),
+        ],
+        runtime: {
+          active_model: "",
+          active_sessions: 0,
+          default_voice: "zf_001",
+          effective_device: "cpu",
+          engine: "sherpa-onnx",
+          keep_loaded_seconds: 600,
+          ram_used_bytes: 0,
+          requested_device: "cpu",
+          running: false,
+          state: "error",
+          vram_used_bytes: 0,
+        },
+      },
+    });
+    renderPage(fixture);
+
+    const section = await screen.findByRole("region", { name: "Read aloud" });
+    const kokoroCard = (
+      await within(section).findByText("Kokoro-82M v1.1-zh")
+    ).closest("[data-tts-model='kokoro-v1.1-zh']") as HTMLElement;
+    const qwenCard = within(section)
+      .getByText("Qwen3-TTS 0.6B")
+      .closest("[data-tts-model='qwen3-tts-0.6b-customvoice']") as HTMLElement;
+
+    expect(within(kokoroCard).getByText("Failed to load")).toBeInTheDocument();
+    expect(within(qwenCard).queryByText("Failed to load")).toBeNull();
+    expect(
+      within(qwenCard).getByRole("button", { name: "Use Qwen3-TTS 0.6B" }),
+    ).toBeEnabled();
+  });
+
+  it("does not auto-mark newly downloaded models In use when tts_model_id is unset, and clears tts_model_id on active removal", async () => {
+    const fixture = setupTtsFixture({
+      settings: {
+        tts_model_id: undefined,
+        tts_voice: null,
+      },
+      view: {
+        config: {
+          keep_loaded_seconds: 600,
+          language: "auto",
+          model_id: "",
+          response_format: "wav",
+          speed: 1,
+          use_gpu: false,
+          voice: "",
+        },
+        models: [
+          kokoroModel({ active: false, state: "absent" }),
+          qwenTts06bModel({ active: false, state: "idle" }),
+        ],
+        runtime: undefined,
+      },
+    });
+    renderPage(fixture);
+
+    const section = await screen.findByRole("region", { name: "Read aloud" });
+    const qwenCard = (
+      await within(section).findByText("Qwen3-TTS 0.6B")
+    ).closest("[data-tts-model='qwen3-tts-0.6b-customvoice']") as HTMLElement;
+
+    // Downloaded but never selected via Use -> must show Downloaded + Use, not In use.
+    expect(within(qwenCard).getByText("Downloaded")).toBeInTheDocument();
+    expect(within(qwenCard).queryByText("In use")).toBeNull();
+    fireEvent.click(
+      within(qwenCard).getByRole("button", { name: "Use Qwen3-TTS 0.6B" }),
+    );
+    await waitFor(() =>
+      expect(fixture.settingsUpdates).toContainEqual({
+        tts_model_id: "qwen3-tts-0.6b-customvoice",
+        tts_voice: "vivian",
+      }),
+    );
+
+    // Removing the now-active model clears tts_model_id and tts_voice back to null.
+    fireEvent.click(
+      within(qwenCard).getByRole("button", { name: "Qwen3-TTS 0.6B" }),
+    );
+    fireEvent.click(
+      within(qwenCard).getByRole("button", {
+        name: "Remove from Computer Qwen3-TTS 0.6B",
+      }),
+    );
+    fireEvent.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "Delete",
+      }),
+    );
+    await waitFor(() =>
+      expect(fixture.settingsUpdates).toContainEqual({
+        tts_model_id: "",
+        tts_voice: null,
+      }),
+    );
+  });
+
+  it("filters searchable system voices by localized language name and tracks aria-activedescendant", async () => {
+    const manyVoices = [
+      ...Array.from({ length: 12 }, (_, idx) => ({
+        lang: "en-US",
+        name: `English Voice ${idx + 1}`,
+        voiceURI: `en-${idx + 1}`,
+      })),
+      { lang: "zh-CN", name: "Tingting", voiceURI: "Tingting" },
+    ];
+    Object.defineProperty(window, "speechSynthesis", {
+      configurable: true,
+      value: {
+        addEventListener: vi.fn(),
+        cancel: vi.fn(),
+        getVoices: () => manyVoices,
+        removeEventListener: vi.fn(),
+        speak: vi.fn(),
+      },
+    });
+    const fixture = setupTtsFixture({
+      settings: { tts_engine: "system", tts_voice: null },
+    });
+    renderPage(fixture);
+
+    const section = await screen.findByRole("region", { name: "Read aloud" });
+    fireEvent.click(within(section).getByRole("combobox", { name: "Voice" }));
+    const searchbox = await screen.findByRole("searchbox", {
+      name: "Filter voices",
+    });
+    expect(searchbox).toHaveAttribute("aria-activedescendant");
+
+    // Typing localized language heading ("Chinese") matches "Tingting (zh-CN)".
+    fireEvent.change(searchbox, { target: { value: "Chinese" } });
+    const tingtingOption = await screen.findByRole("option", {
+      name: "Tingting (zh-CN)",
+    });
+    expect(tingtingOption).toHaveAttribute("id");
+    expect(searchbox).toHaveAttribute(
+      "aria-activedescendant",
+      tingtingOption.getAttribute("id"),
+    );
+  });
+
   it("shows Voice cloning consent notice only when a voice declares is_clone", async () => {
     const fixture = setupTtsFixture({
       settings: {

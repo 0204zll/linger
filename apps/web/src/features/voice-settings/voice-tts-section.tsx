@@ -33,6 +33,7 @@ import { voiceSettingsMessages as m } from "./voice-settings.messages";
 import {
   DEFAULT_VOICE_SETTINGS,
   localTtsQueryKey,
+  voiceSettingsQueryKey,
 } from "./voice-settings-queries";
 import {
   formatSpeedBadge,
@@ -40,6 +41,7 @@ import {
   formatTtsVoiceLabel,
   formatVolumeBadge,
   isCloningVoice,
+  normalizeVoiceLanguageKey,
   requiresTtsLicenseDisclosure,
   resolveSelectedTtsModel,
   resolveTtsPreviewSample,
@@ -66,6 +68,7 @@ const MODEL_DEFAULT_VOICE = "__model_default__";
 const SYSTEM_DEFAULT_VOICE = "__system_default__";
 
 interface LocalTtsActionVariables {
+  clearSelectedModelOnSuccess?: boolean;
   computerId: string;
   request: TeamHubLocalTtsActionRequest;
 }
@@ -286,8 +289,13 @@ export function VoiceTtsSection({
   const view = ttsQuery.data;
   const models = useMemo(() => view?.models ?? [], [view?.models]);
   const selectedModel = useMemo(
-    () => resolveSelectedTtsModel(models, settings.tts_model_id),
-    [models, settings.tts_model_id],
+    () =>
+      resolveSelectedTtsModel(
+        models,
+        settings.tts_model_id,
+        view?.config?.model_id,
+      ),
+    [models, settings.tts_model_id, view?.config?.model_id],
   );
 
   const canRefresh = Boolean(
@@ -394,7 +402,7 @@ export function VoiceTtsSection({
     },
     onSuccess: (
       _accepted,
-      { computerId: targetComputerId, request },
+      { clearSelectedModelOnSuccess, computerId: targetComputerId, request },
       context,
     ) => {
       if (request.model_id) {
@@ -405,6 +413,22 @@ export function VoiceTtsSection({
           requestedFrom: context.requestedFrom,
           seq: context.seq,
         });
+      }
+      if (clearSelectedModelOnSuccess) {
+        const latestSettings =
+          queryClient.getQueryData<TeamHubVoiceSettings>(
+            voiceSettingsQueryKey(tenantId),
+          ) ?? settings;
+        const matchesConfiguredComputer =
+          !latestSettings.local_computer_id ||
+          latestSettings.local_computer_id === targetComputerId;
+        const stillTargetsRemovedModel =
+          matchesConfiguredComputer &&
+          (!latestSettings.tts_model_id ||
+            latestSettings.tts_model_id === request.model_id);
+        if (stillTargetsRemovedModel) {
+          onUpdateSettings({ tts_model_id: "", tts_voice: null });
+        }
       }
     },
     onSettled: (
@@ -466,8 +490,11 @@ export function VoiceTtsSection({
   function handleConfirmDelete() {
     if (!activeDeleteTarget) return;
     const { computerId: targetComputerId, model } = activeDeleteTarget;
+    const isRemovingSelectedModel =
+      model.id === selectedModel?.id || model.id === settings.tts_model_id;
     setDeleteTarget(null);
     actionMutation.mutate({
+      clearSelectedModelOnSuccess: isRemovingSelectedModel,
       computerId: targetComputerId,
       request: {
         action: "remove",
@@ -577,11 +604,30 @@ export function VoiceTtsSection({
   const localVoiceHasMultipleLanguages = useMemo(() => {
     const langs = new Set<string>();
     for (const voice of localVoices) {
-      const primary = voice.language?.split(/[-_]/u)[0]?.toLowerCase();
+      const primary = normalizeVoiceLanguageKey(voice.language);
       if (primary) langs.add(primary);
     }
     return langs.size > 1;
   }, [localVoices]);
+
+  const modelDefaultVoiceOption = useMemo<VoicePickerOption | undefined>(
+    () =>
+      localVoices.length === 0
+        ? {
+            label: t(m.ttsVoiceModelDefault),
+            value: MODEL_DEFAULT_VOICE,
+          }
+        : undefined,
+    [localVoices.length, t],
+  );
+
+  const systemDefaultVoiceOption = useMemo<VoicePickerOption>(
+    () => ({
+      label: t(m.ttsVoiceSystemDefault),
+      value: SYSTEM_DEFAULT_VOICE,
+    }),
+    [t],
+  );
 
   const activeLocalVoiceId = useMemo(() => {
     if (
@@ -937,14 +983,7 @@ export function VoiceTtsSection({
                     <VoicePicker
                       aria-label={t(m.ttsVoiceLabel)}
                       className="w-full"
-                      defaultOption={
-                        localVoices.length === 0
-                          ? {
-                              label: t(m.ttsVoiceModelDefault),
-                              value: MODEL_DEFAULT_VOICE,
-                            }
-                          : undefined
-                      }
+                      defaultOption={modelDefaultVoiceOption}
                       disabled={savingSettings || localVoices.length === 0}
                       groupByLanguage={localVoiceHasMultipleLanguages}
                       onValueChange={(nextVoice) =>
@@ -967,10 +1006,7 @@ export function VoiceTtsSection({
                     <VoicePicker
                       aria-label={t(m.ttsVoiceLabel)}
                       className="w-full"
-                      defaultOption={{
-                        label: t(m.ttsVoiceSystemDefault),
-                        value: SYSTEM_DEFAULT_VOICE,
-                      }}
+                      defaultOption={systemDefaultVoiceOption}
                       disabled={savingSettings}
                       groupByLanguage
                       onValueChange={(nextVoice) =>

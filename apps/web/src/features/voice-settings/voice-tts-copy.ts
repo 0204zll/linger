@@ -406,15 +406,18 @@ export function formatVolumeBadge(volume: number): string {
 export function resolveSelectedTtsModel(
   models: readonly TeamHubLocalTtsModel[],
   configuredModelId: string | null | undefined,
+  configModelId?: string | null,
 ): TeamHubLocalTtsModel | undefined {
   if (models.length === 0) return undefined;
   if (configuredModelId) {
-    const match = models.find((item) => item.id === configuredModelId);
-    if (match) return match;
+    return models.find((item) => item.id === configuredModelId);
   }
-  return (
-    models.find((item) => item.active) ??
-    models.find((item) => item.state === "loaded" || item.state === "idle") ??
-    models[0]
-  );
+  const active = models.find((item) => item.active && item.state !== "absent");
+  if (active) return active;
+  if (configModelId) {
+    return models.find(
+      (item) => item.id === configModelId && item.state !== "absent",
+    );
+  }
+  return undefined;
 }

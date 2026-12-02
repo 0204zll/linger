@@ -25,7 +25,11 @@ import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
-import { groupVoicesByLanguage } from "./voice-tts-copy";
+import {
+  formatVoiceLanguageName,
+  groupVoicesByLanguage,
+  normalizeVoiceLanguageKey,
+} from "./voice-tts-copy";
 
 export const VOICE_PICKER_SEARCH_THRESHOLD = 12;
 
@@ -186,12 +190,28 @@ function VoicePickerPopup({
 
   const filteredOptions = useMemo(() => {
     if (!normalizedQuery) return options;
-    return options.filter(
-      (option) =>
-        option.label.toLocaleLowerCase().includes(normalizedQuery) ||
-        (option.lang?.toLocaleLowerCase().includes(normalizedQuery) ?? false),
-    );
-  }, [normalizedQuery, options]);
+    return options.filter((option) => {
+      if (option.label.toLocaleLowerCase().includes(normalizedQuery)) {
+        return true;
+      }
+      if (option.lang?.toLocaleLowerCase().includes(normalizedQuery)) {
+        return true;
+      }
+      const primary = normalizeVoiceLanguageKey(option.lang);
+      const displayLang = primary
+        ? formatVoiceLanguageName(primary, uiLocale)
+        : undefined;
+      if (displayLang?.toLocaleLowerCase().includes(normalizedQuery)) {
+        return true;
+      }
+      const fullDisplayLang = option.lang
+        ? formatVoiceLanguageName(option.lang, uiLocale)
+        : undefined;
+      return (
+        fullDisplayLang?.toLocaleLowerCase().includes(normalizedQuery) ?? false
+      );
+    });
+  }, [normalizedQuery, options, uiLocale]);
 
   const groups = useMemo(() => {
     if (!groupByLanguage || filteredOptions.length === 0) return [];
@@ -228,6 +248,18 @@ function VoicePickerPopup({
     return flatOrdered[0]?.value ?? null;
   }, [flatOrdered, highlightedValue, value]);
 
+  const optionIdByValue = useMemo(() => {
+    const map = new Map<string, string>();
+    flatOrdered.forEach((option, index) => {
+      map.set(option.value, `${listboxId}-option-${index}`);
+    });
+    return map;
+  }, [flatOrdered, listboxId]);
+
+  const activeOptionId = activeValue
+    ? optionIdByValue.get(activeValue)
+    : undefined;
+
   const { popupRef, portalRoot, position, style, supportsPopover } =
     useAnchoredSelectPopup({
       align: "auto",
@@ -241,21 +273,30 @@ function VoicePickerPopup({
       triggerRef,
     });
 
+  // Set initial focus only when opening or toggling searchable mode so parent
+  // re-renders never yank keyboard focus while arrowing through options.
+  const initialFocusStateRef = useRef({ flatOrdered, value });
+  useEffect(() => {
+    initialFocusStateRef.current = { flatOrdered, value };
+  });
+
   useEffect(() => {
     const frameId = requestAnimationFrame(() => {
       if (searchable) {
         searchInputRef.current?.focus({ preventScroll: true });
       } else {
-        const target = flatOrdered.some((item) => item.value === value)
-          ? value
-          : flatOrdered[0]?.value;
+        const { flatOrdered: ordered, value: currentValue } =
+          initialFocusStateRef.current;
+        const target = ordered.some((item) => item.value === currentValue)
+          ? currentValue
+          : ordered[0]?.value;
         if (target) {
           optionNodesRef.current.get(target)?.focus({ preventScroll: true });
         }
       }
     });
     return () => cancelAnimationFrame(frameId);
-  }, [flatOrdered, searchable, value]);
+  }, [searchable]);
 
   function moveActive(direction: 1 | -1) {
     if (flatOrdered.length === 0) return;
@@ -308,6 +349,7 @@ function VoicePickerPopup({
         aria-label={option.label}
         aria-selected={isSelected}
         className={cn("gap-2", isActive && "bg-accent text-accent-foreground")}
+        id={optionIdByValue.get(option.value)}
         key={option.value}
         onClick={() => onChoose(option.value)}
         onKeyDown={(event) => {
@@ -349,6 +391,7 @@ function VoicePickerPopup({
           size={14}
         />
         <input
+          aria-activedescendant={activeOptionId}
           aria-autocomplete="list"
           aria-controls={listboxId}
           aria-label={t(m.ttsVoiceSearchLabel)}

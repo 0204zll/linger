@@ -25,14 +25,18 @@ import { commonMessages } from "@/i18n/common.messages";
 import { RichMessage, useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
+import { ModelLicenseDialog } from "./model-license-dialog";
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
 import {
+  formatDownloadLiveAnnouncement,
   formatLicenseDisplayName,
   formatSpeechDownloadPercent,
   formatSpeechDownloadStats,
   formatSpeechSize,
   isGpuDevice,
   speechModelDisplayName,
+  steadyModelDownload,
+  type SteadyModelDownload,
 } from "./voice-speech-copy";
 import {
   formatTtsLanguagesSummary,
@@ -213,6 +217,10 @@ export function VoiceTtsModelRow({
   }
 
   const runtime = view?.runtime;
+  const failedModelId =
+    runtime?.state === "error"
+      ? runtime.active_model || view?.config?.model_id || activeModelId
+      : undefined;
   const activeModel = models.find((item) => item.id === activeModelId);
   const fallbackNotice =
     runtime?.fallback_reason &&
@@ -244,10 +252,9 @@ export function VoiceTtsModelRow({
                   ? runtime.effective_device
                   : undefined
               }
-              runtimeFailed={
-                runtime?.state === "error" &&
-                (!runtime.active_model || runtime.active_model === model.id)
-              }
+              runtimeFailed={Boolean(
+                failedModelId && failedModelId === model.id,
+              )}
               savingSettings={savingSettings}
             />
           );
@@ -267,37 +274,6 @@ export function VoiceTtsModelRow({
       ) : null}
     </div>
   );
-}
-
-interface SteadyTtsDownload {
-  readonly bytesPerSecond: number;
-  readonly doneBytes: number;
-  readonly verifying: boolean;
-}
-
-function steadyTtsDownload(
-  previous: SteadyTtsDownload | null,
-  model: TeamHubLocalTtsModel,
-): SteadyTtsDownload | null {
-  const download = model.download;
-  if (model.state !== "downloading" || !download) return null;
-  const doneBytes = Math.max(previous?.doneBytes ?? 0, download.done_bytes);
-  const verifying =
-    download.step === "verify" ||
-    Boolean(previous?.verifying && download.done_bytes < previous.doneBytes);
-  const bytesPerSecond =
-    download.bytes_per_second > 0
-      ? download.bytes_per_second
-      : (previous?.bytesPerSecond ?? 0);
-  if (
-    previous &&
-    previous.doneBytes === doneBytes &&
-    previous.verifying === verifying &&
-    previous.bytesPerSecond === bytesPerSecond
-  ) {
-    return previous;
-  }
-  return { bytesPerSecond, doneBytes, verifying };
 }
 
 function TtsModelIcon({
@@ -354,8 +330,8 @@ function TtsModelCardRow({
 }) {
   const t = useT();
   const [expanded, setExpanded] = useState(false);
-  const [steady, setSteady] = useState<SteadyTtsDownload | null>(null);
-  const nextSteady = steadyTtsDownload(steady, model);
+  const [steady, setSteady] = useState<SteadyModelDownload | null>(null);
+  const nextSteady = steadyModelDownload(steady, model.state, model.download);
   if (nextSteady !== steady) setSteady(nextSteady);
 
   const download: TeamHubLocalTtsModel["download"] =
@@ -433,20 +409,14 @@ function TtsModelCardRow({
             ? t(m.statusLoadFailed)
             : formatTtsModelStatus(model, t, isInUse);
 
-  // Throttled live announcement: only speak milestone steps (starting, 25% steps,
-  // verifying) so screen readers are not flooded every 1.5s poll.
-  const progressBucket = isVerifying
-    ? "verify"
-    : download && download.done_bytes > 0
-      ? Math.floor(progressPercent / 25) * 25
-      : "starting";
-  const liveAnnouncement = isDownloading
-    ? isVerifying
-      ? `${displayName}: ${t(m.downloadStepVerify)}`
-      : typeof progressBucket === "number"
-        ? `${displayName}: ${progressBucket}%`
-        : `${displayName}: ${t(m.ttsModelStatusDownloading)}`
-    : "";
+  const liveAnnouncement = formatDownloadLiveAnnouncement({
+    displayName,
+    download,
+    isDownloading,
+    progressPercent,
+    statusDownloadingText: t(m.ttsModelStatusDownloading),
+    t,
+  });
 
   const statusDotClass = hasError
     ? "bg-app-danger"
@@ -867,51 +837,14 @@ export function TtsModelDialogs({
   return (
     <>
       {licenseTarget ? (
-        <ModalDialog
-          closeOnBackdrop
-          footer={
-            <div className="flex justify-end gap-2">
-              <Button onClick={onCloseLicense} size="compact" tone="secondary">
-                {t(commonMessages.cancel)}
-              </Button>
-              <Button onClick={onConfirmLicense} size="compact" tone="primary">
-                {t(m.licenseDialogConfirm)}
-              </Button>
-            </div>
-          }
+        <ModelLicenseDialog
+          license={licenseTarget.license}
+          licenseUrl={licenseTarget.license_url}
+          modelName={licenseTarget.name}
+          notice={licenseTarget.commercial_notice}
           onClose={onCloseLicense}
-          size="sm"
-          title={t(m.licenseDialogTitle)}
-        >
-          <div className="space-y-3 px-5 py-4 text-sm text-muted-foreground">
-            <p>
-              {t(m.licenseDialogBody, {
-                license: formatLicenseDisplayName(licenseTarget.license),
-                name: speechModelDisplayName(licenseTarget.name),
-              })}
-            </p>
-            {licenseTarget.commercial_notice ? (
-              <p className="rounded-lg border border-border/60 bg-muted/40 px-3 py-2 text-xs leading-relaxed text-foreground">
-                {licenseTarget.commercial_notice}
-              </p>
-            ) : null}
-            {licenseTarget.license_url ? (
-              <a
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground underline underline-offset-2 hover:text-app-info focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                href={licenseTarget.license_url}
-                rel="noopener noreferrer"
-                target="_blank"
-              >
-                <span>
-                  {t(m.licenseDialogViewLink, {
-                    license: formatLicenseDisplayName(licenseTarget.license),
-                  })}
-                </span>
-                <Icon icon={LinkSquare02Icon} size={12} />
-              </a>
-            ) : null}
-          </div>
-        </ModalDialog>
+          onConfirm={onConfirmLicense}
+        />
       ) : null}
 
       {deleteTarget ? (

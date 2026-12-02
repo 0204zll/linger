@@ -150,6 +150,71 @@ export function formatSpeechDownloadStats(
   return t(m.downloadProgressStats, { done, percent, total });
 }
 
+/**
+ * Monotonic download progress state so bars never run backwards when a kit
+ * restarts byte counts while verifying a downloaded model file.
+ */
+export interface SteadyModelDownload {
+  readonly bytesPerSecond: number;
+  readonly doneBytes: number;
+  readonly verifying: boolean;
+}
+
+export function steadyModelDownload(
+  previous: SteadyModelDownload | null,
+  state: string,
+  download: TeamHubLocalSpeechModel["download"],
+): SteadyModelDownload | null {
+  if (state !== "downloading" || !download) return null;
+  const doneBytes = Math.max(previous?.doneBytes ?? 0, download.done_bytes);
+  const verifying =
+    download.step === "verify" ||
+    Boolean(previous?.verifying && download.done_bytes < previous.doneBytes);
+  const bytesPerSecond =
+    download.bytes_per_second > 0
+      ? download.bytes_per_second
+      : (previous?.bytesPerSecond ?? 0);
+  if (
+    previous &&
+    previous.doneBytes === doneBytes &&
+    previous.verifying === verifying &&
+    previous.bytesPerSecond === bytesPerSecond
+  ) {
+    return previous;
+  }
+  return { bytesPerSecond, doneBytes, verifying };
+}
+
+/**
+ * Throttles screen-reader live download announcements to milestone buckets
+ * (starting, 25% steps, verifying) instead of reading every 1.5s poll.
+ */
+export function formatDownloadLiveAnnouncement({
+  displayName,
+  download,
+  isDownloading,
+  progressPercent,
+  statusDownloadingText,
+  t,
+}: {
+  readonly displayName: string;
+  readonly download: TeamHubLocalSpeechModel["download"];
+  readonly isDownloading: boolean;
+  readonly progressPercent: number;
+  readonly statusDownloadingText: string;
+  readonly t: Translate;
+}): string {
+  if (!isDownloading) return "";
+  if (download?.step === "verify") {
+    return `${displayName}: ${t(m.downloadStepVerify)}`;
+  }
+  if (download && download.done_bytes > 0) {
+    const bucket = Math.floor(progressPercent / 25) * 25;
+    return `${displayName}: ${bucket}%`;
+  }
+  return `${displayName}: ${statusDownloadingText}`;
+}
+
 export function speechModelDescription(
   model: TeamHubLocalSpeechModel,
   t: Translate,

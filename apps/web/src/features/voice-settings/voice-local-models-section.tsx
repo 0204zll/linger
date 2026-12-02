@@ -38,6 +38,7 @@ import { commonMessages } from "@/i18n/common.messages";
 import { RichMessage, useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
+import { ModelLicenseDialog } from "./model-license-dialog";
 import {
   requestedVoiceModelSnapshot,
   type RequestedVoiceModelSnapshot,
@@ -60,6 +61,7 @@ import {
 } from "./voice-settings-queries";
 import {
   fallbackReasonCopy,
+  formatDownloadLiveAnnouncement,
   formatLicenseDisplayName,
   formatSpeechDownloadPercent,
   formatSpeechDownloadStats,
@@ -71,6 +73,8 @@ import {
   speechModelDetailsMeta,
   speechModelDisplayName,
   speechUnavailableMessage,
+  steadyModelDownload,
+  type SteadyModelDownload,
 } from "./voice-speech-copy";
 
 export interface VoiceLocalModelsSectionProps {
@@ -845,56 +849,13 @@ export function VoiceLocalModelsSection({
       </div>
 
       {activeLicenseTarget ? (
-        <ModalDialog
-          closeOnBackdrop
-          footer={
-            <div className="flex justify-end gap-2">
-              <Button
-                onClick={() => setLicenseTarget(null)}
-                size="compact"
-                tone="secondary"
-              >
-                {t(commonMessages.cancel)}
-              </Button>
-              <Button
-                onClick={handleConfirmLicenseDownload}
-                size="compact"
-                tone="primary"
-              >
-                {t(m.licenseDialogConfirm)}
-              </Button>
-            </div>
-          }
+        <ModelLicenseDialog
+          license={activeLicenseTarget.model.license}
+          licenseUrl={activeLicenseTarget.model.license_url}
+          modelName={activeLicenseTarget.model.name}
           onClose={() => setLicenseTarget(null)}
-          size="sm"
-          title={t(m.licenseDialogTitle)}
-        >
-          <div className="space-y-3 px-5 py-4 text-sm text-muted-foreground">
-            <p>
-              {t(m.licenseDialogBody, {
-                license: formatLicenseDisplayName(
-                  activeLicenseTarget.model.license,
-                ),
-                name: speechModelDisplayName(activeLicenseTarget.model.name),
-              })}
-            </p>
-            <a
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground underline underline-offset-2 hover:text-app-info focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              href={activeLicenseTarget.model.license_url}
-              rel="noopener noreferrer"
-              target="_blank"
-            >
-              <span>
-                {t(m.licenseDialogViewLink, {
-                  license: formatLicenseDisplayName(
-                    activeLicenseTarget.model.license,
-                  ),
-                })}
-              </span>
-              <Icon icon={LinkSquare02Icon} size={12} />
-            </a>
-          </div>
-        </ModalDialog>
+          onConfirm={handleConfirmLicenseDownload}
+        />
       ) : null}
 
       {activeDeleteTarget ? (
@@ -983,8 +944,8 @@ function SpeechModelRow({
 }) {
   const t = useT();
   const [expanded, setExpanded] = useState(false);
-  const [steady, setSteady] = useState<SteadyDownload | null>(null);
-  const nextSteady = steadyDownload(steady, model);
+  const [steady, setSteady] = useState<SteadyModelDownload | null>(null);
+  const nextSteady = steadyModelDownload(steady, model.state, model.download);
   if (nextSteady !== steady) setSteady(nextSteady);
   const download: TeamHubLocalSpeechModel["download"] =
     model.download && nextSteady
@@ -1073,18 +1034,14 @@ function SpeechModelRow({
                     ? t(m.statusFailed)
                     : undefined;
 
-  const progressBucket = isVerifying
-    ? "verify"
-    : download && download.done_bytes > 0
-      ? Math.floor(progressPercent / 25) * 25
-      : "starting";
-  const liveAnnouncement = isDownloading
-    ? isVerifying
-      ? `${displayName}: ${t(m.downloadStepVerify)}`
-      : typeof progressBucket === "number"
-        ? `${displayName}: ${progressBucket}%`
-        : `${displayName}: ${t(m.statusDownloading)}`
-    : "";
+  const liveAnnouncement = formatDownloadLiveAnnouncement({
+    displayName,
+    download,
+    isDownloading,
+    progressPercent,
+    statusDownloadingText: t(m.statusDownloading),
+    t,
+  });
 
   const rowClasses = cn(
     "overflow-hidden transition-colors duration-150 motion-reduce:transition-none has-[button:focus-visible]:bg-muted/35",
@@ -1315,14 +1272,13 @@ function SpeechModelRow({
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-x-6 gap-y-3 border-t border-border/40 pt-3.5 @lg:grid-cols-4">
+            <div className="grid grid-cols-2 gap-x-6 gap-y-3 border-t border-border/40 pt-3.5 @lg:grid-cols-3">
               {detailsMeta.publisher ? (
                 <MetaItem
                   label={t(m.factPublisher)}
                   value={detailsMeta.publisher}
                 />
               ) : null}
-              <MetaItem label={t(m.factEngine)} value={model.engine} />
               <MetaItem
                 label={t(m.factDevice)}
                 value={t(
@@ -1404,43 +1360,6 @@ function SpeechModelRow({
       </AutoHeight>
     </article>
   );
-}
-
-/**
- * What a downloading row last showed, so progress never runs backwards: the
- * kit restarts a file's byte count when it starts hashing it, and some kits
- * report those bytes as download progress.
- */
-interface SteadyDownload {
-  /** The last measured speed; a report between measurements carries 0. */
-  bytesPerSecond: number;
-  doneBytes: number;
-  verifying: boolean;
-}
-
-function steadyDownload(
-  previous: SteadyDownload | null,
-  model: TeamHubLocalSpeechModel,
-): SteadyDownload | null {
-  const download = model.download;
-  if (model.state !== "downloading" || !download) return null;
-  const doneBytes = Math.max(previous?.doneBytes ?? 0, download.done_bytes);
-  const verifying =
-    download.step === "verify" ||
-    Boolean(previous?.verifying && download.done_bytes < previous.doneBytes);
-  const bytesPerSecond =
-    download.bytes_per_second > 0
-      ? download.bytes_per_second
-      : (previous?.bytesPerSecond ?? 0);
-  if (
-    previous &&
-    previous.doneBytes === doneBytes &&
-    previous.verifying === verifying &&
-    previous.bytesPerSecond === bytesPerSecond
-  ) {
-    return previous;
-  }
-  return { bytesPerSecond, doneBytes, verifying };
 }
 
 function RuntimeFailureCard({
