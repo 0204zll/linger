@@ -146,26 +146,222 @@ func panelIsOverlay(panel modalPanel) bool {
 	return panel.Layer == 0 || panel.Layer == modalPanelLayer || panel.Layer == floatingPanelLayer
 }
 
-// modalPanels lists an app's visible floating and modal panels. Cua
+// modalPanels lists an app's visible floating and modal panels and distinguishes
+// a lookup failure (non-nil error) from a confirmed empty panel list. Cua
 // list_windows lists only layer-0 windows and a window's screenshot shows only
 // that window, so a dialog an input opened is in neither: Bambu Studio's Send
 // print job dialog was open while the Agent, seeing the main window unchanged,
-// clicked the button that opens it again. A failed lookup lists none.
-var modalPanels = func(ctx context.Context, pid int) []modalPanel {
-	if runtime.GOOS != "darwin" || pid <= 0 {
-		return nil
+// clicked the button that opens it again.
+var modalPanels = func(ctx context.Context, pid int) ([]modalPanel, error) {
+	if runtime.GOOS != "darwin" {
+		return nil, nil
+	}
+	if pid <= 0 {
+		return nil, fmt.Errorf("invalid pid %d", pid)
 	}
 	ctx, cancel := context.WithTimeout(ctx, macLookupTimeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", modalPanelScript, strconv.Itoa(pid), strconv.Itoa(modalPanelLayer), strconv.Itoa(floatingPanelLayer)).Output()
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var panels []modalPanel
-	if json.Unmarshal(out, &panels) != nil {
-		return nil
+	if err := json.Unmarshal(out, &panels); err != nil {
+		return nil, err
 	}
-	return panels
+	return panels, nil
+}
+
+// isMacModalWindowState confirms from a shallow cua-driver get_window_state
+// probe whether a newly opened layer-0 macOS window exposes top-level sheet or
+// open/save panel semantics that bundled cua-driver 0.35.4 emits (AXSheet in
+// elements/tree_markdown, or id=open-panel / id=save-panel on AXWindow in
+// tree_markdown). Generic layer-0 windows, errors, and degraded reads fail
+// closed (false) so ui.app() never diverts input to a sibling document.
+func isMacModalWindowState(data json.RawMessage) bool {
+	var state struct {
+		IsError bool `json:"isError"`
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+		Structured struct {
+			Degraded string `json:"degraded_reason"`
+			Tree     string `json:"tree_markdown"`
+			Elements []struct {
+				Depth int    `json:"depth"`
+				Role  string `json:"role"`
+			} `json:"elements"`
+		} `json:"structuredContent"`
+	}
+	if json.Unmarshal(data, &state) != nil || state.IsError || state.Structured.Degraded != "" {
+		return false
+	}
+	for _, el := range state.Structured.Elements {
+		if el.Depth <= 1 && el.Role == "AXSheet" {
+			return true
+		}
+	}
+	// Check tree_markdown as well: cua-driver 0.35.4 serializes AXIdentifier
+	// (id=open-panel / id=save-panel) in tree_markdown rather than elements[].
+	tree := state.Structured.Tree
+	if tree == "" {
+		for _, part := range state.Content {
+			if part.Type == "text" && strings.HasPrefix(part.Text, "window_id=") {
+				tree = part.Text
+				break
+			}
+		}
+	}
+	if tree == "" {
+		return false
+	}
+	for _, line := range strings.Split(tree, "\n") {
+		if isTopLevelMacModalTreeLine(line) {
+			return true
+		}
+	}
+	return false
+}
+
+// isTopLevelMacModalTreeLine parses one depth-0/1 accessibility tree row
+// without matching quoted labels, unquoted AXDescription parentheses, or
+// document text.
+func isTopLevelMacModalTreeLine(line string) bool {
+	trimmed := strings.TrimLeft(line, " ")
+	indent := len(line) - len(trimmed)
+	if indent > 2 || !strings.HasPrefix(trimmed, "- ") {
+		return false
+	}
+	rest := strings.TrimSpace(trimmed[2:])
+	if strings.HasPrefix(rest, "[") {
+		end := strings.IndexByte(rest, ']')
+		if end < 0 {
+			return false
+		}
+		rest = strings.TrimSpace(rest[end+1:])
+	}
+	if rest == "" {
+		return false
+	}
+	roleEnd := strings.IndexAny(rest, " \t")
+	role := rest
+	tail := ""
+	if roleEnd >= 0 {
+		role = rest[:roleEnd]
+		tail = rest[roleEnd:]
+	}
+	if role == "AXSheet" {
+		return true
+	}
+	if role != "AXWindow" {
+		return false
+	}
+	attrs := extractTrailingBracketAttrs(tail)
+	if attrs == "" {
+		return false
+	}
+	for _, tok := range strings.Fields(attrs) {
+		if tok == "id=open-panel" || tok == "id=save-panel" {
+			return true
+		}
+	}
+	return false
+}
+
+// extractTrailingBracketAttrs returns the inner text of the final balanced
+// `[...]` attribute block anchored at the end of tail, skipping quoted strings
+// and unquoted `(...)` AXDescription annotations.
+func extractTrailingBracketAttrs(tail string) string {
+	trimmed := strings.TrimSpace(tail)
+	if len(trimmed) < 2 || trimmed[len(trimmed)-1] != ']' {
+		return ""
+	}
+	inQuotes := false
+	escaped := false
+	parenDepth := 0
+	bracketDepth := 0
+	lastStart := -1
+	lastEnd := -1
+	for i := 0; i < len(trimmed); i++ {
+		ch := trimmed[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if inQuotes {
+			if ch == '\\' {
+				escaped = true
+			} else if ch == '"' {
+				inQuotes = false
+			}
+			continue
+		}
+		if ch == '"' {
+			inQuotes = true
+			continue
+		}
+		if bracketDepth == 0 {
+			if ch == '(' {
+				parenDepth++
+				continue
+			}
+			if ch == ')' {
+				if parenDepth > 0 {
+					parenDepth--
+				}
+				continue
+			}
+			if parenDepth > 0 {
+				continue
+			}
+		}
+		switch ch {
+		case '[':
+			if bracketDepth == 0 {
+				lastStart = i
+				lastEnd = -1
+			}
+			bracketDepth++
+		case ']':
+			if bracketDepth > 0 {
+				bracketDepth--
+				if bracketDepth == 0 {
+					lastEnd = i
+				}
+			}
+		}
+	}
+	if lastStart < 0 || lastEnd != len(trimmed)-1 {
+		return ""
+	}
+	return trimmed[lastStart+1 : lastEnd]
+}
+
+func hasVisibleFloatingPanel(panels []modalPanel) bool {
+	for _, panel := range panels {
+		if panel.Layer == floatingPanelLayer && panelVisible(panel) {
+			return true
+		}
+	}
+	return false
+}
+
+func isListableMacFloatingPanel(panel modalPanel, pid int, appName string) bool {
+	if panel.Layer != floatingPanelLayer || !panelVisible(panel) || strings.TrimSpace(panel.Title) == "" || panel.WindowID <= 0 {
+		return false
+	}
+	candidate := listedWindow{
+		WindowID:   panel.WindowID,
+		PID:        float64(pid),
+		AppName:    appName,
+		Title:      panel.Title,
+		Layer:      floatingPanelLayer,
+		IsOnScreen: true,
+	}
+	candidate.Bounds.Width = panel.Width
+	candidate.Bounds.Height = panel.Height
+	return !isHelperMacWindow(candidate)
 }
 
 // isModalPanel reports whether window is a visible floating or modal panel of
@@ -177,7 +373,11 @@ func isModalPanel(ctx context.Context, pid, window any) bool {
 	if !ok || !named {
 		return false
 	}
-	for _, panel := range modalPanels(ctx, int(number)) {
+	panels, err := modalPanels(ctx, int(number))
+	if err != nil {
+		return false
+	}
+	for _, panel := range panels {
 		if panel.WindowID == id && panelVisible(panel) && panelIsOverlay(panel) {
 			return true
 		}
@@ -185,25 +385,10 @@ func isModalPanel(ctx context.Context, pid, window any) bool {
 	return false
 }
 
-// modalPanelNote names the app's open modal dialogs other than the window a
-// call addressed, or is empty when there is none. Floating utility panels
-// (layer 3), transparent or tiny helper windows, and untitled sibling overlays
-// beside an already-addressed modal dialog are omitted so they do not mislead
-// the Agent into thinking a non-blocking overlay is holding input.
-func modalPanelNote(ctx context.Context, pid, window any) string {
-	note, _ := modalPanelInfo(ctx, pid, window)
-	return note
-}
-
-// modalPanelInfo returns both the human-readable open-dialog note and the
-// structured list of open modal window IDs so callers such as ui.app() never
-// parse English prose from untrusted AX output.
-func modalPanelInfo(ctx context.Context, pid, window any) (string, []uint32) {
-	number, ok := pid.(float64)
-	if !ok {
-		return "", nil
-	}
-	panels := modalPanels(ctx, int(number))
+// modalPanelInfoFrom returns both the human-readable open-dialog note and the
+// structured list of open modal window IDs from preloaded panels so callers
+// such as ui.app() never parse English prose from untrusted AX output.
+func modalPanelInfoFrom(panels []modalPanel, window any) (string, []uint32) {
 	addressingModal := false
 	for _, panel := range panels {
 		if panel.WindowID == window && panelVisible(panel) && panelIsModal(panel) {
@@ -235,6 +420,121 @@ func modalPanelInfo(ctx context.Context, pid, window any) (string, []uint32) {
 	note := "This app has an open dialog: " + strings.Join(open, ", ") +
 		". list_windows and a screenshot of another window do not show it. If your target did not respond or you expect a dialog, read it with get_window_state and that window_id; if it is an empty or non-interactive overlay, ignore it and continue with the target window."
 	return note, ids
+}
+
+// singleListedPID returns the unique PID targeted by a filtered macOS
+// list_windows call (explicit arguments["pid"], or the sole PID present in
+// structuredContent.windows when filtered by arguments["app"]). Returns 0 for
+// unfiltered or multi-PID responses.
+func singleListedPID(result json.RawMessage, arguments map[string]any) int {
+	if p, ok := asFloat64(arguments["pid"]); ok && p > 0 {
+		return int(p)
+	}
+	appFilter, _ := arguments["app"].(string)
+	if strings.TrimSpace(appFilter) == "" {
+		return 0
+	}
+	var parsed struct {
+		IsError    bool `json:"isError"`
+		Structured struct {
+			Windows []listedWindow `json:"windows"`
+		} `json:"structuredContent"`
+	}
+	if json.Unmarshal(result, &parsed) != nil || parsed.IsError || len(parsed.Structured.Windows) == 0 {
+		return 0
+	}
+	pid := 0
+	for _, w := range parsed.Structured.Windows {
+		if w.PID <= 0 || isHelperMacWindow(w) {
+			continue
+		}
+		if pid == 0 {
+			pid = int(w.PID)
+		} else if int(w.PID) != pid {
+			return 0
+		}
+	}
+	return pid
+}
+
+// appendMacFloatingPanels merges visible, named non-helper layer-3 floating
+// utility panels (such as Preview's Adjust Color or Inspector panels) into a
+// filtered macOS list_windows reply so callers can discover and target them
+// without confusing them with blocking layer-8 modal dialogs.
+func appendMacFloatingPanels(result json.RawMessage, pid int, panels []modalPanel) json.RawMessage {
+	if pid <= 0 || len(panels) == 0 {
+		return result
+	}
+	var reply map[string]json.RawMessage
+	if json.Unmarshal(result, &reply) != nil {
+		return result
+	}
+	var isErr bool
+	if json.Unmarshal(reply["isError"], &isErr) == nil && isErr {
+		return result
+	}
+	var sc map[string]json.RawMessage
+	if json.Unmarshal(reply["structuredContent"], &sc) != nil {
+		return result
+	}
+	var rawWindows []json.RawMessage
+	if json.Unmarshal(sc["windows"], &rawWindows) != nil {
+		return result
+	}
+	existing := map[float64]bool{}
+	appName := ""
+	for _, raw := range rawWindows {
+		var meta listedWindow
+		if json.Unmarshal(raw, &meta) != nil {
+			continue
+		}
+		if meta.WindowID > 0 {
+			existing[meta.WindowID] = true
+		}
+		if appName == "" && !isHelperMacWindow(meta) && strings.TrimSpace(meta.AppName) != "" {
+			appName = meta.AppName
+		}
+	}
+	added := 0
+	for _, panel := range panels {
+		if !isListableMacFloatingPanel(panel, pid, appName) || existing[panel.WindowID] {
+			continue
+		}
+		entry := map[string]any{
+			"window_id":    panel.WindowID,
+			"pid":          pid,
+			"app_name":     appName,
+			"title":        panel.Title,
+			"layer":        floatingPanelLayer,
+			"is_on_screen": true,
+			"bounds": map[string]any{
+				"width":  panel.Width,
+				"height": panel.Height,
+			},
+		}
+		encoded, err := json.Marshal(entry)
+		if err != nil {
+			continue
+		}
+		rawWindows = append(rawWindows, encoded)
+		existing[panel.WindowID] = true
+		added++
+	}
+	if added == 0 {
+		return result
+	}
+	sc["windows"], _ = json.Marshal(rawWindows)
+	reply["structuredContent"], _ = json.Marshal(sc)
+	var content []json.RawMessage
+	if json.Unmarshal(reply["content"], &content) == nil && len(content) > 0 {
+		summary := fmt.Sprintf("Listed %d visible window(s) (including %d floating panel(s)).", len(rawWindows), added)
+		content[0], _ = json.Marshal(map[string]string{"type": "text", "text": summary})
+		reply["content"], _ = json.Marshal(content)
+	}
+	if updated, err := json.Marshal(reply); err == nil {
+		return updated
+	}
+	return result
 }
 
 // lsappListPID finds a running app in `lsappinfo list` output by its bundle
@@ -412,8 +712,12 @@ func filterMacListWindows(result json.RawMessage, arguments map[string]any) (jso
 		kept = filtered
 	}
 	outWindows := make([]json.RawMessage, len(kept))
+	floatingCount := 0
 	for i, entry := range kept {
 		outWindows[i] = entry.raw
+		if entry.meta.Layer == floatingPanelLayer && entry.meta.IsOnScreen {
+			floatingCount++
+		}
 	}
 	sc["windows"], _ = json.Marshal(outWindows)
 	reply["structuredContent"], _ = json.Marshal(sc)
@@ -422,10 +726,14 @@ func filterMacListWindows(result json.RawMessage, arguments map[string]any) (jso
 		summary := fmt.Sprintf("Listed %d visible window(s).", len(kept))
 		if len(kept) == 0 && droppedOffscreen > 0 {
 			summary = fmt.Sprintf("Listed 0 visible windows (%d off-screen window(s) omitted; pass on_screen_only: false to inspect hidden windows).", droppedOffscreen)
-		} else if droppedOffscreen > 0 {
-			summary = fmt.Sprintf("Listed %d visible window(s) (%d off-screen ghost/hidden window(s) omitted).", len(kept), droppedOffscreen)
 		} else if len(kept) > 0 && visibleCount == 0 {
 			summary = fmt.Sprintf("Listed %d window(s), all currently off-screen (hidden or minimized).", len(kept))
+		} else if floatingCount > 0 && droppedOffscreen > 0 {
+			summary = fmt.Sprintf("Listed %d visible window(s) (including %d floating panel(s); %d off-screen ghost/hidden window(s) omitted).", len(kept), floatingCount, droppedOffscreen)
+		} else if floatingCount > 0 {
+			summary = fmt.Sprintf("Listed %d visible window(s) (including %d floating panel(s)).", len(kept), floatingCount)
+		} else if droppedOffscreen > 0 {
+			summary = fmt.Sprintf("Listed %d visible window(s) (%d off-screen ghost/hidden window(s) omitted).", len(kept), droppedOffscreen)
 		}
 		if textPart, err := json.Marshal(map[string]string{"type": "text", "text": summary}); err == nil {
 			content[0] = textPart

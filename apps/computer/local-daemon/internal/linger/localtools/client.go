@@ -239,6 +239,14 @@ func (c *mcpClient) write(ctx context.Context, data []byte) error {
 }
 
 func (c *mcpClient) request(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	return c.requestWithObserve(ctx, method, params, true)
+}
+
+func (c *mcpClient) requestUnobserved(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	return c.requestWithObserve(ctx, method, params, false)
+}
+
+func (c *mcpClient) requestWithObserve(ctx context.Context, method string, params any, runObserve bool) (json.RawMessage, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, context.Cause(ctx)
 	}
@@ -269,7 +277,7 @@ func (c *mcpClient) request(ctx context.Context, method string, params any) (jso
 		if len(response.Result) == 0 {
 			return nil, errors.Join(errOutcomeUnknown, errors.New("missing local MCP response"))
 		}
-		if method == "tools/call" {
+		if runObserve && method == "tools/call" {
 			if observe := c.getObserve(); observe != nil {
 				observe(params, response.Result)
 			}

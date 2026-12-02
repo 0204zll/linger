@@ -12,7 +12,7 @@ import (
 
 // Tests name fixture pids, so the real window server has nothing to say.
 func init() {
-	modalPanels = func(context.Context, int) []modalPanel { return nil }
+	modalPanels = func(context.Context, int) ([]modalPanel, error) { return nil, nil }
 	lookupWindowDisplayInfo = func(context.Context, int, float64) (windowDisplayInfo, bool) {
 		return windowDisplayInfo{}, false
 	}
@@ -21,11 +21,11 @@ func init() {
 func stubModalPanels(t *testing.T, panels ...modalPanel) {
 	t.Helper()
 	original := modalPanels
-	modalPanels = func(_ context.Context, pid int) []modalPanel {
+	modalPanels = func(_ context.Context, pid int) ([]modalPanel, error) {
 		if pid != 42 {
-			return nil
+			return nil, nil
 		}
-		return panels
+		return panels, nil
 	}
 	t.Cleanup(func() { modalPanels = original })
 }
@@ -103,16 +103,17 @@ func TestLocalToolCuaModalPanelNoteFiltersNonBlockingOverlays(t *testing.T) {
 	}
 	zeroAlpha := 0.0
 	opaque := 1.0
-	stubModalPanels(t,
-		modalPanel{WindowID: 31, Title: "Send print job", Layer: modalPanelLayer, Width: 640, Height: 420, Alpha: &opaque},
-		modalPanel{WindowID: 32, Title: "", Layer: modalPanelLayer, Width: 200, Height: 120, Alpha: &opaque},
-		modalPanel{WindowID: 33, Title: "Invisible", Layer: modalPanelLayer, Width: 300, Height: 200, Alpha: &zeroAlpha},
-		modalPanel{WindowID: 34, Title: "Tiny", Layer: modalPanelLayer, Width: 30, Height: 30, Alpha: &opaque},
-		modalPanel{WindowID: 35, Title: "Inspector", Layer: floatingPanelLayer, Width: 260, Height: 380, Alpha: &opaque},
-	)
+	panels := []modalPanel{
+		{WindowID: 31, Title: "Send print job", Layer: modalPanelLayer, Width: 640, Height: 420, Alpha: &opaque},
+		{WindowID: 32, Title: "", Layer: modalPanelLayer, Width: 200, Height: 120, Alpha: &opaque},
+		{WindowID: 33, Title: "Invisible", Layer: modalPanelLayer, Width: 300, Height: 200, Alpha: &zeroAlpha},
+		{WindowID: 34, Title: "Tiny", Layer: modalPanelLayer, Width: 30, Height: 30, Alpha: &opaque},
+		{WindowID: 35, Title: "Inspector", Layer: floatingPanelLayer, Width: 260, Height: 380, Alpha: &opaque},
+	}
+	stubModalPanels(t, panels...)
 	// From the main window, only visible modal panels > 40x40 appear (not transparent,
 	// tiny, or layer-3 floating panels).
-	note := modalPanelNote(t.Context(), float64(42), float64(7))
+	note, _ := modalPanelInfoFrom(panels, float64(7))
 	if !strings.Contains(note, `window_id 31 "Send print job" (640x420)`) {
 		t.Fatalf("expected visible modal dialog in note, got %q", note)
 	}
@@ -123,7 +124,7 @@ func TestLocalToolCuaModalPanelNoteFiltersNonBlockingOverlays(t *testing.T) {
 	}
 	// When already addressing Send print job (window 31), an untitled sibling
 	// layer-8 overlay (window 32) is suppressed so it does not claim to block it.
-	if modalNote := modalPanelNote(t.Context(), float64(42), float64(31)); modalNote != "" {
+	if modalNote, _ := modalPanelInfoFrom(panels, float64(31)); modalNote != "" {
 		t.Fatalf("expected untitled sibling overlay to be suppressed when addressing modal dialog, got %q", modalNote)
 	}
 	// Layer-3 floating panel (window 35) still counts as an overlay panel for

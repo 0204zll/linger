@@ -181,6 +181,7 @@ func (c *cuaSession) launchAgentChrome(ctx context.Context, b agentBrowser, urls
 		if listed, err := c.appWindows(ctx, pid); err != nil {
 			return nil, err
 		} else if len(listed) > 0 {
+			windows = listed
 			window, tabs = c.agentChromeWindow(ctx, pid, listed)
 		}
 	}
@@ -209,7 +210,15 @@ func (c *cuaSession) launchAgentChrome(ctx context.Context, b agentBrowser, urls
 	m.mu.Unlock()
 	tabs, title, _ := c.agentChromeTabsAndTitle(ctx, pid, window.WindowID, 0)
 	c.holdAgentChromeWindow(pid, window.WindowID, tabs, title)
+	baseline := append([]listedWindow(nil), windows...)
+	if window.WindowID > 0 && !slices.ContainsFunc(baseline, func(item listedWindow) bool { return item.WindowID == window.WindowID }) {
+		baseline = append(baseline, window)
+	}
+	c.recordWindowsList(pid, baseline)
 	if runtime.GOOS == "darwin" {
+		if panels, panelErr := modalPanels(ctx, pid); panelErr == nil {
+			c.recordPanelsKnown(pid, panels)
+		}
 		c.trackActiveWindow(ctx, map[string]any{"pid": float64(pid), "window_id": window.WindowID})
 	}
 	opened := "No URL was opened, so no tab is this task's."

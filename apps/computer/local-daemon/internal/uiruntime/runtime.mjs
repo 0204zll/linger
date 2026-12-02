@@ -100,7 +100,12 @@ const bridgeBytecode = compiler.compile(`(() => {
   let lastPageURL = '';
   const extractPageURL = text => {
     if (typeof text !== 'string' || !text) return '';
-    const match = /^- Page URL:\\s*(\\S+)/m.exec(text);
+    const match = /^- Page URL:[ \\t]*(\\S+)/m.exec(text);
+    return match ? match[1].trim() : '';
+  };
+  const extractPageTitle = text => {
+    if (typeof text !== 'string' || !text) return '';
+    const match = /^- Page Title:[ \\t]*([^\\r\\n]+)/m.exec(text);
     return match ? match[1].trim() : '';
   };
   const call = (owner, namespace, method, args) => {
@@ -345,11 +350,16 @@ const bridgeBytecode = compiler.compile(`(() => {
         return buildPageView(await pending, nextRevision, ui);
       };
       const snapshotText = ui.text(snapshot);
+      const pageURL = typeof snapshot?.structuredContent?.url === 'string'
+        ? snapshot.structuredContent.url.trim()
+        : extractPageURL(snapshotText);
+      const pageTitle = typeof snapshot?.structuredContent?.title === 'string'
+        ? snapshot.structuredContent.title.trim()
+        : extractPageTitle(snapshotText);
       if (snapshot._meta?.bot_wall?.detected) {
         lastPageURL = '';
-      } else {
-        const observedURL = extractPageURL(snapshotText);
-        if (observedURL) lastPageURL = observedURL;
+      } else if (pageURL) {
+        lastPageURL = pageURL;
       }
       const checkRevision = () => {
         if (revision !== revisions.browser) throw new Error('This page view is stale: a newer browser call (another ui.page() or ui.browser.*) replaced it; act on the latest view');
@@ -412,6 +422,8 @@ const bridgeBytecode = compiler.compile(`(() => {
       return Object.freeze({
         ...(snapshot._meta?.bot_wall ? { _meta: snapshot._meta } : {}),
         text: snapshotText,
+        url: pageURL,
+        title: pageTitle,
         observe: read,
         capture,
         clickAt,
@@ -557,7 +569,7 @@ const bridgeBytecode = compiler.compile(`(() => {
           const isHTTP = /^https?:\\/\\//i.test(target);
           if (!forceReload && isHTTP && target && lastPageURL && lastPageURL === target) {
             const current = await read();
-            if (!current._meta?.bot_wall?.detected && extractPageURL(current.text) === target) return current;
+            if (!current._meta?.bot_wall?.detected && current.url === target) return current;
           }
           const navResult = await b.navigate({url: target});
           didNavigateHTTP = isHTTP;
@@ -739,26 +751,24 @@ const bridgeBytecode = compiler.compile(`(() => {
           screenshot,
           click: (roleOrIdx, nameOrOpts, maybeOpts) => send('click', () => {
             const coords = parseCoordTarget(roleOrIdx);
-            if (coords) {
-              const optSource = (nameOrOpts && typeof nameOrOpts === 'object' && !Array.isArray(nameOrOpts))
+            const byIndex = !coords && isNumericIndex(roleOrIdx) && (nameOrOpts === undefined || typeof nameOrOpts === 'object');
+            const optSource = coords
+              ? ((nameOrOpts && typeof nameOrOpts === 'object' && !Array.isArray(nameOrOpts))
                 ? nameOrOpts
-                : (roleOrIdx && typeof roleOrIdx === 'object' && !Array.isArray(roleOrIdx) ? roleOrIdx : {});
-              const {visual} = optSource || {};
-              if (visual !== undefined && visual !== 'always' && visual !== 'if_changed')
-                throw new Error('Unsupported window visual mode; use always or if_changed');
-              const args = {pid, window_id, x: coords.x, y: coords.y};
-              if (visual !== undefined) args.visual = visual;
-              return args;
-            }
-            const byIndex = isNumericIndex(roleOrIdx) && (nameOrOpts === undefined || typeof nameOrOpts === 'object');
-            const {visual} = (byIndex ? nameOrOpts : maybeOpts) || {};
+                : (roleOrIdx && typeof roleOrIdx === 'object' && !Array.isArray(roleOrIdx) ? roleOrIdx : {}))
+              : ((byIndex ? nameOrOpts : maybeOpts) || {});
+            const {visual, delivery_mode} = optSource || {};
             if (visual !== undefined && visual !== 'always' && visual !== 'if_changed')
               throw new Error('Unsupported window visual mode; use always or if_changed');
-            const token = byIndex
-              ? resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx)
-              : resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, nameOrOpts);
-            const args = {pid, window_id, element_token: token};
+            if (delivery_mode !== undefined && delivery_mode !== 'background' && delivery_mode !== 'foreground')
+              throw new Error('Unsupported window delivery_mode; use background or foreground');
+            const args = coords
+              ? {pid, window_id, x: coords.x, y: coords.y}
+              : {pid, window_id, element_token: byIndex
+                  ? resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx)
+                  : resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, nameOrOpts)};
             if (visual !== undefined) args.visual = visual;
+            if (delivery_mode !== undefined) args.delivery_mode = delivery_mode;
             return args;
           }),
           clickMany,
@@ -876,6 +886,9 @@ const bridgeBytecode = compiler.compile(`(() => {
           const aTiny = isTinyWindow(a) ? 1 : 0;
           const bTiny = isTinyWindow(b) ? 1 : 0;
           if (aTiny !== bTiny) return aTiny - bTiny;
+          const aElevated = (Number(a.layer) || 0) > 0 ? 1 : 0;
+          const bElevated = (Number(b.layer) || 0) > 0 ? 1 : 0;
+          if (aElevated !== bElevated) return aElevated - bElevated;
           const aPlaceholder = String(a.title || '').trim() === 'Window' && windowArea(a) > 0 && windowArea(a) < 10000 ? 1 : 0;
           const bPlaceholder = String(b.title || '').trim() === 'Window' && windowArea(b) > 0 && windowArea(b) < 10000 ? 1 : 0;
           if (aPlaceholder !== bPlaceholder) return aPlaceholder - bPlaceholder;

@@ -283,7 +283,11 @@ func (c *cuaSession) launchAgentSafari(ctx context.Context, b agentBrowser, urls
 	}
 	tabs, title, _ := c.agentChromeTabsAndTitle(ctx, pid, window.WindowID, 0)
 	c.holdAgentChromeWindow(pid, window.WindowID, tabs, title)
+	c.recordWindowsList(pid, windows)
 	if runtime.GOOS == "darwin" {
+		if panels, panelErr := modalPanels(ctx, pid); panelErr == nil {
+			c.recordPanelsKnown(pid, panels)
+		}
 		c.trackActiveWindow(ctx, map[string]any{"pid": float64(pid), "window_id": window.WindowID})
 	}
 	note := "This is the Computer's own window in the user's Safari. Safari has no separate profile, so this window has the user's Safari sign-ins; work only in this window, never in the user's other Safari windows. It works while other windows cover it, but only on the desktop (Space) the user is on. Keys without an element go to this window in the background. Type into a page field with type_text and the field's element_token. Move between pages as a person does: through the page's search box, menus and links, back with cmd+[; never type an address into the address bar. Close a tab with its tab's close action, not cmd+w."
@@ -423,7 +427,7 @@ func (c *cuaSession) launchEverydayChrome(ctx context.Context, b agentBrowser, u
 	if output, err := agentChromeOpen(ctx, open); err != nil {
 		return nil, fmt.Errorf("launch_app: %s: %w", strings.TrimSpace(string(output)), err)
 	}
-	window, tabs, err := c.everydayChromeWindow(ctx, b, pid, before, site)
+	window, tabs, latestWindows, err := c.everydayChromeWindow(ctx, b, pid, before, site)
 	if err != nil {
 		return nil, err
 	}
@@ -433,7 +437,11 @@ func (c *cuaSession) launchEverydayChrome(ctx context.Context, b agentBrowser, u
 	// only a change it made. A title that moved on since then costs the
 	// first input's check one read of the strip.
 	c.holdAgentChromeWindow(pid, window.WindowID, tabs, window.Title)
+	c.recordWindowsList(pid, latestWindows)
 	if runtime.GOOS == "darwin" {
+		if panels, panelErr := modalPanels(ctx, pid); panelErr == nil {
+			c.recordPanelsKnown(pid, panels)
+		}
 		c.trackActiveWindow(ctx, map[string]any{"pid": float64(pid), "window_id": window.WindowID})
 	}
 	note := "This is the Computer's own window in the user's everyday Chrome, with the user's sign-ins; work only in this window, never in the user's other Chrome windows. It works while other windows cover it, but only on the desktop (Space) the user is on. The user's Chrome takes no keys from the Computer, because a key could reach the window the user is typing in: fill a field with set_value, press the page's own buttons, such as its search button, and go back through the page's links. Close a tab with the Close button of its tab; closing the window's last tab closes the window. If a site asks to sign in, ask the user to sign in once in this window."
@@ -448,12 +456,12 @@ func (c *cuaSession) launchEverydayChrome(ctx context.Context, b agentBrowser, u
 // it; a lone new window counts once it has stood for everydayChromeSettle,
 // so a home page that moves to another site, such as a sign-in page, still
 // finds its window. Windows that stay ambiguous are refused.
-func (c *cuaSession) everydayChromeWindow(ctx context.Context, b agentBrowser, pid int, before map[float64]bool, site string) (listedWindow, int, error) {
+func (c *cuaSession) everydayChromeWindow(ctx context.Context, b agentBrowser, pid int, before map[float64]bool, site string) (listedWindow, int, []listedWindow, error) {
 	var wait windowSettle
 	for deadline := time.Now().Add(sharedBrowserWindowWait); ; {
 		windows, err := c.appWindows(ctx, pid)
 		if err != nil {
-			return listedWindow{}, 0, err
+			return listedWindow{}, 0, nil, err
 		}
 		var fresh, matching []listedWindow
 		for _, w := range windows {
@@ -468,17 +476,17 @@ func (c *cuaSession) everydayChromeWindow(ctx context.Context, b agentBrowser, p
 		settled := wait.settled(fresh, time.Now())
 		switch {
 		case len(matching) == 1:
-			return matching[0], 1, nil
+			return matching[0], 1, windows, nil
 		case len(matching) == 0 && len(fresh) == 1 && settled:
-			return fresh[0], 1, nil
+			return fresh[0], 1, windows, nil
 		case len(fresh) > 1 && (settled || time.Now().After(deadline)):
-			return listedWindow{}, 0, fmt.Errorf("COMPUTER_WINDOW_AMBIGUOUS: %d new one-tab windows of the user's Chrome could be the one the Computer opened, so it works in none of them; ask the user to close the windows they do not need, then call launch_app again", len(fresh))
+			return listedWindow{}, 0, nil, fmt.Errorf("COMPUTER_WINDOW_AMBIGUOUS: %d new one-tab windows of the user's Chrome could be the one the Computer opened, so it works in none of them; ask the user to close the windows they do not need, then call launch_app again", len(fresh))
 		}
 		if time.Now().After(deadline) {
-			return listedWindow{}, 0, fmt.Errorf("launch_app: the user's Chrome showed no readable new window for %s; a window it opened may still be there, so ask the user to close it before trying again", site)
+			return listedWindow{}, 0, nil, fmt.Errorf("launch_app: the user's Chrome showed no readable new window for %s; a window it opened may still be there, so ask the user to close it before trying again", site)
 		}
 		if err := sleepContext(ctx, 200*time.Millisecond); err != nil {
-			return listedWindow{}, 0, err
+			return listedWindow{}, 0, nil, err
 		}
 	}
 }

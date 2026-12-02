@@ -455,7 +455,8 @@ func compactReturnedObservation(raw json.RawMessage) (obsText string, dedupVal, 
 	rawContent, hasContent := obj["content"]
 	_, hasMeta := obj["_meta"]
 	_, hasWindow := obj["window_id"]
-	if !hasContent && !hasMeta && !hasWindow && len(obj) != 1 {
+	_, hasURL := obj["url"]
+	if !hasContent && !hasMeta && !hasWindow && !hasURL && len(obj) != 1 {
 		return "", nil, nil, false
 	}
 	dedupObj := maps.Clone(obj)

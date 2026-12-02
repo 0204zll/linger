@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -531,14 +532,10 @@ func TestMacDesktopScopedPolicyAndDragTargetScaled(t *testing.T) {
 }
 
 func TestModalPanelInfoAttachesStructuredMetaAcrossWithoutStructured(t *testing.T) {
-	orig := modalPanels
-	t.Cleanup(func() { modalPanels = orig })
-	modalPanels = func(context.Context, int) []modalPanel {
-		return []modalPanel{{WindowID: 99, Title: "Send print job", Layer: modalPanelLayer, Width: 400, Height: 300}}
-	}
-	note, ids := modalPanelInfo(t.Context(), float64(500), float64(10))
+	panels := []modalPanel{{WindowID: 99, Title: "Send print job", Layer: modalPanelLayer, Width: 400, Height: 300}}
+	note, ids := modalPanelInfoFrom(panels, float64(10))
 	if note == "" || len(ids) != 1 || ids[0] != 99 {
-		t.Fatalf("modalPanelInfo = (%q, %v), want note and [99]", note, ids)
+		t.Fatalf("modalPanelInfoFrom = (%q, %v), want note and [99]", note, ids)
 	}
 	raw := json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=500 snapshot_id=s1"}],"structuredContent":{"elements":[]}}`)
 	raw = withoutStructured(withModalWindowIDs(withNote(raw, note), ids))
@@ -723,36 +720,60 @@ func TestWithWindowStateVisualUsesDeltaSinceLatestAndFallback(t *testing.T) {
 			if dec.Decode(&req) != nil {
 				return
 			}
-			step++
-			readsMu.Lock()
-			seenReads = append(seenReads, req.Params.Arguments)
-			readsMu.Unlock()
 			var reply any
-			switch step {
-			case 1:
-				// Delta read includes both diff tree and screenshot -> accepted in one call.
+			if req.Params.Name == "list_windows" {
 				reply = map[string]any{
-					"content": []any{
-						map[string]any{"type": "text", "text": "window_id=7 pid=42 snapshot_id=s02 since_status=diff\n~ [1] AXButton \"OK\""},
-						map[string]any{"type": "image", "mimeType": "image/png", "data": imgB64},
+					"content": []any{},
+					"structuredContent": map[string]any{
+						"windows": []map[string]any{
+							{"window_id": 7, "pid": 42, "app_name": "Preview", "title": "Main", "layer": 0, "is_on_screen": true, "bounds": map[string]any{"width": 900, "height": 600}},
+							{"window_id": 88, "pid": 42, "app_name": "Preview", "title": "Export", "layer": 0, "is_on_screen": true, "bounds": map[string]any{"width": 500, "height": 340}},
+						},
 					},
-					"structuredContent": map[string]any{"snapshot_id": "s02", "pid": 42, "window_id": 7, "since": "s01", "since_status": "diff", "tree_diff": "~ [1] AXButton \"OK\""},
 				}
-			case 2:
-				// Delta read omits screenshot -> on darwin must fall back to full read without since.
+			} else if wid, _ := req.Params.Arguments["window_id"].(float64); wid == 88 {
 				reply = map[string]any{
-					"content": []any{
-						map[string]any{"type": "text", "text": "window_id=7 pid=42 snapshot_id=s03 since_status=no_change"},
+					"content": []any{map[string]any{"type": "text", "text": "window_id=88 pid=42 snapshot_id=s88\n- [0] AXWindow \"Export\" [id=save-panel actions=[raise]]"}},
+					"structuredContent": map[string]any{
+						"snapshot_id":   "s88",
+						"pid":           42,
+						"window_id":     88,
+						"tree_markdown": "- [0] AXWindow \"Export\" [id=save-panel actions=[raise]]",
+						"elements":      []map[string]any{{"element_index": 0, "depth": 0, "role": "AXWindow", "actions": []string{"raise"}}},
 					},
-					"structuredContent": map[string]any{"snapshot_id": "s03", "pid": 42, "window_id": 7, "since": "s02", "since_status": "no_change"},
 				}
-			default:
-				reply = map[string]any{
-					"content": []any{
-						map[string]any{"type": "text", "text": "window_id=7 pid=42 snapshot_id=s04\n- [1] AXButton \"OK\""},
-						map[string]any{"type": "image", "mimeType": "image/png", "data": imgB64},
-					},
-					"structuredContent": map[string]any{"snapshot_id": "s04", "pid": 42, "window_id": 7},
+			} else {
+				step++
+				readsMu.Lock()
+				seenReads = append(seenReads, req.Params.Arguments)
+				readsMu.Unlock()
+				switch step {
+				case 1:
+					// Delta read includes both diff tree and screenshot -> accepted in one call.
+					reply = map[string]any{
+						"content": []any{
+							map[string]any{"type": "text", "text": "window_id=7 pid=42 snapshot_id=s02 since_status=diff\n~ [1] AXButton \"OK\""},
+							map[string]any{"type": "image", "mimeType": "image/png", "data": imgB64},
+						},
+						"structuredContent": map[string]any{"snapshot_id": "s02", "pid": 42, "window_id": 7, "since": "s01", "since_status": "diff", "tree_diff": "~ [1] AXButton \"OK\""},
+					}
+				case 2:
+					// Delta read omits screenshot -> on darwin must fall back to full read without since,
+					// while STILL remembering wasUnchanged=true so owned-window probing runs!
+					reply = map[string]any{
+						"content": []any{
+							map[string]any{"type": "text", "text": "window_id=7 pid=42 snapshot_id=s03 since_status=no_change"},
+						},
+						"structuredContent": map[string]any{"snapshot_id": "s03", "pid": 42, "window_id": 7, "since": "s02", "since_status": "no_change"},
+					}
+				default:
+					reply = map[string]any{
+						"content": []any{
+							map[string]any{"type": "text", "text": "window_id=7 pid=42 snapshot_id=s04\n- [1] AXButton \"OK\""},
+							map[string]any{"type": "image", "mimeType": "image/png", "data": imgB64},
+						},
+						"structuredContent": map[string]any{"snapshot_id": "s04", "pid": 42, "window_id": 7},
+					}
 				}
 			}
 			if enc.Encode(map[string]any{"id": req.ID, "result": reply}) != nil {
@@ -766,7 +787,7 @@ func TestWithWindowStateVisualUsesDeltaSinceLatestAndFallback(t *testing.T) {
 	snaps.record(windowRead{Snapshot: "s01", PID: 42, Window: 7, Tree: "- [1] AXButton \"OK\""})
 	c := &cuaSession{op: &operation{}, client: client, snapshots: snaps}
 
-	out1 := c.withWindowState(t.Context(), "click", map[string]any{"pid": 42.0, "window_id": 7.0, "session": "s"}, json.RawMessage(`{"content":[{"type":"text","text":"clicked"}]}`), "always")
+	out1, _, _ := c.withWindowState(t.Context(), "click", map[string]any{"pid": 42.0, "window_id": 7.0, "session": "s"}, json.RawMessage(`{"content":[{"type":"text","text":"clicked"}]}`), "always")
 	readsMu.Lock()
 	reads1 := append([]map[string]any(nil), seenReads...)
 	readsMu.Unlock()
@@ -777,12 +798,16 @@ func TestWithWindowStateVisualUsesDeltaSinceLatestAndFallback(t *testing.T) {
 		if !strings.Contains(string(out1), `"visual_status":"available"`) {
 			t.Fatalf("expected visual_status=available on darwin, got %s", out1)
 		}
-		out2 := c.withWindowState(t.Context(), "click", map[string]any{"pid": 42.0, "window_id": 7.0, "session": "s"}, json.RawMessage(`{"content":[{"type":"text","text":"clicked"}]}`), "always")
+		c.recordWindowsKnown("list_windows", map[string]any{"pid": 42.0}, json.RawMessage(`{"structuredContent":{"windows":[{"window_id":7,"pid":42,"title":"Main","is_on_screen":true}]}}`))
+		out2, modalIDs2, _ := c.withWindowState(t.Context(), "click", map[string]any{"pid": 42.0, "window_id": 7.0, "session": "s"}, json.RawMessage(`{"content":[{"type":"text","text":"clicked"}]}`), "always")
 		readsMu.Lock()
 		reads2 := append([]map[string]any(nil), seenReads...)
 		readsMu.Unlock()
 		if len(reads2) != 3 || reads2[1]["since"] != "latest" || reads2[2]["since"] != nil || !strings.Contains(string(out2), `"visual_status":"available"`) {
 			t.Fatalf("expected fallback full read when visual delta omits screenshot, out=%s reads=%v", out2, reads2)
+		}
+		if !strings.Contains(string(out2), `NEW_OWNED_WINDOW window_id=88`) || len(modalIDs2) != 1 || modalIDs2[0] != 88 {
+			t.Fatalf("expected visual no_change fallback to preserve wasUnchanged and probe new owned dialog 88, out=%s modalIDs=%v", out2, modalIDs2)
 		}
 	}
 }
@@ -813,5 +838,869 @@ func TestShouldRunExplicitBatchReadHonorsWindowsScreenshot(t *testing.T) {
 	backfillBatchReadTarget(emptyTarget, map[string]any{"pid": 100.0, "window_id": 70.0})
 	if emptyTarget["pid"] != 100.0 || emptyTarget["window_id"] != 70.0 {
 		t.Fatalf("expected pid and window_id backfilled when omitted, got %v", emptyTarget)
+	}
+}
+
+func TestMacFloatingPanelsNewOwnedDialogsAndBringToFrontExactUnverified(t *testing.T) {
+	// 1. isBringToFrontUnverifiedError matches both process and exact-window codes.
+	for _, code := range []string{"bring_to_front_process_unverified", "bring_to_front_exact_window_unverified"} {
+		raw, _ := json.Marshal(map[string]any{"isError": true, "structuredContent": map[string]any{"code": code}})
+		if !isBringToFrontUnverifiedError(raw) {
+			t.Fatalf("expected %s to match isBringToFrontUnverifiedError", code)
+		}
+	}
+
+	// 2. singleListedPID & appendMacFloatingPanels include named Layer-3 panels only.
+	baseList, _ := json.Marshal(map[string]any{
+		"content": []map[string]string{{"type": "text", "text": "Listed 1 visible window(s)."}},
+		"structuredContent": map[string]any{
+			"windows": []map[string]any{
+				{"window_id": 7283, "pid": 59955, "app_name": "Preview", "title": "sample.png", "layer": 0, "is_on_screen": true, "bounds": map[string]any{"width": 1152, "height": 832}},
+			},
+		},
+	})
+	if pid := singleListedPID(baseList, map[string]any{}); pid != 0 {
+		t.Fatalf("unfiltered list_windows should return pid 0, got %d", pid)
+	}
+	if pid := singleListedPID(baseList, map[string]any{"app": "Preview"}); pid != 59955 {
+		t.Fatalf("filtered app list_windows pid = %d, want 59955", pid)
+	}
+	opaque := 1.0
+	zero := 0.0
+	panels := []modalPanel{
+		{WindowID: 7299, Title: "Adjust Color", Layer: floatingPanelLayer, Width: 270, Height: 410, Alpha: &opaque},
+		{WindowID: 7300, Title: "", Layer: floatingPanelLayer, Width: 200, Height: 200, Alpha: &opaque},
+		{WindowID: 7301, Title: "Hidden", Layer: floatingPanelLayer, Width: 200, Height: 200, Alpha: &zero},
+		{WindowID: 7302, Title: "Tiny", Layer: floatingPanelLayer, Width: 30, Height: 30, Alpha: &opaque},
+		{WindowID: 7303, Title: "Modal", Layer: modalPanelLayer, Width: 500, Height: 400, Alpha: &opaque},
+		{WindowID: 7304, Title: "Window", Layer: floatingPanelLayer, Width: 200, Height: 200, Alpha: &opaque},
+	}
+	mergedList := appendMacFloatingPanels(baseList, 59955, panels)
+	var parsed struct {
+		Structured struct {
+			Windows []listedWindow `json:"windows"`
+		} `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(mergedList, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Structured.Windows) != 2 || parsed.Structured.Windows[1].WindowID != 7299 || parsed.Structured.Windows[1].Layer != floatingPanelLayer {
+		t.Fatalf("expected only named non-helper visible Layer-3 Adjust Color panel appended (skipping Window helper 7304), got %+v", parsed.Structured.Windows)
+	}
+
+	// 3. withModalWindowIDs merges and deduplicates without clobbering prior IDs.
+	seed := withModalWindowIDs(json.RawMessage(`{"content":[]}`), []uint32{7802})
+	combined := withModalWindowIDs(seed, []uint32{7802, 7900})
+	if !strings.Contains(string(combined), `"modal_window_ids":[7802,7900]`) {
+		t.Fatalf("expected merged modal_window_ids [7802,7900], got %s", combined)
+	}
+
+	// 4. detectNewOwnedWindows on darwin:
+	//    - ordinary async Layer-0 document window (7805, standard AXWindow) emits NEW_OWNED_WINDOW ONLY (not modal_window_ids)
+	//    - confirmed Layer-0 save-panel / sheet (7802, real cua-driver 0.35.4 id=save-panel in tree_markdown) enters confirmedDialogIDs
+	//    - named Layer-3 floating panel (7299) emits NEW_FLOATING_PANEL once (even if also returned by driver), not modal_window_ids
+	//    - tiny helper badge (7803) is skipped
+	//    - shallow cua-driver modal probes are unobserved so they never overwrite snapshot baselines
+	origPanels := modalPanels
+	t.Cleanup(func() {
+		modalPanels = origPanels
+	})
+	modalPanels = func(_ context.Context, _ int) ([]modalPanel, error) {
+		return []modalPanel{
+			{WindowID: 7299, Title: "Adjust Color", Layer: floatingPanelLayer, Width: 270, Height: 410, Alpha: &opaque},
+		}, nil
+	}
+	clientEnd, driverEnd := net.Pipe()
+	client := &mcpClient{stdin: clientEnd, stdout: clientEnd, done: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
+	go client.read()
+	t.Cleanup(func() { _ = driverEnd.Close(); _ = clientEnd.Close(); <-client.done })
+	go func() {
+		dec, enc := json.NewDecoder(driverEnd), json.NewEncoder(driverEnd)
+		for {
+			var req struct {
+				ID     uint64
+				Params struct {
+					Name      string         `json:"name"`
+					Arguments map[string]any `json:"arguments"`
+				} `json:"params"`
+			}
+			if dec.Decode(&req) != nil {
+				return
+			}
+			var reply map[string]any
+			if req.Params.Name == "get_window_state" {
+				wid, _ := req.Params.Arguments["window_id"].(float64)
+				if wid == 7802 {
+					reply = map[string]any{
+						"content": []map[string]string{{"type": "text", "text": "window_id=7802 pid=30009 snapshot_id=s99\n- [0] AXWindow \"Save\" [id=save-panel actions=[raise]]"}},
+						"structuredContent": map[string]any{
+							"snapshot_id":   "s99",
+							"pid":           30009,
+							"window_id":     7802,
+							"tree_markdown": "- [0] AXWindow \"Save\" [id=save-panel actions=[raise]]",
+							"elements": []map[string]any{
+								{"element_index": 0, "depth": 0, "role": "AXWindow", "actions": []string{"raise"}},
+							},
+						},
+					}
+				} else {
+					reply = map[string]any{
+						"content": []map[string]string{{"type": "text", "text": "window_id=7805 pid=30009 snapshot_id=s98\n- [0] AXWindow \"SecondDoc.3mf\" [actions=[raise]]"}},
+						"structuredContent": map[string]any{
+							"snapshot_id":   "s98",
+							"pid":           30009,
+							"window_id":     7805,
+							"tree_markdown": "- [0] AXWindow \"SecondDoc.3mf\" [actions=[raise]]",
+							"elements": []map[string]any{
+								{"element_index": 0, "depth": 0, "role": "AXWindow", "actions": []string{"raise"}},
+							},
+						},
+					}
+				}
+			} else {
+				reply = map[string]any{
+					"content": []any{},
+					"structuredContent": map[string]any{
+						"windows": []map[string]any{
+							{"window_id": 7753, "pid": 30009, "app_name": "Bambu Studio", "title": "Main", "layer": 0, "is_on_screen": true, "bounds": map[string]any{"width": 1200, "height": 726}},
+							{"window_id": 7802, "pid": 30009, "app_name": "Bambu Studio", "title": "Save", "layer": 0, "is_on_screen": true, "bounds": map[string]any{"width": 700, "height": 692}},
+							{"window_id": 7805, "pid": 30009, "app_name": "Bambu Studio", "title": "SecondDoc.3mf", "layer": 0, "is_on_screen": true, "bounds": map[string]any{"width": 1200, "height": 726}},
+							{"window_id": 7803, "pid": 30009, "app_name": "Bambu Studio", "title": "Window", "layer": 0, "is_on_screen": true, "bounds": map[string]any{"width": 66, "height": 20}},
+							{"window_id": 7299, "pid": 30009, "app_name": "Bambu Studio", "title": "Adjust Color", "layer": floatingPanelLayer, "is_on_screen": true, "bounds": map[string]any{"width": 270, "height": 410}},
+						},
+					},
+				}
+			}
+			if enc.Encode(map[string]any{"id": req.ID, "result": reply}) != nil {
+				return
+			}
+		}
+	}()
+	var snapGen atomic.Uint64
+	snaps := newSnapshotRows(&snapGen)
+	client.setObserve(snaps.observe)
+	c := &cuaSession{op: &operation{}, client: client, snapshots: snaps}
+	c.recordWindowsKnown("list_windows", map[string]any{"pid": 30009.0}, json.RawMessage(`{"structuredContent":{"windows":[{"window_id":7753,"pid":30009,"title":"Main","is_on_screen":true}]}}`))
+	c.recordPanelsKnown(30009, nil)
+	notes, newModalIDs, probed := c.detectNewOwnedWindows(t.Context(), "darwin", 30009.0, 7753.0, "s", panelProbeResult{})
+	if snaps.hasBaseline(30009.0, 7802.0) || snaps.hasBaseline(30009.0, 7805.0) {
+		t.Fatal("shallow modal probe must stay unobserved and never create a snapshot baseline")
+	}
+	joinedNotes := ""
+	for _, n := range notes {
+		joinedNotes += string(n) + "\n"
+	}
+	if !strings.Contains(joinedNotes, `NEW_OWNED_WINDOW window_id=7802 title=\"Save\"`) ||
+		!strings.Contains(joinedNotes, `NEW_OWNED_WINDOW window_id=7805 title=\"SecondDoc.3mf\"`) ||
+		strings.Count(joinedNotes, `NEW_FLOATING_PANEL window_id=7299`) != 1 ||
+		strings.Contains(joinedNotes, `NEW_OWNED_WINDOW window_id=7299`) ||
+		strings.Contains(joinedNotes, "7803") {
+		t.Fatalf("unexpected darwin owned-window notes:\n%s", joinedNotes)
+	}
+	if len(newModalIDs) != 1 || newModalIDs[0] != 7802 {
+		t.Fatalf("expected ONLY AX-confirmed save-panel/sheet (7802) in modal IDs (not ordinary doc 7805 or Layer-3 7299), got %v", newModalIDs)
+	}
+	if !probed.ok || len(probed.panels) != 1 || probed.panels[0].WindowID != 7299 {
+		t.Fatalf("expected probedPanels reused, got %+v", probed)
+	}
+
+	// 5. Unfiltered list_windows({}) and failed modalPanels probe must NOT erase panelKnown baseline.
+	c.recordWindowsKnown("list_windows", map[string]any{}, json.RawMessage(`{"structuredContent":{"windows":[{"window_id":7753,"pid":30009,"title":"Main","is_on_screen":true},{"window_id":7802,"pid":30009,"title":"Save","is_on_screen":true},{"window_id":7805,"pid":30009,"title":"SecondDoc.3mf","is_on_screen":true}]}}`))
+	modalPanels = func(_ context.Context, _ int) ([]modalPanel, error) {
+		return nil, errors.New("osascript timed out")
+	}
+	notesFail, _, probedFail := c.detectNewOwnedWindows(t.Context(), "darwin", 30009.0, 7753.0, "s", panelProbeResult{})
+	if probedFail.ok || !probedFail.attempted || len(notesFail) != 0 {
+		t.Fatalf("failed panel probe must not emit false panel notes, probed=%+v notes=%s", probedFail, notesFail)
+	}
+	// Restore working panel lookup: pre-existing Adjust Color (7299) must NOT re-fire as NEW_FLOATING_PANEL!
+	modalPanels = func(_ context.Context, _ int) ([]modalPanel, error) {
+		return []modalPanel{
+			{WindowID: 7299, Title: "Adjust Color", Layer: floatingPanelLayer, Width: 270, Height: 410, Alpha: &opaque},
+		}, nil
+	}
+	notesAfter, _, _ := c.detectNewOwnedWindows(t.Context(), "darwin", 30009.0, 7753.0, "s", panelProbeResult{})
+	if len(notesAfter) != 0 {
+		t.Fatalf("pre-existing floating panel 7299 must not re-fire after unfiltered list_windows or failed probe, got %s", notesAfter)
+	}
+}
+
+func TestMacBringToFrontExactUnverifiedModalPriorityAndListMergeOrder(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS focus, modal, and floating-panel pipeline tests")
+	}
+	shortenForTest(t, &windowViewDelay, 0)
+	shortenForTest(t, &windowQuickViewDelay, 0)
+
+	origPanels := modalPanels
+	t.Cleanup(func() {
+		modalPanels = origPanels
+	})
+	modalStateReply := func(wid float64, modal bool) map[string]any {
+		tree := `- [0] AXWindow "Probe" [actions=[raise]]`
+		if modal {
+			tree = `- [0] AXWindow "Save" [id=save-panel actions=[raise]]`
+		}
+		return map[string]any{
+			"content": []map[string]string{{"type": "text", "text": fmt.Sprintf("window_id=%v pid=42 snapshot_id=sm\n%s", wid, tree)}},
+			"structuredContent": map[string]any{
+				"snapshot_id":   "sm",
+				"pid":           42,
+				"window_id":     wid,
+				"tree_markdown": tree,
+				"elements":      []map[string]any{{"element_index": 0, "depth": 0, "role": "AXWindow", "actions": []string{"raise"}}},
+			},
+		}
+	}
+	opaque := 1.0
+
+	// Helper building an in-process mock driver on net.Pipe.
+	newMockSession := func(t *testing.T, handler func(tool string, args map[string]any) map[string]any) *cuaSession {
+		t.Helper()
+		clientEnd, driverEnd := net.Pipe()
+		client := &mcpClient{stdin: clientEnd, stdout: clientEnd, done: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
+		go client.read()
+		t.Cleanup(func() { _ = driverEnd.Close(); _ = clientEnd.Close(); <-client.done })
+		go func() {
+			dec, enc := json.NewDecoder(driverEnd), json.NewEncoder(driverEnd)
+			for {
+				var req struct {
+					ID     uint64 `json:"id"`
+					Method string `json:"method"`
+					Params struct {
+						Name      string         `json:"name"`
+						Arguments map[string]any `json:"arguments"`
+					} `json:"params"`
+				}
+				if dec.Decode(&req) != nil {
+					return
+				}
+				reply := handler(req.Params.Name, req.Params.Arguments)
+				if enc.Encode(map[string]any{"id": req.ID, "result": reply}) != nil {
+					return
+				}
+			}
+		}()
+		var gen atomic.Uint64
+		snaps := newSnapshotRows(&gen)
+		snaps.record(windowRead{Snapshot: "s01", PID: 42, Window: 9, Tree: "- [1] AXButton \"Go\""})
+		return &cuaSession{
+			op:           &operation{},
+			client:       client,
+			snapshots:    snaps,
+			label:        "s",
+			desktopCheck: func() error { return nil },
+		}
+	}
+
+	// 1. bring_to_front_exact_window_unverified MUST NOT recover when:
+	//    (a) modalPanels returns an error (fail-closed)
+	//    (b) target window is already highest with NO overlay and NO floating panel
+	//    (c) a Layer-8 blocking modal is open
+	//    And MUST recover when modalPanels succeeds with 0 Layer-8 modals AND a visible Layer-3 floating panel sits above.
+	exactUnverifiedHandler := func(tool string, _ map[string]any) map[string]any {
+		switch tool {
+		case "bring_to_front":
+			return map[string]any{
+				"isError":           true,
+				"content":           []map[string]string{{"type": "text", "text": "bring_to_front_exact_window_unverified"}},
+				"structuredContent": map[string]any{"code": "bring_to_front_exact_window_unverified"},
+			}
+		case "list_windows":
+			return map[string]any{
+				"content": []map[string]string{{"type": "text", "text": "Listed 1 window."}},
+				"structuredContent": map[string]any{
+					"windows": []map[string]any{
+						{"window_id": 9, "pid": 42, "app_name": "Preview", "title": "sample.png", "layer": 0, "z_index": 200, "is_on_screen": true, "bounds": map[string]any{"width": 1000, "height": 800}},
+					},
+				},
+			}
+		default:
+			return map[string]any{"content": []any{}}
+		}
+	}
+
+	// (a) modalPanels fails -> keep original error.
+	c1 := newMockSession(t, exactUnverifiedHandler)
+	stubFront(t, 42)
+	modalPanels = func(context.Context, int) ([]modalPanel, error) {
+		return nil, errors.New("osascript failed")
+	}
+	res1, err1 := c1.sendInput(t.Context(), "bring_to_front", map[string]any{"pid": 42.0, "window_id": 9.0, "session": "s"}, false, false)
+	if err1 != nil || !failed(res1) || !strings.Contains(string(res1), "bring_to_front_exact_window_unverified") {
+		t.Fatalf("panel lookup error must preserve bring_to_front error, got err=%v res=%s", err1, res1)
+	}
+
+	// (b) modalPanels succeeds empty AND no higher overlay -> keep original error.
+	modalPanels = func(context.Context, int) ([]modalPanel, error) { return nil, nil }
+	res2, err2 := c1.sendInput(t.Context(), "bring_to_front", map[string]any{"pid": 42.0, "window_id": 9.0, "session": "s"}, false, false)
+	if err2 != nil || !failed(res2) || !strings.Contains(string(res2), "bring_to_front_exact_window_unverified") {
+		t.Fatalf("unverified focus with no overlay or floating panel must preserve error, got err=%v res=%s", err2, res2)
+	}
+
+	// (c) Layer-8 modal blocking -> keep original error.
+	modalPanels = func(context.Context, int) ([]modalPanel, error) {
+		return []modalPanel{
+			{WindowID: 30, Title: "Save", Layer: modalPanelLayer, Width: 500, Height: 400, Alpha: &opaque},
+			{WindowID: 35, Title: "Adjust Color", Layer: floatingPanelLayer, Width: 270, Height: 410, Alpha: &opaque},
+		}, nil
+	}
+	res3, err3 := c1.sendInput(t.Context(), "bring_to_front", map[string]any{"pid": 42.0, "window_id": 9.0, "session": "s"}, false, false)
+	if err3 != nil || !failed(res3) || !strings.Contains(string(res3), "bring_to_front_exact_window_unverified") {
+		t.Fatalf("layer-8 blocking modal must prevent bring_to_front recovery, got err=%v res=%s", err3, res3)
+	}
+
+	// (d) Confirmed 0 Layer-8 modals + visible Layer-3 floating panel -> recover cleanly.
+	modalPanels = func(context.Context, int) ([]modalPanel, error) {
+		return []modalPanel{
+			{WindowID: 35, Title: "Adjust Color", Layer: floatingPanelLayer, Width: 270, Height: 410, Alpha: &opaque},
+		}, nil
+	}
+	res4, err4 := c1.sendInput(t.Context(), "bring_to_front", map[string]any{"pid": 42.0, "window_id": 9.0, "session": "s"}, false, false)
+	if err4 != nil || failed(res4) || !strings.Contains(string(res4), "non-blocking overlay") {
+		t.Fatalf("expected recovery under verified Layer-3 floating panel, got err=%v res=%s", err4, res4)
+	}
+
+	// 2. Filtered list_windows merges visible floating panel BEFORE off-screen filtering:
+	//    minimized Layer-0 document is omitted and recorded in c.offscreen while visible Layer-3 panel is returned.
+	c2 := newMockSession(t, exactUnverifiedHandler)
+	modalPanels = func(context.Context, int) ([]modalPanel, error) {
+		return []modalPanel{
+			{WindowID: 35, Title: "Adjust Color", Layer: floatingPanelLayer, Width: 270, Height: 410, Alpha: &opaque},
+		}, nil
+	}
+	minimizedReply, _ := json.Marshal(map[string]any{
+		"content": []map[string]string{{"type": "text", "text": "Listed 1 window."}},
+		"structuredContent": map[string]any{
+			"windows": []map[string]any{
+				{"window_id": 9, "pid": 42, "app_name": "Preview", "title": "sample.png", "layer": 0, "z_index": 200, "is_on_screen": false, "bounds": map[string]any{"width": 1000, "height": 800}},
+			},
+		},
+	})
+	listedOut, err := c2.finishInput(t.Context(), "list_windows", map[string]any{"pid": 42.0}, false, false, "", minimizedReply, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listedParsed struct {
+		Structured struct {
+			Windows []listedWindow `json:"windows"`
+		} `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(listedOut, &listedParsed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listedParsed.Structured.Windows) != 1 || listedParsed.Structured.Windows[0].WindowID != 35 || !c2.isWindowOffscreen(9.0) {
+		t.Fatalf("expected minimized doc 9 omitted & recorded offscreen while visible panel 35 kept, got windows=%+v offscreen9=%v raw=%s", listedParsed.Structured.Windows, c2.isWindowOffscreen(9.0), listedOut)
+	}
+
+	// 3. Single click finishInput with no_change reuses modalPanels (called ONLY ONCE)
+	//    AND orders confirmed Layer-8 modal (30) strictly ahead of confirmed Layer-0 AX modal (20),
+	//    while omitting unconfirmed ordinary doc (21) from modal_window_ids.
+	var panelCalls atomic.Int32
+	modalPanels = func(context.Context, int) ([]modalPanel, error) {
+		panelCalls.Add(1)
+		return []modalPanel{
+			{WindowID: 30, Title: "Layer8Modal", Layer: modalPanelLayer, Width: 500, Height: 400, Alpha: &opaque},
+		}, nil
+	}
+	c3 := newMockSession(t, func(tool string, args map[string]any) map[string]any {
+		switch tool {
+		case "get_window_state":
+			if wid, _ := args["window_id"].(float64); wid == 20 || wid == 21 {
+				return modalStateReply(wid, wid == 20)
+			}
+			return map[string]any{
+				"content":           []map[string]string{{"type": "text", "text": "window_id=9 pid=42 snapshot_id=s01 since=s01 since_status=no_change"}},
+				"structuredContent": map[string]any{"snapshot_id": "s01", "since_status": "no_change"},
+			}
+		case "list_windows":
+			return map[string]any{
+				"content": []any{},
+				"structuredContent": map[string]any{
+					"windows": []map[string]any{
+						{"window_id": 9, "pid": 42, "app_name": "App", "title": "Main", "layer": 0, "is_on_screen": true, "bounds": map[string]any{"width": 1000, "height": 800}},
+						{"window_id": 20, "pid": 42, "app_name": "App", "title": "Confirm Dialog", "layer": 0, "is_on_screen": true, "bounds": map[string]any{"width": 500, "height": 300}},
+						{"window_id": 21, "pid": 42, "app_name": "App", "title": "Async Doc 2", "layer": 0, "is_on_screen": true, "bounds": map[string]any{"width": 1000, "height": 800}},
+					},
+				},
+			}
+		default:
+			return map[string]any{"content": []map[string]string{{"type": "text", "text": "ok"}}}
+		}
+	})
+	// Seed via recordWindowsList (Bundle ID launch_app baseline path).
+	c3.recordWindowsList(42, []listedWindow{{WindowID: 9, PID: 42, Title: "Main", Layer: 0, IsOnScreen: true}})
+	clickOut, err := c3.finishInput(t.Context(), "click", map[string]any{"pid": 42.0, "window_id": 9.0, "session": "s"}, false, true, "", json.RawMessage(`{"content":[{"type":"text","text":"clicked"}]}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if panelCalls.Load() != 1 {
+		t.Fatalf("expected modalPanels called exactly once via reuse, got %d", panelCalls.Load())
+	}
+	var clickMeta struct {
+		Meta struct {
+			ModalWindowIDs []uint32 `json:"modal_window_ids"`
+		} `json:"_meta"`
+	}
+	if err := json.Unmarshal(clickOut, &clickMeta); err != nil {
+		t.Fatal(err)
+	}
+	if len(clickMeta.Meta.ModalWindowIDs) != 2 || clickMeta.Meta.ModalWindowIDs[0] != 30 || clickMeta.Meta.ModalWindowIDs[1] != 20 {
+		t.Fatalf("expected Layer-8 modal 30 ahead of AX-confirmed Layer-0 modal 20 (and doc 21 excluded), got %v (raw=%s)", clickMeta.Meta.ModalWindowIDs, clickOut)
+	}
+
+	// 4. run_actions (clickMany) on macOS probes detectNewOwnedWindows after unchanged trailing read
+	//    and reuses modalPanels from the trailing get_window_state call.
+	panelCalls.Store(0)
+	modalPanels = func(context.Context, int) ([]modalPanel, error) {
+		panelCalls.Add(1)
+		return []modalPanel{
+			{WindowID: 35, Title: "Inspector", Layer: floatingPanelLayer, Width: 270, Height: 410, Alpha: &opaque},
+		}, nil
+	}
+	c4b := newMockSession(t, func(tool string, args map[string]any) map[string]any {
+		switch tool {
+		case "check_permissions":
+			return map[string]any{"content": []any{}, "structuredContent": map[string]any{"accessibility": true, "screen_recording": true}}
+		case "start_session":
+			return map[string]any{"content": []any{}}
+		case "click":
+			return map[string]any{"content": []map[string]string{{"type": "text", "text": "clicked"}}}
+		case "get_window_state":
+			if wid, _ := args["window_id"].(float64); wid == 88 {
+				return modalStateReply(wid, true)
+			}
+			return map[string]any{
+				"content":           []map[string]string{{"type": "text", "text": "window_id=9 pid=42 snapshot_id=s01 since=s01 since_status=no_change"}},
+				"structuredContent": map[string]any{"snapshot_id": "s01", "since_status": "no_change"},
+			}
+		case "list_windows":
+			return map[string]any{
+				"content": []any{},
+				"structuredContent": map[string]any{
+					"windows": []map[string]any{
+						{"window_id": 9, "pid": 42, "app_name": "App", "title": "Main", "layer": 0, "is_on_screen": true, "bounds": map[string]any{"width": 1000, "height": 800}},
+						{"window_id": 88, "pid": 42, "app_name": "App", "title": "Send print job", "layer": 0, "is_on_screen": true, "bounds": map[string]any{"width": 700, "height": 692}},
+					},
+				},
+			}
+		default:
+			return map[string]any{"content": []any{}}
+		}
+	})
+	mgr, err := New(Options{StateDirectory: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	c4b.op = &operation{manager: mgr}
+	c4b.permitted = true
+	c4b.started = true
+	c4b.recordWindowsList(42, []listedWindow{{WindowID: 9, PID: 42, Title: "Main", Layer: 0, IsOnScreen: true}})
+	c4b.recordPanelsKnown(42, nil)
+	batchOut, err := c4b.runActions(t.Context(), json.RawMessage(`{"actions":[{"tool":"click","pid":42,"window_id":9,"x":10,"y":20}]}`))
+	if err != nil {
+		t.Fatalf("runActions failed: %v", err)
+	}
+	if !strings.Contains(string(batchOut), `NEW_OWNED_WINDOW window_id=88`) ||
+		!strings.Contains(string(batchOut), `NEW_FLOATING_PANEL window_id=35`) ||
+		!strings.Contains(string(batchOut), `"modal_window_ids":[88]`) {
+		t.Fatalf("expected runActions to surface new modal 88 and floating panel 35, got %s", batchOut)
+	}
+	if panelCalls.Load() != 1 {
+		t.Fatalf("expected runActions trailing read + probe to call modalPanels once, got %d", panelCalls.Load())
+	}
+
+	// 5. run_actions explicit-screenshot path (clickMany({screenshot: true}), NO since: "latest")
+	//    detects unchanged full AX tree and probes new owned windows.
+	panelCalls.Store(0)
+	c5 := newMockSession(t, func(tool string, args map[string]any) map[string]any {
+		switch tool {
+		case "check_permissions":
+			return map[string]any{"content": []any{}, "structuredContent": map[string]any{"accessibility": true, "screen_recording": true}}
+		case "start_session":
+			return map[string]any{"content": []any{}}
+		case "click":
+			return map[string]any{"content": []map[string]string{{"type": "text", "text": "clicked"}}}
+		case "get_window_state":
+			if wid, _ := args["window_id"].(float64); wid == 89 {
+				return modalStateReply(wid, true)
+			}
+			// Full read without since_status (as clickMany({screenshot: true}) sends).
+			return map[string]any{
+				"content": []map[string]any{
+					{"type": "text", "text": "window_id=9 pid=42 snapshot_id=s02\n- [1] AXButton \"Print\""},
+				},
+				"structuredContent": map[string]any{
+					"snapshot_id":   "s02",
+					"pid":           42,
+					"window_id":     9,
+					"tree_markdown": "- [1] AXButton \"Print\"",
+				},
+			}
+		case "list_windows":
+			return map[string]any{
+				"content": []any{},
+				"structuredContent": map[string]any{
+					"windows": []map[string]any{
+						{"window_id": 9, "pid": 42, "app_name": "App", "title": "Main", "layer": 0, "is_on_screen": true, "bounds": map[string]any{"x": 0, "y": 25, "width": 1000, "height": 800}},
+						{"window_id": 89, "pid": 42, "app_name": "App", "title": "Send print job", "layer": 0, "is_on_screen": true, "bounds": map[string]any{"x": 150, "y": 120, "width": 700, "height": 692}},
+					},
+				},
+			}
+		default:
+			return map[string]any{"content": []any{}}
+		}
+	})
+	c5.op = &operation{manager: mgr}
+	c5.permitted = true
+	c5.started = true
+	c5.snapshots.record(windowRead{Snapshot: "s01", PID: 42, Window: 9, Tree: "- [1] AXButton \"Print\""})
+	c5.recordWindowsList(42, []listedWindow{{WindowID: 9, PID: 42, Title: "Main", Layer: 0, IsOnScreen: true}})
+	c5.recordPanelsKnown(42, nil)
+	shotBatchOut, err := c5.runActions(t.Context(), json.RawMessage(`{"actions":[{"tool":"click","pid":42,"window_id":9,"x":10,"y":20}],"read":{"pid":42,"window_id":9,"include_screenshot":true}}`))
+	if err != nil {
+		t.Fatalf("runActions explicit screenshot failed: %v", err)
+	}
+	if !strings.Contains(string(shotBatchOut), `NEW_OWNED_WINDOW window_id=89`) ||
+		!strings.Contains(string(shotBatchOut), `"modal_window_ids":[89]`) {
+		t.Fatalf("expected explicit-screenshot batch to detect unchanged full read and probe modal 89, got %s", shotBatchOut)
+	}
+
+	// 6. run_actions when trailing get_window_state returns isError: true preserves
+	//    Layer-8 modal priority ahead of AX-confirmed Layer-0 modal and attaches the Layer-8 note.
+	panelCalls.Store(0)
+	modalPanels = func(context.Context, int) ([]modalPanel, error) {
+		panelCalls.Add(1)
+		return []modalPanel{
+			{WindowID: 30, Title: "Layer8Modal", Layer: modalPanelLayer, Width: 500, Height: 400, Alpha: &opaque},
+		}, nil
+	}
+	c6 := newMockSession(t, func(tool string, args map[string]any) map[string]any {
+		switch tool {
+		case "check_permissions":
+			return map[string]any{"content": []any{}, "structuredContent": map[string]any{"accessibility": true, "screen_recording": true}}
+		case "start_session":
+			return map[string]any{"content": []any{}}
+		case "click":
+			return map[string]any{"content": []map[string]string{{"type": "text", "text": "clicked"}}}
+		case "get_window_state":
+			if wid, _ := args["window_id"].(float64); wid == 20 {
+				return modalStateReply(wid, true)
+			}
+			return map[string]any{
+				"isError": true,
+				"content": []map[string]string{{"type": "text", "text": "window unreadable"}},
+			}
+		case "list_windows":
+			return map[string]any{
+				"content": []any{},
+				"structuredContent": map[string]any{
+					"windows": []map[string]any{
+						{"window_id": 9, "pid": 42, "app_name": "App", "title": "Main", "layer": 0, "is_on_screen": true, "bounds": map[string]any{"x": 0, "y": 25, "width": 1000, "height": 800}},
+						{"window_id": 20, "pid": 42, "app_name": "App", "title": "Confirm Dialog", "layer": 0, "is_on_screen": true, "bounds": map[string]any{"x": 200, "y": 150, "width": 500, "height": 300}},
+					},
+				},
+			}
+		default:
+			return map[string]any{"content": []any{}}
+		}
+	})
+	c6.op = &operation{manager: mgr}
+	c6.permitted = true
+	c6.started = true
+	c6.recordWindowsList(42, []listedWindow{{WindowID: 9, PID: 42, Title: "Main", Layer: 0, IsOnScreen: true}})
+	errBatchOut, err := c6.runActions(t.Context(), json.RawMessage(`{"actions":[{"tool":"click","pid":42,"window_id":9,"x":10,"y":20}]}`))
+	if err != nil {
+		t.Fatalf("runActions with failed trailing read errored: %v", err)
+	}
+	var errBatchMeta struct {
+		Meta struct {
+			ModalWindowIDs []uint32 `json:"modal_window_ids"`
+		} `json:"_meta"`
+	}
+	if err := json.Unmarshal(errBatchOut, &errBatchMeta); err != nil {
+		t.Fatal(err)
+	}
+	if len(errBatchMeta.Meta.ModalWindowIDs) != 2 || errBatchMeta.Meta.ModalWindowIDs[0] != 30 || errBatchMeta.Meta.ModalWindowIDs[1] != 20 {
+		t.Fatalf("expected Layer-8 modal 30 ahead of Layer-0 modal 20 on failed trailing read, got %v (raw=%s)", errBatchMeta.Meta.ModalWindowIDs, errBatchOut)
+	}
+	if !strings.Contains(string(errBatchOut), "Layer8Modal") || panelCalls.Load() != 1 {
+		t.Fatalf("expected Layer-8 panel note attached with 1 modalPanels call (calls=%d), got %s", panelCalls.Load(), errBatchOut)
+	}
+
+	// 7. Failed modalPanels lookup must NOT trigger a second lookup in finishInput or runActions.
+	panelCalls.Store(0)
+	modalPanels = func(context.Context, int) ([]modalPanel, error) {
+		panelCalls.Add(1)
+		return nil, errors.New("osascript timed out")
+	}
+	c7 := newMockSession(t, func(tool string, _ map[string]any) map[string]any {
+		switch tool {
+		case "check_permissions":
+			return map[string]any{"content": []any{}, "structuredContent": map[string]any{"accessibility": true, "screen_recording": true}}
+		case "start_session":
+			return map[string]any{"content": []any{}}
+		case "click":
+			return map[string]any{"content": []map[string]string{{"type": "text", "text": "clicked"}}}
+		case "get_window_state":
+			return map[string]any{
+				"content":           []map[string]string{{"type": "text", "text": "window_id=9 pid=42 snapshot_id=s01 since=s01 since_status=no_change"}},
+				"structuredContent": map[string]any{"snapshot_id": "s01", "since_status": "no_change"},
+			}
+		case "list_windows":
+			return map[string]any{
+				"content": []any{},
+				"structuredContent": map[string]any{
+					"windows": []map[string]any{
+						{"window_id": 9, "pid": 42, "app_name": "App", "title": "Main", "layer": 0, "is_on_screen": true, "bounds": map[string]any{"width": 1000, "height": 800}},
+					},
+				},
+			}
+		default:
+			return map[string]any{"content": []any{}}
+		}
+	})
+	c7.op = &operation{manager: mgr}
+	c7.permitted = true
+	c7.started = true
+	c7.recordWindowsList(42, []listedWindow{{WindowID: 9, PID: 42, Title: "Main", Layer: 0, IsOnScreen: true}})
+	listRaw7, _ := json.Marshal(map[string]any{
+		"content": []map[string]string{{"type": "text", "text": "Listed 1 visible window(s)."}},
+		"structuredContent": map[string]any{
+			"windows": []map[string]any{
+				{"window_id": 9, "pid": 42, "app_name": "App", "title": "Main", "layer": 0, "is_on_screen": true, "bounds": map[string]any{"width": 1000, "height": 800}},
+			},
+		},
+	})
+	if _, err := c7.finishInput(t.Context(), "list_windows", map[string]any{"pid": 42.0}, false, false, "", listRaw7, nil); err != nil {
+		t.Fatal(err)
+	}
+	if panelCalls.Load() != 1 {
+		t.Fatalf("failed list_windows panel lookup must not retry in finishInput; got %d calls", panelCalls.Load())
+	}
+	panelCalls.Store(0)
+	if _, err := c7.finishInput(t.Context(), "click", map[string]any{"pid": 42.0, "window_id": 9.0, "session": "s"}, false, true, "", json.RawMessage(`{"content":[{"type":"text","text":"clicked"}]}`), nil); err != nil {
+		t.Fatal(err)
+	}
+	if panelCalls.Load() != 1 {
+		t.Fatalf("failed click probe panel lookup must not retry in finishInput; got %d calls", panelCalls.Load())
+	}
+	panelCalls.Store(0)
+	if _, err := c7.runActions(t.Context(), json.RawMessage(`{"actions":[{"tool":"click","pid":42,"window_id":9,"x":10,"y":20}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if panelCalls.Load() != 1 {
+		t.Fatalf("failed runActions trailing-read panel lookup must not retry in detectNewOwnedWindows; got %d calls", panelCalls.Load())
+	}
+
+	// 8. Minimized pre-existing document is recorded in winKnown BEFORE filterMacListWindows omits it,
+	//    so un-minimizing it later does not false-positive as NEW_OWNED_WINDOW.
+	modalPanels = func(context.Context, int) ([]modalPanel, error) {
+		return []modalPanel{
+			{WindowID: 13, Title: "Adjust Color", Layer: floatingPanelLayer, Width: 270, Height: 410, Alpha: &opaque},
+		}, nil
+	}
+	c8 := newMockSession(t, func(tool string, _ map[string]any) map[string]any {
+		return map[string]any{
+			"content": []any{},
+			"structuredContent": map[string]any{
+				"windows": []map[string]any{
+					{"window_id": 10, "pid": 50, "app_name": "Preview", "title": "first.png", "layer": 0, "is_on_screen": true, "bounds": map[string]any{"width": 1000, "height": 800}},
+					{"window_id": 11, "pid": 50, "app_name": "Preview", "title": "minimized.png", "layer": 0, "is_on_screen": true, "bounds": map[string]any{"width": 1000, "height": 800}},
+				},
+			},
+		}
+	})
+	preFilterList, _ := json.Marshal(map[string]any{
+		"content": []map[string]string{{"type": "text", "text": "Listed 3 windows."}},
+		"structuredContent": map[string]any{
+			"windows": []map[string]any{
+				{"window_id": 10, "pid": 50, "app_name": "Preview", "title": "first.png", "layer": 0, "z_index": 200, "is_on_screen": true, "bounds": map[string]any{"width": 1000, "height": 800}},
+				{"window_id": 11, "pid": 50, "app_name": "Preview", "title": "minimized.png", "layer": 0, "z_index": 100, "is_on_screen": false, "bounds": map[string]any{"width": 1000, "height": 800}},
+				{"window_id": 12, "pid": 50, "app_name": "cua-driver", "title": "Helper", "layer": 0, "z_index": 50, "is_on_screen": true, "bounds": map[string]any{"width": 200, "height": 200}},
+			},
+		},
+	})
+	filteredOut8, err := c8.finishInput(t.Context(), "list_windows", map[string]any{"app": "Preview"}, false, false, "", preFilterList, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(filteredOut8), "minimized.png") || strings.Contains(string(filteredOut8), "cua-driver") {
+		t.Fatalf("filtered list_windows must omit minimized doc and helper window, got %s", filteredOut8)
+	}
+	if !c8.winKnown[50][10] || !c8.winKnown[50][11] || c8.winKnown[50][12] || c8.winKnown[50][13] {
+		t.Fatalf("expected winKnown[50] to keep visible (10) and minimized (11) docs while excluding helper (12) and layer-3 panel (13), got %+v", c8.winKnown[50])
+	}
+	restoredNotes, _, _ := c8.detectNewOwnedWindows(t.Context(), "darwin", 50.0, 10.0, "s", panelProbeResult{})
+	if len(restoredNotes) != 0 {
+		t.Fatalf("un-minimizing pre-existing document 11 must not emit NEW_OWNED_WINDOW, got %s", restoredNotes)
+	}
+}
+
+func TestMacModalWindowStateDetectionFailClosed(t *testing.T) {
+	// 1. Match only fields bundled cua-driver 0.35.4 emits (AXSheet at depth<=1 in
+	//    elements/tree_markdown, or id=open-panel/save-panel on AXWindow in tree_markdown).
+	for name, tc := range map[string]struct {
+		raw  string
+		want bool
+	}{
+		"ax_sheet_child":       {`{"structuredContent":{"elements":[{"element_index":0,"depth":0,"role":"AXWindow"},{"element_index":1,"depth":1,"parent_index":0,"role":"AXSheet"}]}}`, true},
+		"ax_sheet_after_menu":  {`{"structuredContent":{"elements":[{"element_index":0,"depth":0,"role":"AXMenuBar"},{"element_index":1,"depth":0,"role":"AXWindow"},{"element_index":2,"depth":1,"parent_index":1,"role":"AXSheet"}]}}`, true},
+		"ordinary_doc":         {`{"structuredContent":{"elements":[{"element_index":0,"depth":0,"role":"AXWindow","actions":["raise"]}],"tree_markdown":"- [0] AXWindow \"Main\" [actions=[raise]]"}}`, false},
+		"deep_sheet_ignored":   {`{"structuredContent":{"elements":[{"element_index":0,"depth":0,"role":"AXWindow"},{"element_index":5,"depth":2,"parent_index":2,"role":"AXSheet"}]}}`, false},
+		"degraded_fails":       {`{"structuredContent":{"degraded_reason":"ax_window_unresolved","elements":[{"element_index":0,"depth":0,"role":"AXSheet"}]}}`, false},
+		"is_error_fails":       {`{"isError":true,"structuredContent":{"elements":[{"element_index":0,"depth":0,"role":"AXSheet"}]}}`, false},
+		"tree_sheet":           {`{"structuredContent":{"tree_markdown":"- [0] AXWindow \"Main\"\n  - [1] AXSheet [id=_NS:25]"}}`, true},
+		"tree_open_panel":      {`{"content":[{"type":"text","text":"window_id=9 pid=42 snapshot_id=s1\n- [0] AXWindow \"Open\" [id=open-panel actions=[raise]]"}]}`, true},
+		"both_save_panel_0354": {`{"structuredContent":{"elements":[{"element_index":0,"depth":0,"role":"AXWindow","actions":["raise"]}],"tree_markdown":"- [0] AXWindow \"Save\" [id=save-panel actions=[raise]]"}}`, true},
+		"tree_body_quote":      {`{"structuredContent":{"tree_markdown":"- [0] AXWindow \"Notes\"\n  - [1] AXStaticText = \"AXSheet [id=save-panel]\""}}`, false},
+		"tree_desc_spoof":      {`{"structuredContent":{"tree_markdown":"- [0] AXWindow \"Notes\" (draft [id=open-panel ]) [actions=[raise]]"}}`, false},
+		"tree_depth2_sheet":    {`{"structuredContent":{"tree_markdown":"- [0] AXWindow \"Notes\"\n    - [5] AXSheet"}}`, false},
+		"tree_nested_deep":     {`{"structuredContent":{"tree_markdown":"- [0] AXWindow \"Notes\"\n      - [5] AXSheet"}}`, false},
+	} {
+		if got := isMacModalWindowState(json.RawMessage(tc.raw)); got != tc.want {
+			t.Errorf("isMacModalWindowState(%s) = %v, want %v", name, got, tc.want)
+		}
+	}
+
+	// 2. probeMacLayer0Modal must skip already-observed windows so it never
+	//    invalidates live driver snapshots held by the Agent.
+	var gen atomic.Uint64
+	snaps := newSnapshotRows(&gen)
+	snaps.record(windowRead{Snapshot: "s05", PID: 42, Window: 88, Tree: "- [0] AXWindow \"Observed\""})
+	c := &cuaSession{
+		client:    &mcpClient{done: make(chan struct{})},
+		snapshots: snaps,
+	}
+	if c.probeMacLayer0Modal(t.Context(), 42, 88, "s") {
+		t.Fatal("probeMacLayer0Modal must return false without RPC when window already has a live snapshot baseline")
+	}
+
+	// 3. When a previously observed dialog closes (orderOut:/reused CGWindowID)
+	//    and disappears from winKnown, its snapshot baseline is pruned so a
+	//    subsequent reopen is probed again.
+	clientEnd, driverEnd := net.Pipe()
+	client := &mcpClient{stdin: clientEnd, stdout: clientEnd, done: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
+	go client.read()
+	t.Cleanup(func() { _ = driverEnd.Close(); _ = clientEnd.Close(); <-client.done })
+	var dialogOpen atomic.Bool
+	go func() {
+		dec, enc := json.NewDecoder(driverEnd), json.NewEncoder(driverEnd)
+		for {
+			var req struct {
+				ID     uint64
+				Params struct {
+					Name      string         `json:"name"`
+					Arguments map[string]any `json:"arguments"`
+				} `json:"params"`
+			}
+			if dec.Decode(&req) != nil {
+				return
+			}
+			var reply map[string]any
+			if req.Params.Name == "get_window_state" {
+				reply = map[string]any{
+					"content": []map[string]string{{"type": "text", "text": "window_id=88 pid=42 snapshot_id=s88\n- [0] AXWindow \"Save\" [id=save-panel actions=[raise]]"}},
+					"structuredContent": map[string]any{
+						"snapshot_id":   "s88",
+						"pid":           42,
+						"window_id":     88,
+						"tree_markdown": "- [0] AXWindow \"Save\" [id=save-panel actions=[raise]]",
+						"elements":      []map[string]any{{"element_index": 0, "depth": 0, "role": "AXWindow", "actions": []string{"raise"}}},
+					},
+				}
+			} else {
+				wins := []map[string]any{
+					{"window_id": 7, "pid": 42, "app_name": "TextEdit", "title": "Main", "layer": 0, "is_on_screen": true, "bounds": map[string]any{"width": 900, "height": 600}},
+				}
+				if dialogOpen.Load() {
+					wins = append(wins, map[string]any{
+						"window_id": 88, "pid": 42, "app_name": "TextEdit", "title": "Save", "layer": 0, "is_on_screen": true, "bounds": map[string]any{"width": 520, "height": 340},
+					})
+				}
+				reply = map[string]any{"content": []any{}, "structuredContent": map[string]any{"windows": wins}}
+			}
+			if enc.Encode(map[string]any{"id": req.ID, "result": reply}) != nil {
+				return
+			}
+		}
+	}()
+	c.client = client
+	c.recordWindowsList(42, []listedWindow{
+		{WindowID: 7, PID: 42, Title: "Main", IsOnScreen: true},
+		{WindowID: 88, PID: 42, Title: "Save", IsOnScreen: true},
+	})
+	// Dialog 88 closes after an action inside dialog 88 itself (currentWindow == 88)
+	// and disappears from list_windows -> baseline must be pruned, and targeting a
+	// layer-3 floating panel (7299) must not inject it into winKnown[42].
+	dialogOpen.Store(false)
+	c.detectNewOwnedWindows(t.Context(), "darwin", 42.0, 88.0, "s", panelProbeResult{attempted: true, ok: true})
+	if snaps.hasBaseline(42.0, 88.0) {
+		t.Fatal("expected snapshot baseline for closed dialog 88 to be pruned")
+	}
+	c.detectNewOwnedWindows(t.Context(), "darwin", 42.0, 7299.0, "s", panelProbeResult{attempted: true, ok: true})
+	if c.winKnown[42][7299] {
+		t.Fatalf("targeting floating panel 7299 must not inject it into winKnown[42]: %+v", c.winKnown[42])
+	}
+	// Dialog 88 reopens with the same CGWindowID -> probe must run and confirm save-panel.
+	dialogOpen.Store(true)
+	_, reopenedIDs, _ := c.detectNewOwnedWindows(t.Context(), "darwin", 42.0, 7.0, "s", panelProbeResult{attempted: true, ok: true})
+	if len(reopenedIDs) != 1 || reopenedIDs[0] != 88 {
+		t.Fatalf("expected reopened reused-CGWindowID save-panel 88 to be confirmed, got %v", reopenedIDs)
+	}
+}
+
+func TestBatchReadExplicitScreenshotUnchangedDetectionCrossPlatform(t *testing.T) {
+	var gen atomic.Uint64
+	snaps := newSnapshotRows(&gen)
+	snaps.record(windowRead{Snapshot: "s01", PID: 42, Window: 7, Tree: "- [1] Button \"Print\"\n- [2] Button \"Cancel\""})
+	// A subsequent no_change read must preserve remembered rows in snapshotRows.
+	snaps.record(windowRead{Snapshot: "s02", PID: 42, Window: 7, Since: "s01", Status: "no_change"})
+	c := &cuaSession{op: &operation{}, snapshots: snaps}
+	c.recordWindowsList(42, []listedWindow{{WindowID: 7, PID: 42, Title: "Main", IsOnScreen: true}})
+
+	prevRows := c.currentWindowRows(42.0, 7.0)
+	if len(prevRows) != 2 {
+		t.Fatalf("expected 2 preserved rows after no_change snapshot, got %+v", prevRows)
+	}
+
+	// Explicit full read without since_status (clickMany({screenshot: true}) on Windows or macOS)
+	// with identical AX rows sets wasUnchanged=true and enables owned-window probing.
+	unchangedProbe := &batchReadProbe{prevRows: prevRows}
+	unchangedReply, _ := json.Marshal(map[string]any{
+		"content": []map[string]string{{"type": "text", "text": "window_id=7 pid=42 snapshot_id=s03\n- [1] Button \"Print\"\n- [2] Button \"Cancel\""}},
+		"structuredContent": map[string]any{
+			"snapshot_id":   "s03",
+			"tree_markdown": "- [1] Button \"Print\"\n- [2] Button \"Cancel\"",
+		},
+	})
+	unchangedProbe.observe(unchangedReply, nil)
+	if !unchangedProbe.wasUnchanged {
+		t.Fatal("explicit full read with identical AX rows must set wasUnchanged=true")
+	}
+	for _, platform := range []string{"windows", "darwin"} {
+		if !c.shouldProbeOwnedWindows(platform, "run_actions", 42.0, unchangedProbe.readUnavailable, unchangedProbe.wasReindexed, unchangedProbe.wasUnchanged) {
+			t.Fatalf("shouldProbeOwnedWindows(%s) must be true on unchanged explicit screenshot batch read", platform)
+		}
+	}
+
+	// Explicit full read with changed AX rows sets wasUnchanged=false and skips probing.
+	changedProbe := &batchReadProbe{prevRows: prevRows}
+	changedReply, _ := json.Marshal(map[string]any{
+		"content": []map[string]string{{"type": "text", "text": "window_id=7 pid=42 snapshot_id=s04\n- [1] Button \"Printing...\"\n- [2] Button \"Cancel\""}},
+		"structuredContent": map[string]any{
+			"snapshot_id":   "s04",
+			"tree_markdown": "- [1] Button \"Printing...\"\n- [2] Button \"Cancel\"",
+		},
+	})
+	changedProbe.observe(changedReply, nil)
+	if changedProbe.wasUnchanged {
+		t.Fatal("explicit full read with changed AX rows must leave wasUnchanged=false")
+	}
+	for _, platform := range []string{"windows", "darwin"} {
+		if c.shouldProbeOwnedWindows(platform, "run_actions", 42.0, changedProbe.readUnavailable, changedProbe.wasReindexed, changedProbe.wasUnchanged) {
+			t.Fatalf("shouldProbeOwnedWindows(%s) must be false when explicit screenshot batch read changed", platform)
+		}
 	}
 }

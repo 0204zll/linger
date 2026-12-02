@@ -3,6 +3,7 @@ package localtools
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -96,15 +97,21 @@ func (s *snapshotRows) record(read windowRead) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	text := read.Tree
-	if read.Status == "diff" {
+	if read.Status == "no_change" && text == "" {
+		baseID := read.Since
+		if baseID == "" {
+			baseID = s.current[window].id
+		}
+		if base, ok := s.reads[baseID]; ok && base.window == window {
+			maps.Copy(rows, base.rows)
+		}
+	} else if read.Status == "diff" {
 		text = read.Diff
 		// Rows a diff does not list keep their index, unless Cua's
 		// "reindexed:" line, the only sign it gives, says the indices
 		// shifted.
 		if base, ok := s.reads[read.Since]; ok && base.window == window && !strings.Contains(read.Diff, "reindexed:") {
-			for index, row := range base.rows {
-				rows[index] = row
-			}
+			maps.Copy(rows, base.rows)
 		}
 	}
 	for _, line := range strings.Split(text, "\n") {
@@ -252,6 +259,64 @@ func (s *snapshotRows) hasBaseline(pid, window any) bool {
 	defer s.mu.Unlock()
 	current, ok := s.current[key]
 	return ok && current.id != ""
+}
+
+// forgetWindow removes the recorded current snapshot for (pid, window) when
+// the window disappears from list_windows, so a reused CGWindowID that later
+// reopens is not treated as already observed.
+func (s *snapshotRows) forgetWindow(pid, window any) {
+	if s == nil {
+		return
+	}
+	key := windowSnapshotKey(pid, window)
+	if key == "" {
+		return
+	}
+	s.mu.Lock()
+	delete(s.current, key)
+	s.mu.Unlock()
+}
+
+// currentRows returns a copy of the latest remembered tree rows for
+// (pid, window), or nil when none are available.
+func (s *snapshotRows) currentRows(pid, window any) map[string]string {
+	if s == nil {
+		return nil
+	}
+	key := windowSnapshotKey(pid, window)
+	if key == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current, ok := s.current[key]
+	if !ok || current.id == "" {
+		return nil
+	}
+	read, ok := s.reads[current.id]
+	if !ok || len(read.rows) == 0 {
+		return nil
+	}
+	return maps.Clone(read.rows)
+}
+
+// parseSnapshotRows extracts index->row entries from a full accessibility tree
+// markdown string using the same normalization as snapshotRows.record.
+func parseSnapshotRows(text string) map[string]string {
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	rows := map[string]string{}
+	for _, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimLeft(line, " ")
+		if index, row, ok := snapshotRow(trimmed); ok {
+			rows[index] = row
+		}
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	return rows
 }
 
 func windowSnapshotKey(pid, window any) string {

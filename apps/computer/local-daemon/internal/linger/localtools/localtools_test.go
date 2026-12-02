@@ -2233,6 +2233,9 @@ func TestLocalToolCuaMacEverydayChromeOpensTheComputersWindowAndTakesNoKeys(t *t
 	if !strings.Contains(string(result), `"window_id":12`) || !strings.Contains(string(result), "takes no keys") {
 		t.Fatalf("result=%s, want the new window 12 that shows the site, and the note", result)
 	}
+	if !c.hasWinKnown(42.0) || !c.winKnown[42][9] || !c.winKnown[42][11] || !c.winKnown[42][12] {
+		t.Fatalf("launchEverydayChrome must seed winKnown baseline for all windows of pid 42 (9, 11, 12), got %+v", c.winKnown[42])
+	}
 	if own, err := c.isAgentChrome(t.Context(), float64(42), float64(12)); err != nil || !own {
 		t.Fatalf("own=%v err=%v, want window 12 as the Computer's", own, err)
 	}
@@ -2649,12 +2652,12 @@ func TestLocalToolCuaCodexOptimizations(t *testing.T) {
 		c := &cuaSession{op: &operation{}, client: client, snapshots: snaps}
 
 		// First withWindowState uses since:"latest" because baseline s01 exists.
-		out1 := c.withWindowState(t.Context(), "click", map[string]any{"pid": 42.0, "window_id": 7.0, "session": "s"}, json.RawMessage(`{"content":[{"type":"text","text":"clicked"}]}`), "")
+		out1, _, _ := c.withWindowState(t.Context(), "click", map[string]any{"pid": 42.0, "window_id": 7.0, "session": "s"}, json.RawMessage(`{"content":[{"type":"text","text":"clicked"}]}`), "")
 		if !strings.Contains(string(out1), "since_status=diff") || len(seenReads) != 1 || seenReads[0]["since"] != "latest" {
 			t.Fatalf("expected delta readback, got out=%s reads=%v", out1, seenReads)
 		}
 		// Second withWindowState sees reindexed: and falls back cleanly to a full read.
-		out2 := c.withWindowState(t.Context(), "click", map[string]any{"pid": 42.0, "window_id": 7.0, "session": "s"}, json.RawMessage(`{"content":[{"type":"text","text":"clicked"}]}`), "")
+		out2, _, _ := c.withWindowState(t.Context(), "click", map[string]any{"pid": 42.0, "window_id": 7.0, "session": "s"}, json.RawMessage(`{"content":[{"type":"text","text":"clicked"}]}`), "")
 		if !strings.Contains(string(out2), "snapshot_id=s04") || len(seenReads) != 3 || seenReads[1]["since"] != "latest" || seenReads[2]["since"] != nil {
 			t.Fatalf("expected full fallback on reindexed delta, got out=%s reads=%v", out2, seenReads)
 		}
@@ -2664,7 +2667,7 @@ func TestLocalToolCuaCodexOptimizations(t *testing.T) {
 		if c.shouldProbeOwnedWindows("windows", "click", 42.0, true, false, false) {
 			t.Fatal("shouldProbeOwnedWindows should require a list_windows baseline")
 		}
-		if notes := c.detectNewOwnedWindows(t.Context(), "windows", 42.0, 7.0, "s"); len(notes) != 0 {
+		if notes, _, _ := c.detectNewOwnedWindows(t.Context(), "windows", 42.0, 7.0, "s", panelProbeResult{}); len(notes) != 0 {
 			t.Fatalf("expected no probe without list_windows baseline, got %s", notes)
 		}
 
@@ -2678,19 +2681,20 @@ func TestLocalToolCuaCodexOptimizations(t *testing.T) {
 		}
 		if !c.shouldProbeOwnedWindows("windows", "hotkey", 42.0, false, false, true) ||
 			!c.shouldProbeOwnedWindows("windows", "click", 42.0, false, true, false) ||
-			!c.shouldProbeOwnedWindows("windows", "press_key", 42.0, true, false, false) {
+			!c.shouldProbeOwnedWindows("windows", "press_key", 42.0, true, false, false) ||
+			!c.shouldProbeOwnedWindows("darwin", "click", 42.0, false, false, true) {
 			t.Fatal("expected probe on unchanged, reindexed, or unavailable readback")
 		}
 
-		notes1 := c.detectNewOwnedWindows(t.Context(), "windows", 42.0, 7.0, "s")
+		notes1, _, _ := c.detectNewOwnedWindows(t.Context(), "windows", 42.0, 7.0, "s", panelProbeResult{})
 		if len(notes1) != 1 || !strings.Contains(string(notes1[0]), `NEW_OWNED_WINDOW window_id=88 title=\"Save As\"`) {
 			t.Fatalf("expected NEW_OWNED_WINDOW note, got %s", notes1)
 		}
-		if notes2 := c.detectNewOwnedWindows(t.Context(), "windows", 42.0, 7.0, "s"); len(notes2) != 0 {
+		if notes2, _, _ := c.detectNewOwnedWindows(t.Context(), "windows", 42.0, 7.0, "s", panelProbeResult{}); len(notes2) != 0 {
 			t.Fatalf("expected no duplicate NEW_OWNED_WINDOW note, got %s", notes2)
 		}
-		if nonWin := c.detectNewOwnedWindows(t.Context(), "darwin", 42.0, 7.0, "s"); len(nonWin) != 0 {
-			t.Fatalf("non-windows should not emit owned notes: %s", nonWin)
+		if nonSupported, _, _ := c.detectNewOwnedWindows(t.Context(), "linux", 42.0, 7.0, "s", panelProbeResult{}); len(nonSupported) != 0 {
+			t.Fatalf("linux should not emit owned notes: %s", nonSupported)
 		}
 	})
 
@@ -2757,7 +2761,7 @@ func TestLocalToolCuaCodexOptimizations(t *testing.T) {
 			})
 			op.reads.observe(initialReply)
 			c := &cuaSession{op: op, client: client, snapshots: snaps}
-			out := c.withWindowState(t.Context(), "set_value", args, json.RawMessage(`{"content":[{"type":"text","text":"value set"}]}`), "")
+			out, _, _ := c.withWindowState(t.Context(), "set_value", args, json.RawMessage(`{"content":[{"type":"text","text":"value set"}]}`), "")
 			return string(out), int(rpcCount.Load())
 		}
 

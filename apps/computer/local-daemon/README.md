@@ -962,17 +962,35 @@ and following open modal dialogs via structured `_meta.modal_window_ids`
 metadata), or `ui.window(pid, window_id)` for a specific macOS or Windows
 window. Use `ui.computer.list_windows({app: appName})` to discover a named
 window and check its title (on macOS, tiny `<=40px` helper overlays are stripped
-alongside driver/ScreenCaptureKit helpers). `await ui.page(url)` navigates and
-returns the observation itself (supporting `text`, `observe()`, `click`, `type`,
-`select`, `fill`, and `screenshot()`); `await ui.window(pid, window_id).observe(opts?)`
+alongside driver/ScreenCaptureKit helpers, and filtered `list_windows({pid|app})`
+calls also include visible named layer-3 floating utility panels such as
+`Adjust Color` while `ui.app()` keeps preferring ordinary layer-0 windows).
+`await ui.page(url)` navigates and returns the observation itself (supporting
+`text`, `url`, `title`, `observe()`, `click`, `type`, `select`, `fill`, and
+`screenshot()`); `await ui.window(pid, window_id).observe(opts?)`
 and `await view.observe(opts?)` return the visible text and actions (`text`,
 `observe(opts?)`, `click`, `clickMany`, `type`, `setValue`, `paste`, `press`,
 `hotkey`, and `screenshot()`), while `ui.window(pid, window_id).screenshot()`
 also captures a display-only screenshot directly without requiring a prior
 `observe()`. `view.click(...)` accepts `(role, name)`, numeric index `n`, or
-logical window coordinates `{x, y}` / `[x, y]`; `view.clickMany(targets, opts?)`
-batches up to 20 clicks per `run_actions` call with one final readback (pass
-`{screenshot: true}` for a final image). `observe({screenshot: true})` attaches
+logical window coordinates `{x, y}` / `[x, y]` with optional `{visual, delivery_mode}`;
+`view.clickMany(targets, opts?)` batches up to 20 clicks per `run_actions` call
+with one final readback (pass `{screenshot: true}` for a final image). On both
+macOS and Windows, post-input unchanged/reindexed/unavailable readbacks (on both
+single inputs and `run_actions` batches — including explicit-screenshot full
+readbacks — seeded from `list_windows` and `launch_app`, including `agent_browser`)
+probe for newly opened same-PID windows (including named non-helper macOS
+layer-3 floating panels, tracked independently from unfiltered window lists;
+newly opened layer-0 windows enter `_meta.modal_window_ids` only when an
+unobserved shallow `cua-driver` `get_window_state` probe confirms top-level
+`AXSheet` or `id=open-panel`/`id=save-panel` semantics — failing closed on
+generic layer-0 dialogs and ordinary document windows, which still emit
+`NEW_OWNED_WINDOW` — while confirmed layer-8 modal panels always take
+precedence). Filtered
+macOS `list_windows` records known ordinary windows (including minimized ones)
+and merges visible floating panels before off-screen filtering, and
+`bring_to_front` overlay recovery fails closed if modal panel probing fails or
+no verified overlay/floating panel sits above the target window. `observe({screenshot: true})` attaches
 both the accessibility tree and screenshot; after an unfiltered read within the
 same `ui_exec` turn, subsequent unfiltered `observe()` calls automatically pass
 `since: "latest"` (pass `{full: true}` to force a full tree). Returning an

@@ -1951,3 +1951,115 @@ return { wid: app.windowId, img: shot.content[0].image_id };
 		t.Fatalf("ui.app({urls}) left stale window cached: %s", res10.Value)
 	}
 }
+
+func TestWindowClickDeliveryModeLayerZeroPreferenceAndPageURLTitle(t *testing.T) {
+	var calls []string
+	snapCount := 0
+	r := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		calls = append(calls, c.Namespace+"."+c.Method+":"+string(c.Arguments))
+		switch c.Namespace + "." + c.Method {
+		case "computer.list_windows":
+			// Floating Layer-3 panel has higher z_index than Layer-0 main window.
+			return json.RawMessage(`{"content":[{"type":"text","text":"Listed 2 visible window(s) (including 1 floating panel(s))."}],"structuredContent":{"windows":[{"pid":59955,"window_id":7299,"app_name":"Preview","title":"Adjust Color","layer":3,"z_index":400,"is_on_screen":true,"bounds":{"width":270,"height":410}},{"pid":59955,"window_id":7283,"app_name":"Preview","title":"sample.png","layer":0,"z_index":200,"is_on_screen":true,"bounds":{"width":1152,"height":832}}]}}`), nil
+		case "computer.get_window_state":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=7283 pid=59955 snapshot_id=s01\n- [1] AXButton \"Save\""}]}`), nil
+		case "computer.click":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=7283 pid=59955 snapshot_id=s02\n- [1] AXButton \"Save\""}]}`), nil
+		case "browser.snapshot":
+			snapCount++
+			switch snapCount {
+			case 1:
+				return json.RawMessage(`{"content":[{"type":"text","text":"### Page\n- Page URL: https://news.ycombinator.com/\n- Page Title: Hacker News\n### Snapshot\n` + "```yaml\\n- link \\\"Top\\\" [ref=e1]\\n```" + `"}]}`), nil
+			case 2:
+				// Empty Page Title immediately followed by ### Snapshot must stay empty (not cross newline).
+				return json.RawMessage(`{"content":[{"type":"text","text":"### Page\n- Page URL: https://example.com/\n- Page Title:\n### Snapshot\n` + "```yaml\\n- link \\\"More\\\" [ref=e1]\\n```" + `"}]}`), nil
+			case 3:
+				// Empty Page URL followed by Page Title must stay empty.
+				return json.RawMessage(`{"content":[{"type":"text","text":"### Page\n- Page URL:\n- Page Title: Blank URL\n### Snapshot\n` + "```yaml\\n- link \\\"X\\\" [ref=e1]\\n```" + `"}]}`), nil
+			default:
+				// Explicit empty structuredContent metadata must take precedence over non-empty text headers.
+				return json.RawMessage(`{"content":[{"type":"text","text":"### Page\n- Page URL: https://stale.invalid/\n- Page Title: Stale Header\n### Snapshot\n` + "```yaml\\n- link \\\"Y\\\" [ref=e1]\\n```" + `"}],"structuredContent":{"url":"","title":""}}`), nil
+			}
+		default:
+			return nil, errors.New("unexpected call: " + c.Namespace + "." + c.Method)
+		}
+	}, Limits{})
+
+	res := execute(t, r, `
+const app = await ui.app("Preview");
+let v = await app.observe();
+let badModeErr = "";
+try { await v.click({x: 10, y: 20}, {delivery_mode: "invalid"}); } catch (e) { badModeErr = e.message; }
+v = await v.click({x: 1142, y: 49}, {delivery_mode: "foreground", visual: "always"});
+v = await v.click("AXButton", "Save", {delivery_mode: "background"});
+const p = await ui.page();
+const pEmptyTitle = await ui.page();
+const pEmptyURL = await ui.page();
+const pStructuredEmpty = await ui.page();
+return {
+  wid: app.windowId,
+  badModeErr,
+  pageUrl: p.url,
+  pageTitle: p.title,
+  emptyTitleUrl: pEmptyTitle.url,
+  emptyTitle: pEmptyTitle.title,
+  emptyUrl: pEmptyURL.url,
+  emptyUrlTitle: pEmptyURL.title,
+  structuredEmptyUrl: pStructuredEmpty.url,
+  structuredEmptyTitle: pStructuredEmpty.title,
+};
+`)
+	if !strings.Contains(string(res.Value), `"wid":7283`) ||
+		!strings.Contains(string(res.Value), `Unsupported window delivery_mode`) ||
+		!strings.Contains(string(res.Value), `"pageUrl":"https://news.ycombinator.com/"`) ||
+		!strings.Contains(string(res.Value), `"pageTitle":"Hacker News"`) ||
+		!strings.Contains(string(res.Value), `"emptyTitleUrl":"https://example.com/"`) ||
+		!strings.Contains(string(res.Value), `"emptyTitle":""`) ||
+		!strings.Contains(string(res.Value), `"emptyUrl":""`) ||
+		!strings.Contains(string(res.Value), `"emptyUrlTitle":"Blank URL"`) ||
+		!strings.Contains(string(res.Value), `"structuredEmptyUrl":""`) ||
+		!strings.Contains(string(res.Value), `"structuredEmptyTitle":""`) {
+		t.Fatalf("unexpected result: %s (calls=%v)", res.Value, calls)
+	}
+	joined := strings.Join(calls, "\n")
+	if !strings.Contains(joined, `"delivery_mode":"foreground"`) || !strings.Contains(joined, `"delivery_mode":"background"`) {
+		t.Fatalf("expected delivery_mode forwarded on both clicks, calls=%v", calls)
+	}
+
+	// Verify ui.page(url) same-URL cache check uses current.url (structuredContent.url),
+	// not stale "- Page URL:" text headers.
+	navCount := 0
+	snapSeq := 0
+	rPage := nodeRuntime(t, func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Namespace + "." + c.Method {
+		case "browser.navigate":
+			navCount++
+			return json.RawMessage(`{"content":[{"type":"text","text":"navigated"}]}`), nil
+		case "browser.snapshot":
+			snapSeq++
+			switch snapSeq {
+			case 1:
+				return json.RawMessage(`{"content":[{"type":"text","text":"### Snapshot\n` + "```yaml\\n- link \\\"A\\\" [ref=e1]\\n```" + `"}],"structuredContent":{"url":"https://example.com/","title":"Example"}}`), nil
+			case 2:
+				// Structured-only snapshot matching target URL must reuse page without redundant navigate.
+				return json.RawMessage(`{"content":[{"type":"text","text":"### Snapshot\n` + "```yaml\\n- link \\\"A\\\" [ref=e1]\\n```" + `"}],"structuredContent":{"url":"https://example.com/","title":"Example"}}`), nil
+			case 3:
+				// Structured URL differs from stale text header -> MUST navigate rather than skip!
+				return json.RawMessage(`{"content":[{"type":"text","text":"### Page\n- Page URL: https://example.com/\n### Snapshot\n` + "```yaml\\n- link \\\"B\\\" [ref=e1]\\n```" + `"}],"structuredContent":{"url":"https://other.invalid/","title":"Other"}}`), nil
+			default:
+				return json.RawMessage(`{"content":[{"type":"text","text":"### Snapshot\n` + "```yaml\\n- link \\\"C\\\" [ref=e1]\\n```" + `"}],"structuredContent":{"url":"https://example.com/","title":"Example"}}`), nil
+			}
+		default:
+			return nil, errors.New("unexpected call: " + c.Namespace + "." + c.Method)
+		}
+	}, Limits{})
+	resPage := execute(t, rPage, `
+const p1 = await ui.page("https://example.com/");
+const p2 = await ui.page("https://example.com/");
+const p3 = await ui.page("https://example.com/");
+return { u1: p1.url, u2: p2.url, u3: p3.url };
+`)
+	if navCount != 2 || !strings.Contains(string(resPage.Value), `"u3":"https://example.com/"`) {
+		t.Fatalf("expected 2 navigates (initial + mismatch on structured url, skipping redundant structured-only reload), navCount=%d val=%s", navCount, resPage.Value)
+	}
+}
