@@ -206,10 +206,10 @@ func (s *Service) ExecuteTenantAgentUpdate(
 	if err != nil {
 		return httpapi.TenantAgent{}, err
 	}
-	s.NotifyAgentRegistrationChanged(ctx, row.AgentManagementID.String)
-	for _, managementID := range syncedAgentIDs {
-		s.NotifyAgentRegistrationChanged(ctx, managementID)
-	}
+	notifiedIDs := make([]string, 0, 1+len(syncedAgentIDs))
+	notifiedIDs = append(notifiedIDs, row.AgentManagementID.String)
+	notifiedIDs = append(notifiedIDs, syncedAgentIDs...)
+	s.NotifyAgentRegistrationsChanged(ctx, notifiedIDs)
 	return agent, nil
 }
 

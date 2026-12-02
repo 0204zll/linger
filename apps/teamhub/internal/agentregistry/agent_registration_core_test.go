@@ -1,7 +1,11 @@
 package agentregistry
 
 import (
+	"context"
+	"errors"
+	"slices"
 	"testing"
+	"time"
 
 	httpapi "github.com/simplexai-labs/linger/contracts-go/teamhubpublic"
 )
@@ -45,5 +49,42 @@ func TestNormalizeAgentSkillRegistrationsSortsAndRejectsDuplicates(t *testing.T)
 		{Name: "b", SkillId: "simplexai_taste", ManifestVersion: "1.0.0"},
 	}); err == nil {
 		t.Fatal("want duplicate skill_id rejected")
+	}
+}
+
+type stubAgentManagement struct {
+	notify func(ctx context.Context, agentID string) error
+}
+
+func (s stubAgentManagement) NotifyAgentRegistrationChanged(ctx context.Context, agentID string) error {
+	return s.notify(ctx, agentID)
+}
+
+func TestNotifyAgentRegistrationsChangedSharesOneBoundedDeadline(t *testing.T) {
+	var called []string
+	var deadlines []time.Time
+	svc := &Service{
+		agentManagement: stubAgentManagement{
+			notify: func(ctx context.Context, agentID string) error {
+				called = append(called, agentID)
+				if deadline, ok := ctx.Deadline(); ok {
+					deadlines = append(deadlines, deadline)
+				}
+				if agentID == "agent-1" {
+					return errors.New("transient error")
+				}
+				<-ctx.Done()
+				return ctx.Err()
+			},
+		},
+	}
+
+	svc.notifyAgentRegistrationsChangedWithTimeout(t.Context(), []string{"", "agent-1", "agent-2", "agent-3"}, 40*time.Millisecond)
+
+	if !slices.Equal(called, []string{"agent-1", "agent-2"}) {
+		t.Fatalf("called=%v want [agent-1 agent-2] (agent-3 should stop after shared deadline)", called)
+	}
+	if len(deadlines) != 2 || !deadlines[0].Equal(deadlines[1]) {
+		t.Fatalf("expected one shared deadline across notifications, got %v", deadlines)
 	}
 }

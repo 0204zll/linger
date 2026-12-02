@@ -1301,11 +1301,34 @@ function Library({
       setAssignError(busyMessage);
     }
     if (!targets.length) return;
-    void Promise.allSettled(
-      targets.map((agent) =>
-        applyAgentAssignment({ agent, piModel, preserveError: true }),
-      ),
-    ).then((results) => {
+    void (async () => {
+      const results: PromiseSettledResult<unknown>[] = [];
+      let remaining = targets;
+      // Switch Another Me first so TeamHub syncs follower Agents before their
+      // own requests arrive, avoiding a lock race that would detach followers.
+      if (targets[0]?.isAnotherMe) {
+        const [first, ...rest] = targets;
+        remaining = rest;
+        try {
+          const value = await applyAgentAssignment({
+            agent: first,
+            piModel,
+            preserveError: true,
+          });
+          results.push({ status: "fulfilled", value });
+        } catch (reason) {
+          results.push({ status: "rejected", reason });
+        }
+      }
+      if (remaining.length) {
+        results.push(
+          ...(await Promise.allSettled(
+            remaining.map((agent) =>
+              applyAgentAssignment({ agent, piModel, preserveError: true }),
+            ),
+          )),
+        );
+      }
       const failedNames = targets
         .filter((_, index) => results[index]?.status === "rejected")
         .map((agent) => agent.name);
@@ -1323,7 +1346,7 @@ function Library({
             })
           : (busyMessage ?? failureMessage);
       if (combined) setAssignError(combined);
-    });
+    })();
   }, [
     applyAgentAssignment,
     assignableAgents,

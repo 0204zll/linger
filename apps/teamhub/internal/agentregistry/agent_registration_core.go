@@ -92,18 +92,51 @@ func writableWorkspaceGrantExists(raw []byte, grantID string) bool {
 	return false
 }
 
+const agentRegistrationNotifyTimeout = 10 * time.Second
+
 // NotifyAgentRegistrationChanged wakes Agent Service after a committed
 // registration change. The row is already authoritative: Agent Service reads
 // it again at the Agent's next Run, so a lost wake-up only delays stopping
 // stale Contexts and removing a revoked Agent's Runner.
 func (s *Service) NotifyAgentRegistrationChanged(ctx context.Context, agentManagementID string) {
-	if s.agentManagement == nil || agentManagementID == "" {
+	s.NotifyAgentRegistrationsChanged(ctx, []string{agentManagementID})
+}
+
+// NotifyAgentRegistrationsChanged wakes Agent Service for a batch of committed
+// registration changes under one shared bounded deadline, stopping once that
+// deadline expires so an unreachable Agent Service cannot stall the caller by
+// multiplying timeouts across every updated Agent.
+func (s *Service) NotifyAgentRegistrationsChanged(ctx context.Context, agentManagementIDs []string) {
+	if s.agentManagement == nil || len(agentManagementIDs) == 0 {
 		return
 	}
-	notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	s.notifyAgentRegistrationsChangedWithTimeout(ctx, agentManagementIDs, agentRegistrationNotifyTimeout)
+}
+
+func (s *Service) notifyAgentRegistrationsChangedWithTimeout(ctx context.Context, agentManagementIDs []string, timeout time.Duration) {
+	if s.agentManagement == nil || len(agentManagementIDs) == 0 {
+		return
+	}
+	notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
-	if err := s.agentManagement.NotifyAgentRegistrationChanged(notifyCtx, agentManagementID); err != nil {
-		s.logger.Warn("agent_registration.notify_failed", "agent_management_id", agentManagementID, "error", err)
+	for _, agentManagementID := range agentManagementIDs {
+		if agentManagementID == "" {
+			continue
+		}
+		if notifyCtx.Err() != nil {
+			if s.logger != nil {
+				s.logger.Warn("agent_registration.notify_deadline_exceeded", "agent_management_id", agentManagementID, "error", notifyCtx.Err())
+			}
+			return
+		}
+		if err := s.agentManagement.NotifyAgentRegistrationChanged(notifyCtx, agentManagementID); err != nil {
+			if s.logger != nil {
+				s.logger.Warn("agent_registration.notify_failed", "agent_management_id", agentManagementID, "error", err)
+			}
+			if notifyCtx.Err() != nil {
+				return
+			}
+		}
 	}
 }
 

@@ -1878,6 +1878,87 @@ describe("LocalModelsPage", () => {
     );
   });
 
+  it("awaits Another Me before switching other Agents during Make room handoff", async () => {
+    const mac = withModel(macView(), "llama3.3-70b:Q4_K_M", {
+      pi_model: "localmodels-library/llama3.3-70b",
+    });
+    const fixture = setup([mac]);
+    enableReadyPi(fixture);
+    fixture.runtime.seed.tenantAgents = fixture.runtime.seed.tenantAgents.map(
+      (agent) =>
+        agent.actor.id === "actor-delegate" || agent.actor.id === "actor-codex"
+          ? {
+              ...agent,
+              runtime: {
+                model: "localmodels-library/gpt-oss-20b",
+                placement: {
+                  computer_id: "computer-mac",
+                  runtime_type: "pi",
+                  type: "local",
+                  workspace_grant_id: "grant-linger-workspace",
+                },
+              },
+            }
+          : agent,
+    );
+    const patchedOrder: string[] = [];
+    let releaseDelegate!: () => void;
+    fixture.runtime.server.on(
+      "PATCH",
+      "/v0/tenants/{tenantId}/agents/{agentId}",
+      ({ body, params }) => {
+        const agentId = params.agentId!;
+        patchedOrder.push(agentId);
+        const existing = fixture.runtime.seed.tenantAgents.find(
+          (item) => item.actor.id === agentId,
+        )!;
+        const updated = {
+          ...existing,
+          configuration_revision: existing.configuration_revision + 1,
+          runtime:
+            (body as { runtime?: typeof existing.runtime })?.runtime ??
+            existing.runtime,
+        };
+        if (agentId === "actor-delegate") {
+          return new Promise((resolve) => {
+            releaseDelegate = () => resolve(updated);
+          });
+        }
+        return updated;
+      },
+    );
+
+    await renderPage(fixture, "?computer=computer-mac");
+    await findModels();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Retry Llama 3.3 70B" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Make room to load" });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Unload and load" }),
+    );
+    await waitFor(() => expect(fixture.actions).toHaveLength(1));
+
+    publishSnapshot(
+      fixture,
+      withModel(mac, "llama3.3-70b:Q4_K_M", {
+        endpoint: { base_url: "http://127.0.0.1:18100/v1" },
+        state: "loaded",
+      }),
+    );
+
+    // Only Another Me is dispatched first; other Agents wait until it settles.
+    await waitFor(() => expect(patchedOrder).toEqual(["actor-delegate"]));
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(patchedOrder).toEqual(["actor-delegate"]);
+
+    releaseDelegate();
+    await waitFor(() =>
+      expect(patchedOrder).toEqual(["actor-delegate", "actor-codex"]),
+    );
+  });
+
   it("explains when an Agent becomes busy before a Make room replacement model finishes loading", async () => {
     const baseMac = withModel(macView(), "llama3.3-70b:Q4_K_M", {
       pi_model: "localmodels-library/llama3.3-70b",

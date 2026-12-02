@@ -219,9 +219,7 @@ func (s *Service) SwitchComputerRuntime(ctx context.Context, input ComputerRunti
 	if err := tx.Commit(ctx); err != nil {
 		return ComputerRuntimeSwitchResult{}, err
 	}
-	for _, agentID := range updated {
-		s.NotifyAgentRegistrationChanged(ctx, agentID)
-	}
+	s.NotifyAgentRegistrationsChanged(ctx, updated)
 	result.UpdatedAgents = len(updated)
 	return result, nil
 }
