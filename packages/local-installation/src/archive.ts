@@ -106,7 +106,7 @@ export async function extractArchiveFallback(
         signal?.throwIfAborted();
         return true;
       },
-      { strip },
+      { strip, signal },
     );
     return;
   }
