@@ -297,8 +297,56 @@ describe("bounded per-subject calendar recovery", () => {
     const scheduler = new MemoryScheduler(
       config,
       daily(async (task) => {
-        if (task.memorySubjectKey) throw new DailyModelDeadlineError(64_814);
-        // The first attempt discovers which subject needs the scoped retries.
+        if (task.memorySubjectKey === "agent_other") {
+          throw new Error("unavailable");
+        }
+        if (task.memorySubjectKey === "agent_bad") {
+          throw new DailyModelDeadlineError(64_814);
+        }
+        // The first attempt discovers which subjects need the scoped retries.
+        recordSubjectFailure({
+          memory_subject_key: "agent_other",
+          error: "unavailable",
+        });
+        recordSubjectFailure({
+          memory_subject_key: "agent_bad",
+          error: "unavailable",
+        });
+      }),
+      undefined,
+      file,
+    );
+    let at = start.getTime();
+    for (const delay of [0, 15_000, 60_000, 180_000, 600_000, 3_600_000]) {
+      at += delay;
+      scheduler.runDueTasks(new Date(at));
+      await scheduler.idle();
+    }
+    const restored = new MemoryScheduler(
+      config,
+      daily(async () => {}),
+      undefined,
+      file,
+    );
+    restored.runDueTasks(new Date(at));
+    await restored.idle();
+    expect(restored.failures().exhausted).toContainEqual({
+      key: "daily:2026-09-29",
+      task: "daily",
+      period: "2026-09-29",
+      subjects: ["agent_other", "agent_bad"],
+      attempts: 6,
+      terminal_reason:
+        "agent_bad: Daily model call exceeded its deadline (64814 bytes of collected evidence)",
+    });
+  });
+
+  it("preserves a Daily deadline in health when the collection size is unknown", async () => {
+    const file = await checkpoint();
+    const scheduler = new MemoryScheduler(
+      config,
+      daily(async (task) => {
+        if (task.memorySubjectKey) throw new DailyModelDeadlineError(null);
         recordSubjectFailure({
           memory_subject_key: "agent_bad",
           error: "unavailable",
@@ -327,8 +375,7 @@ describe("bounded per-subject calendar recovery", () => {
       period: "2026-09-29",
       subjects: ["agent_bad"],
       attempts: 6,
-      terminal_reason:
-        "agent_bad: Daily model call exceeded its deadline (64814 bytes of collected evidence)",
+      terminal_reason: "agent_bad: Daily model call exceeded its deadline",
     });
   });
 
