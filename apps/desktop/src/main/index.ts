@@ -22,6 +22,7 @@ import { matchLanguage, translator } from "../i18n/language.js";
 import { quitRequested } from "./app-window.js";
 import { BundleStoreModule } from "./bundle-store.js";
 import { BundleUpdaterModule } from "./bundle-updater.js";
+import { ChangelogClient } from "./changelog.js";
 import { CredentialStore } from "./computer-credential.js";
 import {
   ComputerDaemonModule,
@@ -92,6 +93,7 @@ import { leaveInstallDir } from "./working-directory.js";
 declare const __DESKTOP_VERSION__: string;
 declare const __SOURCE_ARCHIVE__: SourceArchive | null;
 declare const __SOURCE_DEPENDENCIES__: SourceDependencies | null;
+declare const __BUNDLED_CHANGELOG__: unknown;
 const VERSION = __DESKTOP_VERSION__;
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -842,6 +844,15 @@ async function main(): Promise<void> {
         openPath: (directoryPath) => shell.openPath(directoryPath),
         openWithXdg,
         showItemInFolder: (filePath) => shell.showItemInFolder(filePath),
+      }),
+      changelog: new ChangelogClient({
+        cacheFile: path.join(userData, "changelog-cache.json"),
+        bundled:
+          typeof __BUNDLED_CHANGELOG__ !== "undefined"
+            ? __BUNDLED_CHANGELOG__
+            : null,
+        fetch: outboundFetch,
+        log,
       }),
     }),
   ];

@@ -723,3 +723,42 @@ checkouts without bundled services can still install from source). Model data
 the services never load are left out too: officeparser imports its OCR
 engine, tesseract.js, only for OCR, which document extraction never asks for.
 Intel Macs have none of this and install from the network.
+
+## 2+1 Incremental App Bundle Releases (`app-v*`)
+
+Changes that stay inside the `2+1` service layer (`apps/web`, `apps/teamhub`,
+`apps/node-services`, `apps/voice-runtime`, `apps/computer/local-daemon`,
+`apps/teamhub-cli`, `apps/linger-installer`, `skills/builtin`, or shared
+packages) do not require rebuilding or notarizing a full desktop installer.
+Push an `app-v<version>` tag or dispatch
+[`.github/workflows/app-release.yml`](../.github/workflows/app-release.yml)
+instead:
+
+```sh
+# 1. Add the release entry to docs/changelog/releases.json and merge to main
+node scripts/ci/changelog.mjs validate --require-version 0.1.17
+
+# 2. Push the incremental tag (stable -> channel-stable; -beta/-rc -> channel-beta; other -> channel-canary)
+git tag app-v0.1.17
+git push origin app-v0.1.17
+```
+
+- **Changed-only builds and uploads**: `plan` verifies the active
+  `channel-<channel>` signed manifest and compares per-module `inputHash`
+  values (`apps/desktop/scripts/compute-bundle-inputs.mjs`), skipping builds
+  for unchanged modules and deduplicating rebuilt `.tar.zst` archives by
+  content SHA-256 (`apps/desktop/scripts/build-app-bundles.mjs`).
+- **Two-tag GitHub Releases layout**: `app-release.yml` publishes the changed
+  `.tar.zst` files to an immutable `app-v<version>` prerelease first, then
+  updates the floating `channel-<channel>` prerelease (`channel-stable`,
+  `channel-beta`, or `channel-canary`) with the signed Schema 3
+  `app-manifest.json`, `app-manifest.json.sig`, and `changelog.json`. Keeping
+  both tags marked `--prerelease` ensures `releases/latest` always remains the
+  newest stable `desktop-v<version>` installer.
+- **Structured bilingual changelog**:
+  [`docs/changelog/releases.json`](changelog/releases.json) is the single
+  source of truth for both client release-note feeds (`changelog.json`, built
+  into `app-release.yml`, `desktop-release.yml`, and desktop offline snapshots)
+  and GitHub Release Markdown notes (`scripts/ci/changelog.mjs render-notes`).
+  Running `scripts/ci/desktop-release.sh publish desktop-v<version>` without
+  `--notes-file` renders the release notes directly from that catalog.

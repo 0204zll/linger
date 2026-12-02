@@ -6,6 +6,11 @@ export declare function resolveExternalPackageRoots(options?: {
   optionalImports?: ReadonlySet<string>;
 }): string[];
 
+export declare function resolveTargetModelsManifest(
+  lockfileText: string,
+  target: string,
+): { packages: Record<string, unknown> };
+
 export declare function stageNodeNativeDepsForTarget(options: {
   repoRoot?: string;
   target: string;

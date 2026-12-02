@@ -37,6 +37,7 @@ import {
   planBundleBuilds,
   resolveDbSchemaEpoch,
 } from "./compute-bundle-inputs.mjs";
+import { resolveTargetModelsManifest } from "./stage-v2-node-native-deps.mjs";
 
 const desktopDir = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -125,9 +126,77 @@ export async function packDeterministicTarZst(
 }
 
 /**
+ * Packages the platform-independent `web` bundle:
+ *   - dist/            (built @linger/web static assets)
+ *   - static-host.mjs  (Node HTTP server for dist/)
+ */
+export async function packageWebBundle({
+  webDistDir,
+  staticHostPath = path.join(defaultRepoRoot, "apps/web/static-host.mjs"),
+  outDir,
+}) {
+  if (!webDistDir || !existsSync(path.join(webDistDir, "index.html"))) {
+    throw new Error(
+      `packageWebBundle requires a built web dist directory with index.html: ${webDistDir ?? "(missing)"}`,
+    );
+  }
+  if (!staticHostPath || !existsSync(staticHostPath)) {
+    throw new Error(
+      `packageWebBundle requires static-host.mjs: ${staticHostPath ?? "(missing)"}`,
+    );
+  }
+  const staticHostHead = (await readFile(staticHostPath, "utf8")).slice(
+    0,
+    2048,
+  );
+  if (/\bfrom\s+["'](?:sirv|negotiator)["']/.test(staticHostHead)) {
+    throw new Error(
+      `packageWebBundle requires a standalone bundled static-host.mjs (run scripts/ci/build-web-runtime.sh first): ${staticHostPath}`,
+    );
+  }
+  const work = await mkdtemp(path.join(tmpdir(), "linger-web-"));
+  try {
+    const distDest = path.join(work, "dist");
+    await mkdir(distDest, { recursive: true });
+    await cp(webDistDir, distDest, { recursive: true });
+    await cp(staticHostPath, path.join(work, "static-host.mjs"));
+    return await packDeterministicTarZst(work, outDir, "web");
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Packages a staged per-target `node-native-deps` directory (containing
+ * `node_modules/`, `models.json`, and `node-native-deps-manifest.json`).
+ */
+export async function packageNodeNativeDepsBundle({
+  sourceDir,
+  target,
+  outDir,
+  signed = null,
+}) {
+  if (!target) {
+    throw new Error("packageNodeNativeDepsBundle requires target");
+  }
+  if (!sourceDir || !existsSync(path.join(sourceDir, "node_modules"))) {
+    throw new Error(
+      `packageNodeNativeDepsBundle requires staged node_modules under: ${sourceDir ?? "(missing)"}`,
+    );
+  }
+  const packed = await packDeterministicTarZst(
+    sourceDir,
+    outDir,
+    "node-native-deps",
+    target,
+  );
+  return signed ? { ...packed, signed } : packed;
+}
+
+/**
  * Packages the unified atomic `backend` bundle for a single target:
  *   - teamhub/         (signed teamhub, migrate, account)
- *   - node-services/   (esbuild entries + voice-runtime + prompts)
+ *   - node-services/   (esbuild entries + voice-runtime + prompts + package.json + models.json)
  *   - skills/          (skills/builtin)
  *   - computer-daemon/ (signed linger-computer-daemon + teamhub-cli)
  *   - installer/       (linger-installer dist)
@@ -135,11 +204,15 @@ export async function packDeterministicTarZst(
 export async function packageBackendBundle({
   target,
   outDir,
+  repoRoot = defaultRepoRoot,
   teamhubDir = null,
   nodeServicesDir = null,
   skillsDir = null,
   computerDaemonDir = null,
+  teamhubCliDir = null,
   installerDir = null,
+  modelsJsonPath = null,
+  signed = null,
 }) {
   if (!target) throw new Error("packageBackendBundle requires target");
   const work = await mkdtemp(path.join(tmpdir(), `linger-backend-${target}-`));
@@ -158,7 +231,63 @@ export async function packageBackendBundle({
         await cp(src, dest, { recursive: true });
       }
     }
-    return await packDeterministicTarZst(work, outDir, "backend", target);
+
+    const nsDest = path.join(work, "node-services");
+    const nsPkgPath = path.join(nsDest, "package.json");
+    if (!existsSync(nsPkgPath)) {
+      await writeFile(
+        nsPkgPath,
+        `${JSON.stringify(
+          { name: "@linger/node-services", private: true, type: "module" },
+          null,
+          2,
+        )}\n`,
+        "utf8",
+      );
+    }
+    const nsModelsPath = path.join(nsDest, "models.json");
+    if (!existsSync(nsModelsPath)) {
+      if (modelsJsonPath && existsSync(modelsJsonPath)) {
+        await cp(modelsJsonPath, nsModelsPath);
+      } else {
+        const lockfilePath = path.join(repoRoot, "pnpm-lock.yaml");
+        if (existsSync(lockfilePath)) {
+          const lockfileText = await readFile(lockfilePath, "utf8");
+          const modelsManifest = resolveTargetModelsManifest(
+            lockfileText,
+            target,
+          );
+          await writeFile(
+            nsModelsPath,
+            `${JSON.stringify(modelsManifest, null, 2)}\n`,
+            "utf8",
+          );
+        }
+      }
+    }
+
+    if (teamhubCliDir && existsSync(teamhubCliDir)) {
+      const cliDest = path.join(work, "computer-daemon", "teamhub-cli");
+      const isWindowsTarget = target.startsWith("win32-");
+      await mkdir(cliDest, { recursive: true });
+      await cp(teamhubCliDir, cliDest, {
+        recursive: true,
+        filter: (src) => {
+          const base = path.basename(src);
+          if (base === "teamhub.cmd") return false;
+          if (!isWindowsTarget && base === "teamhub.exe") return false;
+          return true;
+        },
+      });
+    }
+
+    const packed = await packDeterministicTarZst(
+      work,
+      outDir,
+      "backend",
+      target,
+    );
+    return signed ? { ...packed, signed } : packed;
   } finally {
     await rm(work, { recursive: true, force: true });
   }
@@ -241,6 +370,7 @@ export function assembleManifestV3({
   channel = "stable",
   releaseId = `${appVersion}-${new Date().toISOString().slice(0, 10).replaceAll("-", "")}`,
   publishedAt = new Date().toISOString(),
+  releaseNotesUrl = null,
   rollout = { percent: 100 },
   compat,
   compatIndex,
@@ -249,15 +379,23 @@ export function assembleManifestV3({
   builtArtifacts = {},
   prevManifest = null,
   baseUrl,
+  urlLayout = "nested",
   mirrorBaseUrls = [],
 }) {
+  if (urlLayout !== "nested" && urlLayout !== "flat") {
+    throw new Error(`Unsupported urlLayout: ${urlLayout}`);
+  }
   const effectiveBuilt = prevManifest
     ? reconcileBuiltArtifactsWithPrevManifest(builtArtifacts, prevManifest)
         .reconciled
     : builtArtifacts;
   const makeUrls = (bundleId, fileName) => {
-    const relPath = `bundles/${bundleId}/${fileName}`;
     const isRelative = !baseUrl || baseUrl === "relative";
+    if (urlLayout === "flat" && isRelative) {
+      throw new Error("urlLayout 'flat' requires an explicit https:// baseUrl");
+    }
+    const relPath =
+      urlLayout === "flat" ? fileName : `bundles/${bundleId}/${fileName}`;
     const url = isRelative
       ? relPath
       : `${baseUrl.replace(/\/+$/, "")}/${relPath}`;
@@ -342,6 +480,7 @@ export function assembleManifestV3({
     releaseId,
     appVersion,
     publishedAt,
+    ...(releaseNotesUrl ? { releaseNotesUrl } : {}),
     rollout,
     compat: {
       minShellVersion: compat?.minShellVersion ?? "0.2.0",
@@ -357,6 +496,75 @@ export function assembleManifestV3({
     ...(compatIndex?.length ? { compatIndex } : {}),
     ...(shell ? { shell } : {}),
     bundles,
+  };
+}
+
+/**
+ * Summarizes which bundles are newly published vs inherited and enumerates the
+ * exact `.tar.zst` files that need to be uploaded for this release.
+ */
+export function summarizeManifestRelease({
+  manifest,
+  plan,
+  builtArtifacts = {},
+  prevManifest = null,
+}) {
+  const effectiveBuilt = prevManifest
+    ? reconcileBuiltArtifactsWithPrevManifest(builtArtifacts, prevManifest)
+        .reconciled
+    : builtArtifacts;
+
+  const changedBundles = [];
+  const inheritedBundles = [];
+  const filesToUpload = [];
+
+  for (const bundleId of BUNDLE_IDS) {
+    const entry = plan.bundles[bundleId];
+    if (!entry || (entry.action === "REUSED" && entry.inherited)) {
+      inheritedBundles.push(bundleId);
+      continue;
+    }
+    const built = effectiveBuilt[bundleId];
+    if (!built || built.__inheritedEntry) {
+      inheritedBundles.push(bundleId);
+      continue;
+    }
+    changedBundles.push(bundleId);
+    if (entry.arch === "noarch") {
+      filesToUpload.push({
+        bundleId,
+        target: null,
+        fileName: built.fileName,
+        ...(built.filePath ? { filePath: built.filePath } : {}),
+        artifactId: built.artifactId,
+        sha256: built.sha256,
+        size: built.size,
+      });
+    } else {
+      for (const [target, art] of Object.entries(built)) {
+        if (target.startsWith("__") || !art || art.__inheritedArtifact) {
+          continue;
+        }
+        filesToUpload.push({
+          bundleId,
+          target,
+          fileName: art.fileName,
+          ...(art.filePath ? { filePath: art.filePath } : {}),
+          artifactId: art.artifactId,
+          sha256: art.sha256,
+          size: art.size,
+        });
+      }
+    }
+  }
+
+  return {
+    appVersion: manifest.appVersion,
+    channel: manifest.channel,
+    releaseId: manifest.releaseId,
+    changedBundles,
+    inheritedBundles,
+    filesToUpload,
   };
 }
 
@@ -408,7 +616,25 @@ export async function writeSignedManifestV3(
   return { manifestPath, signaturePath };
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+async function writeResultFile(resultPath, payload) {
+  if (!resultPath) return;
+  const abs = path.resolve(resultPath);
+  await mkdir(path.dirname(abs), { recursive: true });
+  await writeFile(abs, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+}
+
+function resolveDefaultMinShellVersion(prevManifest) {
+  const inherited = prevManifest?.compat?.minShellVersion;
+  if (typeof inherited === "string" && inherited.trim().length > 0) {
+    return inherited.trim();
+  }
+  return "0.1.15";
+}
+
+if (
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
   const args = process.argv.slice(2);
   const flag = (name) => {
     const i = args.indexOf(name);
@@ -426,6 +652,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const targets = (flag("--targets") ?? PLATFORM_TARGETS.join(","))
     .split(",")
     .filter(Boolean);
+  const resultFile = flag("--result-file");
 
   if (mode === "plan") {
     const plan = planBundleBuilds(repoRoot, {
@@ -439,12 +666,44 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       path.join(outDir, "plan.json"),
       `${JSON.stringify(plan, null, 2)}\n`,
     );
+    await writeResultFile(resultFile, plan);
     process.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);
+  } else if (mode === "web") {
+    const webDistDir = flag("--web-dist");
+    if (!webDistDir) {
+      throw new Error("--mode web requires --web-dist");
+    }
+    const res = await packageWebBundle({
+      webDistDir: path.resolve(webDistDir),
+      staticHostPath: flag("--static-host")
+        ? path.resolve(flag("--static-host"))
+        : path.join(repoRoot, "apps/web/static-host.mjs"),
+      outDir: path.join(outDir, "bundles/web"),
+    });
+    await writeResultFile(resultFile, res);
+    process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+  } else if (mode === "node-native-deps") {
+    const target = flag("--target");
+    const sourceDir = flag("--source-dir");
+    if (!target || !sourceDir) {
+      throw new Error(
+        "--mode node-native-deps requires --target and --source-dir",
+      );
+    }
+    const res = await packageNodeNativeDepsBundle({
+      target,
+      sourceDir: path.resolve(sourceDir),
+      outDir: path.join(outDir, "bundles/node-native-deps"),
+      signed: flag("--signed") ?? null,
+    });
+    await writeResultFile(resultFile, res);
+    process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
   } else if (mode === "backend") {
     const target = flag("--target");
     if (!target) throw new Error("--mode backend requires --target");
     const res = await packageBackendBundle({
       target,
+      repoRoot,
       outDir: path.join(outDir, "bundles/backend"),
       teamhubDir: flag("--teamhub-dir")
         ? path.resolve(flag("--teamhub-dir"))
@@ -458,10 +717,18 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       computerDaemonDir: flag("--daemon-dir")
         ? path.resolve(flag("--daemon-dir"))
         : null,
+      teamhubCliDir: flag("--teamhub-cli-dir")
+        ? path.resolve(flag("--teamhub-cli-dir"))
+        : null,
       installerDir: flag("--installer-dir")
         ? path.resolve(flag("--installer-dir"))
         : path.join(repoRoot, "apps/linger-installer/dist"),
+      modelsJsonPath: flag("--models-json")
+        ? path.resolve(flag("--models-json"))
+        : null,
+      signed: flag("--signed") ?? null,
     });
+    await writeResultFile(resultFile, res);
     process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
   } else if (mode === "assemble-manifest") {
     const version = flag("--version");
@@ -477,12 +744,32 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const builtArtifacts = builtFile
       ? JSON.parse(await readFile(path.resolve(builtFile), "utf8"))
       : {};
+    const minShellArg = flag("--min-shell");
+    const minShellVersion =
+      !minShellArg || minShellArg === "auto"
+        ? resolveDefaultMinShellVersion(prevManifest)
+        : minShellArg;
+    const urgentFlag = flag("--urgent");
+    const urgent =
+      urgentFlag === "true" ||
+      (args.includes("--urgent") && urgentFlag !== "false");
+    const rollout = {
+      percent: Number(flag("--rollout-percent") ?? "100"),
+      ...(urgent ? { urgent: true } : {}),
+    };
     const manifest = assembleManifestV3({
       appVersion: version,
       channel: flag("--channel") ?? "stable",
-      rollout: { percent: Number(flag("--rollout-percent") ?? "100") },
+      ...(flag("--release-id") ? { releaseId: flag("--release-id") } : {}),
+      ...(flag("--release-notes-url")
+        ? { releaseNotesUrl: flag("--release-notes-url") }
+        : {}),
+      rollout,
       compat: {
-        minShellVersion: flag("--min-shell") ?? "0.2.0",
+        minShellVersion,
+        ...(flag("--max-shell")
+          ? { maxShellVersion: flag("--max-shell") }
+          : {}),
         minNativeDepsHash: plan.nativeDepsHash,
         runnerGatewayProtocol: Number(flag("--gateway-protocol") ?? "1"),
         dbSchemaEpoch:
@@ -495,6 +782,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       builtArtifacts,
       prevManifest,
       baseUrl,
+      urlLayout: flag("--url-layout") ?? "nested",
       mirrorBaseUrls: (flag("--mirrors") ?? "").split(",").filter(Boolean),
     });
     const signKeyPath = flag("--sign-key");
@@ -516,7 +804,21 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       privateKeyPem,
       expectedPublicKeyPem,
     });
-    process.stdout.write(`${JSON.stringify(written, null, 2)}\n`);
+    const summary = summarizeManifestRelease({
+      manifest,
+      plan,
+      builtArtifacts,
+      prevManifest,
+    });
+    const summaryPath = path.join(outDir, "manifest-summary.json");
+    await writeFile(
+      summaryPath,
+      `${JSON.stringify(summary, null, 2)}\n`,
+      "utf8",
+    );
+    const output = { ...written, summaryPath, summary };
+    await writeResultFile(resultFile, output);
+    process.stdout.write(`${JSON.stringify(output, null, 2)}\n`);
   } else {
     throw new Error(`Unknown mode: ${mode}`);
   }

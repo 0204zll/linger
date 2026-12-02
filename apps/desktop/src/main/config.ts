@@ -76,6 +76,13 @@ const desktopConfig = z.object({
     .catch("stable"),
   // Stable anonymous identifier used for deterministic rollout bucketing (0..99).
   installId: z.string().min(1).max(128).optional().catch(undefined),
+  // Last app version whose What's New release notes were acknowledged by the user.
+  lastSeenChangelogVersion: z
+    .string()
+    .min(1)
+    .max(64)
+    .optional()
+    .catch(undefined),
   // Where Send Diagnostics uploads to (docs/diagnostics-upload.md); set by
   // hand for a self-hosted receiver. An invalid value is dropped, not the
   // whole file.
@@ -117,6 +124,17 @@ export function configuredUpdateFeedUrl(
   return (
     env.LINGER_UPDATE_FEED_URL?.trim() || config.updateFeedUrl || undefined
   );
+}
+
+/**
+ * Whether local loopback HTTP update/changelog feeds are permitted for
+ * verification runs. Kept inside `config.ts` so updaters do not read raw
+ * `process.env`.
+ */
+export function allowLoopbackUpdateFeed(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return env.LINGER_ALLOW_LOOPBACK_TEST_FEED === "1";
 }
 
 // Why config.json, which exists, could not be used: unreadable, not JSON,

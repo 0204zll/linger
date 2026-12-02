@@ -64,7 +64,25 @@ func discoverWindowShareHelper() string {
 	if err != nil {
 		return ""
 	}
-	return discoverWindowShareHelperInDir(filepath.Dir(exe))
+	return discoverWindowShareHelperForExecutable(exe)
+}
+
+func discoverWindowShareHelperForExecutable(exe string) string {
+	exeDir := filepath.Dir(exe)
+	if helper := discoverWindowShareHelperInDir(exeDir); helper != "" {
+		return helper
+	}
+	// When the daemon runs from an externalized V2 store directory and
+	// LINGER_COMPUTER_TOOLS_DIR points back to resources/cli/computer-tools,
+	// keep resolving the Shell-bundled LingerWindowShare.app under
+	// resources/computer/.
+	if tools := ToolsDirectory(exe); tools != "" {
+		shellComputerDir := filepath.Join(filepath.Dir(filepath.Dir(tools)), "computer")
+		if shellComputerDir != exeDir {
+			return discoverWindowShareHelperInDir(shellComputerDir)
+		}
+	}
+	return ""
 }
 
 func discoverWindowShareHelperInDir(dir string) string {

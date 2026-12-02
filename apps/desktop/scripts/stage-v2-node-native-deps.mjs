@@ -97,6 +97,72 @@ export function resolveExternalPackageRoots({
   return [...roots].sort();
 }
 
+/**
+ * Resolves the target-specific `models.json` payload directly from
+ * `pnpm-lock.yaml` without running `pnpm deploy`. Used when packaging a V2
+ * `backend` bundle whose `node-native-deps` bundle is reused unchanged.
+ */
+export function resolveTargetModelsManifest(lockfileText, target) {
+  const platform = PLATFORMS[target];
+  if (!platform) {
+    throw new Error(`Unknown V2 node-native-deps target: ${target}`);
+  }
+  const normalized = String(lockfileText ?? "").replace(/\r\n/g, "\n");
+  const lines = normalized.split("\n");
+  const versions = {};
+  let inPackages = false;
+
+  const parseFlowArray = (raw) =>
+    raw
+      .split(",")
+      .map((item) => item.trim().replace(/^['"]|['"]$/g, ""))
+      .filter(Boolean);
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line === "packages:") {
+      inPackages = true;
+      continue;
+    }
+    if (inPackages && line.length > 0 && !line.startsWith(" ")) {
+      inPackages = false;
+      continue;
+    }
+    if (!inPackages) continue;
+
+    const header = /^ {2}'?((?:@[^/\s']+\/)?[^@\s']+)@([^':\s]+)'?:\s*$/.exec(
+      line,
+    );
+    if (!header) continue;
+    const [, name, version] = header;
+    if (!modelPackageGroup(name)) continue;
+
+    let osList = null;
+    let cpuList = null;
+    let libcList = null;
+    for (let j = i + 1; j < lines.length; j++) {
+      const sub = lines[j];
+      if (!sub.startsWith("    ")) break;
+      const osMatch = /^ {4}os:\s*\[([^\]]*)\]/.exec(sub);
+      if (osMatch) osList = parseFlowArray(osMatch[1]);
+      const cpuMatch = /^ {4}cpu:\s*\[([^\]]*)\]/.exec(sub);
+      if (cpuMatch) cpuList = parseFlowArray(cpuMatch[1]);
+      const libcMatch = /^ {4}libc:\s*\[([^\]]*)\]/.exec(sub);
+      if (libcMatch) libcList = parseFlowArray(libcMatch[1]);
+    }
+
+    if (osList && !osList.includes(platform.os)) continue;
+    if (cpuList && !cpuList.includes(platform.cpu)) continue;
+    if (libcList && platform.libc && !libcList.includes(platform.libc)) {
+      continue;
+    }
+    if (platform.libc === "glibc" && name.endsWith("-musl")) continue;
+    versions[name] = version;
+  }
+
+  return modelPackages(normalized, versions);
+}
+
 export async function defaultDeployNodeServices({
   repoRoot,
   target,
@@ -168,7 +234,11 @@ export async function stageNodeNativeDepsForTarget({
       modelPackageGroup,
     );
 
-    const modelsManifest = modelPackages(lockfileText, copied.excluded);
+    const normalizedLockfile = String(lockfileText ?? "").replace(
+      /\r\n/g,
+      "\n",
+    );
+    const modelsManifest = modelPackages(normalizedLockfile, copied.excluded);
     await writeFile(
       path.join(absOut, "models.json"),
       `${JSON.stringify(modelsManifest, null, 2)}\n`,

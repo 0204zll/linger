@@ -71,6 +71,9 @@ const api: LingerDesktopApi = {
     setChannel: (channel) => ipcRenderer.invoke(IPC.updateSetChannel, channel),
     reloadPage: () => ipcRenderer.invoke(IPC.updateReloadPage),
     dismissRollbackNotice: () => ipcRenderer.invoke(IPC.updateDismissRollback),
+    getChangelog: () => ipcRenderer.invoke(IPC.updateChangelog),
+    markChangelogSeen: (version) =>
+      ipcRenderer.invoke(IPC.updateMarkChangelogSeen, version),
   },
   connectorOAuth: {
     prepare: () => ipcRenderer.invoke(IPC.connectorOAuthPrepare),

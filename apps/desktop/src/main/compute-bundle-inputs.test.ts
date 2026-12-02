@@ -1,7 +1,11 @@
+import { execFileSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createReadStream, createWriteStream } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pipeline } from "node:stream/promises";
+import { createZstdDecompress } from "node:zlib";
 
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -13,9 +17,14 @@ import {
 } from "../../scripts/compute-bundle-inputs.mjs";
 import {
   assembleManifestV3,
+  packageBackendBundle,
+  packageNodeNativeDepsBundle,
+  packageWebBundle,
   packDeterministicTarZst,
   signManifestV3,
+  summarizeManifestRelease,
 } from "../../scripts/build-app-bundles.mjs";
+import { resolveTargetModelsManifest } from "../../scripts/stage-v2-node-native-deps.mjs";
 import { verifyAppManifestV3 } from "./update-manifest.js";
 
 const tempDirs: string[] = [];
@@ -251,5 +260,234 @@ describe("V2 bundle versioning & inputHash planner", () => {
     expect(nextManifest.bundles.backend.targets["darwin-arm64"]?.url).toBe(
       "https://cdn-new.example.com/linger/bundles/backend/backend-bbbbbbbbbbbb.tar.zst",
     );
+  });
+
+  it("resolves target-specific model manifests from pnpm-lock.yaml including CRLF", () => {
+    const lockfile = [
+      "lockfileVersion: '9.0'",
+      "packages:",
+      "  '@livekit/local-inference-darwin-arm64@0.2.7':",
+      "    resolution: {integrity: sha512-darwinArmHash==}",
+      "    cpu: [arm64]",
+      "    os: [darwin]",
+      "  '@livekit/local-inference-linux-x64-gnu@0.2.7':",
+      "    resolution: {integrity: sha512-linuxX64Hash==}",
+      "    cpu: [x64]",
+      "    os: [linux]",
+      "  '@livekit/local-inference-win32-x64-msvc@0.2.7':",
+      "    resolution: {integrity: sha512-winX64Hash==}",
+      "    cpu: [x64]",
+      "    os: [win32]",
+      "snapshots:",
+      "  '@livekit/local-inference@0.2.7': {}",
+    ].join("\r\n");
+
+    const mac = resolveTargetModelsManifest(lockfile, "darwin-arm64");
+    expect(Object.keys(mac.packages)).toEqual([
+      "@livekit/local-inference-darwin-arm64",
+    ]);
+    const linux = resolveTargetModelsManifest(lockfile, "linux-x64");
+    expect(Object.keys(linux.packages)).toEqual([
+      "@livekit/local-inference-linux-x64-gnu",
+    ]);
+    const win = resolveTargetModelsManifest(lockfile, "win32-x64");
+    expect(Object.keys(win.packages)).toEqual([
+      "@livekit/local-inference-win32-x64-msvc",
+    ]);
+  });
+
+  it("packages web, backend (with models.json & teamhub-cli filtering), and node-native-deps into flat GitHub Release URLs", async () => {
+    const repo = await createMiniRepo();
+    await writeFile(
+      path.join(repo, "pnpm-lock.yaml"),
+      `${SAMPLE_LOCKFILE}  '@livekit/local-inference-darwin-arm64@0.2.7':\n    resolution: {integrity: sha512-macModelHash==}\n    cpu: [arm64]\n    os: [darwin]\n  '@livekit/local-inference-win32-x64-msvc@0.2.7':\n    resolution: {integrity: sha512-winModelHash==}\n    cpu: [x64]\n    os: [win32]\n`,
+      "utf8",
+    );
+
+    const webDist = await makeTempDir("linger-web-dist-");
+    await writeFile(
+      path.join(webDist, "index.html"),
+      "<!doctype html><h1>Web</h1>\n",
+    );
+    const staticHost = path.join(repo, "apps/web/static-host.mjs");
+    await mkdir(path.dirname(staticHost), { recursive: true });
+    await writeFile(staticHost, "export const host = true;\n");
+
+    const outDir = await makeTempDir("linger-bundles-out-");
+    const unbundledHost = path.join(outDir, "unbundled-static-host.mjs");
+    await writeFile(
+      unbundledHost,
+      'import sirv from "sirv";\nconsole.log(sirv);\n',
+    );
+    await expect(
+      packageWebBundle({
+        webDistDir: webDist,
+        staticHostPath: unbundledHost,
+        outDir: path.join(outDir, "bundles/web"),
+      }),
+    ).rejects.toThrow("standalone bundled static-host.mjs");
+
+    const webPacked = await packageWebBundle({
+      webDistDir: webDist,
+      staticHostPath: staticHost,
+      outDir: path.join(outDir, "bundles/web"),
+    });
+    expect(webPacked.fileName).toMatch(/^web-[0-9a-f]{12}\.tar\.zst$/);
+
+    const teamhubDir = await makeTempDir("linger-th-");
+    await writeFile(path.join(teamhubDir, "teamhub"), "bin");
+    const nsDir = await makeTempDir("linger-ns-");
+    await mkdir(path.join(nsDir, "dist"), { recursive: true });
+    await writeFile(
+      path.join(nsDir, "dist/supervisor.js"),
+      "console.log(1);\n",
+    );
+    const daemonDir = await makeTempDir("linger-daemon-");
+    await writeFile(path.join(daemonDir, "linger-computer-daemon"), "bin");
+    const cliDir = await makeTempDir("linger-cli-");
+    await writeFile(path.join(cliDir, "teamhub"), "#!/bin/sh\n");
+    await writeFile(path.join(cliDir, "teamhub.exe"), "winbin");
+    await writeFile(path.join(cliDir, "teamhub.cmd"), "@echo off\n");
+
+    const macBackend = await packageBackendBundle({
+      target: "darwin-arm64",
+      repoRoot: repo,
+      outDir: path.join(outDir, "bundles/backend"),
+      teamhubDir,
+      nodeServicesDir: nsDir,
+      skillsDir: path.join(repo, "skills/builtin"),
+      computerDaemonDir: daemonDir,
+      teamhubCliDir: cliDir,
+      signed: "developer-id",
+    });
+    expect(macBackend.signed).toBe("developer-id");
+
+    // Extract and inspect the packed macOS backend bundle layout.
+    const extractDir = await makeTempDir("linger-extract-");
+    const tarFile = path.join(extractDir, "backend.tar");
+    await pipeline(
+      createReadStream(macBackend.filePath),
+      createZstdDecompress(),
+      createWriteStream(tarFile),
+    );
+    execFileSync("tar", ["-xf", tarFile, "-C", extractDir]);
+    const extractedModels = JSON.parse(
+      await readFile(
+        path.join(extractDir, "node-services/models.json"),
+        "utf8",
+      ),
+    ) as { packages: Record<string, unknown> };
+    expect(Object.keys(extractedModels.packages)).toEqual([
+      "@livekit/local-inference-darwin-arm64",
+    ]);
+    const extractedPkg = JSON.parse(
+      await readFile(
+        path.join(extractDir, "node-services/package.json"),
+        "utf8",
+      ),
+    ) as { type: string };
+    expect(extractedPkg.type).toBe("module");
+    const cliFiles = execFileSync("tar", ["-tf", tarFile], {
+      encoding: "utf8",
+    });
+    expect(cliFiles).toContain("computer-daemon/teamhub-cli/teamhub");
+    expect(cliFiles).not.toContain("teamhub.cmd");
+    expect(cliFiles).not.toContain("teamhub.exe");
+
+    const depsSrc = await makeTempDir("linger-deps-src-");
+    await mkdir(path.join(depsSrc, "node_modules"), { recursive: true });
+    await writeFile(path.join(depsSrc, "node_modules/marker.txt"), "ok\n");
+    const macDeps = await packageNodeNativeDepsBundle({
+      sourceDir: depsSrc,
+      target: "darwin-arm64",
+      outDir: path.join(outDir, "bundles/node-native-deps"),
+      signed: "developer-id",
+    });
+
+    const plan = planBundleBuilds(repo, { useFs: true });
+    const builtArtifacts = {
+      web: webPacked,
+      backend: {
+        "darwin-arm64": macBackend,
+        "win32-x64": macBackend,
+        "linux-x64": macBackend,
+      },
+      "node-native-deps": {
+        "darwin-arm64": macDeps,
+        "win32-x64": macDeps,
+        "linux-x64": macDeps,
+      },
+    };
+    const manifest = assembleManifestV3({
+      appVersion: "0.2.15",
+      channel: "stable",
+      releaseNotesUrl:
+        "https://github.com/simplexai-labs/linger/releases/tag/app-v0.2.15",
+      rollout: { percent: 100, urgent: true },
+      plan,
+      builtArtifacts,
+      baseUrl:
+        "https://github.com/simplexai-labs/linger/releases/download/app-v0.2.15",
+      urlLayout: "flat",
+    });
+
+    expect(manifest.bundles.web.artifact.url).toBe(
+      `https://github.com/simplexai-labs/linger/releases/download/app-v0.2.15/${webPacked.fileName}`,
+    );
+    expect(manifest.bundles.backend.targets["darwin-arm64"]?.url).toBe(
+      `https://github.com/simplexai-labs/linger/releases/download/app-v0.2.15/${macBackend.fileName}`,
+    );
+    expect(manifest.releaseNotesUrl).toBe(
+      "https://github.com/simplexai-labs/linger/releases/tag/app-v0.2.15",
+    );
+
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const privPem = privateKey
+      .export({ type: "pkcs8", format: "pem" })
+      .toString();
+    const pubPem = publicKey.export({ type: "spki", format: "pem" }).toString();
+    const { bytes, signatureBase64 } = signManifestV3(
+      manifest,
+      privPem,
+      pubPem,
+    );
+    const verified = verifyAppManifestV3(bytes, signatureBase64, pubPem);
+    expect(verified.rollout.urgent).toBe(true);
+
+    // Summarize a subsequent release where only web changed and backend was
+    // rebuilt identically (SHA-256 deduplicated) -> only web is uploaded!
+    const changedWeb = {
+      ...webPacked,
+      fileName: "web-cccccccccccc.tar.zst",
+      artifactId: "web-cccccccccccc",
+      sha256: "c".repeat(64),
+    };
+    const nextManifest = assembleManifestV3({
+      appVersion: "0.2.16",
+      channel: "stable",
+      plan,
+      prevManifest: manifest,
+      builtArtifacts: {
+        ...builtArtifacts,
+        web: changedWeb,
+      },
+      baseUrl:
+        "https://github.com/simplexai-labs/linger/releases/download/app-v0.2.16",
+      urlLayout: "flat",
+    });
+    const summary = summarizeManifestRelease({
+      manifest: nextManifest,
+      plan,
+      prevManifest: manifest,
+      builtArtifacts: {
+        ...builtArtifacts,
+        web: changedWeb,
+      },
+    });
+    expect(summary.changedBundles).toEqual(["web"]);
+    expect(summary.inheritedBundles).toEqual(["backend", "node-native-deps"]);
+    expect(summary.filesToUpload.map((f) => f.fileName)).toEqual([
+      "web-cccccccccccc.tar.zst",
+    ]);
   });
 });

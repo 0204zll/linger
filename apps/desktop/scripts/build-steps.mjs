@@ -2,11 +2,12 @@
 // `scripts/dev.mjs` (watch + auto-restart development loop).
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 
+import { buildChangelogFeed } from "../../../scripts/ci/changelog.mjs";
 import { buildTeamhubLauncher } from "./build-daemon.mjs";
 import { hostedDiagnosticsUploadUrl } from "./diagnostics-upload-url.mjs";
 import { stageBundledLocalmodelsKit } from "./stage-bundled-localmodels-kit.mjs";
@@ -29,11 +30,22 @@ export function runNodeScript(script, args, failure, cwd) {
   });
 }
 
+export function loadBundledChangelog(desktopDir, version) {
+  const sourcePath = path.resolve(
+    desktopDir,
+    "../../docs/changelog/releases.json",
+  );
+  if (!existsSync(sourcePath)) return null;
+  const raw = JSON.parse(readFileSync(sourcePath, "utf8"));
+  return buildChangelogFeed(raw, { version });
+}
+
 export function desktopEsbuildConfigs({
   desktopDir,
   version,
   sourceArchive = null,
   sourceDependencies = null,
+  bundledChangelog = loadBundledChangelog(desktopDir, version),
   diagnosticsUploadUrl = hostedDiagnosticsUploadUrl(
     process.env.LINGER_DIAGNOSTICS_UPLOAD_URL,
   ),
@@ -49,6 +61,7 @@ export function desktopEsbuildConfigs({
       __DESKTOP_VERSION__: JSON.stringify(version),
       __SOURCE_ARCHIVE__: JSON.stringify(sourceArchive),
       __SOURCE_DEPENDENCIES__: JSON.stringify(sourceDependencies),
+      __BUNDLED_CHANGELOG__: JSON.stringify(bundledChangelog),
       __HOSTED_DIAGNOSTICS_UPLOAD_URL__: JSON.stringify(diagnosticsUploadUrl),
     },
     logLevel: "warning",

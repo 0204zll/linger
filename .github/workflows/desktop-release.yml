@@ -18,7 +18,7 @@ name: Desktop release
 # (Artifacts-only, zero Release/Tag writes).
 on:
   push:
-    tags: ["desktop-v*", "shell-v*"]
+    tags: ["desktop-v*"]
   workflow_dispatch:
     inputs:
       version:
@@ -379,6 +379,8 @@ jobs:
             export DESKTOP_UPDATE_KEY="$key"
           fi
           scripts/ci/desktop-release.sh manifest release "${{ needs.prepare.outputs.version }}"
+      - name: Build structured bilingual changelog feed
+        run: node scripts/ci/changelog.mjs build --version "${{ needs.prepare.outputs.version }}" --out release/changelog.json
       - run: scripts/ci/desktop-release.sh checksums release "${{ needs.prepare.outputs.version }}"
       # GITHUB_TOKEN can write only this repository; a release in another one
       # takes LINGER_RELEASE_TOKEN, which prepare checked.

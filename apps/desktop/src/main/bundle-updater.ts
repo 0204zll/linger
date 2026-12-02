@@ -12,7 +12,7 @@ import type {
 } from "@linger/local-installation/release-descriptor";
 
 import type { BundleStoreModule } from "./bundle-store.js";
-import { configuredUpdateFeedUrl } from "./config.js";
+import { allowLoopbackUpdateFeed, configuredUpdateFeedUrl } from "./config.js";
 import type { Module, ModuleContext } from "./modules.js";
 import {
   DEFAULT_FEED_URL,
@@ -22,6 +22,7 @@ import {
   channelFeedUrls,
   compareVersions,
   evaluateShellCompatibility,
+  isAllowedUpdateFeedUrl,
   isInRolloutBucket,
   resolveArtifactUrl,
   verifyAppManifestV3,
@@ -86,18 +87,10 @@ function shortNodeDepsId(hash: string): string {
   return `nd-${hex.slice(0, 16)}`;
 }
 
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
-
 function isAllowedFeedUrl(url: URL): boolean {
-  if (url.protocol === "https:") return true;
-  if (
-    url.protocol === "http:" &&
-    process.env.LINGER_ALLOW_LOOPBACK_TEST_FEED === "1" &&
-    LOOPBACK_HOSTS.has(url.hostname)
-  ) {
-    return true;
-  }
-  return false;
+  return isAllowedUpdateFeedUrl(url, {
+    allowLoopback: allowLoopbackUpdateFeed(),
+  });
 }
 
 function parseEnvChannel(raw: string | undefined): UpdateChannel | undefined {

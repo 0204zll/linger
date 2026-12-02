@@ -26,10 +26,12 @@ set -euo pipefail
 #                                                 create or update the GitHub Release of <tag>
 #                                                 in RELEASE_REPO with <dir>'s files (gh);
 #                                                 stable releases are created as drafts
-#   desktop-release.sh publish <tag> --notes-file <file>
-#                                                 attach release notes, publish a stable draft
-#                                                 release as latest, and remove matching
-#                                                 desktop-v<version>-rc.* prereleases
+#   desktop-release.sh publish <tag> [--notes-file <file>]
+#                                                 attach release notes (auto-rendered from
+#                                                 docs/changelog/releases.json when --notes-file
+#                                                 is omitted), publish a stable draft release as
+#                                                 latest, and remove matching desktop-v<version>-rc.*
+#                                                 prereleases
 #
 # Inputs (environment):
 #   DESKTOP_VERSION              release version, as printed by `version` (compile, package)
@@ -117,23 +119,17 @@ release_version() {
   echo "$DESKTOP_VERSION"
 }
 
-# Tags are desktop-v<semver> or shell-v<semver> (V2 low-frequency shell), beside
-# the cli-v<semver> and app-v<semver> tags.
-# A bare version (a manual run) gets the tag it would be released under.
+# Tags are desktop-v<semver>, beside cli-v<semver> and app-v<semver>.
+# A bare version (a manual run) gets the desktop-v<version> tag.
 cmd_version() {
-  local input="${1:-}" version prefix="desktop-v"
-  [[ -n "$input" ]] || die "version needs a tag such as desktop-v0.16.36 or shell-v0.2.0"
-  if [[ "$input" == shell-v* ]]; then
-    prefix="shell-v"
-    version="${input#shell-v}"
-  else
-    version="${input#desktop-v}"
-  fi
+  local input="${1:-}" version
+  [[ -n "$input" ]] || die "version needs a tag such as desktop-v0.16.36"
+  version="${input#desktop-v}"
   if [[ "$version" == "$input" && "$input" =~ ^[A-Za-z][A-Za-z0-9._-]*-v ]]; then
-    die "$input is not a desktop/shell tag; use desktop-v<version> or shell-v<version>"
+    die "$input is not a desktop tag; use desktop-v<version>"
   fi
   [[ "$version" =~ $version_pattern ]] || die "$input does not hold a version like 0.16.36 or 0.16.36-rc.1"
-  echo "tag=${prefix}${version}"
+  echo "tag=desktop-v${version}"
   echo "version=$version"
   if [[ "$version" == *-* ]]; then
     echo "prerelease=true"
@@ -544,7 +540,7 @@ cmd_checksums() {
   done
   while IFS= read -r file; do
     files+=("$(basename "$file")")
-  done < <(find "$dir" -maxdepth 1 -type f \( -name "Linger-$version-*" -o -name manifest.json -o -name manifest.json.sig \) | LC_ALL=C sort)
+  done < <(find "$dir" -maxdepth 1 -type f \( -name "Linger-$version-*" -o -name manifest.json -o -name manifest.json.sig -o -name changelog.json \) | LC_ALL=C sort)
   : >"$dir/SHA256SUMS.txt.part"
   for file in "${files[@]}"; do
     printf '%s  %s\n' "$(sha256_of "$dir/$file")" "$file" >>"$dir/SHA256SUMS.txt.part"
@@ -626,6 +622,14 @@ cmd_github_release() {
   echo "desktop-release: https://github.com/$repo/releases/tag/$tag"
 }
 
+generated_notes_file=""
+cleanup_generated_notes() {
+  if [[ -n "$generated_notes_file" ]]; then
+    rm -f "$generated_notes_file"
+    generated_notes_file=""
+  fi
+}
+
 cmd_publish() {
   local tag="${1:-}" notes_file="" version repo assets required missing=() rc_jq rc_tags rc_tag
   shift || true
@@ -640,13 +644,25 @@ cmd_publish() {
     esac
   done
   [[ -n "$tag" && "$tag" == desktop-v* ]] ||
-    die "publish needs a stable desktop-v<version> tag and --notes-file <file>"
+    die "publish needs a stable desktop-v<version> tag (and optional --notes-file <file>)"
   version="${tag#desktop-v}"
   [[ "$version" =~ $version_pattern ]] ||
     die "$tag does not hold a valid version"
   [[ "$version" != *-* ]] ||
     die "publish is for stable desktop-v<version> releases, not prereleases ($tag)"
-  [[ -n "$notes_file" && -f "$notes_file" ]] ||
+  if [[ -z "$notes_file" ]]; then
+    local changelog_script="$repo_root/scripts/ci/changelog.mjs"
+    local changelog_source="${CHANGELOG_SOURCE:-$repo_root/docs/changelog/releases.json}"
+    [[ -f "$changelog_script" && -f "$changelog_source" ]] ||
+      die "publish needs --notes-file <file> or docs/changelog/releases.json"
+    node "$changelog_script" validate --file "$changelog_source" --require-version "$version" >/dev/null ||
+      die "version $version is missing from $changelog_source; add it there or pass --notes-file <file>"
+    generated_notes_file="$(mktemp)"
+    trap cleanup_generated_notes EXIT
+    node "$changelog_script" render-notes --file "$changelog_source" --version "$version" --out "$generated_notes_file" >/dev/null
+    notes_file="$generated_notes_file"
+  fi
+  [[ -f "$notes_file" ]] ||
     die "publish needs an existing --notes-file <file>"
   grep -q '[^[:space:]]' "$notes_file" ||
     die "release notes file is empty: $notes_file"

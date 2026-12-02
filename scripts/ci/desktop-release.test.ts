@@ -69,6 +69,8 @@ describe("desktop-release.sh version", () => {
   it.each([
     "v0.16.33",
     "cli-v0.16.33",
+    "shell-v0.16.33",
+    "app-v0.16.33",
     "desktop-v0.16",
     "desktop-v0.16.33-",
     "",
@@ -117,6 +119,17 @@ describe("desktop-release.sh checksums", () => {
 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(`Linger-${version}-windows-x64-setup.exe`);
+  });
+
+  it("includes changelog.json in SHA256SUMS.txt when present", () => {
+    const dir = folder();
+    for (const name of [...required, "changelog.json"]) {
+      writeFileSync(join(dir, name), name);
+    }
+    const result = run(["checksums", dir, version]);
+    expect(result.status).toBe(0);
+    const sums = readFileSync(join(dir, "SHA256SUMS.txt"), "utf8");
+    expect(sums).toContain("  changelog.json\n");
   });
 
   // The DMG names its platform like the other packages.
@@ -1037,6 +1050,32 @@ describe("desktop-release.sh publish", () => {
     );
     expect(empty.status).toBe(1);
     expect(empty.stderr).toContain("empty");
+  });
+
+  it("auto-renders release notes from docs/changelog/releases.json when --notes-file is omitted", () => {
+    const { bin, log } = setupPublish([
+      "Linger-0.1.16-macos-arm64.dmg",
+      "Linger-0.1.16-linux-x64.tar.gz",
+      "Linger-0.1.16-windows-x64-setup.exe",
+      "SHA256SUMS.txt",
+    ]);
+
+    const result = run(["publish", "desktop-v0.1.16"], {
+      PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
+    });
+
+    expect(result.status).toBe(0);
+    const calls = readFileSync(log, "utf8");
+    expect(calls).toContain(
+      "release edit desktop-v0.1.16 --repo simplexai-labs/linger --notes-file ",
+    );
+    expect(calls).toContain(" --draft=false --latest");
+
+    const missing = run(["publish", "desktop-v9.9.9"], {
+      PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
+    });
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toContain("version 9.9.9 is missing");
   });
 });
 

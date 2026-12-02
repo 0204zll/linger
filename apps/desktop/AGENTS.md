@@ -1234,3 +1234,15 @@ building a package.
   observation runs periodic health probes (recording each failed probe name
   individually per poll) and consumes `computer.failed` /
   `local-server.unreachable` via `HealthWatchdogModule.recordCrash()`.
+- `ChangelogClient` (`src/main/changelog.ts`) reads structured bilingual
+  `changelog.json` feeds (`changelogFeedUrls` and `isAllowedUpdateFeedUrl` in
+  `update-manifest.ts`, sharing `allowLoopbackUpdateFeed` from `config.ts`)
+  over the proxy-aware `outboundFetch` with bounded response reads (512 KiB
+  cap) and post-redirect scheme validation, caches to
+  `<userData>/changelog-cache.json`, and falls back offline to whichever of the
+  disk cache or build-time `__BUNDLED_CHANGELOG__` snapshot
+  (`scripts/build-steps.mjs`, built from `docs/changelog/releases.json`) holds
+  the newer release. `DesktopIpcModule` exposes
+  `window.lingerDesktop.update.getChangelog()` and `markChangelogSeen(version)`
+  and persists `lastSeenChangelogVersion` in `config.json` (returned on
+  `update.getInfo()`).

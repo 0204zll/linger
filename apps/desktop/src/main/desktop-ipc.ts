@@ -13,6 +13,7 @@ import {
 import { LANGUAGES } from "../i18n/language.js";
 import type { BundleStoreModule } from "./bundle-store.js";
 import type { BundleUpdaterModule } from "./bundle-updater.js";
+import type { ChangelogReader } from "./changelog.js";
 import type { ComputerDaemonModule } from "./computer-daemon.js";
 import { configuredUpdateFeedUrl, type WorkspaceGrant } from "./config.js";
 import { ConnectorOAuth } from "./connector-oauth.js";
@@ -30,6 +31,7 @@ import {
   runDesktopPermissionStep,
   type DesktopPermissionHost,
 } from "./system-permissions.js";
+import { DEFAULT_FEED_URL } from "./update-manifest.js";
 import {
   installDesktopUpdate,
   mergeDesktopUpdateState,
@@ -42,6 +44,12 @@ import type { WorkspaceGrantsModule } from "./workspace-grants.js";
 const grantIdInput = z.string().min(1).max(128);
 const languageInput = z.enum(LANGUAGES);
 const channelInput = z.enum(["stable", "beta", "canary"]);
+const changelogVersionInput = z
+  .string()
+  .trim()
+  .min(1)
+  .max(64)
+  .regex(/^\d+\.\d+\.\d+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$/);
 const voiceWindowFrameNameInput = z.string().min(1).max(128);
 const voiceWindowBoundsInput = z
   .object({
@@ -131,6 +139,7 @@ export class DesktopIpcModule implements Module {
   readonly #permissions: DesktopPermissionHost | undefined;
   readonly #driverUpdater: DriverUpdaterHost | undefined;
   readonly #localModelsStorage: LocalModelsStorageHost | undefined;
+  readonly #changelog: ChangelogReader | undefined;
   readonly #unsubscribe: (() => void)[] = [];
 
   constructor(options: {
@@ -139,12 +148,14 @@ export class DesktopIpcModule implements Module {
     permissions?: DesktopPermissionHost;
     driverUpdater?: DriverUpdaterHost;
     localModelsStorage?: LocalModelsStorageHost;
+    changelog?: ChangelogReader;
   }) {
     this.#defaultDisplayName = options.defaultDisplayName;
     this.#shellVersion = options.shellVersion;
     this.#permissions = options.permissions;
     this.#driverUpdater = options.driverUpdater;
     this.#localModelsStorage = options.localModelsStorage;
+    this.#changelog = options.changelog;
   }
 
   async start(ctx: ModuleContext): Promise<void> {
@@ -313,6 +324,9 @@ export class DesktopIpcModule implements Module {
         shellVersion,
         appVersion: current?.appVersion ?? shellVersion,
         channel: cfg.updateChannel ?? "stable",
+        ...(cfg.lastSeenChangelogVersion
+          ? { lastSeenChangelogVersion: cfg.lastSeenChangelogVersion }
+          : {}),
         ...(notice ? { rollbackNotice: notice } : {}),
       };
     };
@@ -336,6 +350,19 @@ export class DesktopIpcModule implements Module {
     });
     handle(IPC.updateDismissRollback, () => {
       orchestrator?.dismissRollbackNotice();
+    });
+    handle(IPC.updateChangelog, async () => {
+      if (!this.#changelog) return null;
+      const cfg = ctx.config.get();
+      return this.#changelog.getChangelog({
+        feedUrl: configuredUpdateFeedUrl(cfg) ?? DEFAULT_FEED_URL,
+        channel: cfg.updateChannel ?? "stable",
+      });
+    });
+    handle(IPC.updateMarkChangelogSeen, async (version) => {
+      const parsed = changelogVersionInput.parse(version);
+      ctx.config.update({ lastSeenChangelogVersion: parsed });
+      return versionInfo();
     });
 
     const permissions = this.#permissions;

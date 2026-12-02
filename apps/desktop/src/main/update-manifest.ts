@@ -14,6 +14,7 @@ export const MANIFEST_FILE = "manifest.json";
 export const SIGNATURE_FILE = "manifest.json.sig";
 export const APP_MANIFEST_FILE = "app-manifest.json";
 export const APP_SIGNATURE_FILE = "app-manifest.json.sig";
+export const CHANGELOG_FILE = "changelog.json";
 
 // Preview release key. The private half never leaves the release machine.
 export const UPDATE_PUBLIC_KEY = `-----BEGIN PUBLIC KEY-----
@@ -213,6 +214,43 @@ export function feedUrls(feed: string): FeedUrls {
   };
 }
 
+const LOOPBACK_FEED_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+
+/**
+ * Enforces HTTPS for update manifests, bundle artifacts, and changelog feeds,
+ * permitting plain HTTP only on loopback hosts when explicitly opted in for
+ * local verification feeds.
+ */
+export function isAllowedUpdateFeedUrl(
+  url: URL,
+  options: { readonly allowLoopback?: boolean } = {},
+): boolean {
+  if (url.protocol === "https:") return true;
+  return (
+    url.protocol === "http:" &&
+    options.allowLoopback === true &&
+    LOOPBACK_FEED_HOSTS.has(url.hostname)
+  );
+}
+
+function resolveChannelFeedBase(
+  feed: string,
+  channel: UpdateChannel,
+): {
+  readonly base: string;
+  readonly isGithubReleases: boolean;
+  readonly channelDir: URL;
+} {
+  const base = releases(feed);
+  const url = new URL(base);
+  const isGithubReleases =
+    url.hostname === "github.com" && /\/releases\/?$/.test(url.pathname);
+  const channelDir = isGithubReleases
+    ? new URL(`download/channel-${channel}/`, base)
+    : new URL(`channels/${channel}/`, base);
+  return { base, isGithubReleases, channelDir };
+}
+
 /**
  * Resolves channel-scoped V2 App Bundle feed URLs.
  * Supports both CDN layouts (`https://cdn.example.com/linger` -> `channels/<ch>/app-manifest.json`)
@@ -222,17 +260,32 @@ export function channelFeedUrls(
   feed: string,
   channel: UpdateChannel,
 ): FeedUrls {
-  const base = releases(feed);
-  const url = new URL(base);
-  const isGithubReleases =
-    url.hostname === "github.com" && /\/releases\/?$/.test(url.pathname);
-  const dir = isGithubReleases
-    ? new URL(`download/channel-${channel}/`, base)
-    : new URL(`channels/${channel}/`, base);
+  const { channelDir } = resolveChannelFeedBase(feed, channel);
   return {
-    manifest: new URL(APP_MANIFEST_FILE, dir),
-    signature: new URL(APP_SIGNATURE_FILE, dir),
+    manifest: new URL(APP_MANIFEST_FILE, channelDir),
+    signature: new URL(APP_SIGNATURE_FILE, channelDir),
   };
+}
+
+/**
+ * Resolves ordered candidate URLs for the structured bilingual `changelog.json`
+ * feed: channel-scoped feed first, then the latest desktop release / feed root.
+ */
+export function changelogFeedUrls(
+  feed: string,
+  channel: UpdateChannel,
+): readonly URL[] {
+  const { base, isGithubReleases, channelDir } = resolveChannelFeedBase(
+    feed,
+    channel,
+  );
+  const primary = new URL(CHANGELOG_FILE, channelDir);
+  const fallback = isGithubReleases
+    ? new URL(`latest/download/${CHANGELOG_FILE}`, base)
+    : new URL(CHANGELOG_FILE, base);
+  return primary.toString() === fallback.toString()
+    ? [primary]
+    : [primary, fallback];
 }
 
 export function packageUrl(feed: string, version: string, file: string): URL {

@@ -94,10 +94,47 @@ export type UpdateActionKind =
   | "restart-app"
   | "download-shell";
 
+export type DesktopChangelogIcon =
+  | "sparkles"
+  | "zap"
+  | "message"
+  | "cpu"
+  | "shield"
+  | "wrench"
+  | "layout"
+  | "plug";
+
+export interface DesktopChangelogHighlight {
+  readonly icon: DesktopChangelogIcon;
+  readonly title: string;
+  readonly summary: string;
+  readonly image?: string;
+}
+
+export interface DesktopChangelogLocaleBlock {
+  readonly headline: string;
+  readonly highlights: readonly DesktopChangelogHighlight[];
+  readonly fixes: readonly string[];
+}
+
+export interface DesktopChangelogEntry {
+  readonly version: string;
+  readonly publishedAt: string;
+  readonly zh: DesktopChangelogLocaleBlock;
+  readonly en: DesktopChangelogLocaleBlock;
+}
+
+export interface DesktopChangelogFeed {
+  readonly schema: 1;
+  readonly generatedAt: string;
+  readonly releases: readonly DesktopChangelogEntry[];
+}
+
 export interface DesktopVersionInfo {
   readonly shellVersion: string;
   readonly appVersion: string;
   readonly channel: UpdateChannel;
+  readonly lastSeenChangelogVersion?: string;
   readonly rollbackNotice?: {
     readonly fromVersion: string;
     readonly toVersion: string;
@@ -212,6 +249,9 @@ export interface LingerDesktopApi {
     setChannel?(channel: UpdateChannel): Promise<DesktopVersionInfo>;
     reloadPage?(): Promise<void>;
     dismissRollbackNotice?(): Promise<void>;
+    // Structured bilingual release notes feed and What's New read tracking.
+    getChangelog?(): Promise<DesktopChangelogFeed | null>;
+    markChangelogSeen?(version: string): Promise<DesktopVersionInfo>;
   };
   readonly connectorOAuth: {
     prepare(): Promise<string>;
@@ -351,6 +391,8 @@ export const IPC = {
   updateSetChannel: "update.set-channel",
   updateReloadPage: "update.reload-page",
   updateDismissRollback: "update.dismiss-rollback",
+  updateChangelog: "update.changelog",
+  updateMarkChangelogSeen: "update.mark-changelog-seen",
   connectorOAuthPrepare: "connector-oauth.prepare",
   connectorOAuthReturn: "connector-oauth.return",
   previewFrameRefused: "preview.frame-refused",

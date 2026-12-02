@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { IPC } from "../shared/api.js";
+import { IPC, type DesktopChangelogFeed } from "../shared/api.js";
 import type { BundleUpdaterState } from "./bundle-updater.js";
+import type { ChangelogReader } from "./changelog.js";
 import type { DesktopConfig } from "./config.js";
 import type { ReleaseOrchestratorModule } from "./release-orchestrator.js";
 import type { UpdateState } from "./updater.js";
@@ -40,6 +41,8 @@ const fixture = async (
   options: {
     config?: Partial<DesktopConfig>;
     withV2Updaters?: boolean;
+    changelog?: ChangelogReader;
+    shellVersion?: string;
   } = {},
 ) => {
   const permissionCalls: string[] = [];
@@ -157,9 +160,11 @@ const fixture = async (
       local as never,
       new DesktopIpcModule({
         defaultDisplayName: "Desk",
+        ...(options.shellVersion ? { shellVersion: options.shellVersion } : {}),
         permissions,
         driverUpdater,
         localModelsStorage,
+        ...(options.changelog ? { changelog: options.changelog } : {}),
       }),
     ],
     { serverUrl: SERVER, ...options.config },
@@ -743,6 +748,105 @@ describe("DesktopIpcModule permissions", () => {
         permission: "camera",
       }),
     ).toThrow();
+    await f.host.stop("quit");
+  });
+});
+
+describe("DesktopIpcModule changelog", () => {
+  const sampleFeed: DesktopChangelogFeed = {
+    schema: 1,
+    generatedAt: "2026-12-02T00:00:00Z",
+    releases: [
+      {
+        version: "0.1.17",
+        publishedAt: "2026-12-02",
+        zh: {
+          headline: "Release 0.1.17",
+          highlights: [
+            {
+              icon: "sparkles",
+              title: "Faster reload",
+              summary: "Incremental bundle refresh.",
+            },
+          ],
+          fixes: [],
+        },
+        en: {
+          headline: "Release 0.1.17",
+          highlights: [
+            {
+              icon: "sparkles",
+              title: "Faster reload",
+              summary: "Incremental bundle refresh.",
+            },
+          ],
+          fixes: [],
+        },
+      },
+    ],
+  };
+
+  it("fetches channel changelog, persists lastSeenChangelogVersion, and surfaces it on update.info", async () => {
+    const getChangelog = vi.fn(async () => sampleFeed);
+    const f = await fixture(
+      {},
+      {
+        shellVersion: "0.1.16",
+        config: {
+          updateFeedUrl: "https://cdn.example.com/linger",
+          updateChannel: "beta",
+        },
+        changelog: { getChangelog },
+      },
+    );
+
+    expect(await f.invoke(IPC.updateChangelog)).toEqual(sampleFeed);
+    expect(getChangelog).toHaveBeenCalledExactlyOnceWith({
+      feedUrl: "https://cdn.example.com/linger",
+      channel: "beta",
+    });
+
+    const before = await f.invoke(IPC.updateInfo);
+    expect(before).toEqual({
+      shellVersion: "0.1.16",
+      appVersion: "0.1.16",
+      channel: "beta",
+    });
+
+    const marked = await f.invoke(
+      IPC.updateMarkChangelogSeen,
+      SERVER,
+      "0.1.17",
+    );
+    expect(marked).toEqual({
+      shellVersion: "0.1.16",
+      appVersion: "0.1.16",
+      channel: "beta",
+      lastSeenChangelogVersion: "0.1.17",
+    });
+    expect(await f.invoke(IPC.updateInfo)).toEqual(marked);
+
+    await expect(
+      f.invoke(IPC.updateMarkChangelogSeen, SERVER, "not-a-semver"),
+    ).rejects.toThrow();
+    expect(await f.invoke(IPC.updateInfo)).toEqual(marked);
+
+    await f.host.stop("quit");
+  });
+
+  it("rejects cross-origin changelog IPC calls", async () => {
+    const getChangelog = vi.fn(async () => sampleFeed);
+    const f = await fixture(
+      {},
+      { shellVersion: "0.1.16", changelog: { getChangelog } },
+    );
+
+    for (const channel of [IPC.updateChangelog, IPC.updateMarkChangelogSeen]) {
+      expect(() =>
+        f.invoke(channel, "https://evil.example.com", "0.1.17"),
+      ).toThrow("Not allowed");
+    }
+    expect(getChangelog).not.toHaveBeenCalled();
     await f.host.stop("quit");
   });
 });
