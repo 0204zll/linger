@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -4571,5 +4572,613 @@ func TestMacSmallModelErgonomicsSliderRangeTextAreaFocusAndWindowless(t *testing
 	closedDegRes, closedDegErr := c5.call(t.Context(), "get_window_state", json.RawMessage(`{"pid":88,"window_id":14099}`))
 	if closedDegErr != nil || failed(closedDegRes) || !strings.Contains(string(closedDegRes), `"window_closed":true`) {
 		t.Fatalf("expected degraded closed window with failing screenshot fallback to emit _meta.window_closed=true, res=%s err=%v", closedDegRes, closedDegErr)
+	}
+}
+
+func TestMacOverlayEditableSetValueDateTimeClickAndFocusedBringToFront(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS-only overlay editable and bring_to_front focus handling")
+	}
+	var mu sync.Mutex
+	var (
+		frontPID               = 55285
+		everydayPID            = 0
+		clickCoords            [][2]float64
+		sentKeys               []string
+		btfCalls               []map[string]any
+		blockingModals         = false
+		modalPanelsFail        = false
+		failStartDesktop       = false
+		switchFrontAfterCmdA   = false
+		unlistedOverlayHeight  = 22.0
+		unlistedOverlayAlpha   = 1.0
+		unlistedOverlayAXUnres = false
+		btfStructured          map[string]any
+		displayInfoCalls       map[float64]int
+		finderWindows          []map[string]any
+	)
+	origFront := frontmostPID
+	origPanels := modalPanels
+	origSettle := inputSettle
+	origAgentChrome := agentChromePID
+	origEverydayChrome := everydayChromePID
+	origDisplayInfo := lookupWindowDisplayInfo
+	t.Cleanup(func() {
+		frontmostPID = origFront
+		modalPanels = origPanels
+		inputSettle = origSettle
+		agentChromePID = origAgentChrome
+		everydayChromePID = origEverydayChrome
+		lookupWindowDisplayInfo = origDisplayInfo
+	})
+	inputSettle = 0
+	frontmostPID = func(context.Context) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return frontPID, nil
+	}
+	modalPanels = func(_ context.Context, pid int) ([]modalPanel, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if modalPanelsFail {
+			return nil, errors.New("modalPanels probe failed")
+		}
+		if blockingModals && pid == 55285 {
+			return []modalPanel{{WindowID: 16998, Layer: modalPanelLayer, Title: "Save", Width: 520, Height: 380}}, nil
+		}
+		return nil, nil
+	}
+	agentChromePID = func(context.Context, string) (int, string, error) { return 0, "", nil }
+	everydayChromePID = func(context.Context) (int, string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return everydayPID, "Google Chrome", nil
+	}
+	lookupWindowDisplayInfo = func(_ context.Context, pid int, wid float64) (windowDisplayInfo, bool) {
+		mu.Lock()
+		h := unlistedOverlayHeight
+		alpha := unlistedOverlayAlpha
+		if displayInfoCalls == nil {
+			displayInfoCalls = map[float64]int{}
+		}
+		displayInfoCalls[wid]++
+		mu.Unlock()
+		if pid == 55285 && wid == 16999 {
+			return windowDisplayInfo{Found: true, OnScreen: true, Layer: 0, Alpha: alpha, Width: 220, Height: h}, true
+		}
+		if pid == 55285 && wid == 16850 {
+			return windowDisplayInfo{Found: true, OnScreen: true, Layer: 0, Alpha: 1, Width: 520, Height: 340}, true
+		}
+		return windowDisplayInfo{}, false
+	}
+
+	clientEnd, driverEnd := net.Pipe()
+	client := &mcpClient{stdin: clientEnd, stdout: clientEnd, done: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
+	go client.read()
+	t.Cleanup(func() { _ = driverEnd.Close(); _ = clientEnd.Close(); <-client.done })
+	go func() {
+		dec := json.NewDecoder(driverEnd)
+		enc := json.NewEncoder(driverEnd)
+		for {
+			var req struct {
+				ID     uint64 `json:"id"`
+				Params struct {
+					Name      string         `json:"name"`
+					Arguments map[string]any `json:"arguments"`
+				} `json:"params"`
+			}
+			if err := dec.Decode(&req); err != nil {
+				return
+			}
+			name := req.Params.Name
+			args := req.Params.Arguments
+			var reply map[string]any
+			switch name {
+			case "start_session":
+				lbl, _ := args["session"].(string)
+				if lbl == "" {
+					lbl, _ = args["label"].(string)
+				}
+				mu.Lock()
+				failDesk := failStartDesktop
+				mu.Unlock()
+				if failDesk && strings.HasSuffix(lbl, "-desktop") {
+					reply = map[string]any{"structuredContent": map[string]any{"session": "wrong", "active": false}}
+				} else {
+					reply = map[string]any{"structuredContent": map[string]any{"session": lbl, "active": true}}
+				}
+			case "check_permissions":
+				reply = map[string]any{"structuredContent": map[string]any{"accessibility": true, "screen_recording": true}}
+			case "get_window_state":
+				wid, _ := args["window_id"].(float64)
+				switch wid {
+				case 16778:
+					reply = map[string]any{
+						"content": []map[string]string{{"type": "text", "text": "window_id=16778 pid=66389 elements=20 snapshot_id=s00000001\n\n- [0] AXWindow \"Calendar\"\n  - [17] AXDateTimeArea = \"2026/12/2\""}},
+						"structuredContent": map[string]any{
+							"snapshot_id":       "s00000001",
+							"pid":               66389,
+							"window_id":         16778,
+							"tree_markdown":     "- [0] AXWindow \"Calendar\"\n  - [17] AXDateTimeArea = \"2026/12/2\"",
+							"window_bounds":     map[string]any{"x": 100, "y": 50, "width": 500, "height": 400},
+							"screenshot_scale":  2.0,
+							"screenshot_width":  1000,
+							"screenshot_height": 800,
+							"elements": []map[string]any{
+								{"element_index": 17, "role": "AXDateTimeArea", "frame": map[string]any{"x": 220, "y": 140, "w": 120, "h": 24}},
+							},
+						},
+					}
+				case 16999:
+					mu.Lock()
+					unres := unlistedOverlayAXUnres
+					mu.Unlock()
+					if unres {
+						reply = map[string]any{
+							"content":           []map[string]string{{"type": "text", "text": "window_id=16999 pid=55285 elements=0"}},
+							"structuredContent": map[string]any{"degraded_reason": "ax_window_unresolved"},
+						}
+					} else {
+						reply = map[string]any{
+							"content":           []map[string]string{{"type": "text", "text": "window_id=16999 pid=55285 elements=3\n- [0] AXButton \"OK\""}},
+							"structuredContent": map[string]any{"snapshot_id": "s00000099", "pid": 55285, "window_id": 16999},
+						}
+					}
+				case 16850:
+					reply = map[string]any{
+						"content":           []map[string]string{{"type": "text", "text": "window_id=16850 pid=55285 elements=4\n- [0] AXSheet \"Save\""}},
+						"structuredContent": map[string]any{"snapshot_id": "s00000085", "pid": 55285, "window_id": 16850},
+					}
+				default:
+					reply = map[string]any{
+						"content": []map[string]string{{"type": "text", "text": "window_id=16847 pid=55285 elements=3 snapshot_id=s00000002\n\n- [0] AXTextField = \"draft.txt\" [id=ShrinkToFit Text Field]\n- [1] AXWindow \"Inbox\"\n- [2] AXSlider = \"1\" [range=0..2]"}},
+						"structuredContent": map[string]any{
+							"snapshot_id":   "s00000002",
+							"pid":           55285,
+							"window_id":     16847,
+							"tree_markdown": "- [0] AXTextField = \"draft.txt\" [id=ShrinkToFit Text Field]\n- [1] AXWindow \"Inbox\"\n- [2] AXSlider = \"1\" [range=0..2]",
+						},
+					}
+				}
+			case "click":
+				if tok, _ := args["element_token"].(string); tok == "s00000001:17" {
+					reply = map[string]any{
+						"isError": true,
+						"content": []map[string]string{{"type": "text", "text": "AX action failed: AXUIElementPerformAction(AXPress) returned -25206"}},
+					}
+				} else if x, hasX := args["x"].(float64); hasX {
+					y, _ := args["y"].(float64)
+					mu.Lock()
+					clickCoords = append(clickCoords, [2]float64{x, y})
+					mu.Unlock()
+					reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "Clicked center"}}}
+				} else {
+					reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "Clicked"}}}
+				}
+			case "set_value":
+				reply = map[string]any{
+					"isError": true,
+					"content": []map[string]string{{"type": "text", "text": "Background input refused (element_outside_target_window): the addressed element could not be proven to belong to window 16847"}},
+					"structuredContent": map[string]any{
+						"code":   "element_outside_target_window",
+						"effect": "refused",
+					},
+				}
+			case "hotkey":
+				mu.Lock()
+				sentKeys = append(sentKeys, fmt.Sprintf("hotkey:%v", args["keys"]))
+				if switchFrontAfterCmdA {
+					frontPID = 999
+				}
+				mu.Unlock()
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "Sent hotkey"}}}
+			case "type_text":
+				mu.Lock()
+				sentKeys = append(sentKeys, fmt.Sprintf("type:%v", args["text"]))
+				mu.Unlock()
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "Typed text"}}}
+			case "press_key":
+				mu.Lock()
+				sentKeys = append(sentKeys, fmt.Sprintf("key:%v", args["key"]))
+				mu.Unlock()
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "Pressed key"}}}
+			case "list_windows":
+				mu.Lock()
+				wins := finderWindows
+				mu.Unlock()
+				reply = map[string]any{
+					"content":           []map[string]string{{"type": "text", "text": "Listed windows"}},
+					"structuredContent": map[string]any{"windows": wins},
+				}
+			case "bring_to_front":
+				mu.Lock()
+				btfCalls = append(btfCalls, maps.Clone(args))
+				scRaw, _ := json.Marshal(btfStructured)
+				_, hasWid := args["window_id"]
+				if !hasWid {
+					frontPID = int(args["pid"].(float64))
+					mu.Unlock()
+					reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "Activated app process"}}}
+				} else {
+					mu.Unlock()
+					reply = map[string]any{
+						"isError":           true,
+						"content":           []map[string]string{{"type": "text", "text": "bring_to_front: exact window 16847 for pid 55285 was not verified (request_accepted=true, process_activated=true, focused=true, front_in_process_on_display=false)."}},
+						"structuredContent": json.RawMessage(scRaw),
+					}
+				}
+			default:
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "ok"}}}
+			}
+			raw, _ := json.Marshal(reply)
+			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": json.RawMessage(raw)})
+		}
+	}()
+
+	mgr, err := New(Options{StateDirectory: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	var gen atomic.Uint64
+	c := &cuaSession{
+		op:           &operation{manager: mgr},
+		client:       client,
+		label:        "mac-overlay-pr6",
+		started:      true,
+		permitted:    true,
+		leased:       100,
+		snapshots:    newSnapshotRows(&gen),
+		named:        map[int]float64{},
+		desktopCheck: func() error { return nil },
+	}
+	client.setObserve(c.snapshots.observe)
+
+	// (1) AXDateTimeArea -25206 click falls back to validated in-bounds pixel center (360, 204),
+	// while set_value on AXDateTimeArea NEVER triggers cmd+a / keyboard fallback.
+	if _, err := c.call(t.Context(), "get_window_state", json.RawMessage(`{"pid":66389,"window_id":16778}`)); err != nil {
+		t.Fatalf("get_window_state calendar: %v", err)
+	}
+	dateClickRes, dateClickErr := c.call(t.Context(), "click", json.RawMessage(`{"pid":66389,"window_id":16778,"element_token":"s00000001:17"}`))
+	if dateClickErr != nil || failed(dateClickRes) {
+		t.Fatalf("expected AXDateTimeArea -25206 center-click fallback to succeed, res=%s err=%v", dateClickRes, dateClickErr)
+	}
+	mu.Lock()
+	gotDateClicks := append([][2]float64(nil), clickCoords...)
+	mu.Unlock()
+	if len(gotDateClicks) != 1 || gotDateClicks[0] != [2]float64{360, 204} {
+		t.Fatalf("expected single center click at (360,204), got %v", gotDateClicks)
+	}
+	if _, err := c.call(t.Context(), "get_window_state", json.RawMessage(`{"pid":66389,"window_id":16778}`)); err != nil {
+		t.Fatalf("re-observe calendar: %v", err)
+	}
+	dateSetRes, dateSetErr := c.call(t.Context(), "set_value", json.RawMessage(`{"pid":66389,"window_id":16778,"element_token":"s00000001:17","value":"2026/12/25"}`))
+	if dateSetErr != nil || !failed(dateSetRes) {
+		t.Fatalf("AXDateTimeArea set_value must NOT trigger cmd+a fallback, res=%s err=%v", dateSetRes, dateSetErr)
+	}
+
+	// (2) set_value on floating inline overlay editor (ShrinkToFit Text Field):
+	// (2a) everyday Chrome is refused with COMPUTER_KEYS_REFUSED;
+	// (2b) user focus takeover is refused with COMPUTER_USER_TOOK_OVER;
+	// (2c) sibling titled window in front fails closed (never wipes wrong window);
+	// (2d) backgrounded app activates at process level (NO window_id) so inline rename survives;
+	// (2e) empty value sends cmd+a + backspace; AXSlider never triggers keyboard fallback;
+	// (2f) partial mutation after cmd+a strips errNotSent; startSession failure keeps activatedForeground=true.
+	mu.Lock()
+	finderWindows = []map[string]any{
+		{"window_id": 16847, "pid": 55285, "title": "Inbox", "layer": 0, "z_index": 2, "is_on_screen": true, "bounds": map[string]any{"x": 2034, "y": 202, "width": 920, "height": 436}},
+	}
+	everydayPID = 55285
+	frontPID = 55285
+	mu.Unlock()
+	if _, err := c.call(t.Context(), "get_window_state", json.RawMessage(`{"pid":55285,"window_id":16847}`)); err != nil {
+		t.Fatalf("get_window_state finder: %v", err)
+	}
+	if _, chromeErr := c.call(t.Context(), "set_value", json.RawMessage(`{"pid":55285,"window_id":16847,"element_token":"s00000002:0","value":"stolen"}`)); chromeErr == nil || !strings.Contains(chromeErr.Error(), "COMPUTER_KEYS_REFUSED") {
+		t.Fatalf("everyday Chrome set_value overlay fallback must fail with COMPUTER_KEYS_REFUSED, got %v", chromeErr)
+	}
+	mu.Lock()
+	everydayPID = 0
+	frontPID = 200
+	mu.Unlock()
+	c.leased = 100
+	if _, err := c.call(t.Context(), "get_window_state", json.RawMessage(`{"pid":55285,"window_id":16847}`)); err != nil {
+		t.Fatalf("re-observe finder for takeover: %v", err)
+	}
+	if _, svErr := c.call(t.Context(), "set_value", json.RawMessage(`{"pid":55285,"window_id":16847,"element_token":"s00000002:0","value":"final.txt"}`)); svErr == nil || !strings.Contains(svErr.Error(), "COMPUTER_USER_TOOK_OVER") {
+		t.Fatalf("expected COMPUTER_USER_TOOK_OVER on overlay set_value, got %v", svErr)
+	}
+	// Sibling titled window 16790 in front of 16847 must NOT wipe 16790.
+	mu.Lock()
+	frontPID = 55285
+	finderWindows = []map[string]any{
+		{"window_id": 16790, "pid": 55285, "title": "OtherFolder", "layer": 0, "z_index": 5, "is_on_screen": true, "bounds": map[string]any{"x": 2034, "y": 202, "width": 920, "height": 436}},
+		{"window_id": 16847, "pid": 55285, "title": "Inbox", "layer": 0, "z_index": 2, "is_on_screen": true, "bounds": map[string]any{"x": 2034, "y": 202, "width": 920, "height": 436}},
+	}
+	mu.Unlock()
+	if _, err := c.call(t.Context(), "get_window_state", json.RawMessage(`{"pid":55285,"window_id":16847}`)); err != nil {
+		t.Fatalf("re-observe finder for sibling guard: %v", err)
+	}
+	sibSetRes, sibSetErr := c.call(t.Context(), "set_value", json.RawMessage(`{"pid":55285,"window_id":16847,"element_token":"s00000002:0","value":"final.txt"}`))
+	if sibSetErr != nil || !failed(sibSetRes) {
+		t.Fatalf("overlay set_value must refuse when titled sibling sits ahead of target, res=%s err=%v", sibSetRes, sibSetErr)
+	}
+	// Untitled layer-0 sheet (ax_window_unresolved, height=300) above target must also fail closed on destructive overlay set_value.
+	mu.Lock()
+	unlistedOverlayHeight = 300
+	unlistedOverlayAXUnres = true
+	finderWindows = []map[string]any{
+		{"window_id": 16999, "pid": 55285, "title": "", "layer": 0, "z_index": 5, "is_on_screen": true, "bounds": map[string]any{"x": 2080, "y": 230, "width": 520, "height": 300}},
+		{"window_id": 16847, "pid": 55285, "title": "Inbox", "layer": 0, "z_index": 2, "is_on_screen": true, "bounds": map[string]any{"x": 2034, "y": 202, "width": 920, "height": 436}},
+	}
+	mu.Unlock()
+	if _, err := c.call(t.Context(), "get_window_state", json.RawMessage(`{"pid":55285,"window_id":16847}`)); err != nil {
+		t.Fatalf("re-observe finder for unresolved sheet guard: %v", err)
+	}
+	sheetSetRes, sheetSetErr := c.call(t.Context(), "set_value", json.RawMessage(`{"pid":55285,"window_id":16847,"element_token":"s00000002:0","value":"final.txt"}`))
+	if sheetSetErr != nil || !failed(sheetSetRes) {
+		t.Fatalf("overlay set_value must refuse when untitled ax_window_unresolved sheet sits ahead of target, res=%s err=%v", sheetSetRes, sheetSetErr)
+	}
+	mu.Lock()
+	unlistedOverlayHeight = 22
+	unlistedOverlayAXUnres = false
+	if len(sentKeys) != 0 {
+		mu.Unlock()
+		t.Fatalf("expected zero keys sent across refused cases, got %v", sentKeys)
+	}
+	// Backgrounded app (front=100, leased=100) with 16847 on top activates via process-only bring_to_front (no window_id).
+	frontPID = 100
+	finderWindows = []map[string]any{
+		{"window_id": 16847, "pid": 55285, "title": "Inbox", "layer": 0, "z_index": 2, "is_on_screen": true, "bounds": map[string]any{"x": 2034, "y": 202, "width": 920, "height": 436}},
+	}
+	btfCalls = nil
+	mu.Unlock()
+	c.leased = 100
+	if _, err := c.call(t.Context(), "get_window_state", json.RawMessage(`{"pid":55285,"window_id":16847}`)); err != nil {
+		t.Fatalf("re-observe finder for background activation: %v", err)
+	}
+	svRes, svErr := c.call(t.Context(), "set_value", json.RawMessage(`{"pid":55285,"window_id":16847,"element_token":"s00000002:0","value":"final.txt"}`))
+	if svErr != nil || failed(svRes) || c.leased != 55285 {
+		t.Fatalf("expected backgrounded overlay set_value to activate process-only and succeed, res=%s err=%v leased=%d", svRes, svErr, c.leased)
+	}
+	mu.Lock()
+	if len(btfCalls) != 1 || btfCalls[0]["window_id"] != nil {
+		mu.Unlock()
+		t.Fatalf("expected process-only bring_to_front without window_id, got %v", btfCalls)
+	}
+	mu.Unlock()
+	if _, err := c.call(t.Context(), "get_window_state", json.RawMessage(`{"pid":55285,"window_id":16847}`)); err != nil {
+		t.Fatalf("re-observe finder for empty clear: %v", err)
+	}
+	emptyRes, emptyErr := c.call(t.Context(), "set_value", json.RawMessage(`{"pid":55285,"window_id":16847,"element_token":"s00000002:0","value":""}`))
+	if emptyErr != nil || failed(emptyRes) {
+		t.Fatalf("expected overlay set_value empty string to clear via backspace, res=%s err=%v", emptyRes, emptyErr)
+	}
+	if _, err := c.call(t.Context(), "get_window_state", json.RawMessage(`{"pid":55285,"window_id":16847}`)); err != nil {
+		t.Fatalf("re-observe finder for slider: %v", err)
+	}
+	sliderRes, sliderErr := c.call(t.Context(), "set_value", json.RawMessage(`{"pid":55285,"window_id":16847,"element_token":"s00000002:2","value":1.5}`))
+	if sliderErr != nil || !failed(sliderRes) {
+		t.Fatalf("expected non-editable AXSlider set_value to keep driver failure, res=%s err=%v", sliderRes, sliderErr)
+	}
+	// Partial mutation after cmd+a must NOT wrap errNotSent.
+	if _, err := c.call(t.Context(), "get_window_state", json.RawMessage(`{"pid":55285,"window_id":16847}`)); err != nil {
+		t.Fatalf("re-observe finder for partial mutation: %v", err)
+	}
+	mu.Lock()
+	switchFrontAfterCmdA = true
+	mu.Unlock()
+	_, partErr := c.call(t.Context(), "set_value", json.RawMessage(`{"pid":55285,"window_id":16847,"element_token":"s00000002:0","value":"partial.txt"}`))
+	if partErr == nil || !strings.Contains(partErr.Error(), "COMPUTER_INPUT_PARTIAL") || errors.Is(partErr, errNotSent) {
+		t.Fatalf("expected COMPUTER_INPUT_PARTIAL without errNotSent after cmd+a, got %v", partErr)
+	}
+	mu.Lock()
+	switchFrontAfterCmdA = false
+	frontPID = 100
+	failStartDesktop = true
+	gotKeys := append([]string(nil), sentKeys...)
+	mu.Unlock()
+	wantKeys := []string{"hotkey:[cmd a]", "type:final.txt", "hotkey:[cmd a]", "key:backspace", "hotkey:[cmd a]"}
+	if !slices.Equal(gotKeys, wantKeys) {
+		t.Fatalf("unexpected overlay set_value key sequence: got %v want %v", gotKeys, wantKeys)
+	}
+	// startSession("desktop") failure after foreground activation must report activatedForeground=true and errUnconfirmedSession.
+	c.mu.Lock()
+	c.desktop = false
+	c.leased = 100
+	c.mu.Unlock()
+	if _, err := c.call(t.Context(), "get_window_state", json.RawMessage(`{"pid":55285,"window_id":16847}`)); err != nil {
+		t.Fatalf("re-observe finder for desktop session failure: %v", err)
+	}
+	_, actFg, _, deskErr := c.sendInputDetailed(
+		context.WithValue(t.Context(), focusHeld{}, true),
+		"set_value",
+		map[string]any{"pid": 55285.0, "window_id": 16847.0, "element_token": "s00000002:0", "value": "x", "session": "mac-overlay-pr6"},
+		false,
+		false,
+	)
+	if !errors.Is(deskErr, errUnconfirmedSession) || !actFg {
+		t.Fatalf("expected errUnconfirmedSession with activatedForeground=true, got actFg=%v err=%v", actFg, deskErr)
+	}
+	mu.Lock()
+	failStartDesktop = false
+	mu.Unlock()
+	c.mu.Lock()
+	c.desktop = true
+	c.mu.Unlock()
+
+	// (3) bring_to_front focused=true && target_visible_ordinary=true && front_in_process_on_display=false
+	// using real cua-driver v0.35.4 structuredContent layout (top-level request_accepted/process_activated,
+	// nested exact_window_effect and observed):
+	// Succeeds when unlisted 16999 is proven tiny non-blocking overlay (height=22) and higher sibling 16790 is on a disjoint display.
+	makeBtfStructured := func(targetVisible bool, focusedWid any, frontOnDisp any) map[string]any {
+		obs := map[string]any{
+			"front_process_matches_target": true,
+		}
+		if focusedWid != nil {
+			obs["focused_window_id"] = focusedWid
+		}
+		if frontOnDisp != nil {
+			obs["process_front_window_on_display"] = frontOnDisp
+		}
+		return map[string]any{
+			"code":              "bring_to_front_exact_window_unverified",
+			"request_accepted":  true,
+			"process_activated": true,
+			"exact_window_effect": map[string]any{
+				"verified":                    false,
+				"focused":                     true,
+				"front_in_process_on_display": false,
+				"frontmost_ordinary":          false,
+				"target_visible_ordinary":     targetVisible,
+			},
+			"observed": obs,
+		}
+	}
+	mu.Lock()
+	frontPID = 55285
+	unlistedOverlayHeight = 22
+	finderWindows = []map[string]any{
+		{"window_id": 16790, "pid": 55285, "title": "ParentFolder", "layer": 0, "z_index": 2, "is_on_screen": true, "bounds": map[string]any{"x": 100, "y": 100, "width": 900, "height": 400}},
+		{"window_id": 16847, "pid": 55285, "title": "Inbox", "layer": 0, "z_index": 1, "is_on_screen": true, "bounds": map[string]any{"x": 2034, "y": 202, "width": 920, "height": 436}},
+	}
+	btfStructured = makeBtfStructured(true, 16847, 16999)
+	mu.Unlock()
+	c.leased = 100
+	okBtf, okBtfErr := c.call(t.Context(), "bring_to_front", json.RawMessage(`{"pid":55285,"window_id":16847}`))
+	if okBtfErr != nil || failed(okBtf) || c.leased != 55285 {
+		t.Fatalf("expected verified unlisted tiny overlay bring_to_front to succeed and update lease, res=%s err=%v leased=%d", okBtf, okBtfErr, c.leased)
+	}
+
+	// Listed untitled non-blocking overlay (>40x40 so includeAppWindow retains it, Alpha=0)
+	// below a disjoint higher titled sibling 16790 (so nonBlockingAboveTarget exits on 16790
+	// and focusedWindowUnderNonBlockingDisplayOverlay handles 16999 in-loop) must only be probed once.
+	mu.Lock()
+	displayInfoCalls = map[float64]int{}
+	unlistedOverlayHeight = 60
+	unlistedOverlayAlpha = 0
+	finderWindows = []map[string]any{
+		{"window_id": 16790, "pid": 55285, "title": "ParentFolder", "layer": 0, "z_index": 4, "is_on_screen": true, "bounds": map[string]any{"x": 100, "y": 100, "width": 900, "height": 400}},
+		{"window_id": 16999, "pid": 55285, "title": "", "layer": 0, "z_index": 3, "is_on_screen": true, "bounds": map[string]any{"x": 2080, "y": 230, "width": 220, "height": 60}},
+		{"window_id": 16847, "pid": 55285, "title": "Inbox", "layer": 0, "z_index": 1, "is_on_screen": true, "bounds": map[string]any{"x": 2034, "y": 202, "width": 920, "height": 436}},
+	}
+	mu.Unlock()
+	listedOverlayBtf, listedOverlayErr := c.call(t.Context(), "bring_to_front", json.RawMessage(`{"pid":55285,"window_id":16847}`))
+	if listedOverlayErr != nil || failed(listedOverlayBtf) {
+		t.Fatalf("expected listed transparent overlay bring_to_front to succeed, res=%s err=%v", listedOverlayBtf, listedOverlayErr)
+	}
+	mu.Lock()
+	probes16999 := displayInfoCalls[16999]
+	unlistedOverlayHeight = 22
+	unlistedOverlayAlpha = 1
+	finderWindows = []map[string]any{
+		{"window_id": 16790, "pid": 55285, "title": "ParentFolder", "layer": 0, "z_index": 2, "is_on_screen": true, "bounds": map[string]any{"x": 100, "y": 100, "width": 900, "height": 400}},
+		{"window_id": 16847, "pid": 55285, "title": "Inbox", "layer": 0, "z_index": 1, "is_on_screen": true, "bounds": map[string]any{"x": 2034, "y": 202, "width": 920, "height": 436}},
+	}
+	mu.Unlock()
+	if probes16999 != 1 {
+		t.Fatalf("expected single display-info probe for listed frontOnDisp 16999, got %d", probes16999)
+	}
+
+	// Fail closed when unlisted 16999 is a large interactive blocking window (height=300, resolvable AX).
+	mu.Lock()
+	unlistedOverlayHeight = 300
+	unlistedOverlayAXUnres = false
+	mu.Unlock()
+	bigUnlistedBtf, bigUnlistedErr := c.call(t.Context(), "bring_to_front", json.RawMessage(`{"pid":55285,"window_id":16847}`))
+	if bigUnlistedErr != nil || !failed(bigUnlistedBtf) {
+		t.Fatalf("must fail closed when unlisted frontOnDisp is a large interactive window, res=%s err=%v", bigUnlistedBtf, bigUnlistedErr)
+	}
+
+	// Fail closed when a listed untitled blocking Save sheet (16850) sits above target even if unlisted 16999 is tiny.
+	mu.Lock()
+	unlistedOverlayHeight = 22
+	finderWindows = []map[string]any{
+		{"window_id": 16850, "pid": 55285, "title": "", "layer": 0, "z_index": 3, "is_on_screen": true, "bounds": map[string]any{"x": 2100, "y": 240, "width": 520, "height": 340}},
+		{"window_id": 16847, "pid": 55285, "title": "Inbox", "layer": 0, "z_index": 1, "is_on_screen": true, "bounds": map[string]any{"x": 2034, "y": 202, "width": 920, "height": 436}},
+	}
+	mu.Unlock()
+	sheetBtf, sheetErr := c.call(t.Context(), "bring_to_front", json.RawMessage(`{"pid":55285,"window_id":16847}`))
+	if sheetErr != nil || !failed(sheetBtf) {
+		t.Fatalf("must fail closed when a listed untitled blocking Save sheet sits above target, res=%s err=%v", sheetBtf, sheetErr)
+	}
+
+	// Fail closed when overlapping titled sibling 16790 sits above target, or when process_front_window_on_display is 16790.
+	mu.Lock()
+	finderWindows = []map[string]any{
+		{"window_id": 16790, "pid": 55285, "title": "ParentFolder", "layer": 0, "z_index": 2, "is_on_screen": true, "bounds": map[string]any{"x": 2050, "y": 220, "width": 900, "height": 400}},
+		{"window_id": 16847, "pid": 55285, "title": "Inbox", "layer": 0, "z_index": 1, "is_on_screen": true, "bounds": map[string]any{"x": 2034, "y": 202, "width": 920, "height": 436}},
+	}
+	mu.Unlock()
+	overlapBtf, overlapErr := c.call(t.Context(), "bring_to_front", json.RawMessage(`{"pid":55285,"window_id":16847}`))
+	if overlapErr != nil || !failed(overlapBtf) {
+		t.Fatalf("must fail closed when an overlapping titled sibling sits above target, res=%s err=%v", overlapBtf, overlapErr)
+	}
+	mu.Lock()
+	finderWindows[0]["bounds"] = map[string]any{"x": 100, "y": 100, "width": 900, "height": 400}
+	btfStructured = makeBtfStructured(true, 16847, 16790)
+	mu.Unlock()
+	sibBtf, sibErr := c.call(t.Context(), "bring_to_front", json.RawMessage(`{"pid":55285,"window_id":16847}`))
+	if sibErr != nil || !failed(sibBtf) {
+		t.Fatalf("must fail closed when a listed titled sibling sits in front on display, res=%s err=%v", sibBtf, sibErr)
+	}
+
+	// Fail closed when a blocking modal panel exists, modalPanels errors, target_visible_ordinary is false,
+	// focused_window_id is missing/mismatched, or process_front_window_on_display is omitted.
+	mu.Lock()
+	btfStructured = makeBtfStructured(true, 16847, 16999)
+	blockingModals = true
+	mu.Unlock()
+	modBtf, modErr := c.call(t.Context(), "bring_to_front", json.RawMessage(`{"pid":55285,"window_id":16847}`))
+	if modErr != nil || !failed(modBtf) {
+		t.Fatalf("must fail closed under blocking modal dialog, res=%s err=%v", modBtf, modErr)
+	}
+	mu.Lock()
+	blockingModals = false
+	modalPanelsFail = true
+	mu.Unlock()
+	failModBtf, failModErr := c.call(t.Context(), "bring_to_front", json.RawMessage(`{"pid":55285,"window_id":16847}`))
+	if failModErr != nil || !failed(failModBtf) {
+		t.Fatalf("must fail closed when modalPanels errors, res=%s err=%v", failModBtf, failModErr)
+	}
+	mu.Lock()
+	modalPanelsFail = false
+	btfStructured = makeBtfStructured(false, 16847, 16999)
+	mu.Unlock()
+	invisibleBtf, invisibleErr := c.call(t.Context(), "bring_to_front", json.RawMessage(`{"pid":55285,"window_id":16847}`))
+	if invisibleErr != nil || !failed(invisibleBtf) {
+		t.Fatalf("must fail closed when target_visible_ordinary is false, res=%s err=%v", invisibleBtf, invisibleErr)
+	}
+	mu.Lock()
+	btfStructured = makeBtfStructured(true, nil, 16999)
+	mu.Unlock()
+	missingFocusBtf, missingFocusErr := c.call(t.Context(), "bring_to_front", json.RawMessage(`{"pid":55285,"window_id":16847}`))
+	if missingFocusErr != nil || !failed(missingFocusBtf) {
+		t.Fatalf("must fail closed when focused_window_id is omitted, res=%s err=%v", missingFocusBtf, missingFocusErr)
+	}
+	mu.Lock()
+	btfStructured = makeBtfStructured(true, 16790, 16999)
+	mu.Unlock()
+	wrongFocusBtf, wrongFocusErr := c.call(t.Context(), "bring_to_front", json.RawMessage(`{"pid":55285,"window_id":16847}`))
+	if wrongFocusErr != nil || !failed(wrongFocusBtf) {
+		t.Fatalf("must fail closed when focused_window_id differs, res=%s err=%v", wrongFocusBtf, wrongFocusErr)
+	}
+	mu.Lock()
+	btfStructured = makeBtfStructured(true, 16847, nil)
+	mu.Unlock()
+	ambigBtf, ambigErr := c.call(t.Context(), "bring_to_front", json.RawMessage(`{"pid":55285,"window_id":16847}`))
+	if ambigErr != nil || !failed(ambigBtf) {
+		t.Fatalf("must fail closed without process_front_window_on_display when higher titled sibling exists, res=%s err=%v", ambigBtf, ambigErr)
+	}
+
+	// Must also fail closed when process_front_window_on_display is omitted even if target is the sole listed window.
+	mu.Lock()
+	finderWindows = []map[string]any{
+		{"window_id": 16847, "pid": 55285, "title": "Inbox", "layer": 0, "z_index": 1, "is_on_screen": true, "bounds": map[string]any{"x": 2034, "y": 202, "width": 920, "height": 436}},
+	}
+	mu.Unlock()
+	soleBtf, soleErr := c.call(t.Context(), "bring_to_front", json.RawMessage(`{"pid":55285,"window_id":16847}`))
+	if soleErr != nil || !failed(soleBtf) {
+		t.Fatalf("must fail closed when process_front_window_on_display is omitted even for sole listed window, res=%s err=%v", soleBtf, soleErr)
 	}
 }

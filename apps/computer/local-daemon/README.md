@@ -1158,12 +1158,23 @@ scope when Cua refuses with `exact target window did not become focused` while
 `checkFront` confirms the target app is still frontmost, such as Finder's
 floating inline rename field); otherwise the call returns
 `COMPUTER_INPUT_NOT_SENT`, names the window in front and suggests
-`bring_to_front` first. When `type_text` or `click` targeting an outside-window
+`bring_to_front` first. When `type_text`, `set_value`, or `click` targeting an outside-window
 overlay editable control (such as Finder's `ShrinkToFit Text Field`) is refused
 with `element_outside_target_window` while holding `focusGate` on a non-agent
-browser app, the Daemon activates the app through `focusApp` and falls back to
-app-focused `sendKeys` or foreground click. `invoke_menu` is exposed on macOS
-under `focusGate` and retries once via `focusApp` when Cua refuses a disabled
+browser app, the Daemon enforces user-focus lease (all three), everyday-Chrome
+key refusal (`type_text`/`set_value`), and target-window focus (`set_value`/`click`)
+before falling back to app-focused `sendKeys` (for `type_text`, or `cmd+a` +
+`type_text`/`backspace` for `set_value` after process-only activation that
+preserves the inline editor) or foreground click.
+When `bring_to_front({pid, window_id})` reports `bring_to_front_exact_window_unverified`
+with `request_accepted=true`, `process_activated=true`, `focused=true`,
+`target_visible_ordinary=true`, and `front_in_process_on_display=false`, the
+Daemon accepts the activation only if `frontmostPID == pid`, `modalPanels`
+confirms zero blocking dialogs, `observed.focused_window_id == window_id`,
+`observed.process_front_window_on_display` names a non-target window, and every
+higher window on that display (including `process_front_window_on_display`) is
+proven to be a non-blocking overlay. `invoke_menu` is exposed on macOS under `focusGate` and
+retries once via `focusApp` when Cua refuses a disabled
 background menu item (`!agentChrome`). Role/name `locate` and `invoke_menu`
 auto-fill missing `window_id` from `focusedWindow` (falling back to
 `c.named[pid]`), and multi-window `bring_to_front({pid})` prefers
@@ -1173,10 +1184,10 @@ closing its last document), both `bring_to_front({pid})` and `focusApp`
 (such as `hotkey({pid, keys: ["cmd","n"]})`) activate the process directly
 when Cua refuses with `No eligible top-level windows found`, while windowless
 `invoke_menu` refuses immediately with `COMPUTER_INPUT_NOT_SENT`. When an
-`AXTextArea` / `AXTextField` / `AXSearchField` / `AXComboBox` click fails with
-`AXPress` `-25206`, the Daemon falls back to a validated in-bounds center pixel
-click using a dedicated bounds-checked `logicalScales` cache (kept separate
-from `coordScales` used by normalized screenshot scaling). `cleanWindowStateResult`
+`AXTextArea` / `AXTextField` / `AXSearchField` / `AXComboBox` / `AXDateTimeArea`
+click fails with `AXPress` `-25206`, the Daemon falls back to a validated
+in-bounds center pixel click using a dedicated bounds-checked `logicalScales`
+cache (kept separate from `coordScales` used by normalized screenshot scaling). `cleanWindowStateResult`
 annotates `AXSlider` rows with `= "<value>"` and `range=min..max`, `bring_to_front`
 surfaces visible floating panels, and empty `get_window_state` reads mark
 `_meta.window_closed: true` only after confirming the window is absent from

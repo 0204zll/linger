@@ -428,21 +428,39 @@ func (e *cuaStructuredError) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+type cuaExactWindowEffect struct {
+	Verified                bool `json:"verified"`
+	Focused                 bool `json:"focused"`
+	FrontInProcessOnDisplay bool `json:"front_in_process_on_display"`
+	FrontmostOrdinary       bool `json:"frontmost_ordinary"`
+	TargetVisibleOrdinary   bool `json:"target_visible_ordinary"`
+}
+
+type cuaBringToFrontObserved struct {
+	FrontProcessMatches   *bool    `json:"front_process_matches_target"`
+	FocusedWindowID       *float64 `json:"focused_window_id"`
+	ProcessFrontOnDisplay *float64 `json:"process_front_window_on_display"`
+}
+
 type cuaResult struct {
 	IsError    bool `json:"isError"`
 	Structured struct {
-		Session         string             `json:"session"`
-		Active          *bool              `json:"active"`
-		Code            string             `json:"code"`
-		Error           cuaStructuredError `json:"error"`
-		Effect          string             `json:"effect"`
-		Detail          string             `json:"detail"`
-		Degraded        string             `json:"degraded_reason"`
-		Tool            string             `json:"tool"`
-		Accessibility   bool               `json:"accessibility"`
-		ScreenRecording bool               `json:"screen_recording"`
-		UIA             bool               `json:"uia"`
-		Source          struct {
+		Session           string                   `json:"session"`
+		Active            *bool                    `json:"active"`
+		Code              string                   `json:"code"`
+		Error             cuaStructuredError       `json:"error"`
+		Effect            string                   `json:"effect"`
+		Detail            string                   `json:"detail"`
+		Degraded          string                   `json:"degraded_reason"`
+		Tool              string                   `json:"tool"`
+		Accessibility     bool                     `json:"accessibility"`
+		ScreenRecording   bool                     `json:"screen_recording"`
+		UIA               bool                     `json:"uia"`
+		RequestAccepted   bool                     `json:"request_accepted"`
+		ProcessActivated  bool                     `json:"process_activated"`
+		ExactWindowEffect *cuaExactWindowEffect    `json:"exact_window_effect"`
+		Observed          *cuaBringToFrontObserved `json:"observed"`
+		Source            struct {
 			Attribution string `json:"attribution"`
 			Embedded    bool   `json:"embedded"`
 		} `json:"source"`
@@ -812,7 +830,7 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 		result = c.annotateInputResult(name, result)
 	}
 	result, err = c.rereadWindow(ctx, name, arguments, result, err, owner, picked, textRead)
-	confirmed = !errors.Is(err, errOutcomeUnknown)
+	confirmed = !errors.Is(err, errOutcomeUnknown) && !errors.Is(err, errUnconfirmedSession)
 	if paced && name == "run_script" && err == nil {
 		c.countScriptInputs(result)
 	}
@@ -1387,10 +1405,27 @@ func (c *cuaSession) sendInputDetailed(ctx context.Context, name string, argumen
 													c.recordExcluding(front, window, windows, unresolved)
 													delete(arguments, "window_id")
 												}
+												c.setWindowAXUnresolved(window, false)
 												encoded, marshalErr := json.Marshal(map[string]any{
 													"content": []map[string]string{{
 														"type": "text",
 														"text": fmt.Sprintf("App pid %d is now frontmost with window %v active (an attached non-blocking overlay remains above it in WindowServer order).", front, window),
+													}},
+												})
+												return encoded, false, 0, marshalErr
+											}
+										}
+										if focusedUnderOverlay, frontOnDisp := isBringToFrontFocusedUnderUnlistedOverlay(result, window); focusedUnderOverlay {
+											if ok, unresolved := c.focusedWindowUnderNonBlockingDisplayOverlay(ctx, pid, windows, targetIdx, frontOnDisp); ok {
+												if len(unresolved) > 0 {
+													c.recordExcluding(front, window, windows, unresolved)
+													delete(arguments, "window_id")
+												}
+												c.setWindowAXUnresolved(window, false)
+												encoded, marshalErr := json.Marshal(map[string]any{
+													"content": []map[string]string{{
+														"type": "text",
+														"text": fmt.Sprintf("App pid %d is now frontmost with window %v focused (an attached non-blocking overlay remains above it on its display).", front, window),
 													}},
 												})
 												return encoded, false, 0, marshalErr
@@ -1517,11 +1552,83 @@ func (c *cuaSession) sendInputDetailed(ctx context.Context, name string, argumen
 			result, err = c.sendKeys(ctx, "type_text", keyArgs, int(pid))
 		}
 	}
-	if err == nil && runtime.GOOS == "darwin" && name == "click" && !agentChrome && failed(result) && strings.Contains(string(result), "AXPress) returned -25206") && c.isEditableTextToken(arguments["element_token"]) {
-		// Editable macOS text controls (AXTextArea, AXTextField, AXSearchField,
-		// AXComboBox) do not implement AXPress (-25206), so click their
-		// validated in-bounds center to focus the exact control instead of
-		// failing the script.
+	if err == nil && runtime.GOOS == "darwin" && name == "set_value" && !agentChrome && holdsFocus(ctx) && isMenuBarOutsideWindowError(result) && c.isOverlayEditableToken(arguments["element_token"]) {
+		// Floating inline editors such as Finder's ShrinkToFit Text Field sit
+		// outside the target AXWindow hierarchy, so background set_value is
+		// refused before dispatch. Enforce everyday Chrome key refusal, user
+		// focus lease, and target-window focus before activating at process
+		// level (without raising a window) and replacing the focused text.
+		if keyErr := c.userChromeKeys(ctx, arguments); keyErr != nil {
+			return nil, false, focusMs, keyErr
+		}
+		if value, isString := arguments["value"].(string); isString {
+			if pid, ok := asFloat64(arguments["pid"]); ok && pid > 0 {
+				if targetWid, hasTargetWid := asFloat64(arguments["window_id"]); hasTargetWid && targetWid > 0 {
+					front, frontErr := c.checkFront(ctx, int(pid))
+					if frontErr != nil {
+						return nil, false, focusMs, frontErr
+					}
+					panels, panelErr := modalPanels(ctx, int(pid))
+					_, blockingModals := modalPanelInfoFrom(panels, targetWid)
+					if panelErr == nil && len(blockingModals) == 0 {
+						windows, top, winErr := c.focusedWindow(ctx, arguments["pid"])
+						targetIdx := slices.IndexFunc(windows, func(item listedWindow) bool {
+							return item.WindowID == targetWid && item.IsOnScreen && item.Layer == 0
+						})
+						targetIsTop := winErr == nil && top != nil && targetIdx >= 0 && top.WindowID == targetWid
+						if !targetIsTop && winErr == nil && top != nil && targetIdx >= 0 {
+							targetIsTop, _ = c.nonBlockingAboveTarget(ctx, pid, windows, targetIdx, top, false)
+						}
+						if targetIsTop {
+							ready := front == int(pid)
+							if !ready {
+								focusStarted := time.Now()
+								btfRes, btfErr := c.client.request(ctx, "tools/call", map[string]any{
+									"name":      "bring_to_front",
+									"arguments": map[string]any{"pid": arguments["pid"], "session": c.label},
+								})
+								focusMs += time.Since(focusStarted).Milliseconds()
+								if btfErr != nil {
+									return nil, false, focusMs, btfErr
+								}
+								if !failed(btfRes) {
+									if frontAfter, afterErr := frontmostPID(ctx); afterErr == nil && frontAfter == int(pid) {
+										ready = true
+									}
+								}
+							}
+							if ready {
+								c.mu.Lock()
+								c.leased = int(pid)
+								c.mu.Unlock()
+								activatedForeground = true
+								if sessErr := c.startSession(ctx, "desktop"); sessErr != nil {
+									return nil, activatedForeground, focusMs, sessErr
+								}
+								selRes, selErr := c.sendKeys(ctx, "hotkey", map[string]any{"pid": arguments["pid"], "keys": []any{"cmd", "a"}}, int(pid))
+								if selErr != nil || failed(selRes) {
+									return selRes, activatedForeground, focusMs, selErr
+								}
+								if value == "" {
+									result, err = c.sendKeys(ctx, "press_key", map[string]any{"pid": arguments["pid"], "key": "backspace"}, int(pid))
+								} else {
+									result, err = c.sendKeys(ctx, "type_text", map[string]any{"pid": arguments["pid"], "text": value}, int(pid))
+								}
+								if err != nil && errors.Is(err, errNotSent) {
+									err = fmt.Errorf("COMPUTER_INPUT_PARTIAL: selected text in inline overlay before stopping: %v", err) //nolint:errorlint // a partial input must not inherit the cause's classification
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if err == nil && runtime.GOOS == "darwin" && name == "click" && !agentChrome && failed(result) && strings.Contains(string(result), "AXPress) returned -25206") && c.isEditableClickFallbackToken(arguments["element_token"]) {
+		// Editable macOS text and date controls (AXTextArea, AXTextField,
+		// AXSearchField, AXComboBox, AXDateTimeArea) do not implement AXPress
+		// (-25206), so click their validated in-bounds center to focus the
+		// exact control instead of failing the script.
 		if pxResult, pxErr := c.retryEditableTextClickByCenter(ctx, arguments); pxErr != nil {
 			return nil, activatedForeground, focusMs, pxErr
 		} else if pxResult != nil {
@@ -1695,6 +1802,132 @@ func isBringToFrontUnverifiedError(result json.RawMessage) bool {
 		reply.Structured.Code == "bring_to_front_exact_window_unverified"
 }
 
+func isBringToFrontFocusedUnderUnlistedOverlay(result json.RawMessage, targetWindow float64) (bool, float64) {
+	if !failed(result) {
+		return false, 0
+	}
+	var reply cuaResult
+	if json.Unmarshal(result, &reply) != nil {
+		return false, 0
+	}
+	if reply.Structured.Code != "bring_to_front_exact_window_unverified" {
+		return false, 0
+	}
+	eff := reply.Structured.ExactWindowEffect
+	obs := reply.Structured.Observed
+	if !reply.Structured.RequestAccepted || !reply.Structured.ProcessActivated ||
+		eff == nil || !eff.Focused || !eff.TargetVisibleOrdinary || eff.FrontInProcessOnDisplay ||
+		obs == nil {
+		return false, 0
+	}
+	if obs.FrontProcessMatches != nil && !*obs.FrontProcessMatches {
+		return false, 0
+	}
+	if obs.FocusedWindowID == nil || *obs.FocusedWindowID != targetWindow {
+		return false, 0
+	}
+	if obs.ProcessFrontOnDisplay == nil || *obs.ProcessFrontOnDisplay <= 0 || *obs.ProcessFrontOnDisplay == targetWindow {
+		return false, 0
+	}
+	return true, *obs.ProcessFrontOnDisplay
+}
+
+func windowsOverlap(a, b listedWindow) bool {
+	if a.Bounds.X == nil || a.Bounds.Y == nil || b.Bounds.X == nil || b.Bounds.Y == nil ||
+		a.Bounds.Width <= 0 || a.Bounds.Height <= 0 || b.Bounds.Width <= 0 || b.Bounds.Height <= 0 {
+		return true
+	}
+	ax1, ay1 := *a.Bounds.X, *a.Bounds.Y
+	ax2, ay2 := ax1+a.Bounds.Width, ay1+a.Bounds.Height
+	bx1, by1 := *b.Bounds.X, *b.Bounds.Y
+	bx2, by2 := bx1+b.Bounds.Width, by1+b.Bounds.Height
+	return ax1 < bx2 && bx1 < ax2 && ay1 < by2 && by1 < ay2
+}
+
+// focusedWindowUnderNonBlockingDisplayOverlay verifies that when cua-driver
+// confirms target is focused while front_in_process_on_display is false, every
+// listed higher window on its display and frontOnDisp itself are non-blocking
+// overlays rather than a Save sheet, modal dialog, or sibling document window.
+func (c *cuaSession) focusedWindowUnderNonBlockingDisplayOverlay(ctx context.Context, pid float64, windows []listedWindow, targetIdx int, frontOnDisp float64) (bool, map[float64]bool) {
+	if targetIdx < 0 || targetIdx >= len(windows) {
+		return false, nil
+	}
+	target := windows[targetIdx]
+	if target.Layer != 0 || !target.IsOnScreen || strings.TrimSpace(target.Title) == "" {
+		return false, nil
+	}
+	if frontOnDisp <= 0 || frontOnDisp == target.WindowID {
+		return false, nil
+	}
+	var unresolved map[float64]bool
+	markUnresolved := func(wid float64) {
+		if unresolved == nil {
+			unresolved = map[float64]bool{}
+		}
+		unresolved[wid] = true
+	}
+	checkedFrontOnDisp := false
+	for _, w := range windows {
+		if w.WindowID == target.WindowID || !w.IsOnScreen || w.ZIndex <= target.ZIndex {
+			continue
+		}
+		if w.Layer == floatingPanelLayer {
+			if w.WindowID == frontOnDisp {
+				checkedFrontOnDisp = true
+			}
+			continue
+		}
+		if w.Layer != 0 {
+			return false, nil
+		}
+		if strings.TrimSpace(w.Title) != "" {
+			if w.WindowID == frontOnDisp || windowsOverlap(w, target) {
+				return false, nil
+			}
+			continue
+		}
+		if nonBlockingOverlayWindow(ctx, int(pid), w.WindowID) {
+			if w.WindowID == frontOnDisp {
+				checkedFrontOnDisp = true
+			}
+			continue
+		}
+		if c.windowHasUnresolvedAX(ctx, pid, w.WindowID) {
+			markUnresolved(w.WindowID)
+			if w.WindowID == frontOnDisp {
+				checkedFrontOnDisp = true
+			}
+			continue
+		}
+		return false, nil
+	}
+	if !checkedFrontOnDisp {
+		if idx := slices.IndexFunc(windows, func(item listedWindow) bool {
+			return item.WindowID == frontOnDisp && item.IsOnScreen
+		}); idx >= 0 {
+			w := windows[idx]
+			if w.Layer == floatingPanelLayer {
+				return true, unresolved
+			}
+			if w.Layer != 0 || strings.TrimSpace(w.Title) != "" {
+				return false, nil
+			}
+			if !nonBlockingOverlayWindow(ctx, int(pid), w.WindowID) {
+				if !c.windowHasUnresolvedAX(ctx, pid, w.WindowID) {
+					return false, nil
+				}
+				markUnresolved(w.WindowID)
+			}
+		} else if !nonBlockingOverlayWindow(ctx, int(pid), frontOnDisp) {
+			if !c.windowHasUnresolvedAX(ctx, pid, frontOnDisp) {
+				return false, nil
+			}
+			markUnresolved(frontOnDisp)
+		}
+	}
+	return true, unresolved
+}
+
 func isMenuBarRow(row string) bool {
 	fields := strings.Fields(row)
 	return len(fields) > 0 && (fields[0] == "AXMenuBarItem" || fields[0] == "AXMenuItem")
@@ -1725,6 +1958,14 @@ func isOverlayEditableRow(row string) bool {
 		strings.Contains(attrs, "id=ShrinkToFit Text Field")
 }
 
+func isEditableClickFallbackRow(row string) bool {
+	if isEditableTextRow(row) {
+		return true
+	}
+	fields := strings.Fields(row)
+	return len(fields) > 0 && fields[0] == "AXDateTimeArea"
+}
+
 func (c *cuaSession) lookupTokenRow(raw any) (string, bool) {
 	token, ok := raw.(string)
 	if !ok || token == "" {
@@ -1746,14 +1987,14 @@ func (c *cuaSession) isMenuBarToken(raw any) bool {
 	return found && isMenuBarRow(row)
 }
 
-func (c *cuaSession) isEditableTextToken(raw any) bool {
-	row, found := c.lookupTokenRow(raw)
-	return found && isEditableTextRow(row)
-}
-
 func (c *cuaSession) isOverlayEditableToken(raw any) bool {
 	row, found := c.lookupTokenRow(raw)
 	return found && isOverlayEditableRow(row)
+}
+
+func (c *cuaSession) isEditableClickFallbackToken(raw any) bool {
+	row, found := c.lookupTokenRow(raw)
+	return found && isEditableClickFallbackRow(row)
 }
 
 func isInvokeMenuBackgroundRefusal(result json.RawMessage) bool {
@@ -2586,7 +2827,7 @@ func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json
 		if allBackground {
 			p, okP := asFloat64(step["pid"])
 			_, stepWID := c.targetWindow(step)
-			if !isMacBackgroundBatchStep(names[i], step) || located(names[i], step) || (stepWID > 0 && c.isWindowOtherSpace(float64(stepWID))) || (names[i] == "click" && (c.isMenuBarToken(step["element_token"]) || c.isOverlayEditableToken(step["element_token"]) || (step["x"] != nil && c.isWindowAXUnresolved(step["window_id"])))) || !okP || p <= 0 || (batchTargetPID != 0 && batchTargetPID != int(p)) {
+			if !isMacBackgroundBatchStep(names[i], step) || located(names[i], step) || (stepWID > 0 && c.isWindowOtherSpace(float64(stepWID))) || ((names[i] == "click" || names[i] == "set_value") && c.isOverlayEditableToken(step["element_token"])) || (names[i] == "click" && (c.isMenuBarToken(step["element_token"]) || (step["x"] != nil && c.isWindowAXUnresolved(step["window_id"])))) || !okP || p <= 0 || (batchTargetPID != 0 && batchTargetPID != int(p)) {
 				allBackground = false
 			} else {
 				batchTargetPID = int(p)
@@ -3813,8 +4054,10 @@ type listedWindow struct {
 	// the user is on; Cua leaves it out when it cannot tell.
 	OnCurrentSpace *bool `json:"on_current_space"`
 	Bounds         struct {
-		Width  float64 `json:"width"`
-		Height float64 `json:"height"`
+		X      *float64 `json:"x"`
+		Y      *float64 `json:"y"`
+		Width  float64  `json:"width"`
+		Height float64  `json:"height"`
 	} `json:"bounds"`
 }
 
