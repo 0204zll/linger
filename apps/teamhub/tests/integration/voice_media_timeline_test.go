@@ -106,6 +106,13 @@ func TestVoiceInitialMediaStartKeepsSpeechAudioAndTranscriptTail(t *testing.T) {
 			if _, err = q.TransitionLiveKitCaptureStatus(t.Context(), store.TransitionLiveKitCaptureStatusParams{ID: captureID, Status: "finalizing"}); err != nil {
 				t.Fatal(err)
 			}
+			// The recorder uploads while the epoch records; a sealed epoch
+			// refuses late uploads.
+			input := filepath.Join(t.TempDir(), "audio.m4a")
+			if body, err := exec.CommandContext(t.Context(), ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2", "-c:a", "aac", input).CombinedOutput(); err != nil {
+				t.Fatalf("audio fixture: %v %s", err, body)
+			}
+			recorder.record(epoch.StagingPrefix, input, true)
 			if _, err = q.SealVoiceMediaEpochAtBoundary(t.Context(), store.SealVoiceMediaEpochAtBoundaryParams{ID: epoch.ID, PlaylistObjectKey: textForVoiceTest(epoch.StagingPrefix + ".m3u8"), ArchivedThroughMs: pgtype.Int8{Int64: 2000, Valid: true}, FinalEndMs: pgtype.Int8{Int64: 2000, Valid: true}}); err != nil {
 				t.Fatal(err)
 			}
@@ -135,11 +142,6 @@ func TestVoiceInitialMediaStartKeepsSpeechAudioAndTranscriptTail(t *testing.T) {
 			if !foundTail {
 				t.Errorf("Freeze omitted confirmed speech immediately before Stop: end=%d wanted=%d", capture.TranscriptEndOffsetMs.Int64, base+2000)
 			}
-			input := filepath.Join(t.TempDir(), "audio.m4a")
-			if body, err := exec.CommandContext(t.Context(), ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2", "-c:a", "aac", input).CombinedOutput(); err != nil {
-				t.Fatalf("audio fixture: %v %s", err, body)
-			}
-			recorder.record(epoch.StagingPrefix, input, true)
 			materializer, err := voicemedia.NewHLSMaterializer(env.pool, objects, recorder.staging)
 			if err != nil {
 				t.Fatal(err)
