@@ -1,4 +1,7 @@
-import { WikiProfileSourcesRow } from "./wiki-profile-sources";
+import {
+  useProfileSources,
+  WikiProfileSourcesRow,
+} from "./wiki-profile-sources";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams, useSearchParams } from "react-router";
 import { ReadOnlyBlockNoteDocument } from "@/components/read-only-blocknote-document";
@@ -171,6 +174,7 @@ export function WikiProfilePage() {
   const { tenantId = "" } = useParams();
   const { client } = useTeamHubRuntime();
   const t = useT();
+  const sourcePicker = useProfileSources(client);
   const profile = useQuery(personalProfileQueryOptions(client, tenantId));
   const account = useQuery(accountProfileQueryOptions(client, tenantId));
   // The Actor ID seeds the initials tint, so this avatar matches the rail's.
@@ -262,7 +266,11 @@ export function WikiProfilePage() {
                 <dd>{detail.value}</dd>
               </div>
             ))}
-            <WikiProfileSourcesRow client={client} tenantId={tenantId} />
+            <WikiProfileSourcesRow
+              client={client}
+              tenantId={tenantId}
+              sourcePicker={sourcePicker}
+            />
           </dl>
         </aside>
         <div className="wiki-profile-body min-w-0 xl:order-1">
@@ -313,7 +321,17 @@ export function WikiProfilePage() {
               title={t(m.gettingToKnowYou)}
             />
           ) : (
-            <p className="text-sm text-app-muted">{t(m.profileEmpty)}</p>
+            <div className="space-y-3">
+              <p className="text-sm text-app-muted">{t(m.profileEmpty)}</p>
+              {sourcePicker.needsFirstSource ? (
+                <Button
+                  tone="primary"
+                  onClick={() => sourcePicker.setView({ kind: "add" })}
+                >
+                  {t(m.addSource)}
+                </Button>
+              ) : null}
+            </div>
           )}
         </div>
       </div>

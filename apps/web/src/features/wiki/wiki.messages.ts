@@ -93,8 +93,7 @@ export const wikiMessages = defineMessages("wiki", {
   profileContent: "Profile content",
   profileSection: "Profile section",
   gettingToKnowYou: "Getting to know you…",
-  profileEmpty:
-    "Your profile is not available yet. Add a source under Sources to create it.",
+  profileEmpty: "Your profile is not available yet.",
   editProfile: "Edit profile",
   editYourProfile: "Edit your profile",
   editProfileForm: "Edit Profile",

@@ -337,7 +337,7 @@ describe("Wiki directory", () => {
       },
     );
     expect(await screen.findByText("Getting to know you…")).toBeVisible();
-    expect(screen.queryByText(/Add a source under Sources/)).toBeNull();
+    expect(screen.queryByText("Add source", { selector: "button" })).toBeNull();
   });
   it("keeps the current Profile under the update card", async () => {
     await setup(

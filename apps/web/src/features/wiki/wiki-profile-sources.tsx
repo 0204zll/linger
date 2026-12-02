@@ -43,21 +43,10 @@ type SourcesView =
   | { kind: "add"; startWith?: string }
   | { kind: "disconnect"; connection: TeamHubExternalConnection };
 
-/**
- * The Profile infobox row: one overlapping logo per profile source app,
- * connected accounts first in color, the rest grayed out to connect.
- */
-export function WikiProfileSourcesRow({
-  client,
-  tenantId,
-}: {
-  client: TeamHubClient;
-  tenantId: string;
-}) {
+export function useProfileSources(client: TeamHubClient) {
   const apps = useQuery(externalAppsQueryOptions(client));
   const connections = useQuery(externalConnectionsQueryOptions(client));
   const [view, setView] = useState<SourcesView | null>(null);
-  const hintId = useId();
   const t = useT();
   const catalog = apps.data?.apps ?? [];
   const sources: ProfileSource[] = catalog
@@ -121,6 +110,33 @@ export function WikiProfileSourcesRow({
         Number(right.state !== "connected"),
     );
 
+  const hasExternalAccount = sources.some(
+    (source) => source.state !== "connect",
+  );
+
+  return {
+    sources,
+    view,
+    setView,
+    // Files and Another AI are always available in the picker even with an empty catalog.
+    needsFirstSource:
+      apps.isSuccess && connections.isSuccess && !hasExternalAccount,
+  };
+}
+
+/** Connected profile source accounts come first in the infobox. */
+export function WikiProfileSourcesRow({
+  client,
+  tenantId,
+  sourcePicker,
+}: {
+  client: TeamHubClient;
+  tenantId: string;
+  sourcePicker: ReturnType<typeof useProfileSources>;
+}) {
+  const { sources, view, setView } = sourcePicker;
+  const hintId = useId();
+  const t = useT();
   return (
     <div className="wiki-profile-infobox-row">
       <dt>

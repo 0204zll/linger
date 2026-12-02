@@ -46,6 +46,85 @@ beforeEach(() => {
 });
 
 describe("Wiki Profile sources", () => {
+  it("opens the source picker from the empty Profile", async () => {
+    const runtime = await testRuntime();
+    vi.spyOn(runtime.client, "listExternalConnections").mockResolvedValue({
+      connections: [],
+    });
+    vi.spyOn(runtime.client, "getPersonalProfile").mockResolvedValue({
+      history: [],
+      has_more: false,
+    });
+    renderProfile(runtime);
+
+    fireEvent.click(
+      await screen.findByText("Add source", { selector: "button" }),
+    );
+    expect(
+      await screen.findByRole("dialog", { name: "Add to your profile" }),
+    ).toBeVisible();
+  });
+
+  it("still offers Add source on the empty Profile when the app catalog is empty", async () => {
+    const runtime = await testRuntime();
+    const catalog = await runtime.client.listExternalApps();
+    vi.spyOn(runtime.client, "listExternalApps").mockResolvedValue({
+      ...catalog,
+      apps: [],
+    });
+    vi.spyOn(runtime.client, "listExternalConnections").mockResolvedValue({
+      connections: [],
+    });
+    vi.spyOn(runtime.client, "getPersonalProfile").mockResolvedValue({
+      history: [],
+      has_more: false,
+    });
+    renderProfile(runtime);
+
+    fireEvent.click(
+      await screen.findByText("Add source", { selector: "button" }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add to your profile",
+    });
+    expect(dialog).toBeVisible();
+    expect(within(dialog).getByRole("tab", { name: "Files" })).toBeVisible();
+    expect(
+      within(dialog).getByRole("tab", { name: "Another AI" }),
+    ).toBeVisible();
+  });
+
+  it("does not prompt for a first source when a source is connected", async () => {
+    const runtime = await testRuntime();
+    vi.spyOn(runtime.client, "getPersonalProfile").mockResolvedValue({
+      history: [],
+      has_more: false,
+    });
+    renderProfile(runtime);
+
+    await screen.findByRole("button", { name: /Gmail .*connected$/i });
+    expect(screen.queryByText("Add source", { selector: "button" })).toBeNull();
+  });
+
+  it("does not prompt for a first source when the only account needs reconnecting", async () => {
+    const runtime = await testRuntime();
+    const gmail = (await runtime.client.listExternalConnections())
+      .connections[0]!;
+    vi.spyOn(runtime.client, "listExternalConnections").mockResolvedValue({
+      connections: [{ ...gmail, status: "expired" }],
+    });
+    vi.spyOn(runtime.client, "getPersonalProfile").mockResolvedValue({
+      history: [],
+      has_more: false,
+    });
+    renderProfile(runtime);
+
+    expect(
+      await screen.findByRole("button", { name: "Reconnect Gmail" }),
+    ).toBeVisible();
+    expect(screen.queryByText("Add source", { selector: "button" })).toBeNull();
+  });
+
   it("shows a single Outlook account as its sign-in name", async () => {
     const runtime = await testRuntime();
     const gmail = (await runtime.client.listExternalConnections())
@@ -897,5 +976,6 @@ function renderProfile(
 }
 
 async function openAddSource() {
-  fireEvent.click(await screen.findByRole("button", { name: "Add source" }));
+  const sources = await screen.findByRole("list", { name: "Profile sources" });
+  fireEvent.click(within(sources).getByRole("button", { name: "Add source" }));
 }
