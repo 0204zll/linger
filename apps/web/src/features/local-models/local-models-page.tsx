@@ -1682,7 +1682,11 @@ function Library({
                       const reason =
                         failure.code === "LOCAL_MODEL_NO_ROOM"
                           ? loadNoRoomRefusalCopy(failure.refusal, t)
-                          : actionErrorCopy(failure.code, t);
+                          : actionErrorCopy(
+                              failure.code,
+                              t,
+                              failure.refusal?.detail,
+                            );
                       return failedEntry
                         ? t(m.modelFailure, {
                             name: failedEntry.model.name,

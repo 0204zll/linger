@@ -382,8 +382,10 @@ func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 		// as does the first read that finds any.
 		catalog := catalogKey(snapshot)
 		// A read after a failed one also counts: the Pi catalog fell back to
-		// the remembered entries meanwhile.
-		catalogChanged = (l.catalog == nil && catalog != "") || (l.catalog != nil && *l.catalog != catalog) || l.unreadable
+		// the remembered entries meanwhile. On the first readable snapshot,
+		// also notify when any row carries a PiModel (such as a retired
+		// INVALID_STATE model) so stale pi-catalog.json entries are pruned.
+		catalogChanged = (l.catalog == nil && (catalog != "" || hasAnyPiModel(snapshot))) || (l.catalog != nil && *l.catalog != catalog) || l.unreadable
 		l.catalog = &catalog
 		l.syncLoadedActivityLocked(snapshot)
 	}
@@ -1509,6 +1511,10 @@ func (l *Library) ensureByID(ctx context.Context, id, state string, waitedFrom t
 		slog.Warn(event, "phase", "failed", "model", id, "code", CodeModelNotDownloaded, "ms", time.Since(waitedFrom).Milliseconds())
 		return &LocalModelLoadError{Code: CodeModelNotDownloaded, ModelID: id}
 	}
+	if state == stateInvalidState {
+		slog.Warn(event, "phase", "failed", "model", id, "code", "INVALID_STATE", "ms", time.Since(waitedFrom).Milliseconds())
+		return &LocalModelLoadError{Code: "INVALID_STATE", ModelID: id}
+	}
 	l.mu.Lock()
 	if l.closed {
 		l.mu.Unlock()
@@ -1598,6 +1604,8 @@ func (l *Library) load(ctx context.Context, id, state string) error {
 		startedJob = true
 	case "loading":
 		// A load this or a previous Daemon started; the Library follows it.
+	case stateInvalidState:
+		return &LocalModelLoadError{Code: "INVALID_STATE", ModelID: id}
 	default:
 		return &LocalModelLoadError{Code: CodeModelNotDownloaded, ModelID: id}
 	}
@@ -1676,14 +1684,26 @@ func (l *Library) signalLocked() {
 // failed load; the Web client's downloadStopped applies the same rule.
 var stoppedDownloadCodes = []string{"DOWNLOAD_FAILED", "NETWORK_UNAVAILABLE", "DISK_INSUFFICIENT"}
 
-// stateDownloadStopped is loadState's name for a stopped download.
-const stateDownloadStopped = "download_stopped"
+const (
+	// stateDownloadStopped is loadState's name for a stopped download.
+	stateDownloadStopped = "download_stopped"
+	// stateInvalidState is loadState's name for a failed row whose structured
+	// error is INVALID_STATE (for example a retired model removed from this
+	// release), which cannot be loaded or advertised in Pi's catalog.
+	stateInvalidState = "invalid_state"
+)
 
 // loadState is the row's state for loading purposes: a failed row whose
-// download stopped holds no complete model to load.
+// download stopped holds no complete model to load, and an INVALID_STATE
+// failure marks a model that cannot be loaded in its current state.
 func loadState(row wire.LocalModel) string {
-	if row.State == "failed" && row.Error != nil && slices.Contains(stoppedDownloadCodes, row.Error.Code) {
-		return stateDownloadStopped
+	if row.State == "failed" && row.Error != nil {
+		if slices.Contains(stoppedDownloadCodes, row.Error.Code) {
+			return stateDownloadStopped
+		}
+		if row.Error.Code == "INVALID_STATE" {
+			return stateInvalidState
+		}
 	}
 	return row.State
 }
@@ -1712,6 +1732,15 @@ func catalogKey(snapshot wire.LocalModelsSnapshot) string {
 	}
 	sort.Strings(models)
 	return strings.Join(models, "\x01")
+}
+
+func hasAnyPiModel(snapshot wire.LocalModelsSnapshot) bool {
+	for _, model := range snapshot.Models {
+		if model.PiModel != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // Snapshot returns a copy of the last library snapshot, or nil before the
@@ -1792,9 +1821,9 @@ func (l *Library) AcquireUse(piModel string) func() {
 	}
 }
 
-// IsStandbyModel reports whether piModel names a known local library model
-// that is not currently loaded (for example idle on standby, loading, or
-// failed). Models outside the library return false.
+// IsStandbyModel reports whether piModel names a catalog-eligible local
+// library model that is not currently loaded (for example idle on standby,
+// loading, or retryably failed). Models outside the catalog return false.
 func (l *Library) IsStandbyModel(piModel string) bool {
 	if piModel == "" {
 		return false
@@ -1805,7 +1834,7 @@ func (l *Library) IsStandbyModel(piModel string) bool {
 		return false
 	}
 	row := l.rowLocked(func(model wire.LocalModel) bool { return sameLocalPiModel(model.PiModel, piModel) })
-	return row != nil && (row.State != "loaded" || l.isUnloadingLocked(row.ID))
+	return row != nil && InPiCatalog(*row) && (row.State != "loaded" || l.isUnloadingLocked(row.ID))
 }
 
 func (l *Library) isUnloadingLocked(id string) bool {

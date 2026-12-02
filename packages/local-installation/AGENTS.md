@@ -362,11 +362,13 @@ with its byte counts from `stack-error/v1` (`freeBytes`/`requiredBytes`, guard
 or execution) and `stack-result/v1` (`free_bytes`/`required_bytes`, with or
 without `event`). An unreadable saved plan returns
 `LOCAL_MODELS_RECOVERY_REQUIRED` with `STACK_PLAN_INVALID`.
-`localModelsEnvironment` derives `PI_CODING_AGENT_DIR`, bundled `LINGER_PI_PATH`,
-and `LINGER_LOCAL_MODELS_REVISION` directly from `model-source.json` whenever
-its mode is `local`. Quit-time and upgrade `stopLocalmodels`
+`localModelsEnvironment` derives `PI_CODING_AGENT_DIR` and
+`LINGER_LOCAL_MODELS_REVISION` directly from `model-source.json` whenever its
+mode is `local` (leaving bundled Pi discovery to the daemon rather than pinning
+a volatile app-bundle `LINGER_PI_PATH`). Quit-time and upgrade `stopLocalmodels`
 (`localmodels-tool.ts`) records all active library models (`loaded`, `loading`,
-and non-stopped-download `failed`) into private
+and recoverable `failed` — excluding stopped-download and retired `INVALID_STATE`
+rows) into private
 `<home>/runtime/localmodels/resume-models.json` (`linger.localmodels-resume/v1`)
 before cancelling loads and unloading models into `idle`, merging with any
 remaining pending list from an interrupted restore, preserving a pending
@@ -383,8 +385,9 @@ local `runtime_model` (`localmodels-lib-*`, or legacy `localmodels/` and
 `localmodels-library/`) or saved `plan.json` model ID only when no post-stop
 record exists without guessing an arbitrary idle model. Each model settles
 independently under the per-home lock (preserving remaining pending models on
-abort and continuing past partial failures), resets non-stopped-download
-`failed` records via `library unload` before loading, reports restored models
+abort and continuing past partial failures), resets recoverable
+`failed` records via `library unload` before loading (skipping unload/load for
+stopped downloads and retired `INVALID_STATE` models), reports restored models
 through `onRestored` (surfaced as `details.localModelsRestored` and
 `details.restoredLocalModels`), and returns any failure outcome for resume
 callers to surface in `details.localModelsDegraded` so startup stays usable and

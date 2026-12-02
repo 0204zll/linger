@@ -764,19 +764,12 @@ test("localModelsEnvironment derives Pi env and revision from model-source.json 
       environment: { PI_CODING_AGENT_DIR: piDir },
     }),
   );
-  const bundled = path.join(f.home, "bundled-pi");
-  const env1 = await localModelsEnvironment(f.instance, {
-    resolveBundledPi: async () => ({
-      binDir: f.home,
-      executable: bundled,
-      version: "1.6.0",
-    }),
-  });
-  expect(env1).toMatchObject({
+  const env1 = await localModelsEnvironment(f.instance);
+  expect(env1).toEqual({
     PI_CODING_AGENT_DIR: piDir,
-    LINGER_PI_PATH: bundled,
+    LINGER_LOCAL_MODELS_REVISION: expect.stringMatching(/^[a-f0-9]{64}$/),
   });
-  expect(env1.LINGER_LOCAL_MODELS_REVISION).toMatch(/^[a-f0-9]{64}$/);
+  expect(env1.LINGER_PI_PATH).toBeUndefined();
 });
 
 test("restoreLocalModels reloads an idle saved local model and applies native local source via daemon", async () => {
@@ -1712,4 +1705,45 @@ test("prepareLocalModels legacy plan adoption matches legacy localmodels-library
     await readFile(path.join(root, "plan.json"), "utf8"),
   ) as { model_id: string; approved: boolean };
   expect(migrated).toMatchObject({ model_id: secondId, approved: true });
+});
+
+test("restoreLocalModels skips unload and load for retired INVALID_STATE failed models", async () => {
+  const f = await fixture([
+    {
+      id: MODEL_ID,
+      pi_model: PI_MODEL,
+      state: "failed",
+      error: {
+        code: "INVALID_STATE",
+        detail: "Model is retired and must be removed.",
+      },
+    },
+  ]);
+  await writeSetupChoice(f.instance, "local-models");
+  const stateDir = localmodelsStateDirectory(f.home);
+  await privateDirectory(stateDir);
+  await atomicPrivate(
+    path.join(stateDir, "model-source.json"),
+    JSON.stringify({
+      schema: "localmodels.model-source/v1",
+      mode: "local",
+      runtime: "pi",
+      runtime_model: PI_MODEL,
+      model_label: null,
+      gateway_url: null,
+      environment: {
+        PI_CODING_AGENT_DIR: path.join(stateDir, "pi-home", ".pi", "agent"),
+      },
+    }),
+  );
+
+  const outcome = await restoreLocalModels(f.instance, f.options, {
+    localmodels: f.call,
+  });
+  expect(outcome?.state).toBe("failed");
+  expect(outcome?.details).toMatchObject({ code: "INVALID_STATE" });
+  expect(outcome?.message).toContain("Model is retired and must be removed.");
+  expect(f.call.mock.calls.map(([, args]) => args.slice(0, 2))).toEqual([
+    ["library", "status"],
+  ]);
 });

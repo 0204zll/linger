@@ -6633,4 +6633,58 @@ describe("Featured Inkling 2 Mini spotlight", () => {
     await renderPage(legacyFixture);
     await screen.findByRole("tab", { name: "BYOK" });
   });
+
+  it("shows Remove with detail for retired INVALID_STATE models and shows quant badges on collapsed installed rows", async () => {
+    const view = labView({
+      models: [
+        modelView(
+          localModel({
+            id: "inkling-2-mini:Q4_K_M",
+            name: "Inkling 2 Mini",
+            quant: "Q4_K_M",
+            state: "loaded",
+          }),
+        ),
+        modelView(
+          localModel({
+            id: "inkling-2-mini:Q8_0",
+            name: "Inkling 2 Mini",
+            quant: "Q8_0",
+            state: "idle",
+          }),
+        ),
+        modelView(
+          localModel({
+            error: {
+              code: "INVALID_STATE",
+              detail: "Model is retired; remove it to free disk space.",
+            },
+            id: "retired-old:Q4_K_M",
+            name: "Retired Old",
+            quant: "Q4_K_M",
+            state: "failed",
+          }),
+        ),
+      ],
+    });
+    const fixture = setup([view]);
+    await renderPage(fixture);
+    await findModels();
+
+    const retiredCard = card("Retired Old");
+    expect(retiredCard).toHaveTextContent(
+      "Model is retired; remove it to free disk space.",
+    );
+    expect(
+      within(retiredCard).getByRole("button", { name: "Remove Retired Old" }),
+    ).toBeInTheDocument();
+    expect(
+      within(retiredCard).queryByRole("button", { name: "Retry Retired Old" }),
+    ).toBeNull();
+
+    const quantBadges = Array.from(
+      document.querySelectorAll("[data-row-quant]"),
+    ).map((el) => el.textContent);
+    expect(quantBadges).toEqual(expect.arrayContaining(["Q4_K_M", "Q8_0"]));
+  });
 });

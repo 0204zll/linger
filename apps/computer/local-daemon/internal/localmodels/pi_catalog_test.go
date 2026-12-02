@@ -665,3 +665,24 @@ func TestPiCatalogRestoresNominalWindowWhenLoadedDegradedModelBecomesIdle(t *tes
 		t.Fatalf("merged idle context window = %d, want 131072", got)
 	}
 }
+
+func TestPiCatalogPrunesRetiredInvalidStateModels(t *testing.T) {
+	fake := newFakeTool(t)
+	fake.write("status.json", status(model(testModel, "idle")))
+	fix := catalogLibrary(t, fake)
+
+	mergedBefore := fix.MergePiCatalog(piDiagnostic("ready"), nil)
+	if !slices.Equal(modelIDs(mergedBefore[1]), []string{testPiModel}) {
+		t.Fatalf("before retirement: models = %v, want [%s]", modelIDs(mergedBefore[1]), testPiModel)
+	}
+
+	retired := model(testModel, "failed")
+	retired["error"] = map[string]any{"code": "INVALID_STATE", "detail": "Retired model"}
+	fake.write("status.json", status(retired))
+	fix.library.Refresh(context.Background())
+
+	mergedAfter := fix.MergePiCatalog(piDiagnostic("ready"), nil)
+	if len(mergedAfter[1].Models) != 0 {
+		t.Fatalf("after retirement: models = %v, want empty", modelIDs(mergedAfter[1]))
+	}
+}

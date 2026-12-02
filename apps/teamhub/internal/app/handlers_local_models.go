@@ -390,6 +390,11 @@ func localModelRefusalDetails(refusal *roomagent.LocalModelActionRefusal) []http
 	if refusal.CanForce != nil {
 		details = append(details, httpapi.ErrorDetail{Field: "can_force", Reason: strconv.FormatBool(*refusal.CanForce)})
 	}
+	if refusal.Code == "INVALID_STATE" {
+		if detail := strings.TrimSpace(refusal.Detail); detail != "" {
+			details = append(details, httpapi.ErrorDetail{Field: "detail", Reason: detail})
+		}
+	}
 	return details
 }
 

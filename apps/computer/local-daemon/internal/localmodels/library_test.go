@@ -3,6 +3,7 @@ package localmodels
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -1145,4 +1146,49 @@ func TestLoadPhaseStartedPublishesImmediatelyDespiteProgressThrottle(t *testing.
 		}
 		return sawLoading && sawFailedAfterLoading
 	})
+}
+
+func TestRetiredInvalidStateModelIsExcludedFromCatalogStandbyAndFailsFast(t *testing.T) {
+	fake := newFakeTool(t)
+	retired := model(testModel, "failed")
+	retired["error"] = map[string]any{
+		"code":   "INVALID_STATE",
+		"detail": "Model is no longer in the catalog. Remove it to free disk space.",
+	}
+	fake.write("status.json", status(retired))
+
+	catalogChanges := 0
+	library := New(Options{
+		Tool:             &fake.tool,
+		Environment:      map[string]string{"LOCALMODELS_FAKE_TOOL": "1", "PATH": os.Getenv("PATH")},
+		JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
+		CatalogChanged:   func() { catalogChanges++ },
+		ProgressInterval: time.Hour,
+	})
+	t.Cleanup(library.Close)
+
+	snap := library.Refresh(t.Context())
+	row := modelState(snap, testModel)
+	if row == nil {
+		t.Fatal("retired model missing from snapshot")
+	}
+	if InPiCatalog(*row) {
+		t.Fatal("retired INVALID_STATE model should not be in Pi catalog")
+	}
+	if library.IsStandbyModel(testPiModel) {
+		t.Fatal("retired INVALID_STATE model should not be treated as standby")
+	}
+	if catalogChanges != 1 {
+		t.Fatalf("catalogChanges = %d, want 1 so stale pi-catalog.json entries are pruned", catalogChanges)
+	}
+	err := library.EnsureLoaded(t.Context(), testPiModel)
+	var loadErr *LocalModelLoadError
+	if !errors.As(err, &loadErr) || loadErr.Code != "INVALID_STATE" {
+		t.Fatalf("EnsureLoaded error = %v, want LocalModelLoadError{Code: INVALID_STATE}", err)
+	}
+	for _, call := range fake.calls() {
+		if strings.Contains(call, "library load") {
+			t.Fatalf("EnsureLoaded invoked load for retired INVALID_STATE model: %q", call)
+		}
+	}
 }

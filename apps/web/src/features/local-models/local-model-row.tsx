@@ -519,7 +519,8 @@ export function ModelRow({
   const damagedFiles =
     status === "failed" &&
     (model.error?.code === "CHECKSUM_MISMATCH" ||
-      model.error?.code === "MODEL_FILES_MISSING");
+      model.error?.code === "MODEL_FILES_MISSING" ||
+      model.error?.code === "INVALID_STATE");
   const canForceNoRoom =
     status === "failed" &&
     !stopped &&
@@ -648,6 +649,16 @@ export function ModelRow({
               {installed ? (
                 <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-muted/80 px-2 text-[11px] font-medium text-muted-foreground">
                   {t(m.installedBadge)}
+                </span>
+              ) : null}
+              {!hasVariants &&
+              model.quant &&
+              (installed || status === "failed" || status === "downloading") ? (
+                <span
+                  className="inline-flex h-5 shrink-0 items-center rounded-full border border-border/70 bg-muted/40 px-2 font-mono text-[11px] text-muted-foreground"
+                  data-row-quant=""
+                >
+                  {model.quant}
                 </span>
               ) : null}
               {recommended ? (

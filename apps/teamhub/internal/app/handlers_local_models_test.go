@@ -662,3 +662,20 @@ func TestSanitizeAndValidateElasticAdmissionSnapshotFields(t *testing.T) {
 		t.Fatalf("unexpected remaining invalid elastic fields: %+v", snapshot.Models[0])
 	}
 }
+
+func TestLocalModelRefusalDetailsIncludesInvalidStateDetail(t *testing.T) {
+	details := localModelRefusalDetails(&roomagent.LocalModelActionRefusal{
+		Code:   "INVALID_STATE",
+		Detail: "  Model is retired; remove it to free disk space.  ",
+	})
+	if len(details) != 1 || details[0].Field != "detail" || details[0].Reason != "Model is retired; remove it to free disk space." {
+		t.Fatalf("details = %+v, want single trimmed detail entry", details)
+	}
+	other := localModelRefusalDetails(&roomagent.LocalModelActionRefusal{
+		Code:   "JOB_RUNNING",
+		Detail: "internal detail",
+	})
+	if len(other) != 0 {
+		t.Fatalf("non-INVALID_STATE details = %+v, want empty", other)
+	}
+}

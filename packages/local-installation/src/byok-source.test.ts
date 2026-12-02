@@ -1324,6 +1324,66 @@ describe("runtime_paths persistence across model-source apply", () => {
     expect(harnessOutcome.state).toBe("ready");
     const harnessPersisted = await readModelSourceJson(home);
     expect(harnessPersisted.runtime_paths).toBeUndefined();
+
+    const bundledPi = await writeExecutable(
+      path.join(home, "runtime", "bundled-pi", "bin", exeName("pi")),
+    );
+    const bundledOutcome = await prepareByokRuntime(
+      {
+        baseUrl: "https://api.example.com",
+        path: "/v1",
+        endpoint: "/chat/completions",
+        protocol: "openai-chat",
+        apiKey: "sk-test",
+        modelId: "gpt-4o",
+        runtime: "pi",
+      },
+      {
+        home,
+        signal: new AbortController().signal,
+        onEvent: () => {},
+      },
+      {
+        prepareNative: async (_rt, opts) => {
+          opts.onDescriptor?.({
+            runtime: "pi",
+            executable: bundledPi,
+            argvPrefix: [],
+            installed: true,
+            authenticated: false,
+            authMode: null,
+            loginCommand: null,
+          });
+          return { code: 0, state: "ready", message: "ok" };
+        },
+        runDaemon: async () => {
+          await atomicPrivate(
+            path.join(stateDir, "model-source.json"),
+            JSON.stringify({
+              schema: "localmodels.model-source/v1",
+              mode: "byok",
+              runtime: "pi",
+              runtime_model: "localmodels-byok/gpt-4o",
+              model_label: "gpt-4o",
+              gateway_url: null,
+              environment: {},
+            }),
+          );
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              schema: "localmodels.model-source-status/v1",
+              mode: "byok",
+              runtime: "pi",
+            }),
+            stderr: "",
+          };
+        },
+      },
+    );
+    expect(bundledOutcome.state).toBe("ready");
+    const bundledPersisted = await readModelSourceJson(home);
+    expect(bundledPersisted.runtime_paths).toBeUndefined();
   });
 
   it("preserves non-harness runtime_paths across restoreByokSource remount and drops harness paths", async () => {

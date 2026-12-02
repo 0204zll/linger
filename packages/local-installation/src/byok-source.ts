@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { access, stat } from "node:fs/promises";
+import { access, realpath, stat } from "node:fs/promises";
 import { isIPv4 } from "node:net";
 import path from "node:path";
 import {
@@ -7,6 +7,7 @@ import {
   validByokPath,
   type ByokProtocol,
 } from "@linger/service-kit/byok-endpoint";
+import { resolveBundledPi } from "./bundled-pi.js";
 import { atomicPrivate, readPrivate } from "./instance.js";
 import {
   runDaemonModelSource,
@@ -484,6 +485,23 @@ function harnessRootDirectory(home: string): string {
   return path.join(path.resolve(home), "runtime", "harness");
 }
 
+function bundledPiRootDirectory(home: string): string {
+  return path.join(path.resolve(home), "runtime", "bundled-pi");
+}
+
+async function sameExecutablePath(a: string, b: string): Promise<boolean> {
+  const normalize = (value: string) => {
+    const resolved = path.resolve(value);
+    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  };
+  if (normalize(a) === normalize(b)) return true;
+  const [realA, realB] = await Promise.all([
+    realpath(a).catch(() => undefined),
+    realpath(b).catch(() => undefined),
+  ]);
+  return Boolean(realA && realB && normalize(realA) === normalize(realB));
+}
+
 async function isExecutableFile(
   candidate: unknown,
 ): Promise<string | undefined> {
@@ -583,8 +601,21 @@ async function persistAppliedRuntimePaths(
     return;
   }
   const harnessRoot = harnessRootDirectory(home);
-  const outsideHarness = (exe: string | undefined): string | undefined =>
-    exe && !isPathWithin(harnessRoot, exe) ? exe : undefined;
+  const bundledRoot = bundledPiRootDirectory(home);
+  const bundledPiExe = (await resolveBundledPi())?.executable;
+  const shouldPersistPath = async (
+    rt: NativeRuntime,
+    exe: string | undefined,
+  ): Promise<string | undefined> => {
+    if (!exe || isPathWithin(harnessRoot, exe)) return undefined;
+    if (rt === "pi") {
+      if (isPathWithin(bundledRoot, exe)) return undefined;
+      if (bundledPiExe && (await sameExecutablePath(exe, bundledPiExe))) {
+        return undefined;
+      }
+    }
+    return exe;
+  };
   const existingPaths = await extractValidRuntimePaths(doc.runtime_paths);
   const stdoutDoc = lastJsonObject(stdout);
   const stdoutPaths = await extractValidRuntimePaths(stdoutDoc?.runtime_paths);
@@ -599,13 +630,15 @@ async function persistAppliedRuntimePaths(
   const merged: Partial<Record<NativeRuntime, string>> = {};
   for (const rt of NATIVE_RUNTIMES) {
     if (stdoutPaths[rt]) {
-      merged[rt] = stdoutPaths[rt];
+      const chosen = await shouldPersistPath(rt, stdoutPaths[rt]);
+      if (chosen) merged[rt] = chosen;
     } else if (descriptorPaths[rt]) {
-      const nonHarnessDescriptor = outsideHarness(descriptorPaths[rt]);
-      if (nonHarnessDescriptor) merged[rt] = nonHarnessDescriptor;
+      const chosen = await shouldPersistPath(rt, descriptorPaths[rt]);
+      if (chosen) merged[rt] = chosen;
     } else {
       const chosen =
-        outsideHarness(existingPaths[rt]) ?? outsideHarness(previousPaths[rt]);
+        (await shouldPersistPath(rt, existingPaths[rt])) ??
+        (await shouldPersistPath(rt, previousPaths[rt]));
       if (chosen) merged[rt] = chosen;
     }
   }

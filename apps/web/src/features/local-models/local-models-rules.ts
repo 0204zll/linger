@@ -571,13 +571,14 @@ export function hostBlocker(view: LocalModelsView): HostBlockerReason | null {
 
 export interface LocalModelRefusalDetails {
   canForce?: boolean;
+  detail?: string;
   freeBytes?: number;
   needBytes?: number;
   pool?: string;
   shortfallBytes?: number;
 }
 
-/** Extracts structured LOAD_NO_ROOM refusal fields from TeamHub error details. */
+/** Extracts structured refusal fields from TeamHub error details. */
 export function parseLocalModelRefusalDetails(
   details: readonly { field: string; reason: string }[] | undefined,
 ): LocalModelRefusalDetails | undefined {
@@ -587,6 +588,9 @@ export function parseLocalModelRefusalDetails(
   for (const entry of details) {
     if (entry.field === "pool" && entry.reason.trim()) {
       parsed.pool = entry.reason.trim();
+      hasAny = true;
+    } else if (entry.field === "detail" && entry.reason.trim()) {
+      parsed.detail = entry.reason.trim();
       hasAny = true;
     } else if (
       entry.field === "need_bytes" ||
@@ -822,12 +826,13 @@ export function parametersLabel(model: LocalModel, t: Translate) {
   ]
     .filter(Boolean)
     .join(" · ");
+  if (!scale) return undefined;
   const architecture = model.architecture
     ? architectureCopy(model.architecture, t)
     : undefined;
-  if (scale && architecture)
+  if (architecture)
     return t(m.parametersWithArchitecture, { architecture, scale });
-  return scale || architecture;
+  return scale;
 }
 
 /** Time left as the Models page words it: "45s left", "5m left", "1h 5m left". */

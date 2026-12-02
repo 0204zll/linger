@@ -253,7 +253,7 @@ func (c *PiCatalog) remember(listed []provider.RuntimeModel, rows []wire.LocalMo
 	remembered := c.read()
 	library := make(map[string]bool)
 	for _, row := range rows {
-		if row.PiModel != "" {
+		if InPiCatalog(row) {
 			library[row.PiModel] = true
 		}
 	}

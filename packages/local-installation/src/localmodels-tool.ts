@@ -1646,12 +1646,27 @@ const STOPPED_DOWNLOAD_ERROR_CODES = new Set([
   "DISK_INSUFFICIENT",
 ]);
 
+const NON_RECOVERABLE_FAILED_ERROR_CODES = new Set([
+  ...STOPPED_DOWNLOAD_ERROR_CODES,
+  "INVALID_STATE",
+]);
+
 /**
  * Reports whether a failed library model row represents a stopped download
  * rather than a downloaded model whose server or load failed.
  */
 export function isStoppedDownloadErrorCode(code: unknown): boolean {
   return typeof code === "string" && STOPPED_DOWNLOAD_ERROR_CODES.has(code);
+}
+
+/**
+ * Reports whether a failed library model row cannot be automatically unloaded
+ * or reloaded on startup (stopped downloads and retired INVALID_STATE models).
+ */
+export function isNonRecoverableFailedErrorCode(code: unknown): boolean {
+  return (
+    typeof code === "string" && NON_RECOVERABLE_FAILED_ERROR_CODES.has(code)
+  );
 }
 
 // Parses `library status` JSON output and returns valid model IDs matching
@@ -1688,7 +1703,7 @@ function isRecoverableFailedLibraryModel(error: unknown): boolean {
     error && typeof error === "object"
       ? (error as { code?: unknown }).code
       : undefined;
-  return !isStoppedDownloadErrorCode(errorCode);
+  return !isNonRecoverableFailedErrorCode(errorCode);
 }
 // The ids of the models `library status` reports as loaded or failed after a
 // server/load failure (excluding stopped downloads, which hold no library

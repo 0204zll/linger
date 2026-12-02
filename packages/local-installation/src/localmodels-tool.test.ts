@@ -2877,3 +2877,45 @@ test("stopLocalmodels records failure when speech status skips to reserve budget
     ["stack", "down", "--json"],
   ]);
 });
+
+test("stopLocalmodels skips retired INVALID_STATE failed models when recording resume list and unloading", async () => {
+  const f = await fixture();
+  const calls: string[][] = [];
+  await stopLocalmodels(
+    f.home,
+    { signal: new AbortController().signal, keepController: true },
+    {
+      installed: async () => true,
+      run: async (_home, args) => {
+        calls.push(args);
+        if (args[0] === "library" && args[1] === "status") {
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              models: [
+                {
+                  id: "retired-old:Q4_K_M",
+                  state: "failed",
+                  error: { code: "INVALID_STATE", detail: "Retired" },
+                },
+                {
+                  id: "qwen3-8b:Q4_K_M",
+                  state: "loaded",
+                },
+              ],
+            }),
+            stderr: "",
+          };
+        }
+        return { code: 0, stdout: "{}", stderr: "" };
+      },
+    },
+  );
+  expect(calls).not.toContainEqual([
+    "library",
+    "unload",
+    "retired-old:Q4_K_M",
+    "--json",
+  ]);
+  expect(await readResumeLocalModels(f.home)).toEqual(["qwen3-8b:Q4_K_M"]);
+});

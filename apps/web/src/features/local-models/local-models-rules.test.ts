@@ -292,6 +292,13 @@ describe("local models rules", () => {
       parameters: "4B",
     });
     expect(parametersLabel(dense, translate)).toBe("4B (Dense)");
+
+    const unknownScale = localModel({
+      architecture: "dense",
+      id: "retired-model:Q4_K_M",
+      name: "Retired Model",
+    });
+    expect(parametersLabel(unknownScale, translate)).toBeUndefined();
   });
 
   it("identifies models on the computer and formats Agent usage chips", () => {
@@ -1417,5 +1424,22 @@ describe("hostBlocker, RAM reclaimability, and diagnostics copy", () => {
         "Loaded under tight memory — closing unused apps improves responsiveness.",
       label: "Tight memory",
     });
+  });
+
+  it("surfaces INVALID_STATE detail in model errors and action refusals", () => {
+    const detail = "Model is retired; remove it to free disk space.";
+    expect(
+      modelErrorShortCopy({ code: "INVALID_STATE", detail }, translate),
+    ).toBe(detail);
+    expect(modelErrorCopy({ code: "INVALID_STATE", detail }, translate)).toBe(
+      detail,
+    );
+    const parsed = parseLocalModelRefusalDetails([
+      { field: "detail", reason: ` ${detail} ` },
+    ]);
+    expect(parsed).toEqual({ detail });
+    expect(
+      actionErrorCopy("LOCAL_MODEL_INVALID_STATE", translate, parsed?.detail),
+    ).toBe(detail);
   });
 });
