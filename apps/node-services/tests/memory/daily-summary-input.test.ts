@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { createJsonLogger } from "@linger/service-kit/node";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const tracking = vi.hoisted(() => vi.fn(async () => undefined));
@@ -36,6 +37,10 @@ vi.mock("../../src/memory/teamhub-wiki.js", async (original) => ({
   readPublishedWiki: readWiki,
 }));
 import { dailySourceCatalog, runDailyCli } from "../../src/memory/daily-cli.js";
+import {
+  memoryLogger,
+  setMemoryLogger,
+} from "../../src/memory/run-telemetry.js";
 import { recordSessionTrackingCompleted } from "../../src/memory/tracking-checkpoint.js";
 import { ModelCallError } from "../../src/runtime-model-call.js";
 let root: string;
@@ -162,7 +167,6 @@ it("keeps Raw Pocket Note tracking on a day without a conversation or Daily", as
   ]);
 });
 
-<<<<<<< HEAD
 it("skips unchanged already-tracked meetings in nightly tracking while still triggering prune", async () => {
   await fs.rm(
     path.join(
@@ -286,19 +290,42 @@ it("falls back to nightly reconciliation when a tracking receipt is unreadable",
 });
 
 it("reports the saved collection size when the Daily model runs out of time", async () => {
-  dayRead.mockRejectedValueOnce(
-    new ModelCallError("timed_out", "The Runtime did not answer in time"),
+  const lines: string[] = [];
+  const previous = memoryLogger();
+  setMemoryLogger(
+    createJsonLogger({
+      service: "test",
+      write: (line) => lines.push(line),
+    }),
   );
-  const run = runDailyCli(["run", "--date", date, "--memory-root", root]);
-  await expect(run).rejects.toThrow("Daily model call exceeded its deadline");
-  const { size } = await fs.stat(
-    path.join(root, "updates/daily", date, "agent_alice/collection.json"),
-  );
-  expect(size).toBeGreaterThan(0);
-  await expect(run).rejects.toMatchObject({
-    evidenceBytes: size,
-    message: `Daily model call exceeded its deadline (${size} bytes of collected evidence)`,
-  });
+  try {
+    dayRead.mockRejectedValueOnce(
+      new ModelCallError("timed_out", "The Runtime did not answer in time", {
+        output: "private model output",
+      }),
+    );
+    const run = runDailyCli(["run", "--date", date, "--memory-root", root]);
+    await expect(run).rejects.toThrow("Daily model call exceeded its deadline");
+    const { size } = await fs.stat(
+      path.join(root, "updates/daily", date, "agent_alice/collection.json"),
+    );
+    expect(size).toBeGreaterThan(0);
+    await expect(run).rejects.toMatchObject({
+      evidenceBytes: size,
+      message: `Daily model call exceeded its deadline (${size} bytes of collected evidence)`,
+    });
+    expect(lines.map((line) => JSON.parse(line))).toContainEqual(
+      expect.objectContaining({
+        event: "memory_daily_subject_failed",
+        memory_subject_key: "agent_alice",
+        daily_evidence_bytes: size,
+        error: `Daily model call exceeded its deadline (${size} bytes of collected evidence)`,
+      }),
+    );
+    expect(lines.join("\n")).not.toContain("private");
+  } finally {
+    setMemoryLogger(previous);
+  }
 });
 
 it("keeps a Runtime availability failure distinct from a model deadline", async () => {
