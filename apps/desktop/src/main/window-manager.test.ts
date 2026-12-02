@@ -1503,118 +1503,9 @@ describe("WindowManagerModule", () => {
     }
   });
 
-  it("opens Voice Mode islands frameless on macOS and resizes programmatically without toggling setResizable", async () => {
+  it("opens Voice Mode islands frameless on macOS and Windows, negotiates inset per window, clamps narrow workAreas, and verifies applied bounds", async () => {
     const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
-    Object.defineProperty(process, "platform", { value: "darwin" });
-    try {
-      const { EventEmitter } = await import("node:events");
-      const { host, manager: windows } = setup({
-        serverUrl: "http://localhost:3000",
-      });
-      await host.start();
-      const content = contentView().webContents;
-      content.url = "http://localhost:3000/t/1/rooms/2/chat";
-
-      const openHandler = content.setWindowOpenHandler.mock.calls.at(
-        -1,
-      )![0] as (details: { url: string; frameName: string }) => {
-        action: string;
-        overrideBrowserWindowOptions?: Record<string, unknown>;
-      };
-
-      const islandDecision = openHandler({
-        url: "about:blank",
-        frameName: "linger-voice-window-island-1",
-      });
-      expect(islandDecision.action).toBe("allow");
-      expect(islandDecision.overrideBrowserWindowOptions).toMatchObject({
-        frame: false,
-        transparent: true,
-        backgroundColor: "#00000000",
-        resizable: false,
-        minWidth: 360,
-        minHeight: 48,
-      });
-
-      const recordingDecision = openHandler({
-        url: "about:blank",
-        frameName: "linger-voice-window-2",
-      });
-      expect(recordingDecision.action).toBe("allow");
-      expect(recordingDecision.overrideBrowserWindowOptions).not.toHaveProperty(
-        "frame",
-        false,
-      );
-
-      const childContents = Object.assign(new EventEmitter(), {
-        opener: content.mainFrame,
-        setWindowOpenHandler: vi.fn(),
-        isDestroyed: vi.fn(() => false),
-        close: vi.fn(),
-      });
-      const child = Object.assign(new EventEmitter(), {
-        webContents: childContents,
-        setAlwaysOnTop: vi.fn(),
-        setVisibleOnAllWorkspaces: vi.fn(),
-        setMenuBarVisibility: vi.fn(),
-        setTitle: vi.fn(),
-        setPosition: vi.fn(),
-        setBounds: vi.fn(),
-        setMinimumSize: vi.fn(),
-        setResizable: vi.fn(),
-        getBounds: vi.fn(() => ({ x: 1000, y: 800, width: 360, height: 48 })),
-        isDestroyed: vi.fn(() => false),
-        destroy: vi.fn(() => {
-          child.isDestroyed.mockReturnValue(true);
-          child.emit("closed");
-        }),
-      });
-      content.emit("did-create-window", child, {
-        frameName: "linger-voice-window-island-1",
-      });
-
-      // Stale frame name is ignored.
-      windows.setVoiceWindowBounds("linger-voice-window-island-stale", {
-        expanded: true,
-        width: 360,
-        height: 480,
-      });
-      expect(child.setBounds).not.toHaveBeenCalled();
-
-      // Expanding updates minimum size and bounds while keeping resizable untouched.
-      windows.setVoiceWindowBounds("linger-voice-window-island-1", {
-        expanded: true,
-        width: 360,
-        height: 480,
-      });
-      expect(child.setMinimumSize).toHaveBeenLastCalledWith(360, 200);
-      expect(child.setBounds).toHaveBeenCalledWith(
-        expect.objectContaining({ width: 360, height: 480 }),
-      );
-      expect(child.setResizable).not.toHaveBeenCalled();
-
-      // Collapsing snaps back to 360x48 even if a wider width is requested,
-      // and never toggles native resizability on the transparent window.
-      windows.setVoiceWindowBounds("linger-voice-window-island-1", {
-        expanded: false,
-        width: 640,
-        height: 48,
-      });
-      expect(child.setMinimumSize).toHaveBeenLastCalledWith(360, 48);
-      expect(child.setBounds).toHaveBeenLastCalledWith(
-        expect.objectContaining({ width: 360, height: 48 }),
-      );
-      expect(child.setResizable).not.toHaveBeenCalled();
-
-      await host.stop("quit");
-    } finally {
-      Object.defineProperty(process, "platform", platform);
-    }
-  });
-
-  it("keeps Voice Mode islands on the framed path on non-macOS platforms", async () => {
-    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
-    for (const os of ["win32", "linux"] as const) {
+    for (const os of ["darwin", "win32"] as const) {
       Object.defineProperty(process, "platform", { value: os });
       try {
         state.windows.length = 0;
@@ -1633,57 +1524,310 @@ describe("WindowManagerModule", () => {
           action: string;
           overrideBrowserWindowOptions?: Record<string, unknown>;
         };
-        const decision = openHandler({
+
+        const pad = 32;
+        const islandDecision = openHandler({
           url: "about:blank",
-          frameName: "linger-voice-window-island-1",
+          frameName: "linger-voice-window-island-inset-1",
         });
-        expect(decision.action).toBe("allow");
-        expect(decision.overrideBrowserWindowOptions).not.toHaveProperty(
-          "frame",
-          false,
-        );
-        expect(decision.overrideBrowserWindowOptions).not.toHaveProperty(
-          "transparent",
-          true,
+        expect(islandDecision.action).toBe("allow");
+        expect(islandDecision.overrideBrowserWindowOptions).toMatchObject({
+          width: 360 + pad,
+          height: 48 + pad,
+          frame: false,
+          transparent: true,
+          backgroundColor: "#00000000",
+          hasShadow: false,
+          roundedCorners: false,
+          ...(os === "win32" ? { thickFrame: false } : {}),
+          resizable: false,
+          minWidth: 360 + pad,
+          minHeight: 48 + pad,
+        });
+
+        // Legacy Web builds opening `-island-` without `-inset` keep tight 360x48 geometry.
+        const legacyIslandDecision = openHandler({
+          url: "about:blank",
+          frameName: "linger-voice-window-island-legacy",
+        });
+        expect(legacyIslandDecision.action).toBe("allow");
+        expect(legacyIslandDecision.overrideBrowserWindowOptions).toMatchObject(
+          {
+            width: 360,
+            height: 48,
+            minWidth: 360,
+            minHeight: 48,
+            frame: false,
+            transparent: true,
+          },
         );
 
-        const childContents = Object.assign(new EventEmitter(), {
-          opener: content.mainFrame,
-          setWindowOpenHandler: vi.fn(),
-          isDestroyed: vi.fn(() => false),
-          close: vi.fn(),
+        const recordingDecision = openHandler({
+          url: "about:blank",
+          frameName: "linger-voice-window-2",
         });
-        const child = Object.assign(new EventEmitter(), {
-          webContents: childContents,
-          setAlwaysOnTop: vi.fn(),
-          setVisibleOnAllWorkspaces: vi.fn(),
-          setMenuBarVisibility: vi.fn(),
-          setTitle: vi.fn(),
-          setPosition: vi.fn(),
-          setBounds: vi.fn(),
-          setMinimumSize: vi.fn(),
-          setResizable: vi.fn(),
-          getBounds: vi.fn(() => ({ x: 1000, y: 800, width: 360, height: 96 })),
-          isDestroyed: vi.fn(() => false),
-          destroy: vi.fn(() => {
-            child.isDestroyed.mockReturnValue(true);
-            child.emit("closed");
-          }),
+        expect(recordingDecision.action).toBe("allow");
+        expect(
+          recordingDecision.overrideBrowserWindowOptions,
+        ).not.toHaveProperty("frame", false);
+
+        const makeChild = (
+          initialBounds: {
+            x: number;
+            y: number;
+            width: number;
+            height: number;
+          },
+          options: { readonly ignoreResize?: boolean } = {},
+        ) => {
+          let current = { ...initialBounds };
+          const childContents = Object.assign(new EventEmitter(), {
+            opener: content.mainFrame,
+            setWindowOpenHandler: vi.fn(),
+            isDestroyed: vi.fn(() => false),
+            close: vi.fn(),
+          });
+          const child = Object.assign(new EventEmitter(), {
+            webContents: childContents,
+            setAlwaysOnTop: vi.fn(),
+            setVisibleOnAllWorkspaces: vi.fn(),
+            setMenuBarVisibility: vi.fn(),
+            setTitle: vi.fn(),
+            setPosition: vi.fn((x: number, y: number) => {
+              current = { ...current, x, y };
+            }),
+            setBounds: vi.fn(
+              (next: {
+                x: number;
+                y: number;
+                width: number;
+                height: number;
+              }) => {
+                if (!options.ignoreResize) current = { ...next };
+              },
+            ),
+            setMinimumSize: vi.fn(),
+            setResizable: vi.fn(),
+            getBounds: vi.fn(() => ({ ...current })),
+            getContentBounds: vi.fn(() => ({ ...current })),
+            isDestroyed: vi.fn(() => false),
+            destroy: vi.fn(() => {
+              child.isDestroyed.mockReturnValue(true);
+              child.emit("closed");
+            }),
+          });
+          return child;
+        };
+
+        const child = makeChild({
+          x: 1000,
+          y: 800,
+          width: 360 + pad,
+          height: 48 + pad,
         });
         content.emit("did-create-window", child, {
-          frameName: "linger-voice-window-island-1",
+          frameName: "linger-voice-window-island-inset-1",
         });
-        windows.setVoiceWindowBounds("linger-voice-window-island-1", {
-          expanded: true,
-          width: 360,
-          height: 480,
-        });
+
+        // Stale frame name returns applied: false without mutating bounds.
+        expect(
+          windows.setVoiceWindowBounds("linger-voice-window-island-stale", {
+            expanded: true,
+            width: 360 + pad,
+            height: 480 + pad,
+          }),
+        ).toEqual({ applied: false });
         expect(child.setBounds).not.toHaveBeenCalled();
+
+        // Expanding updates minimum size and bounds while keeping resizable untouched.
+        expect(
+          windows.setVoiceWindowBounds("linger-voice-window-island-inset-1", {
+            expanded: true,
+            width: 360 + pad,
+            height: 480 + pad,
+          }),
+        ).toEqual({
+          applied: true,
+          bounds: { width: 360 + pad, height: 480 + pad },
+        });
+        expect(child.setMinimumSize).toHaveBeenLastCalledWith(
+          360 + pad,
+          200 + pad,
+        );
+        expect(child.setBounds).toHaveBeenCalledWith(
+          expect.objectContaining({ width: 360 + pad, height: 480 + pad }),
+        );
         expect(child.setResizable).not.toHaveBeenCalled();
+
+        // Collapsing snaps back to 360x48 (+ shadow buffer) even if a wider
+        // width is requested, and never toggles native resizability.
+        expect(
+          windows.setVoiceWindowBounds("linger-voice-window-island-inset-1", {
+            expanded: false,
+            width: 640,
+            height: 48 + pad,
+          }),
+        ).toEqual({
+          applied: true,
+          bounds: { width: 360 + pad, height: 48 + pad },
+        });
+        expect(child.setMinimumSize).toHaveBeenLastCalledWith(
+          360 + pad,
+          48 + pad,
+        );
+        expect(child.setBounds).toHaveBeenLastCalledWith(
+          expect.objectContaining({ width: 360 + pad, height: 48 + pad }),
+        );
+        expect(child.setResizable).not.toHaveBeenCalled();
+
+        // Narrow workArea (375x150) clamps initial creation, setMinimumSize, and bounds together.
+        const savedDisplays = [...state.screen.displays];
+        state.screen.displays = [
+          { workArea: { x: 0, y: 0, width: 375, height: 150 } },
+        ];
+        try {
+          const narrowDecision = openHandler({
+            url: "about:blank",
+            frameName: "linger-voice-window-island-inset-narrow",
+          });
+          expect(narrowDecision.overrideBrowserWindowOptions).toMatchObject({
+            width: 375,
+            height: 80,
+            minWidth: 375,
+            minHeight: 80,
+          });
+          expect(
+            windows.setVoiceWindowBounds("linger-voice-window-island-inset-1", {
+              expanded: true,
+              width: 392,
+              height: 512,
+            }),
+          ).toEqual({
+            applied: true,
+            bounds: { width: 375, height: 150 },
+          });
+          expect(child.setMinimumSize).toHaveBeenLastCalledWith(375, 150);
+          expect(child.setBounds).toHaveBeenLastCalledWith({
+            x: 0,
+            y: 0,
+            width: 375,
+            height: 150,
+          });
+        } finally {
+          state.screen.displays = savedDisplays;
+        }
+
+        // Legacy Web window without `-inset` keeps inset=0 on subsequent bounds updates.
+        const legacyChild = makeChild({
+          x: 1000,
+          y: 800,
+          width: 360,
+          height: 48,
+        });
+        content.emit("did-create-window", legacyChild, {
+          frameName: "linger-voice-window-island-legacy",
+        });
+        expect(
+          windows.setVoiceWindowBounds("linger-voice-window-island-legacy", {
+            expanded: false,
+            width: 360,
+            height: 48,
+          }),
+        ).toEqual({ applied: true, bounds: { width: 360, height: 48 } });
+        expect(legacyChild.setMinimumSize).toHaveBeenLastCalledWith(360, 48);
+
+        // If the OS ignores setBounds, applied is false with actual measured bounds.
+        const stuckChild = makeChild(
+          { x: 1000, y: 800, width: 392, height: 80 },
+          { ignoreResize: true },
+        );
+        content.emit("did-create-window", stuckChild, {
+          frameName: "linger-voice-window-island-inset-stuck",
+        });
+        expect(
+          windows.setVoiceWindowBounds(
+            "linger-voice-window-island-inset-stuck",
+            { expanded: true, width: 392, height: 512 },
+          ),
+        ).toEqual({ applied: false, bounds: { width: 392, height: 80 } });
+
         await host.stop("quit");
       } finally {
         Object.defineProperty(process, "platform", platform);
       }
+    }
+  });
+
+  it("keeps Voice Mode islands on the framed path on Linux", async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { value: "linux" });
+    try {
+      state.windows.length = 0;
+      state.views.length = 0;
+      const { EventEmitter } = await import("node:events");
+      const { host, manager: windows } = setup({
+        serverUrl: "http://localhost:3000",
+      });
+      await host.start();
+      const content = contentView().webContents;
+      content.url = "http://localhost:3000/t/1/rooms/2/chat";
+
+      const openHandler = content.setWindowOpenHandler.mock.calls.at(
+        -1,
+      )![0] as (details: { url: string; frameName: string }) => {
+        action: string;
+        overrideBrowserWindowOptions?: Record<string, unknown>;
+      };
+      const decision = openHandler({
+        url: "about:blank",
+        frameName: "linger-voice-window-island-1",
+      });
+      expect(decision.action).toBe("allow");
+      expect(decision.overrideBrowserWindowOptions).not.toHaveProperty(
+        "frame",
+        false,
+      );
+      expect(decision.overrideBrowserWindowOptions).not.toHaveProperty(
+        "transparent",
+        true,
+      );
+
+      const childContents = Object.assign(new EventEmitter(), {
+        opener: content.mainFrame,
+        setWindowOpenHandler: vi.fn(),
+        isDestroyed: vi.fn(() => false),
+        close: vi.fn(),
+      });
+      const child = Object.assign(new EventEmitter(), {
+        webContents: childContents,
+        setAlwaysOnTop: vi.fn(),
+        setVisibleOnAllWorkspaces: vi.fn(),
+        setMenuBarVisibility: vi.fn(),
+        setTitle: vi.fn(),
+        setPosition: vi.fn(),
+        setBounds: vi.fn(),
+        setMinimumSize: vi.fn(),
+        setResizable: vi.fn(),
+        getBounds: vi.fn(() => ({ x: 1000, y: 800, width: 360, height: 96 })),
+        isDestroyed: vi.fn(() => false),
+        destroy: vi.fn(() => {
+          child.isDestroyed.mockReturnValue(true);
+          child.emit("closed");
+        }),
+      });
+      content.emit("did-create-window", child, {
+        frameName: "linger-voice-window-island-1",
+      });
+      windows.setVoiceWindowBounds("linger-voice-window-island-1", {
+        expanded: true,
+        width: 360,
+        height: 480,
+      });
+      expect(child.setBounds).not.toHaveBeenCalled();
+      expect(child.setResizable).not.toHaveBeenCalled();
+      await host.stop("quit");
+    } finally {
+      Object.defineProperty(process, "platform", platform);
     }
   });
 

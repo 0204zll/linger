@@ -766,17 +766,30 @@ Gateway and runs Agents. The daemon exits with the app.
   page
   itself opened is kept; one from a frame in it is destroyed. It opens at the
   bottom right of the main window's screen. Recording (`linger-voice-window-<n>`)
-  keeps its native title bar and resizes down to 240x96. On macOS (`darwin`),
-  Voice Mode (`linger-voice-window-island-<n>`, advertised via
-  `lingerDesktop.voiceWindow.framelessIsland`) opens as a frameless transparent
-  capsule (`360x48`, `resizable: false` throughout to avoid Electron's
-  unsupported resizable-transparent window combination) matching the in-page
-  pill and moved via `-webkit-app-region: drag`; expanding or collapsing the
-  conversation drawer resizes it programmatically through
-  `lingerDesktop.voiceWindow.setBounds` (`IPC.voiceWindowSetBounds`, clamped to
-  the display work area, returning to `360x48` plus any active banner/footer
-  when collapsed and at least `360x200` when expanded). Windows and Linux stay
-  on the framed window path until natively verified. Its title is the one
+  keeps its native title bar and resizes down to 240x96. On macOS (`darwin`)
+  and Windows (`win32`), Voice Mode (`linger-voice-window-island-inset-<n>`,
+  negotiated via `lingerDesktop.voiceWindow.framelessIsland` and
+  `framelessIslandInset`, while legacy `linger-voice-window-island-<n>` pages
+  keep `inset: 0` at `360x48` for mixed-version compatibility) opens as a
+  frameless transparent capsule (`392x80`, wrapping the `360x48` pill in a
+  16 px transparent outer shadow buffer so CSS draws the floating drop shadow
+  while `hasShadow: false`, `roundedCorners: false`, and on Windows
+  `thickFrame: false` prevent macOS's 1 px dark NSWindow border line and
+  Windows DWM rectangular frame/shadow/focus-loss corner artifacts outside the
+  CSS pill, and initial placement subtracts the inset so the visible pill keeps
+  the same 24 px screen margin), with explicit initial bounds clamped to the
+  display work area so Chromium's `window.open` popup minimum height does not
+  clamp it and `resizable: false` throughout to avoid Electron's unsupported
+  resizable-transparent window combination, matching the in-page pill and moved
+  via `-webkit-app-region: drag`; expanding or collapsing the conversation
+  drawer resizes it programmatically through `lingerDesktop.voiceWindow.setBounds`
+  (`IPC.voiceWindowSetBounds`, clamping both `setMinimumSize` and `setBounds`
+  to the display work area, returning `{ applied, bounds }` measured from the
+  native window so the SPA never assumes an unapplied resize, returning to
+  `360x48` plus any active banner/footer and shadow buffer when collapsed and at
+  least `360x200` plus shadow buffer when expanded). Linux stays on the
+  framed window path because transparent windows depend on an active
+  compositor. Its title is the one
   the page gives it in the interface language (in English, "Meeting"); a blank
   title keeps "Linger". It cannot be minimized, and closing it ends the call or
   the recording; it has no way back into the page or to the main window, and

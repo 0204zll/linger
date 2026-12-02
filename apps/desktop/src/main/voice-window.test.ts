@@ -7,6 +7,8 @@ import {
   acceptVoiceWindow,
   adoptVoiceWindow,
   voiceIslandBounds,
+  voiceIslandInset,
+  voiceIslandMinSize,
   voiceIslandSupported,
   voiceWindowLevel,
   voiceWindowOptions,
@@ -427,6 +429,15 @@ describe("voiceWindowPosition", () => {
     });
   });
 
+  it("subtracts a transparent shadow inset from the edge margin so the visible pill stays 24px inside the screen", () => {
+    expect(
+      voiceWindowPosition({ width: 392, height: 80 }, workArea, 16),
+    ).toEqual({
+      x: 1470 - 392 - 8,
+      y: 25 + 931 - 80 - 8,
+    });
+  });
+
   it("keeps a window larger than the screen at its top left", () => {
     expect(
       voiceWindowPosition({ width: 2000, height: 1200 }, workArea),
@@ -446,35 +457,89 @@ describe("voiceWindowPosition", () => {
 describe("voiceWindowOptions island and voiceIslandBounds", () => {
   const workArea = { x: 0, y: 25, width: 1470, height: 931 };
 
-  it("opens the Voice Mode island frameless only on macOS and keeps framed options elsewhere", () => {
+  it("opens the Voice Mode island frameless on macOS and Windows and keeps framed options on Linux", () => {
     expect(voiceIslandSupported("darwin")).toBe(true);
-    expect(voiceIslandSupported("win32")).toBe(false);
+    expect(voiceIslandSupported("win32")).toBe(true);
     expect(voiceIslandSupported("linux")).toBe(false);
+    expect(voiceIslandInset("darwin")).toBe(16);
+    expect(voiceIslandInset("win32")).toBe(16);
+    expect(voiceIslandInset("linux")).toBe(0);
 
     const macOptions = voiceWindowOptions("darwin", "island");
     expect(macOptions).toMatchObject({
+      width: VOICE_ISLAND_MIN.width + 32,
+      height: VOICE_ISLAND_MIN.height + 32,
       frame: false,
       transparent: true,
       backgroundColor: "#00000000",
-      hasShadow: true,
+      hasShadow: false,
+      roundedCorners: false,
       resizable: false,
-      minWidth: VOICE_ISLAND_MIN.width,
-      minHeight: VOICE_ISLAND_MIN.height,
+      minWidth: VOICE_ISLAND_MIN.width + 32,
+      minHeight: VOICE_ISLAND_MIN.height + 32,
       movable: true,
       minimizable: false,
       skipTaskbar: false,
     });
 
-    for (const platform of ["win32", "linux"] as const) {
-      const options = voiceWindowOptions(platform, "island");
-      expect(options).not.toHaveProperty("frame", false);
-      expect(options).not.toHaveProperty("transparent", true);
-      expect(options).toMatchObject({
-        movable: true,
-        minimizable: false,
-        skipTaskbar: platform === "win32",
-      });
-    }
+    const winOptions = voiceWindowOptions("win32", "island");
+    expect(winOptions).toMatchObject({
+      width: VOICE_ISLAND_MIN.width + 32,
+      height: VOICE_ISLAND_MIN.height + 32,
+      frame: false,
+      transparent: true,
+      backgroundColor: "#00000000",
+      hasShadow: false,
+      thickFrame: false,
+      roundedCorners: false,
+      resizable: false,
+      minWidth: VOICE_ISLAND_MIN.width + 32,
+      minHeight: VOICE_ISLAND_MIN.height + 32,
+      movable: true,
+      minimizable: false,
+      skipTaskbar: true,
+    });
+
+    const legacyMacOptions = voiceWindowOptions("darwin", "island", 0);
+    expect(legacyMacOptions).toMatchObject({
+      width: VOICE_ISLAND_MIN.width,
+      height: VOICE_ISLAND_MIN.height,
+      minWidth: VOICE_ISLAND_MIN.width,
+      minHeight: VOICE_ISLAND_MIN.height,
+      frame: false,
+      transparent: true,
+    });
+
+    const narrowWorkArea = { x: 0, y: 0, width: 375, height: 150 };
+    const narrowOptions = voiceWindowOptions(
+      "win32",
+      "island",
+      16,
+      narrowWorkArea,
+    );
+    expect(narrowOptions).toMatchObject({
+      width: 375,
+      height: VOICE_ISLAND_MIN.height + 32,
+      minWidth: 375,
+      minHeight: VOICE_ISLAND_MIN.height + 32,
+    });
+    expect(voiceIslandMinSize(false, narrowWorkArea, 16)).toEqual({
+      width: 375,
+      height: 80,
+    });
+    expect(voiceIslandMinSize(true, narrowWorkArea, 16)).toEqual({
+      width: 375,
+      height: 150,
+    });
+
+    const linuxOptions = voiceWindowOptions("linux", "island");
+    expect(linuxOptions).not.toHaveProperty("frame", false);
+    expect(linuxOptions).not.toHaveProperty("transparent", true);
+    expect(linuxOptions).toMatchObject({
+      movable: true,
+      minimizable: false,
+      skipTaskbar: false,
+    });
   });
 
   it("shifts an expanding bottom-right capsule upward so it stays inside the display work area", () => {
@@ -530,6 +595,32 @@ describe("voiceWindowOptions island and voiceIslandBounds", () => {
       y: 100,
       width: VOICE_ISLAND_EXPANDED_MIN.width,
       height: VOICE_ISLAND_EXPANDED_MIN.height,
+    });
+    expect(
+      voiceIslandBounds(
+        current,
+        { expanded: false, width: 640, height: 48 },
+        workArea,
+        16,
+      ),
+    ).toEqual({
+      x: 100,
+      y: 100,
+      width: VOICE_ISLAND_MIN.width + 32,
+      height: VOICE_ISLAND_MIN.height + 32,
+    });
+    expect(
+      voiceIslandBounds(
+        current,
+        { expanded: true, width: 300, height: 100 },
+        workArea,
+        16,
+      ),
+    ).toEqual({
+      x: 100,
+      y: 100,
+      width: VOICE_ISLAND_EXPANDED_MIN.width + 32,
+      height: VOICE_ISLAND_EXPANDED_MIN.height + 32,
     });
   });
 });

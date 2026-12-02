@@ -267,12 +267,12 @@ export class DesktopIpcModule implements Module {
     handle(IPC.languageSet, (tag) => {
       language.choose(languageInput.parse(tag));
     });
-    handle(IPC.voiceWindowSetBounds, (frameName, bounds) => {
+    handle(IPC.voiceWindowSetBounds, (frameName, bounds) =>
       windows.setVoiceWindowBounds(
         voiceWindowFrameNameInput.parse(frameName),
         voiceWindowBoundsInput.parse(bounds),
-      );
-    });
+      ),
+    );
     // The same save as the tray's; the page learns only whether it worked.
     handle(IPC.diagnosticsSave, async () => {
       try {

@@ -9,6 +9,7 @@ import {
   serverSwitch,
   windowLoadDecision,
   isVoiceIslandFrameName,
+  isVoiceIslandInsetFrameName,
   voiceWindowRequest,
 } from "./navigation.js";
 
@@ -423,7 +424,26 @@ describe("voiceWindowRequest", () => {
         page,
       ),
     ).toBe(true);
+    expect(
+      voiceWindowRequest(
+        {
+          url: "about:blank",
+          frameName: "linger-voice-window-island-inset-1",
+        },
+        server,
+        page,
+      ),
+    ).toBe(true);
     expect(isVoiceIslandFrameName("linger-voice-window-island-1")).toBe(true);
+    expect(isVoiceIslandFrameName("linger-voice-window-island-inset-1")).toBe(
+      true,
+    );
+    expect(isVoiceIslandInsetFrameName("linger-voice-window-island-1")).toBe(
+      false,
+    );
+    expect(
+      isVoiceIslandInsetFrameName("linger-voice-window-island-inset-1"),
+    ).toBe(true);
     expect(isVoiceIslandFrameName("linger-voice-window-3")).toBe(false);
   });
 

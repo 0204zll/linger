@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from "electron";
 
 import {
   IPC,
+  framelessVoiceIslandInset,
   supportsFramelessVoiceIsland,
   type ComputerStatus,
   type DesktopDriverInstallState,
@@ -108,6 +109,7 @@ const api: LingerDesktopApi = {
   voiceWindow: {
     floats: true,
     framelessIsland: supportsFramelessVoiceIsland(process.platform),
+    framelessIslandInset: framelessVoiceIslandInset(process.platform),
     onClosed: (callback) => {
       const listener = (_event: unknown, frameName: string): void =>
         callback(frameName);

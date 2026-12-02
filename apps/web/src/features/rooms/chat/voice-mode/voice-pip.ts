@@ -10,6 +10,7 @@ import { voiceWindowMessages } from "./voice-window.messages";
  */
 const desktopWindowTarget = "linger-voice-window";
 const desktopIslandWindowTarget = `${desktopWindowTarget}-island`;
+const desktopIslandInsetWindowTarget = `${desktopIslandWindowTarget}-inset`;
 let desktopWindowCount = 0;
 
 interface PipSize {
@@ -53,11 +54,20 @@ export interface VoicePipBounds {
   readonly width: number;
 }
 
+export interface VoicePipBoundsResult {
+  readonly applied: boolean;
+  readonly bounds?: {
+    readonly height: number;
+    readonly width: number;
+  };
+}
+
 interface DesktopVoiceWindowBridge {
   floats?: unknown;
   framelessIsland?: unknown;
+  framelessIslandInset?: unknown;
   onClosed?: (callback: (frameName: string) => void) => () => void;
-  setBounds?: (frameName: string, bounds: VoicePipBounds) => Promise<void>;
+  setBounds?: (frameName: string, bounds: VoicePipBounds) => Promise<unknown>;
   showMainWindow?: unknown;
 }
 
@@ -97,23 +107,62 @@ export function voicePipFramelessIsland() {
   return desktopVoiceWindow()?.framelessIsland === true;
 }
 
+/**
+ * Transparent outer shadow buffer (CSS px per side) reserved by desktop shells
+ * that disable native transparent-window shadows (macOS and Windows).
+ */
+export function voicePipFramelessIslandInset() {
+  if (!voicePipFramelessIsland()) return 0;
+  const inset = desktopVoiceWindow()?.framelessIslandInset;
+  return typeof inset === "number" &&
+    Number.isFinite(inset) &&
+    inset > 0 &&
+    inset <= 64
+    ? Math.round(inset)
+    : 0;
+}
+
 /** Programmatically resizes the active frameless desktop capsule. */
 export async function setVoicePipBounds(
   owner: VoicePipOwner,
   bounds: VoicePipBounds,
-): Promise<boolean> {
-  if (pip?.owner !== owner || !pip.frameless) return false;
+): Promise<VoicePipBoundsResult> {
+  if (pip?.owner !== owner || !pip.frameless) return { applied: false };
   const setBounds = desktopVoiceWindow()?.setBounds;
-  if (typeof setBounds !== "function") return false;
+  if (typeof setBounds !== "function") return { applied: false };
   try {
-    await setBounds(pip.frameName, {
+    const raw = await setBounds(pip.frameName, {
       expanded: bounds.expanded,
       height: Math.round(bounds.height),
       width: Math.round(bounds.width),
     });
-    return true;
+    if (raw && typeof raw === "object" && "applied" in raw) {
+      const result = raw as {
+        applied?: unknown;
+        bounds?: { height?: unknown; width?: unknown };
+      };
+      const measured =
+        result.bounds &&
+        typeof result.bounds.width === "number" &&
+        Number.isFinite(result.bounds.width) &&
+        result.bounds.width > 0 &&
+        typeof result.bounds.height === "number" &&
+        Number.isFinite(result.bounds.height) &&
+        result.bounds.height > 0
+          ? {
+              width: Math.round(result.bounds.width),
+              height: Math.round(result.bounds.height),
+            }
+          : undefined;
+      return {
+        applied: result.applied === true,
+        ...(measured ? { bounds: measured } : {}),
+      };
+    }
+    // Older desktop shells resolve void/undefined once setBounds runs.
+    return { applied: true };
   } catch {
-    return false;
+    return { applied: false };
   }
 }
 
@@ -132,9 +181,17 @@ export async function openVoicePip(
   if (pip) closeVoicePip(pip.owner);
   try {
     const frameless = owner === "voice-mode" && voicePipFramelessIsland();
-    const { height, width } = frameless ? framelessIslandSize : pipSizes[owner];
+    const inset = frameless ? voicePipFramelessIslandInset() : 0;
+    const { height, width } = frameless
+      ? {
+          height: framelessIslandSize.height + inset * 2,
+          width: framelessIslandSize.width + inset * 2,
+        }
+      : pipSizes[owner];
     const targetPrefix = frameless
-      ? desktopIslandWindowTarget
+      ? inset > 0
+        ? desktopIslandInsetWindowTarget
+        : desktopIslandWindowTarget
       : desktopWindowTarget;
     const targetName = `${targetPrefix}-${++desktopWindowCount}`;
     const opened = window.open(
@@ -251,11 +308,21 @@ function mirrorStyles(
   // The floating window has either its own title bar (Recording) or a custom
   // frameless capsule (Voice Mode), so it takes no room for the main window's
   // macOS inset controls.
+  const applyTransparentSurface = () => {
+    if (!options.transparent) return;
+    target.documentElement.style.margin = "0";
+    target.documentElement.style.padding = "0";
+    target.documentElement.style.background = "transparent";
+    target.body.style.padding = "0";
+    target.body.style.background = "transparent";
+    target.body.style.overflow = "hidden";
+  };
   const copyRoot = () => {
     for (const { name, value } of Array.from(root.attributes))
       if (name !== "data-desktop-chrome")
         target.documentElement.setAttribute(name, value);
     target.documentElement.removeAttribute("data-desktop-chrome");
+    applyTransparentSurface();
   };
   copyRoot();
   const copy = (node: Node) => {
@@ -267,11 +334,7 @@ function mirrorStyles(
   };
   document.head.childNodes.forEach(copy);
   target.body.style.margin = "0";
-  if (options.transparent) {
-    target.documentElement.style.background = "transparent";
-    target.body.style.background = "transparent";
-    target.body.style.overflow = "hidden";
-  }
+  applyTransparentSurface();
   const observer = new MutationObserver((records) => {
     for (const record of records) record.addedNodes.forEach(copy);
   });

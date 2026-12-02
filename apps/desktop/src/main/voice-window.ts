@@ -6,12 +6,19 @@
 
 import type { BrowserWindow, WebContents } from "electron";
 
-import { supportsFramelessVoiceIsland } from "../shared/api.js";
+import {
+  framelessVoiceIslandInset,
+  supportsFramelessVoiceIsland,
+} from "../shared/api.js";
 
 export type VoiceWindowPlatform = NodeJS.Platform;
 
 export function voiceIslandSupported(platform: VoiceWindowPlatform): boolean {
   return supportsFramelessVoiceIsland(platform);
+}
+
+export function voiceIslandInset(platform: VoiceWindowPlatform): number {
+  return framelessVoiceIslandInset(platform);
 }
 
 export interface VoiceWindowSize {
@@ -40,20 +47,41 @@ const VOICE_WINDOW_MARGIN = 24;
 
 // Where the window opens: the bottom right of the main window's screen, as a
 // browser places its picture-in-picture window. A window larger than the
-// screen keeps its title bar on the screen.
+// screen keeps its title bar on the screen. When a transparent capsule carries
+// an outer shadow inset, subtract it from the screen margin so the visible pill
+// stays at the same visual offset from the screen edge and taskbar.
 export const voiceWindowPosition = (
   window: VoiceWindowSize,
   workArea: VoiceWindowArea,
-): { readonly x: number; readonly y: number } => ({
-  x: Math.max(
-    workArea.x,
-    workArea.x + workArea.width - window.width - VOICE_WINDOW_MARGIN,
-  ),
-  y: Math.max(
-    workArea.y,
-    workArea.y + workArea.height - window.height - VOICE_WINDOW_MARGIN,
-  ),
-});
+  inset = 0,
+): { readonly x: number; readonly y: number } => {
+  const margin = Math.max(0, VOICE_WINDOW_MARGIN - Math.max(0, inset));
+  return {
+    x: Math.max(
+      workArea.x,
+      workArea.x + workArea.width - window.width - margin,
+    ),
+    y: Math.max(
+      workArea.y,
+      workArea.y + workArea.height - window.height - margin,
+    ),
+  };
+};
+
+// Minimum native dimensions for the frameless capsule, clamped to the target
+// display's workArea so narrow or short displays never override voiceIslandBounds.
+export const voiceIslandMinSize = (
+  expanded: boolean,
+  workArea: VoiceWindowArea,
+  inset = 0,
+): VoiceWindowSize => {
+  const pad = Math.max(0, Math.round(inset)) * 2;
+  const min = expanded ? VOICE_ISLAND_EXPANDED_MIN : VOICE_ISLAND_MIN;
+  return {
+    width: Math.min(workArea.width, min.width + pad),
+    height: Math.min(workArea.height, min.height + pad),
+  };
+};
 
 // Resizes the frameless Voice Mode capsule while keeping it inside the current
 // display's work area. Expanding near the bottom or right edge shifts the
@@ -66,13 +94,15 @@ export const voiceIslandBounds = (
     readonly expanded: boolean;
   },
   workArea: VoiceWindowArea,
+  inset = 0,
 ): VoiceWindowArea => {
-  const min = request.expanded ? VOICE_ISLAND_EXPANDED_MIN : VOICE_ISLAND_MIN;
-  // Collapsed capsules always return to the fixed 360 px pill width (clamped
-  // only when the display itself is narrower).
+  const pad = Math.max(0, Math.round(inset)) * 2;
+  const min = voiceIslandMinSize(request.expanded, workArea, inset);
+  // Collapsed capsules always return to the fixed 360 px pill width plus any
+  // shadow buffer (clamped only when the display itself is narrower).
   const requestedWidth = request.expanded
     ? Math.max(min.width, Math.round(request.width))
-    : VOICE_ISLAND_MIN.width;
+    : VOICE_ISLAND_MIN.width + pad;
   const width = Math.min(workArea.width, requestedWidth);
   const height = Math.min(
     workArea.height,
@@ -101,16 +131,23 @@ export const voiceWindowLevel = (
 
 // The window the page's request opens. It has no parent, so it neither
 // minimizes nor hides with the main window and the main window never covers
-// it; Recording keeps its native title bar, while on macOS the Voice Mode
-// island is a frameless transparent capsule matching the in-page pill and
-// stays non-resizable throughout (Electron does not support resizable
+// it; Recording keeps its native title bar, while on macOS and Windows the
+// Voice Mode island is a frameless transparent capsule matching the in-page
+// pill and stays non-resizable throughout (Electron does not support resizable
 // transparent windows across platforms; expand/collapse resizes it
-// programmatically via setBounds). Other platforms stay on the framed path
-// until natively verified. Windows lists every window in the taskbar; this one
-// belongs to the main window's session, so it is left out there.
+// programmatically via setBounds). Disabling native shadow and OS corner
+// rounding on both macOS and Windows (plus thickFrame on Windows) prevents
+// macOS's 1 px dark NSWindow border line and Windows DWM rectangular frame or
+// focus-loss corner artifacts outside the CSS pill; CSS paints the soft drop
+// shadow inside the transparent outer inset instead. Linux stays on the framed
+// path because transparency depends on an active compositor. Windows lists
+// every window in the taskbar; this one belongs to the main window's session,
+// so it is left out there.
 export const voiceWindowOptions = (
   platform: VoiceWindowPlatform,
   kind: VoiceWindowKind = "recording",
+  inset?: number,
+  workArea?: VoiceWindowArea,
 ) => {
   const common = {
     title: "Linger",
@@ -123,17 +160,34 @@ export const voiceWindowOptions = (
     skipTaskbar: platform === "win32",
     autoHideMenuBar: true,
   } as const;
-  if (kind === "island" && voiceIslandSupported(platform))
+  if (kind === "island" && voiceIslandSupported(platform)) {
+    const resolvedInset = Math.max(
+      0,
+      Math.round(inset ?? voiceIslandInset(platform)),
+    );
+    const pad = resolvedInset * 2;
+    const rawWidth = VOICE_ISLAND_MIN.width + pad;
+    const rawHeight = VOICE_ISLAND_MIN.height + pad;
+    const width = workArea ? Math.min(workArea.width, rawWidth) : rawWidth;
+    const height = workArea ? Math.min(workArea.height, rawHeight) : rawHeight;
     return {
       ...common,
+      // Explicit initial dimensions override Chromium's window.open popup
+      // minimum-height clamp so the 48px capsule (plus any negotiated shadow
+      // buffer) opens at pill height before bottom-right placement runs.
+      width,
+      height,
       frame: false,
       transparent: true,
       backgroundColor: "#00000000",
-      hasShadow: true,
+      hasShadow: false,
+      roundedCorners: false,
+      ...(platform === "win32" ? { thickFrame: false } : {}),
       resizable: false,
-      minWidth: VOICE_ISLAND_MIN.width,
-      minHeight: VOICE_ISLAND_MIN.height,
+      minWidth: width,
+      minHeight: height,
     } as const;
+  }
   return {
     ...common,
     minWidth: VOICE_WINDOW_MIN.width,

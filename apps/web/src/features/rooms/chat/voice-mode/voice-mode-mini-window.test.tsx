@@ -1084,6 +1084,93 @@ describe("Voice Mode mini window", () => {
     }
   });
 
+  it("renders a padded CSS-shadow capsule when framelessIslandInset is reported and honors applied=false", async () => {
+    const fake = installFakeVoicePip();
+    const setBounds = vi.fn(
+      async (
+        _frameName: string,
+        bounds: { width: number; height: number },
+      ) => ({
+        applied: true,
+        bounds: { width: bounds.width, height: bounds.height },
+      }),
+    );
+    (window as { lingerDesktop?: unknown }).lingerDesktop = {
+      platform: "win32",
+      voiceWindow: {
+        floats: true,
+        framelessIsland: true,
+        framelessIslandInset: 16,
+        setBounds,
+      },
+    };
+    try {
+      const size = { innerHeight: 80, innerWidth: 392 };
+      Object.defineProperties(fake.pipWindow, {
+        innerHeight: { configurable: true, get: () => size.innerHeight },
+        innerWidth: { configurable: true, get: () => size.innerWidth },
+      });
+      renderWindow({ conversation: false });
+      await act(() => openVoicePip("voice-mode"));
+      const floating = within(fake.document.body);
+      const region = await floating.findByRole("region", {
+        name: "Voice Mode window",
+      });
+      expect(region.className).toContain("rounded-3xl");
+      expect(region.className).toContain("shadow-lg");
+      expect(
+        region.parentElement?.getAttribute("data-voice-window-inset"),
+      ).toBe("16");
+      expect(setBounds).not.toHaveBeenCalled();
+
+      // If the host reports applied: false, the UI stays collapsed instead of
+      // clipping conversation content inside an unresized window.
+      setBounds.mockResolvedValueOnce({
+        applied: false,
+        bounds: { width: 392, height: 80 },
+      });
+      await act(async () => {
+        fireEvent.click(
+          floating.getByRole("button", {
+            name: "Show Voice Mode conversation",
+          }),
+        );
+      });
+      expect(
+        floating.getByRole("button", { name: "Show Voice Mode conversation" }),
+      ).toBeInTheDocument();
+
+      await act(async () => {
+        fireEvent.click(
+          floating.getByRole("button", {
+            name: "Show Voice Mode conversation",
+          }),
+        );
+      });
+      expect(setBounds).toHaveBeenLastCalledWith(
+        expect.stringMatching(/^linger-voice-window-island-inset-\d+$/),
+        { expanded: true, width: 392, height: 512 },
+      );
+
+      size.innerWidth = 392;
+      size.innerHeight = 512;
+      await act(async () => {
+        fireEvent.click(
+          floating.getByRole("button", {
+            name: "Hide Voice Mode conversation",
+          }),
+        );
+      });
+      expect(setBounds).toHaveBeenLastCalledWith(
+        expect.stringMatching(/^linger-voice-window-island-inset-\d+$/),
+        { expanded: false, width: 392, height: 80 },
+      );
+      act(() => fake.pipWindow.close());
+    } finally {
+      fake.remove();
+    }
+  });
+
   it("suppresses the silent-mic warning while muted", () => {
     voice.session!.microphoneSilent = true;
     voice.session!.muted = true;

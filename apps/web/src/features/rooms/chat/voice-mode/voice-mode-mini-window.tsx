@@ -53,6 +53,7 @@ import {
   setVoicePipBounds,
   useVoicePip,
   voicePipFramelessIsland,
+  voicePipFramelessIslandInset,
 } from "./voice-pip";
 import {
   containedVoiceWindowPosition,
@@ -229,6 +230,7 @@ function MiniWindow({
   const notice = useVoiceNotice();
   const pip = useVoicePip("voice-mode");
   const framelessPip = Boolean(pip && voicePipFramelessIsland());
+  const framelessInset = framelessPip ? voicePipFramelessIslandInset() : 0;
   // Only the desktop app floats Voice Mode, in a window with no back to tab
   // button: closing that window ends the call. Once it has floated, losing
   // the window shows nothing in the page, so no window flashes up before
@@ -287,16 +289,19 @@ function MiniWindow({
     if (!pip) return setOpen(next);
     if (framelessPip) {
       const requestSeq = ++boundsRequestSeqRef.current;
+      const pad = framelessInset * 2;
       if (next) {
         const height = floatedConversationHeight;
         void setVoicePipBounds("voice-mode", {
           expanded: true,
-          height,
-          width: islandWidth,
-        }).then((applied) => {
-          if (!applied || boundsRequestSeqRef.current !== requestSeq) return;
+          height: height + pad,
+          width: islandWidth + pad,
+        }).then((result) => {
+          if (!result.applied || boundsRequestSeqRef.current !== requestSeq)
+            return;
           silentExpandedPipRef.current = undefined;
-          setFloatedBody(height - islandHeight);
+          const measuredHeight = result.bounds?.height ?? height + pad;
+          setFloatedBody(Math.max(0, measuredHeight - pad - islandHeight));
           setOpen(true);
         });
       } else {
@@ -309,10 +314,11 @@ function MiniWindow({
             : 0;
         void setVoicePipBounds("voice-mode", {
           expanded: false,
-          height: islandHeight + statusFooterHeight + bannerHeight,
-          width: islandWidth,
-        }).then((applied) => {
-          if (!applied || boundsRequestSeqRef.current !== requestSeq) return;
+          height: islandHeight + statusFooterHeight + bannerHeight + pad,
+          width: islandWidth + pad,
+        }).then((result) => {
+          if (!result.applied || boundsRequestSeqRef.current !== requestSeq)
+            return;
           silentExpandedPipRef.current = bannerHeight > 0 ? pip : undefined;
           setOpen(false);
         });
@@ -353,16 +359,17 @@ function MiniWindow({
     if (!pip) return;
     const fit = () => {
       if (!floatedFrame && openRef.current)
-        setFloatedBody(pip.innerHeight - islandHeight);
+        setFloatedBody(pip.innerHeight - framelessInset * 2 - islandHeight);
     };
     pip.addEventListener("resize", fit);
     return () => pip.removeEventListener("resize", fit);
-  }, [pip]);
+  }, [framelessInset, pip]);
   // Keep a collapsed floating window tall enough for the silent-mic banner and
   // footer notices, then restore it cleanly once they clear.
   useLayoutEffect(() => {
     if (!pip || open) return;
     if (framelessPip) {
+      const pad = framelessInset * 2;
       const bannerHeight =
         silentBannerHeight > 0
           ? Math.max(
@@ -370,13 +377,15 @@ function MiniWindow({
               silentBannerRef.current?.offsetHeight ?? 0,
             )
           : 0;
-      const targetHeight = islandHeight + statusFooterHeight + bannerHeight;
+      const targetHeight =
+        islandHeight + statusFooterHeight + bannerHeight + pad;
+      const targetWidth = islandWidth + pad;
       silentExpandedPipRef.current = bannerHeight > 0 ? pip : undefined;
-      if (pip.innerHeight !== targetHeight || pip.innerWidth !== islandWidth) {
+      if (pip.innerHeight !== targetHeight || pip.innerWidth !== targetWidth) {
         void setVoicePipBounds("voice-mode", {
           expanded: false,
           height: targetHeight,
-          width: islandWidth,
+          width: targetWidth,
         });
       }
       return;
@@ -402,7 +411,14 @@ function MiniWindow({
       silentExpandedPipRef.current = undefined;
       animateFloated(pip, islandHeight + chromeHeight);
     }
-  }, [framelessPip, open, pip, silentBannerHeight, statusFooterHeight]);
+  }, [
+    framelessInset,
+    framelessPip,
+    open,
+    pip,
+    silentBannerHeight,
+    statusFooterHeight,
+  ]);
   const frameRef = useRef<HTMLElement>(null);
   const { consumeDrag, dragHandlers, moveTo, place, position, remember } =
     useDraggablePosition(
@@ -575,15 +591,19 @@ function MiniWindow({
       </div>
     </div>
   );
-  return createPortal(
+  const windowSection = (
     <section
       aria-label={t(m.window)}
       className={
         framelessPip
-          ? // Matches the in-page capsule pixel-for-pixel inside a transparent
-            // frameless desktop window; an inset hairline keeps the pill edge
-            // crisp without stealing height from the 48px bar.
-            "flex h-dvh w-full flex-col overflow-hidden rounded-3xl bg-app-voice-island ring-1 ring-inset ring-app-border/60"
+          ? framelessInset > 0
+            ? // Renders inside the transparent outer shadow buffer (macOS and
+              // Windows) so CSS draws the soft floating drop shadow and 1 px
+              // outline from --town-shadow-lg without native OS border lines.
+              "flex h-full w-full flex-col overflow-hidden rounded-3xl bg-app-voice-island shadow-lg"
+            : // Fallback for older desktop shells that open a tight 360x48
+              // frameless window without an outer shadow buffer.
+              "flex h-dvh w-full flex-col overflow-hidden rounded-3xl bg-app-voice-island ring-1 ring-inset ring-app-border/60"
           : pip
             ? cn(
                 // The island stays at the top, so the window can grow and
@@ -822,7 +842,20 @@ function MiniWindow({
           rect={() => frameRef.current?.getBoundingClientRect()}
         />
       )}
-    </section>,
+    </section>
+  );
+  return createPortal(
+    framelessInset > 0 ? (
+      <div
+        className="h-dvh w-full"
+        data-voice-window-inset={framelessInset}
+        style={{ padding: framelessInset }}
+      >
+        {windowSection}
+      </div>
+    ) : (
+      windowSection
+    ),
     pip?.document.body ?? document.body,
   );
 }
