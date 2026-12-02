@@ -13,6 +13,7 @@ import {
 import { LANGUAGES } from "../i18n/language.js";
 import type { BundleStoreModule } from "./bundle-store.js";
 import type { BundleUpdaterModule } from "./bundle-updater.js";
+import type { BundledPiPrewarmHost } from "./bundled-pi-prewarm.js";
 import type { ChangelogReader } from "./changelog.js";
 import type { ComputerDaemonModule } from "./computer-daemon.js";
 import { configuredUpdateFeedUrl, type WorkspaceGrant } from "./config.js";
@@ -114,6 +115,8 @@ const storageTargetPathInput = z
   .max(4096)
   .refine((value) => !value.includes("\0"), "Path must not contain NUL bytes");
 
+const piPrewarmReasonInput = z.enum(["byok", "local", "pi"]);
+
 const view = (grant: WorkspaceGrant): WorkspaceGrantView => ({ ...grant });
 
 // The page learns what the tray shows; Install opens a release page itself,
@@ -139,6 +142,7 @@ export class DesktopIpcModule implements Module {
   readonly #permissions: DesktopPermissionHost | undefined;
   readonly #driverUpdater: DriverUpdaterHost | undefined;
   readonly #localModelsStorage: LocalModelsStorageHost | undefined;
+  readonly #piPrewarmer: BundledPiPrewarmHost | undefined;
   readonly #changelog: ChangelogReader | undefined;
   readonly #unsubscribe: (() => void)[] = [];
 
@@ -148,6 +152,7 @@ export class DesktopIpcModule implements Module {
     permissions?: DesktopPermissionHost;
     driverUpdater?: DriverUpdaterHost;
     localModelsStorage?: LocalModelsStorageHost;
+    piPrewarmer?: BundledPiPrewarmHost;
     changelog?: ChangelogReader;
   }) {
     this.#defaultDisplayName = options.defaultDisplayName;
@@ -155,6 +160,7 @@ export class DesktopIpcModule implements Module {
     this.#permissions = options.permissions;
     this.#driverUpdater = options.driverUpdater;
     this.#localModelsStorage = options.localModelsStorage;
+    this.#piPrewarmer = options.piPrewarmer;
     this.#changelog = options.changelog;
   }
 
@@ -426,6 +432,13 @@ export class DesktopIpcModule implements Module {
           return { ok: false, code: "INVALID_PATH" } as const;
         }
         return localModelsStorage.revealPath(parsed.data);
+      });
+    }
+
+    const piPrewarmer = this.#piPrewarmer;
+    if (piPrewarmer) {
+      handleMainFrame(IPC.piRuntimePrewarm, (reason) => {
+        piPrewarmer.prewarm(`settings:${piPrewarmReasonInput.parse(reason)}`);
       });
     }
 

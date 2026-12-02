@@ -3391,3 +3391,146 @@ describe("setup page layout guards", () => {
     );
   });
 });
+
+describe("setup page intent-triggered Pi prewarm", () => {
+  const prewarmCalls = (run: ReturnType<typeof vi.fn>) =>
+    run.mock.calls
+      .map(([command]) => command as SetupCommand)
+      .filter((command) => command.op === "local.pi.prewarm");
+
+  it("never prewarms Pi on initial load, auto-advice, subscription selection, or Codex/Claude actions", async () => {
+    const base = welcome(capable);
+    const { run } = await openPage(
+      {
+        ...base,
+        localServer: {
+          ...base.localServer,
+          runtimes: rows(
+            { installed: false, signedIn: false, state: "idle" },
+            { installed: true, signedIn: false, state: "idle" },
+          ),
+        },
+      },
+      "welcome",
+    );
+
+    // Auto-advice selected Local model on load, but user has not acted yet.
+    expect(prewarmCalls(run)).toEqual([]);
+
+    // Explicit Subscription flow + Codex/Claude install & sign-in must stay untouched.
+    card("subscription").click();
+    $("source-continue").click();
+    expect(stage()).toBe("settings");
+    inRow("claude", "[data-runtime-install]").click();
+    inRow("codex", "[data-runtime-signin]").click();
+    expect(prewarmCalls(run)).toEqual([]);
+  });
+
+  it("prewarms Pi once when clicking the BYOK card and deduplicates repeated clicks and Continue", async () => {
+    const { run } = await openPage(welcome(capable), "welcome");
+    expect(prewarmCalls(run)).toEqual([]);
+
+    card("byok").click();
+    expect(prewarmCalls(run)).toEqual([
+      { op: "local.pi.prewarm", source: "byok" },
+    ]);
+
+    card("local").click();
+    card("byok").click();
+    $("source-continue").click();
+    expect(prewarmCalls(run)).toEqual([
+      { op: "local.pi.prewarm", source: "byok" },
+    ]);
+  });
+
+  it("prewarms Pi when explicitly continuing into auto-advised Local model settings", async () => {
+    const { run } = await openPage(welcome(capable), "welcome");
+    expect(prewarmCalls(run)).toEqual([]);
+
+    $("source-continue").click();
+    expect(stage()).toBe("settings");
+    expect(prewarmCalls(run)).toEqual([
+      { op: "local.pi.prewarm", source: "local" },
+    ]);
+
+    $("source-back").click();
+    $("source-continue").click();
+    expect(prewarmCalls(run)).toEqual([
+      { op: "local.pi.prewarm", source: "local" },
+    ]);
+  });
+
+  it("prewarms Pi once when opening BYOK inside the runtime sign-in dialog", async () => {
+    const base = state("installing");
+    const { run } = await openPage({
+      ...base,
+      localServer: {
+        ...base.localServer,
+        steps: ["prepare", "services", "signin", "connect", "agents"],
+        step: "signin",
+        signIn: { runtime: "claude", state: "required" },
+      },
+    });
+    expect(prewarmCalls(run)).toEqual([]);
+
+    $("runtime-signin-byok-toggle").click();
+    expect(prewarmCalls(run)).toEqual([
+      { op: "local.pi.prewarm", source: "byok" },
+    ]);
+
+    // Closing and reopening does not emit another prewarm command.
+    $("runtime-signin-byok-toggle").click();
+    $("runtime-signin-byok-toggle").click();
+    expect(prewarmCalls(run)).toEqual([
+      { op: "local.pi.prewarm", source: "byok" },
+    ]);
+  });
+
+  it("never prewarms Pi when traversing past BYOK with arrow keys to Subscription", async () => {
+    const { run } = await openPage(welcome(capable), "welcome");
+    expect(prewarmCalls(run)).toEqual([]);
+
+    const keyDown = (element: HTMLElement, key: string) =>
+      element.dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+      );
+
+    // Start on auto-advised Local model and press ArrowDown twice: local -> byok -> subscription.
+    keyDown(card("local"), "ArrowDown");
+    expect(prewarmCalls(run)).toEqual([]);
+    keyDown(card("byok"), "ArrowDown");
+    expect(prewarmCalls(run)).toEqual([]);
+
+    // Continuing into Subscription still never prewarms Pi.
+    $("source-continue").click();
+    expect(stage()).toBe("settings");
+    expect(prewarmCalls(run)).toEqual([]);
+  });
+
+  it("prewarms Pi once when arrow-keying to BYOK and committing with Enter or Continue", async () => {
+    const keyDown = (element: HTMLElement, key: string) =>
+      element.dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+      );
+
+    // Commit with Enter on BYOK.
+    const enterFlow = await openPage(welcome(capable), "welcome");
+    keyDown(card("local"), "ArrowDown");
+    expect(prewarmCalls(enterFlow.run)).toEqual([]);
+    keyDown(card("byok"), "Enter");
+    expect(stage()).toBe("settings");
+    expect(prewarmCalls(enterFlow.run)).toEqual([
+      { op: "local.pi.prewarm", source: "byok" },
+    ]);
+
+    // Commit with Continue button after arrow-keying to BYOK.
+    const continueFlow = await openPage(welcome(capable), "welcome");
+    keyDown(card("local"), "ArrowDown");
+    expect(prewarmCalls(continueFlow.run)).toEqual([]);
+    $("source-continue").click();
+    expect(stage()).toBe("settings");
+    expect(prewarmCalls(continueFlow.run)).toEqual([
+      { op: "local.pi.prewarm", source: "byok" },
+    ]);
+  });
+});

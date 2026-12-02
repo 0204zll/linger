@@ -400,4 +400,23 @@ describe("parseSetupCommand", () => {
     ])
       expect(() => parseSetupCommand(command)).toThrow();
   });
+
+  it("validates local.pi.prewarm sources strictly", () => {
+    for (const source of ["local", "byok", "pi"] as const) {
+      expect(parseSetupCommand({ op: "local.pi.prewarm", source })).toEqual({
+        op: "local.pi.prewarm",
+        source,
+      });
+    }
+    for (const command of [
+      { op: "local.pi.prewarm" },
+      { op: "local.pi.prewarm", source: "codex" },
+      { op: "local.pi.prewarm", source: "claude" },
+      { op: "local.pi.prewarm", source: "subscription" },
+      { op: "local.pi.prewarm", source: "recommended" },
+      { op: "local.pi.prewarm", source: "byok", path: "/bin/pi" },
+    ]) {
+      expect(() => parseSetupCommand(command)).toThrow();
+    }
+  });
 });

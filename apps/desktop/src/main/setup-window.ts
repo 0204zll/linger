@@ -42,6 +42,7 @@ import {
   type SetupState,
 } from "../shared/setup.js";
 import { appWindow } from "./app-window.js";
+import type { BundledPiPrewarmHost } from "./bundled-pi-prewarm.js";
 import { dialogMessages } from "./dialogs.messages.js";
 import type { DiagnosticsModule } from "./diagnostics.js";
 import type { DriverUpdaterHost } from "./driver-updater.js";
@@ -75,6 +76,7 @@ export interface SetupWindowOptions {
   // macOS only.
   readonly permissions?: MacPermissions;
   readonly driverUpdater?: DriverUpdaterHost;
+  readonly piPrewarmer?: BundledPiPrewarmHost;
   // Called when the user closes the first-run setup window before installing
   // or opening the main app window, so the app quits instead of idling hidden.
   readonly onClosedWithoutApp?: () => void;
@@ -406,10 +408,16 @@ export class SetupWindowModule implements Module {
         void local.beginSetup(request).catch(() => undefined);
         return;
       }
+      case "local.pi.prewarm":
+        this.#options.piPrewarmer?.prewarm(`setup:${command.source}`);
+        return;
       case "local.runtimes.check":
         await ctx.get<LocalServerModule>("LocalServer").setupRuntimes().check();
         return;
       case "local.runtime.install":
+        if (command.runtime === "pi") {
+          this.#options.piPrewarmer?.prewarm("setup:pi");
+        }
         // Followed through state, like an installation.
         void ctx
           .get<LocalServerModule>("LocalServer")
@@ -454,15 +462,18 @@ export class SetupWindowModule implements Module {
         await ctx.get<LocalServerModule>("LocalServer").leaveLocalModel();
         return;
       case "local.model.check":
+        this.#options.piPrewarmer?.prewarm("setup:local");
         // The answer arrives through state as modelCheck.
         await ctx
           .get<LocalServerModule>("LocalServer")
           .checkModel(command.model);
         return;
       case "local.byok.check":
+        this.#options.piPrewarmer?.prewarm("setup:byok");
         await ctx.get<LocalServerModule>("LocalServer").checkByok(command.byok);
         return;
       case "local.byok.models":
+        this.#options.piPrewarmer?.prewarm("setup:byok");
         await ctx
           .get<LocalServerModule>("LocalServer")
           .listByokModels(command.byok);
@@ -507,6 +518,9 @@ export class SetupWindowModule implements Module {
         await ctx.get<LocalServerModule>("LocalServer").cancelSignIn();
         return;
       case "local.signin.switch":
+        if (command.runtime === "pi") {
+          this.#options.piPrewarmer?.prewarm("setup:pi");
+        }
         ctx
           .get<LocalServerModule>("LocalServer")
           .switchRuntime(command.runtime);

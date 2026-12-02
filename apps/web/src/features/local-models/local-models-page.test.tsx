@@ -6355,4 +6355,282 @@ describe("Featured Inkling 2 Mini spotlight", () => {
       within(dialog).queryByRole("button", { name: "Load Anyway" }),
     ).toBeNull();
   });
+
+  it("prewarms bundled Pi only for active local/BYOK sources or explicit Pi actions on the local Desktop computer, never for Subscription, Voice, or remote computers", async () => {
+    const installDesktopBridge = (options: {
+      computerId: string;
+      prewarm?: ReturnType<typeof vi.fn>;
+    }) => {
+      (window as { lingerDesktop?: unknown }).lingerDesktop = {
+        computer: {
+          enroll: vi.fn(),
+          getStatus: vi.fn(async () => ({
+            activeOperations: 0,
+            bridge: "connected",
+            computerId: options.computerId,
+            preventSleep: false,
+            runtime: "ready",
+          })),
+          onStatus: vi.fn(() => () => {}),
+          unenroll: vi.fn(),
+        },
+        ...(options.prewarm ? { piRuntime: { prewarm: options.prewarm } } : {}),
+        platform: "win32",
+        version: "0.17.0",
+      };
+    };
+
+    const withSourceMode = (
+      fixture: Fixture,
+      mode: "local" | "byok" | "subscription",
+      options: { localSpeechEnabled?: boolean } = {},
+    ) => {
+      fixture.runtime.server
+        .on("GET", modelSourcePath, ({ params }) =>
+          Response.json({
+            computer_id: params.computerId,
+            online: true,
+            status: {
+              byok:
+                mode === "byok"
+                  ? {
+                      base_url: "https://api.example.com",
+                      configured: true,
+                      endpoint: "/chat/completions",
+                      has_api_key: true,
+                      key_saved: true,
+                      model_id: "gpt-4.1",
+                      path: "/v1",
+                      protocol: "openai-chat",
+                    }
+                  : { configured: false, key_saved: false },
+              mode,
+              runtime: mode === "subscription" ? "codex" : "pi",
+            },
+            viewer_is_owner: true,
+          }),
+        )
+        .on("POST", modelSourcePath, ({ params }) =>
+          Response.json({
+            computer_id: params.computerId,
+            online: true,
+            status: {
+              byok: { configured: false, key_saved: false },
+              mode: "local",
+              runtime: "pi",
+            },
+            viewer_is_owner: true,
+          }),
+        );
+      if (options.localSpeechEnabled) {
+        fixture.runtime.server
+          .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
+            Response.json({
+              active_speech_provider: "local",
+              cloud_speech_configured: false,
+              local_speech_enabled: true,
+              local_speech_ready: false,
+              voice_mode_available: false,
+            }),
+          )
+          .on(
+            "GET",
+            "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech",
+            ({ params }) =>
+              Response.json({
+                available: true,
+                computer: {
+                  computer_id: params.computerId,
+                  display_name: "Lab",
+                  status: "online",
+                },
+                config: {
+                  keep_loaded_seconds: 900,
+                  language: "auto",
+                  model_id: "sensevoice-small",
+                  use_gpu: true,
+                },
+                models: [],
+                observed_at: "2026-12-02T00:00:00Z",
+                runtime: {
+                  active_model: null,
+                  active_sessions: 0,
+                  effective_device: "cpu",
+                  engine: "sherpa-onnx",
+                  fallback_detail: null,
+                  fallback_reason: null,
+                  idle_remaining_seconds: 0,
+                  keep_loaded_seconds: 900,
+                  ram_used_bytes: 0,
+                  requested_device: "gpu",
+                  running: false,
+                  state: "idle",
+                  vram_used_bytes: 0,
+                },
+                viewer_is_owner: true,
+              }),
+          );
+      }
+    };
+
+    // 1. Subscription (Codex/Claude) opening Settings › Models and visiting Voice
+    //    or running non-adoptive actions (Recheck memory) never prewarms Pi.
+    const subscriptionPrewarm = vi.fn(async () => {});
+    installDesktopBridge({
+      computerId: "computer-lab",
+      prewarm: subscriptionPrewarm,
+    });
+    const subFixture = setup([labView()]);
+    withSourceMode(subFixture, "subscription", { localSpeechEnabled: true });
+    await renderPage(subFixture);
+    await findModels();
+    const voiceTab = await screen.findByRole("tab", { name: "Voice" });
+    expect(subscriptionPrewarm).not.toHaveBeenCalled();
+
+    // Visiting Voice, returning to Local model, unloading a model, or rechecking
+    // memory still never prewarms Pi.
+    fireEvent.click(voiceTab);
+    fireEvent.click(screen.getByRole("tab", { name: "Local model" }));
+    fireEvent.click(
+      within(card("Qwen3 Coder 30B")).getByRole("button", {
+        name: "Unload Qwen3 Coder 30B",
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Recheck memory" }));
+    await waitFor(() => expect(subFixture.refreshes.length).toBeGreaterThan(0));
+    expect(subscriptionPrewarm).not.toHaveBeenCalled();
+
+    // Explicitly clicking the BYOK tab prewarms Pi once with "byok".
+    fireEvent.click(screen.getByRole("tab", { name: "BYOK" }));
+    await waitFor(() =>
+      expect(subscriptionPrewarm).toHaveBeenCalledExactlyOnceWith("byok"),
+    );
+    cleanup();
+
+    // 2. Subscription user explicitly downloading a local model prewarms Pi once with "local".
+    const downloadPrewarm = vi.fn(async () => {});
+    installDesktopBridge({
+      computerId: "computer-lab",
+      prewarm: downloadPrewarm,
+    });
+    const downloadFixture = setup([labView()]);
+    withSourceMode(downloadFixture, "subscription");
+    await renderPage(downloadFixture);
+    await findModels();
+    expect(downloadPrewarm).not.toHaveBeenCalled();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Download GPT-OSS 20B" }),
+    );
+    await waitFor(() =>
+      expect(downloadPrewarm).toHaveBeenCalledExactlyOnceWith("local"),
+    );
+    cleanup();
+
+    // 3. Subscription user explicitly loading an idle local model prewarms Pi once with "local".
+    const loadPrewarm = vi.fn(async () => {});
+    installDesktopBridge({
+      computerId: "computer-mac",
+      prewarm: loadPrewarm,
+    });
+    const idleModel = localModel({
+      fit: "unified",
+      id: "ready-local:Q4",
+      memory_bytes: gb(6),
+      name: "Ready Local 8B",
+      pool: "unified",
+      state: "idle",
+    });
+    const loadFixture = setup([
+      macView({
+        models: [modelView(idleModel)],
+        pools: [memoryPool("unified", 16)],
+      }),
+    ]);
+    withSourceMode(loadFixture, "subscription");
+    await renderPage(loadFixture);
+    await findModels();
+    expect(loadPrewarm).not.toHaveBeenCalled();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Load Ready Local 8B" }),
+    );
+    await waitFor(() =>
+      expect(loadPrewarm).toHaveBeenCalledExactlyOnceWith("local"),
+    );
+    cleanup();
+
+    // 4. Subscription user explicitly switching to an installed local model prewarms Pi once with "local".
+    const switchPrewarm = vi.fn(async () => {});
+    installDesktopBridge({
+      computerId: "computer-lab",
+      prewarm: switchPrewarm,
+    });
+    const switchFixture = setup([labView()]);
+    withSourceMode(switchFixture, "subscription");
+    await renderPage(switchFixture);
+    await findModels();
+    expect(switchPrewarm).not.toHaveBeenCalled();
+    fireEvent.click(
+      within(card("Qwen3 Coder 30B")).getByRole("button", {
+        name: "Switch to Qwen3 Coder 30B",
+      }),
+    );
+    await waitFor(() =>
+      expect(switchPrewarm).toHaveBeenCalledExactlyOnceWith("local"),
+    );
+    cleanup();
+
+    // 4. Local Desktop computer already in "local" mode prewarms once with "local".
+    const localPrewarm = vi.fn(async () => {});
+    installDesktopBridge({
+      computerId: "computer-lab",
+      prewarm: localPrewarm,
+    });
+    const localFixture = setup([labView()]);
+    withSourceMode(localFixture, "local");
+    await renderPage(localFixture);
+    await waitFor(() =>
+      expect(localPrewarm).toHaveBeenCalledExactlyOnceWith("local"),
+    );
+    fireEvent.click(screen.getByRole("tab", { name: "BYOK" }));
+    expect(localPrewarm).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    // 5. Local Desktop computer already in "byok" mode prewarms once with "byok".
+    const byokPrewarm = vi.fn(async () => {});
+    installDesktopBridge({
+      computerId: "computer-lab",
+      prewarm: byokPrewarm,
+    });
+    const byokFixture = setup([labView()]);
+    withSourceMode(byokFixture, "byok");
+    await renderPage(byokFixture);
+    await waitFor(() =>
+      expect(byokPrewarm).toHaveBeenCalledExactlyOnceWith("byok"),
+    );
+    cleanup();
+
+    // 6. Remote computer (isLocalDesktop === false) never triggers prewarm even on BYOK or Download.
+    const remotePrewarm = vi.fn(async () => {});
+    installDesktopBridge({
+      computerId: "computer-other",
+      prewarm: remotePrewarm,
+    });
+    const remoteFixture = setup([labView()]);
+    withSourceMode(remoteFixture, "local");
+    await renderPage(remoteFixture);
+    await findModels();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Download GPT-OSS 20B" }),
+    );
+    fireEvent.click(screen.getByRole("tab", { name: "BYOK" }));
+    expect(remotePrewarm).not.toHaveBeenCalled();
+    cleanup();
+
+    // 7. Older desktop shell without piRuntime renders safely without error.
+    installDesktopBridge({ computerId: "computer-lab" });
+    const legacyFixture = setup([labView()]);
+    withSourceMode(legacyFixture, "local");
+    await renderPage(legacyFixture);
+    await screen.findByRole("tab", { name: "BYOK" });
+  });
 });

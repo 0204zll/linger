@@ -338,6 +338,12 @@ export interface LingerDesktopApi {
     openFolder(): Promise<LocalModelsStorageActionResult>;
     revealPath(targetPath: string): Promise<LocalModelsStorageActionResult>;
   };
+  // Silently prewarms the bundled Pi CLI once when the user opens a Pi-backed
+  // Settings › Models tab for this computer. Older desktop apps lack it, so
+  // the page treats it as an optional hint.
+  readonly piRuntime?: {
+    prewarm(reason: "byok" | "local" | "pi"): Promise<void>;
+  };
 }
 
 // Frameless transparent Voice Mode capsules are enabled on macOS and Windows,
@@ -380,6 +386,7 @@ export const IPC = {
   driverUpdateClearState: "driver-update.clear-state",
   localModelsStorageOpenFolder: "local-models-storage.open-folder",
   localModelsStorageRevealPath: "local-models-storage.reveal-path",
+  piRuntimePrewarm: "pi-runtime.prewarm",
   localAccountAvailable: "local-account.available",
   localAccountSignIn: "local-account.sign-in",
   localServerOwned: "local-server.owned",

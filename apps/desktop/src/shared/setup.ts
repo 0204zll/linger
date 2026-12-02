@@ -468,6 +468,12 @@ export type SetupCommand =
     }
   // Prices a picked local model again; the answer is state's modelCheck.
   | { readonly op: "local.model.check"; readonly model: string }
+  // Prewarms the bundled Pi CLI once the user signals intent to use a
+  // Pi-backed source (local model, BYOK, or Pi).
+  | {
+      readonly op: "local.pi.prewarm";
+      readonly source: "local" | "byok" | "pi";
+    }
   // Step 2's subscription runtimes: read them again, install one, start its
   // sign-in (device: Codex's device-code login), give Claude Code the code
   // its page showed, stop an install or sign-in, open its page again or

@@ -855,7 +855,29 @@ Gateway and runs Agents. The daemon exits with the app.
   `localServer.owned()` reports whether the window points at this app's own
   local installation regardless of startup/resume readiness, so the SPA can hide
   CLI daemon download entry points even during hot start or install-time
-  preload.
+  preload; and optional `piRuntime.prewarm(reason)` (main-frame, same-origin
+  guarded `pi-runtime.prewarm`) lets Settings › Models trigger intent-based Pi
+  prewarming on the local Desktop computer.
+- `src/main/bundled-pi-prewarm.ts`: `BundledPiPrewarmer` silently runs the
+  bundled Pi CLI (`resources/cli/computer-tools/bin/pi.exe` on Windows,
+  `bin/pi` on POSIX) with hardcoded `["--version"]` and sanitized child
+  environment (`ELECTRON_RUN_AS_NODE`, `NODE_PATH`, and `NODE_OPTIONS`
+  stripped) at most once per app session to warm OS/AV scanning and Node.js
+  compile cache. It never runs on app startup, initial setup load, auto-advice,
+  arrow-key traversal across setup cards, or any Codex, Claude Code,
+  Antigravity, Subscription, remote-computer, or Voice path; it triggers only
+  on explicit user intent for Local Model, BYOK, or Pi in the Setup wizard
+  (`local.pi.prewarm` on explicit card click/commit, continuing into Local/BYOK
+  settings, opening the sign-in BYOK form, or deterministic Pi-only setup
+  commands) or Settings › Models on this local Desktop computer (when already
+  on `local`/`byok`, when explicitly opening the `BYOK` tab, or when initiating
+  a local model `Download`, `Load`, or `Use for Agents` action — never when a
+  Subscription computer opens Settings › Models or visits `Voice`). A bounded
+  45 s timeout and a `BundledPiPrewarm` shutdown module in `ModuleHost.stop()`
+  tear down any in-flight process tree (`taskkill /T /F` with direct
+  `child.kill()` fallback on spawn error, non-zero exit, or `stopWaitMs`
+  timeout on Windows; `SIGTERM` -> `SIGKILL` on POSIX, bounded to 2.5 s) so
+  quit, restart, and updates never leak handles.
 - `src/shared/api.ts`, `src/shared/shell.ts`: preload contract types and IPC
   channel names.
 - `src/main/computer-daemon.ts`: ComputerDaemon. While the computer is

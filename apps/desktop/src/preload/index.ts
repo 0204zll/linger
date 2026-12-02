@@ -154,6 +154,9 @@ const api: LingerDesktopApi = {
     revealPath: (targetPath) =>
       ipcRenderer.invoke(IPC.localModelsStorageRevealPath, targetPath),
   },
+  piRuntime: {
+    prewarm: (reason) => ipcRenderer.invoke(IPC.piRuntimePrewarm, reason),
+  },
   ...(process.platform === "darwin"
     ? {
         permissions: {

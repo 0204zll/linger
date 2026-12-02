@@ -10,7 +10,14 @@ import {
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   Link,
   useBlocker,
@@ -82,6 +89,7 @@ import {
   type DriverUpdateReason,
 } from "./local-model-driver-dialog";
 import { useDesktopDriverUpdate } from "./desktop-driver-update";
+import { prewarmDesktopPi } from "./desktop-pi-prewarm";
 import {
   actionErrorCopy,
   debugBannerCopy,
@@ -511,6 +519,29 @@ function ComputerModels({
   // off it; the Subscription tab is not offered.
   const shownTab: ModelsPageTab =
     tab ?? (status?.mode === "byok" ? "byok" : "local");
+  const piPrewarmedRef = useRef(false);
+  const triggerPiPrewarm = useCallback(
+    (reason: "byok" | "local") => {
+      if (piPrewarmedRef.current || !isLocalDesktop) return;
+      piPrewarmedRef.current = true;
+      prewarmDesktopPi(reason);
+    },
+    [isLocalDesktop],
+  );
+  // Prewarm automatically only when the Computer is already on a Pi-backed
+  // source or the user explicitly opened BYOK; Subscription users visiting
+  // Settings › Models (e.g. to check Voice) stay untouched until they act.
+  const piIntentReason: "byok" | "local" | null =
+    shownTab === "byok" && (tab === "byok" || status?.mode === "byok")
+      ? "byok"
+      : shownTab === "local" && status?.mode === "local"
+        ? "local"
+        : null;
+  useEffect(() => {
+    if (piIntentReason !== null) {
+      triggerPiPrewarm(piIntentReason);
+    }
+  }, [piIntentReason, triggerPiPrewarm]);
   const computerName =
     displayName ?? view?.computer.display_name ?? t(m.thisComputer);
   const { feedback, switcher } = useModelSourceSwitch({
@@ -839,14 +870,16 @@ function ComputerModels({
             dialog={dialog}
             isLocalDesktop={isLocalDesktop}
             offline={offline}
+            onLocalModelIntent={() => triggerPiPrewarm("local")}
             onRefresh={recheckMemory}
             onSwitchToByok={status ? () => changeTab("byok") : undefined}
             onSwitchToCloud={() =>
               void navigate(`/t/${tenantId}/settings/voice?tab=cloud`)
             }
-            onUseForAgents={(modelId) =>
-              switcher.request({ local_model_id: modelId, mode: "local" })
-            }
+            onUseForAgents={(modelId) => {
+              triggerPiPrewarm("local");
+              switcher.request({ local_model_id: modelId, mode: "local" });
+            }}
             rechecking={refresh.isPending}
             setDialog={setDialog}
             showVoiceModels={voicePolicy?.local_speech_enabled === true}
@@ -940,6 +973,7 @@ function Library({
   dialog,
   isLocalDesktop = false,
   offline: computerOffline,
+  onLocalModelIntent,
   onRefresh,
   onSwitchToByok,
   onSwitchToCloud,
@@ -958,6 +992,7 @@ function Library({
   dialog: Dialog | null;
   isLocalDesktop?: boolean;
   offline: boolean;
+  onLocalModelIntent?: () => void;
   onRefresh: () => void;
   onSwitchToByok?: () => void;
   onSwitchToCloud?: () => void;
@@ -1402,6 +1437,9 @@ function Library({
       pendingSwitch?.modelId === input.modelId
     ) {
       setPendingSwitch(null);
+    }
+    if (input.action === "download" || input.action === "load") {
+      onLocalModelIntent?.();
     }
     action.mutate(input);
   }

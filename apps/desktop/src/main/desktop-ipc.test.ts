@@ -133,6 +133,9 @@ const fixture = async (
     openFolder: vi.fn(async () => ({ ok: true as const })),
     revealPath: vi.fn(async () => ({ ok: true as const })),
   };
+  const piPrewarmer = {
+    prewarm: vi.fn(),
+  };
   const send = vi.fn();
   const mainFrame = { origin: SERVER };
   const webContents = { send, mainFrame };
@@ -164,6 +167,7 @@ const fixture = async (
         permissions,
         driverUpdater,
         localModelsStorage,
+        piPrewarmer,
         ...(options.changelog ? { changelog: options.changelog } : {}),
       }),
     ],
@@ -210,6 +214,7 @@ const fixture = async (
     diagnostics,
     driverUpdater,
     localModelsStorage,
+    piPrewarmer,
     permissionCalls,
     permissions,
     language,
@@ -748,6 +753,40 @@ describe("DesktopIpcModule permissions", () => {
         permission: "camera",
       }),
     ).toThrow();
+    await f.host.stop("quit");
+  });
+});
+
+describe("DesktopIpcModule piRuntime", () => {
+  it("accepts byok, local, and pi reasons from the trusted main frame", async () => {
+    const f = await fixture();
+    expect(
+      await f.invoke(IPC.piRuntimePrewarm, SERVER, "byok"),
+    ).toBeUndefined();
+    expect(
+      await f.invoke(IPC.piRuntimePrewarm, SERVER, "local"),
+    ).toBeUndefined();
+    expect(await f.invoke(IPC.piRuntimePrewarm, SERVER, "pi")).toBeUndefined();
+    expect(f.piPrewarmer.prewarm.mock.calls).toEqual([
+      ["settings:byok"],
+      ["settings:local"],
+      ["settings:pi"],
+    ]);
+    await f.host.stop("quit");
+  });
+
+  it("rejects invalid reasons, cross-origin callers, and subframes", async () => {
+    const f = await fixture();
+    for (const bad of ["codex", "claude", "subscription", "", 123, null]) {
+      expect(() => f.invoke(IPC.piRuntimePrewarm, SERVER, bad)).toThrow();
+    }
+    expect(() =>
+      f.invoke(IPC.piRuntimePrewarm, "https://evil.example.com", "byok"),
+    ).toThrow("Not allowed");
+    expect(() =>
+      f.invokeSubframe(IPC.piRuntimePrewarm, SERVER, "byok"),
+    ).toThrow("Not allowed");
+    expect(f.piPrewarmer.prewarm).not.toHaveBeenCalled();
     await f.host.stop("quit");
   });
 });

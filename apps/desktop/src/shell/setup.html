@@ -4689,6 +4689,15 @@
       // source's settings. The intro never waits for the check.
       let stage;
       let runtimesAsked = false;
+      // Fire-and-forget hint to prewarm the bundled Pi CLI once the person
+      // explicitly engages with a Pi-backed source; ignores the reply so state
+      // pushed meanwhile is never overwritten.
+      let piPrewarmed = false;
+      const triggerPiPrewarm = (kind) => {
+        if (piPrewarmed) return;
+        piPrewarmed = true;
+        setup.run({ op: "local.pi.prewarm", source: kind }).catch(() => {});
+      };
       // The ready screen's new password while it is typed:
       // { value, visible, tried, saving }.
       let passwordEdit = null;
@@ -4723,7 +4732,10 @@
       // rise in from the side they come from.
       const setStage = (next, motion) => {
         // Going on with a source is picking it: the advice no longer moves.
-        if (next === "settings") picked = true;
+        if (next === "settings") {
+          picked = true;
+          if (source === "local" || source === "byok") triggerPiPrewarm(source);
+        }
         const from = stageMark()?.getBoundingClientRect();
         enterStage(next);
         render();
@@ -7668,6 +7680,7 @@
       });
       $("runtime-signin-byok-toggle").addEventListener("click", () => {
         signInByokOpen = !signInByokOpen;
+        if (signInByokOpen) triggerPiPrewarm("byok");
         render();
       });
       $("runtime-signin-byok").addEventListener("submit", async (event) => {
@@ -7734,17 +7747,19 @@
       // The source cards: a click picks, a double click or Enter goes on,
       // and the arrows move between them.
       const cards = [...document.querySelectorAll(".source-card")];
-      const pick = (value) => {
+      const pick = (value, prewarm = true) => {
         picked = true;
         const changed = source !== value;
         source = value;
+        if (prewarm && (value === "local" || value === "byok"))
+          triggerPiPrewarm(value);
         render();
         if (changed)
           fillPop(cards.find((card) => card.dataset.value === value));
       };
       for (const card of cards) {
         card.addEventListener("click", () => {
-          if (!card.disabled) pick(card.dataset.value);
+          if (!card.disabled) pick(card.dataset.value, true);
         });
         card.addEventListener("dblclick", () => {
           if (!card.disabled && !$("source-continue").disabled)
@@ -7756,7 +7771,7 @@
           const backward = event.key === "ArrowLeft" || event.key === "ArrowUp";
           if (event.key === "Enter") {
             event.preventDefault();
-            if (!card.disabled) pick(card.dataset.value);
+            if (!card.disabled) pick(card.dataset.value, true);
             if (!$("source-continue").disabled) setStage("settings", "forward");
             return;
           }
@@ -7767,7 +7782,7 @@
           const next =
             open[(at + (forward ? 1 : -1) + open.length) % open.length];
           if (!next) return;
-          pick(next.dataset.value);
+          pick(next.dataset.value, false);
           next.focus();
         });
       }
