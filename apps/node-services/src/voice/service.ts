@@ -501,8 +501,11 @@ export async function startVoiceService(options: {
   const unmount = options.http.mount({
     prefixes: ["/voice/health", RECONCILE_PATH],
     fetch: (request) => {
-      if (new URL(request.url).pathname !== RECONCILE_PATH)
+      const pathname = new URL(request.url).pathname;
+      if (pathname === "/voice/health")
         return Response.json({ workers: wantedWorkers() });
+      if (pathname !== RECONCILE_PATH)
+        return new Response(null, { status: 404 });
       if (
         !config.managementCredential ||
         !hasBearerToken(

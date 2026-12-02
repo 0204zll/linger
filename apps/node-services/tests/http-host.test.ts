@@ -45,6 +45,25 @@ describe("startHttpHost", () => {
     expect((await fetch(`${host.url}/runshouse`)).status).toBe(404);
   });
 
+  it("respects path boundaries for trailing-slash and nested prefixes", async () => {
+    const host = await start();
+    host.mount({ prefixes: ["/v1/"], fetch: text("agent") });
+    host.mount({
+      prefixes: ["/v1/voice/workers:reconcile"],
+      fetch: text("voice"),
+    });
+    host.finishStartup();
+
+    const body = async (path: string) =>
+      (await fetch(`${host.url}${path}`)).text();
+    expect(await body("/v1/")).toBe("agent");
+    expect((await fetch(`${host.url}/v1`)).status).toBe(404);
+    expect((await fetch(`${host.url}/v1extra`)).status).toBe(404);
+    expect(await body("/v1/voice/workers:reconcile")).toBe("voice");
+    expect(await body("/v1/voice/workers:reconcile/sub")).toBe("voice");
+    expect(await body("/v1/voice/workers:reconcile-other")).toBe("agent");
+  });
+
   it("answers 503 for unmounted paths and probes until startup ends", async () => {
     const host = await start();
 

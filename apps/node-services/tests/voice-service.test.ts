@@ -9,7 +9,12 @@ import {
   type VoiceWorker,
   type VoiceWorkerSpawn,
 } from "../src/voice/service.js";
-import type { HttpHost, HttpRoute, UpgradeHandler } from "../src/http-host.js";
+import {
+  startHttpHost,
+  type HttpHost,
+  type HttpRoute,
+  type UpgradeHandler,
+} from "../src/http-host.js";
 
 class Worker extends EventEmitter {
   kill = vi.fn(() => true);
@@ -432,6 +437,82 @@ describe("voice worker reconcile", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(teamHub.calls).toBe(calls);
     await shutdown();
+  });
+
+  it("answers 404 for unknown subpaths under mounted voice prefixes", async () => {
+    const { route, teamHub, shutdown } = await harness();
+    const calls = teamHub.calls;
+    for (const url of [
+      "http://x/voice/health/extra",
+      "http://x/voice/health/",
+      "http://x/v1/voice/workers:reconcile/extra",
+    ]) {
+      const response = await route.fetch(new Request(url));
+      expect(response.status).toBe(404);
+    }
+    const postSubpath = await route.fetch(
+      new Request("http://x/v1/voice/workers:reconcile/extra", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${serviceCredential("node-services-internal", environment)}`,
+        },
+      }),
+    );
+    expect(postSubpath.status).toBe(404);
+    expect(teamHub.calls).toBe(calls);
+    const health = await route.fetch(new Request("http://x/voice/health"));
+    expect(health.status).toBe(200);
+    expect(await health.json()).toEqual({ workers: [] });
+    await shutdown();
+  });
+
+  it("rejects boundary and subpath mismatches through HttpHost while keeping /voice/health", async () => {
+    const host = await startHttpHost({ host: "127.0.0.1", port: 0 });
+    const children: Worker[] = [];
+    let nextPort = 41_000;
+    const service = await startVoiceService({
+      logger: { log: vi.fn() } as unknown as JsonLogger,
+      http: host,
+      environment,
+      fetch: vi.fn(async () => Response.json({})),
+      installModels: async () => undefined,
+      probeWorker: async () => true,
+      allocatePort: async () => nextPort++,
+      spawnWorker: () => {
+        const child = new Worker();
+        children.push(child);
+        return child as unknown as ChildProcess;
+      },
+    });
+    host.finishStartup();
+    try {
+      const health = await fetch(`${host.url}/voice/health`);
+      expect(health.status).toBe(200);
+      expect(await health.json()).toEqual({ workers: [] });
+      for (const path of [
+        "/voice/healthzz",
+        "/voice/health/extra",
+        "/v1/voice/workers:reconcile/extra",
+      ]) {
+        const response = await fetch(`${host.url}${path}`);
+        expect(response.status).toBe(404);
+      }
+      const postSubpath = await fetch(
+        `${host.url}/v1/voice/workers:reconcile/extra`,
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${serviceCredential("node-services-internal", environment)}`,
+          },
+        },
+      );
+      expect(postSubpath.status).toBe(404);
+    } finally {
+      const stopped = service.stop();
+      for (const child of children) child.emit("exit", 0, null);
+      await stopped;
+      await host.close();
+    }
   });
 
   it("restarts only the failed worker and drains all media before returning", async () => {
