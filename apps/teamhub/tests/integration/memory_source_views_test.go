@@ -106,6 +106,8 @@ func TestMemorySourceViewsCarryMemoryAuthorization(t *testing.T) {
 			('tenant_document_a','actor_human_a','2026-09-15','Pocket A',NULL),
 			('tenant_document_a','actor_human_a','2026-09-14','Deleted pocket',now());
 		UPDATE capture_sessions SET hidden_at=now() WHERE id='capture_memory_c';
+		UPDATE capture_sessions SET quick_notes_state='ready', quick_notes='{"title":"  Sprint review  ","sections":[]}'::jsonb WHERE id='capture_memory_a';
+		UPDATE capture_sessions SET quick_notes_state='pending' WHERE id='capture_memory_c';
 	`); err != nil {
 		t.Fatal(err)
 	}
@@ -126,20 +128,20 @@ func TestMemorySourceViewsCarryMemoryAuthorization(t *testing.T) {
 		[][]any{{"message_memory_a", "Human A", "human"}})
 	// Private questions and task requests reach only the recorder's own Another Me.
 	assertMemorySourceRows(t, pool, `
-		SELECT capture_id,private_questions IS NOT NULL,private_changed_at IS NOT NULL
+		SELECT capture_id,private_questions IS NOT NULL,private_changed_at IS NOT NULL,title
 		FROM memory_source.subject_recordings WHERE agent_management_id='management_me_a' ORDER BY capture_id`,
-		[][]any{{"capture_memory_a", true, true}, {"capture_memory_c", false, false}})
+		[][]any{{"capture_memory_a", true, true, "Sprint review"}, {"capture_memory_c", false, false, nil}})
 	assertMemorySourceRows(t, pool, `
 		SELECT private_questions->0->>'kind',private_questions->0->>'task_sent'
 		FROM memory_source.subject_recordings WHERE agent_management_id='management_me_a' AND capture_id='capture_memory_a'`,
 		[][]any{{"task", "false"}})
 	assertMemorySourceRows(t, pool, `
-		SELECT id FROM memory_source.finalized_meetings
+		SELECT id, title FROM memory_source.finalized_meetings
 		WHERE tenant_id='tenant_document_a'
 		  AND memory_source.human_can_read_document('actor_human_a',tenant_id,recording_document_id)
 		  AND memory_source.human_can_read_document('actor_human_a',tenant_id,transcript_document_id)
 		ORDER BY id`,
-		[][]any{{"capture_memory_a"}, {"capture_memory_c"}})
+		[][]any{{"capture_memory_a", "Sprint review"}, {"capture_memory_c", nil}})
 	assertMemorySourceRows(t, pool, `
 		SELECT memory_source.human_can_read_document('actor_me_a','tenant_document_a','document_memory_page')`,
 		[][]any{{false}})

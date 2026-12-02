@@ -1079,6 +1079,7 @@ type MemorySourceFinalizedMeeting struct {
 	TranscriptVersionID  string             `json:"transcript_version_id"`
 	TranscriptSha256     string             `json:"transcript_sha256"`
 	TranscriptCreatedAt  pgtype.Timestamptz `json:"transcript_created_at"`
+	Title                string             `json:"title"`
 }
 
 type MemorySourceHiddenMeeting struct {
@@ -1154,6 +1155,7 @@ type MemorySourceSubjectRecording struct {
 	RecordingStartOffsetMs int64              `json:"recording_start_offset_ms"`
 	PrivateQuestions       []byte             `json:"private_questions"`
 	PrivateChangedAt       pgtype.Timestamptz `json:"private_changed_at"`
+	Title                  string             `json:"title"`
 }
 
 type MemorySourceSubjectRoom struct {

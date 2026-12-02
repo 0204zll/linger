@@ -244,4 +244,82 @@ describe("Meetings virtual browser", () => {
       (await browseMeetings({ ...input, entryId: first.items[0]!.id })).items,
     ).toEqual([]);
   });
+
+  it("exposes a ready generated title on the entry and meeting while keeping the timestamp path", async () => {
+    mocks.query.mockResolvedValue([
+      { ...row, title: "  Q4 launch sync  " },
+      { ...row, id: "capture_blank", title: "   " },
+    ]);
+    const page = await browseMeetings({
+      dataRoot: root,
+      tenantId: "tenant_a",
+      ownerActorId: "human_a",
+    });
+    expect(page.items[0]).toMatchObject({
+      path: "Meetings/2026/09/23/Meeting 23-59-58 (12345678)",
+      title: "Q4 launch sync",
+      meeting: {
+        capture_id: "capture_12345678",
+        title: "Q4 launch sync",
+      },
+    });
+    expect(page.items[1]?.title).toBe("Meeting 23-59-58 (re_blank)");
+    expect(page.items[1]?.meeting?.title).toBeUndefined();
+  });
+
+  it("falls back to the published full summary title when quick notes have no title, ignoring recording-ID titles", async () => {
+    await publishSummary();
+    published.set(
+      summaryPath,
+      `---
+type: Session
+title: "Q4 Pricing Review"
+sources:
+  - id: R1
+    resource: teamhub://documents/text/versions/text_v1
+---
+
+# Q4 Pricing Review
+
+Decisions.
+`,
+    );
+    const input = {
+      dataRoot: root,
+      tenantId: "tenant_a",
+      ownerActorId: "human_a",
+    };
+    const fallback = await browseMeetings(input);
+    expect(fallback.items[0]).toMatchObject({
+      title: "Q4 Pricing Review",
+      meeting: {
+        capture_id: "capture_12345678",
+        title: "Q4 Pricing Review",
+      },
+    });
+
+    // Quick-notes title still wins over the published summary title.
+    mocks.query.mockResolvedValue([{ ...row, title: "Quick Notes Title" }]);
+    const preferred = await browseMeetings(input);
+    expect(preferred.items[0]?.meeting?.title).toBe("Quick Notes Title");
+
+    // Legacy summary titles containing the capture ID are ignored.
+    mocks.query.mockResolvedValue([row]);
+    published.set(
+      summaryPath,
+      `---
+type: Session
+title: "Recording capture_12345678"
+sources:
+  - id: R1
+    resource: teamhub://documents/text/versions/text_v1
+---
+
+# Recording capture_12345678
+`,
+    );
+    const legacy = await browseMeetings(input);
+    expect(legacy.items[0]?.title).toBe("Meeting 23-59-58");
+    expect(legacy.items[0]?.meeting?.title).toBeUndefined();
+  });
 });

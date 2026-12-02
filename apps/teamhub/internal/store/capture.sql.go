@@ -275,6 +275,53 @@ func (q *Queries) GetPendingCaptureQuickNotes(ctx context.Context, id string) (C
 	return i, err
 }
 
+const labelCaptureMeetingNotesMessage = `-- name: LabelCaptureMeetingNotesMessage :exec
+WITH updated AS (
+  SELECT m.id,
+         (
+           SELECT jsonb_agg(
+             CASE WHEN item.segment->>'type' = 'meeting_notes'
+                   AND item.segment->>'capture_id' = $1::text
+                  THEN jsonb_set(item.segment, '{content}', to_jsonb($2::text))
+                  ELSE item.segment END
+             ORDER BY item.position)
+           FROM jsonb_array_elements(m.segments) WITH ORDINALITY AS item(segment, position)
+         ) AS segments
+  FROM messages m
+  WHERE m.tenant_id = $3::text
+    AND m.room_id = $4::text
+    AND m.segments @> jsonb_build_array(jsonb_build_object('type', 'meeting_notes', 'capture_id', $1::text))
+)
+UPDATE messages
+SET segments = updated.segments,
+    body = (
+      SELECT coalesce(string_agg(item.segment->>'content', '' ORDER BY item.position), '')
+      FROM jsonb_array_elements(updated.segments) WITH ORDINALITY AS item(segment, position)
+    )
+FROM updated
+WHERE messages.id = updated.id
+`
+
+type LabelCaptureMeetingNotesMessageParams struct {
+	CaptureID string `json:"capture_id"`
+	Label     string `json:"label"`
+	TenantID  string `json:"tenant_id"`
+	RoomID    string `json:"room_id"`
+}
+
+// Carries the generated title on the completion Message's meeting_notes
+// segment so Agents reading Room history see the meeting name alongside its
+// recording and transcript.
+func (q *Queries) LabelCaptureMeetingNotesMessage(ctx context.Context, arg LabelCaptureMeetingNotesMessageParams) error {
+	_, err := q.db.Exec(ctx, labelCaptureMeetingNotesMessage,
+		arg.CaptureID,
+		arg.Label,
+		arg.TenantID,
+		arg.RoomID,
+	)
+	return err
+}
+
 const listCaptureTranscriptSegments = `-- name: ListCaptureTranscriptSegments :many
 SELECT id, event_id, voice_session_id, capture_session_id, media_epoch, lane, start_offset_ms, end_offset_ms, text, normalized_text, kind, accepted_at, speaker_id, seq, superseded_at FROM voice_transcript_segments
 WHERE capture_session_id=$1::text AND superseded_at IS NULL
@@ -389,7 +436,7 @@ func (q *Queries) MarkCaptureQuickNotesPending(ctx context.Context, id string) e
 
 const settleCaptureQuickNotes = `-- name: SettleCaptureQuickNotes :execrows
 UPDATE capture_sessions
-SET quick_notes_state=$1, quick_notes=$2
+SET quick_notes_state=$1, quick_notes=$2, updated_at=now()
 WHERE id=$3 AND quick_notes_state='pending'
 `
 

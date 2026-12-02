@@ -30,9 +30,10 @@ func TestParseKeepsNotesWithinTheMessageBounds(t *testing.T) {
 
 func TestParseClipsLongTextByRuneAndRejectsEmptyNotes(t *testing.T) {
 	// A three-byte character, so clipping by bytes would split it.
+	longTitle := strings.Repeat("\u957f", maxTitleRunes+10)
 	long := strings.Repeat("\u957f", maxBulletRunes+10)
-	notes, err := Parse([]byte(`{"title":"T","sections":[{"heading":"H","bullets":["` + long + `"]}]}`))
-	if err != nil || len([]rune(notes.Sections[0].Bullets[0])) != maxBulletRunes || !strings.HasSuffix(notes.Sections[0].Bullets[0], "…") {
+	notes, err := Parse([]byte(`{"title":"` + longTitle + `","sections":[{"heading":"H","bullets":["` + long + `"]}]}`))
+	if err != nil || len([]rune(notes.Title)) != maxTitleRunes || !strings.HasSuffix(notes.Title, "…") || len([]rune(notes.Sections[0].Bullets[0])) != maxBulletRunes || !strings.HasSuffix(notes.Sections[0].Bullets[0], "…") {
 		t.Fatalf("notes=%+v err=%v", notes, err)
 	}
 	for _, raw := range []string{`{"title":"","sections":[{"heading":"H","bullets":["b"]}]}`, `{"title":"T","sections":[]}`, `not json`} {

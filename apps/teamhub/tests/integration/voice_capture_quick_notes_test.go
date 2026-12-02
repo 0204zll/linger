@@ -16,9 +16,9 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/voice"
 )
 
-// A recording's quick notes are written by their own job: a failed call retries
-// once, the last failure gives the notes up, and each Capture tells its Room
-// exactly once.
+// A recording's quick notes are written by their own job: failed calls retry
+// across the configured attempts, the last failure gives the notes up, and each
+// Capture tells its Room exactly once.
 func TestCaptureQuickNotesRetryOnceThenSettle(t *testing.T) {
 	allowParallelIntegrationTest(t)
 	var mu sync.Mutex
@@ -83,13 +83,21 @@ func TestCaptureQuickNotesRetryOnceThenSettle(t *testing.T) {
 		if _, err = env.pool.Exec(t.Context(), `UPDATE capture_sessions SET transcript_start_offset_ms=0,transcript_end_offset_ms=1000,quick_notes_state='pending' WHERE id=$1`, capture.ID); err != nil {
 			t.Fatal(err)
 		}
+		if _, err = env.pool.Exec(t.Context(),
+			`INSERT INTO messages(id,tenant_id,room_id,author_actor_id,body,segments) VALUES ($1,$2,$3,'actor_acme_official',$4,$5::jsonb)`,
+			"msg_notes_"+id, capture.TenantID, direct.roomID,
+			"I've organized the recording and transcript for you.\nMeeting summary",
+			`[{"type":"text","content":"I've organized the recording and transcript for you.\n"},{"type":"meeting_notes","content":"Meeting summary","capture_id":"`+capture.ID+`"}]`,
+		); err != nil {
+			t.Fatal(err)
+		}
 		queueVoiceJob(t, env.pool, voice.CaptureQuickNotesArgs{CaptureSessionID: capture.ID})
 	}
 
-	// River schedules the retry about a second out and picks it up on its
-	// next scheduler pass.
+	// River schedules retries at 1s, 10s, and 20s and picks them up on its
+	// scheduler pass.
 	settled := func(id string) string {
-		deadline := time.Now().Add(20 * time.Second)
+		deadline := time.Now().Add(60 * time.Second)
 		for {
 			var state string
 			if err := env.pool.QueryRow(t.Context(), `SELECT quick_notes_state FROM capture_sessions WHERE id=$1`, id).Scan(&state); err != nil {
@@ -111,7 +119,7 @@ func TestCaptureQuickNotesRetryOnceThenSettle(t *testing.T) {
 		t.Fatalf("given-up notes state=%s", state)
 	}
 	mu.Lock()
-	if calls["fails once"] != 2 || calls["always fails"] != 2 {
+	if calls["fails once"] != 2 || calls["always fails"] != 4 {
 		t.Fatalf("model calls=%v", calls)
 	}
 	mu.Unlock()
@@ -123,6 +131,19 @@ func TestCaptureQuickNotesRetryOnceThenSettle(t *testing.T) {
 	code, _, body = env.request(alice, http.MethodGet, "/v0/voice-captures/capture_notes_given_up", nil, "")
 	if code != http.StatusOK || !strings.Contains(string(body), `"quick_notes":{"state":"failed"}`) {
 		t.Fatalf("failed Capture=%d %s", code, body)
+	}
+	var retriedBody, retriedLabel, givenUpLabel string
+	if err := env.pool.QueryRow(t.Context(), `SELECT body, segments->1->>'content' FROM messages WHERE id='msg_notes_retried'`).Scan(&retriedBody, &retriedLabel); err != nil {
+		t.Fatal(err)
+	}
+	if retriedLabel != "Meeting summary: Launch review" || !strings.HasSuffix(retriedBody, "Meeting summary: Launch review") {
+		t.Fatalf("retried message label=%q body=%q", retriedLabel, retriedBody)
+	}
+	if err := env.pool.QueryRow(t.Context(), `SELECT segments->1->>'content' FROM messages WHERE id='msg_notes_given_up'`).Scan(&givenUpLabel); err != nil {
+		t.Fatal(err)
+	}
+	if givenUpLabel != "Meeting summary" {
+		t.Fatalf("given-up message label=%q", givenUpLabel)
 	}
 
 	// A job that runs again finds nothing pending and tells the Room nothing.

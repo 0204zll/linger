@@ -35,7 +35,7 @@ and aliases.
     README.md
     me/{memory,profile}.md
     timeline/{daily,weekly}/<date>.md
-    timeline/meetings/YYYY-MM-DD HH-MM-SS.md
+    timeline/meetings/YYYY-MM-DD HH-MM-SS.md  (or YYYY-MM-DD HH-MM-SS - <Title>.md once titled)
     knowledge/{people,clients,projects,topics}/<title>.md
   memory-state/
     evidence/<date>/sessions/            # raw material and collection checkpoints
@@ -131,9 +131,9 @@ Memory's SQL references only these two schemas and that the pool is created only
 - `subject_rooms`, `conversation_messages`, `message_attachments`: the Rooms a subject may remember (the AnotherMe or
   the Human is a listed member and the Room is not deleted), with their conversation messages and attachments (the
   `message_attachments` view expands the `messages.attachments` list).
-- `subject_recordings`: the finished text transcripts in those Rooms. Private questions and task requests go only to
+- `subject_recordings`: the finished text transcripts in those Rooms, with the generated `quick_notes` title once ready. Private questions and task requests go only to
   the recorder's own AnotherMe.
-- `finalized_meetings` and `human_can_read_document()`: a meeting is listed while both its recording and transcript Documents are active; `hidden_meetings` holds the meetings the Space's Human removed (hid) from Meetings.
+- `finalized_meetings` and `human_can_read_document()`: a meeting is listed while both its recording and transcript Documents are active, carrying the generated `quick_notes` title once ready; `hidden_meetings` holds the meetings the Space's Human removed (hid) from Meetings.
 - `profile_revision_dates`: when each Profile Revision was written, used as the Profile Raw's date.
 - `pocket_notes` and `personal_documents()`: Pocket Notes (without deleted dates), and the current personal
   documents in My Pages and in the mail-import Wiki sources; a native page gives the Markdown Export Artifact of its

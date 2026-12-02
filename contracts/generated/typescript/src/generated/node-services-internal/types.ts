@@ -954,6 +954,8 @@ export interface components {
       summary_ready: boolean;
       /** @description Reader-facing Markdown path under timeline/meetings in the personal memory tree. */
       summary_path?: string;
+      /** @description Generated meeting title from ready quick notes when available. */
+      title?: string;
     };
     MemoryEntry: {
       id: string;

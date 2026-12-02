@@ -1,4 +1,5 @@
 import type { TeamHubRoom } from "@/features/teamhub/teamhub-types";
+import { meetingsQueryKey } from "@/features/memory/memory-queries";
 import { refreshQueriesInBackground } from "@/features/teamhub/background-query-refresh";
 import { captureQuickNotesQueryKey } from "./message-meeting-notes";
 import { roomBackgroundTasksQueryKey } from "./use-room-background-tasks";
@@ -280,11 +281,15 @@ async function projectEvent(
       });
       return;
     case "capture.session.changed":
-      // A recording's quick notes were written or given up.
-      await refreshActiveQuery(
-        queryClient,
-        captureQuickNotesQueryKey(payload.session_id),
-      );
+      // A recording's quick notes (and generated meeting title) were written
+      // or given up.
+      await Promise.all([
+        refreshActiveQuery(
+          queryClient,
+          captureQuickNotesQueryKey(payload.session_id),
+        ),
+        refreshActiveQuery(queryClient, meetingsQueryKey(tenantId)),
+      ]);
       return;
     // The Run status transport follows agent_run.status_changed itself.
     case "agent_run.status_changed":

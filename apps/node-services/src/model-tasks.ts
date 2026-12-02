@@ -139,7 +139,7 @@ export const modelCallPolicies: Readonly<
     priority: RECORDING_PRIORITY,
     interactive: true,
     attempts: 1,
-    timeoutMs: 60_000,
+    timeoutMs: 2 * 60_000,
   },
   agent_memory: {
     priority: 30,

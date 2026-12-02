@@ -11,11 +11,16 @@ import {
 import { localMeetingTime, localDate } from "./date.js";
 import { parseMemoryMarkdown } from "./markdown.js";
 import { agentMemoryRoot, agentWorkspaceRoot } from "./paths.js";
+import { readableMeetingSummaryTitle } from "./session-source.js";
 import type { WikiPage } from "./teamhub-wiki.js";
 
 export interface PublishedFile {
   page: Pick<WikiPage, "documentId" | "path">;
   content: string;
+}
+export interface PublishedMeetingMeta {
+  startedAt: Date;
+  title?: string | null;
 }
 const folders = new Map([
   ["contacts", "knowledge/people"],
@@ -25,7 +30,7 @@ const folders = new Map([
   ["sessions", "timeline/meetings"],
 ]);
 
-function readableName(value: string): string {
+function cleanReadableName(value: string): string {
   const clean = value
     .normalize("NFC")
     .replace(/[<>:"/\\|?*#%\p{Cc}]/gu, " ")
@@ -33,14 +38,18 @@ function readableName(value: string): string {
     .replace(/\s+/gu, " ")
     .replace(/^[. ]+|[. ]+$/gu, "");
   // Keep room for the date, extension and a disambiguating ID even for CJK titles.
-  const name = [...clean].slice(0, 48).join("") || "Untitled";
+  return [...clean].slice(0, 48).join("");
+}
+
+function readableName(value: string): string {
+  const name = cleanReadableName(value) || "Untitled";
   return isWindowsReservedName(name) ? `_${name}` : name;
 }
 
 /** Published page IDs stay stable. Only filenames in the reader's tree use titles. */
 function memoryWikiFiles(
   pages: readonly PublishedFile[],
-  starts: ReadonlyMap<string, Date>,
+  meetings: ReadonlyMap<string, PublishedMeetingMeta>,
 ) {
   const paths = new Map<string, string>();
   const taken = new Set<string>();
@@ -55,13 +64,26 @@ function memoryWikiFiles(
       directories.set(page.path, folder);
       continue;
     }
-    const start =
-      group === "sessions"
-        ? starts.get(path.posix.basename(page.path, ".md"))
+    const sessionId =
+      group === "sessions" ? path.posix.basename(page.path, ".md") : undefined;
+    const meta = sessionId ? meetings.get(sessionId) : undefined;
+    if (group === "sessions" && !meta) continue;
+    const start = meta?.startedAt;
+    const quickNotesTitle = meta?.title ? cleanReadableName(meta.title) : "";
+    const fallbackTitle =
+      sessionId && !quickNotesTitle
+        ? readableMeetingSummaryTitle(
+            parseMemoryMarkdown(content).metadata.title,
+            sessionId,
+          )
         : undefined;
-    if (group === "sessions" && !start) continue;
+    const meetingTitle =
+      quickNotesTitle ||
+      (fallbackTitle ? cleanReadableName(fallbackTitle) : "");
     const name = start
-      ? localDate(start) + " " + localMeetingTime(start)
+      ? meetingTitle
+        ? `${localDate(start)} ${localMeetingTime(start)} - ${meetingTitle}`
+        : `${localDate(start)} ${localMeetingTime(start)}`
       : readableName(parseMemoryMarkdown(content).title);
     const stem = folder + "/" + name;
     let target = stem + ".md";
@@ -137,11 +159,11 @@ export async function publishMemoryWiki(
   dataRoot: string,
   agent: string,
   pages: readonly PublishedFile[],
-  starts: ReadonlyMap<string, Date>,
+  meetings: ReadonlyMap<string, PublishedMeetingMeta>,
 ): Promise<void> {
   const root = agentMemoryRoot(dataRoot, agent);
   const state = path.join(agentWorkspaceRoot(dataRoot, agent), "memory-state");
-  const { files, paths } = memoryWikiFiles(pages, starts);
+  const { files, paths } = memoryWikiFiles(pages, meetings);
   await withDirectoryLock(state, async () => {
     let changed = false;
     try {

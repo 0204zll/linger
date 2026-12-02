@@ -343,7 +343,12 @@ export class WikiIndex {
       this.dataRoot,
       subject.agentManagementId,
       pages,
-      new Map(meetings.map((row) => [row.id, row.started_at])),
+      new Map(
+        meetings.map((row) => [
+          row.id,
+          { startedAt: row.started_at, title: row.title },
+        ]),
+      ),
     );
   }
 

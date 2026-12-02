@@ -13,7 +13,10 @@ import {
   readSessionlyCheckpoint,
   sourceVersionCoversTranscript,
 } from "./sessionly-checkpoint.js";
-import { SESSION_ID_PATTERN } from "./session-source.js";
+import {
+  readableMeetingSummaryTitle,
+  SESSION_ID_PATTERN,
+} from "./session-source.js";
 
 type Entry = components["schemas"]["MemoryEntry"];
 interface Request {
@@ -45,7 +48,7 @@ export async function readMeetingSummary(
   row: MeetingRow,
   wikiPages: ReadonlyMap<string, string>,
   includeContent = true,
-): Promise<{ content: string; path: string } | undefined> {
+): Promise<{ content: string; path: string; title?: string } | undefined> {
   const date = localDate(row.transcript_created_at);
   const input = {
     date,
@@ -84,7 +87,12 @@ export async function readMeetingSummary(
     )
   )
     return undefined;
-  return { content: includeContent ? content : "", path: relativePath };
+  const title = readableMeetingSummaryTitle(fields.title, row.id);
+  return {
+    content: includeContent ? content : "",
+    path: relativePath,
+    ...(title ? { title } : {}),
+  };
 }
 
 export async function browseMeetings(
@@ -154,11 +162,15 @@ export async function browseMeetings(
           Boolean(input.entryId),
         )
       : undefined;
+    const rawTitle = row.title?.trim() || summary?.title;
+    const generatedTitle = rawTitle
+      ? [...rawTitle].slice(0, 240).join("")
+      : undefined;
     items.push({
       id: idForMeeting(input.tenantId, row.id),
       kind: "meeting",
       path: displayPath,
-      title: displayPath.split("/").at(-1)!,
+      title: generatedTitle ?? displayPath.split("/").at(-1)!,
       summary: "",
       date: basePath.split("/").slice(1, 4).join("-"),
       updated_at: row.updated_at.toISOString(),
@@ -175,6 +187,7 @@ export async function browseMeetings(
         ...(summary && filenames[summary.path]
           ? { summary_path: filenames[summary.path] }
           : {}),
+        ...(generatedTitle ? { title: generatedTitle } : {}),
       },
     });
   }

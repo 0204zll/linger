@@ -8883,8 +8883,11 @@ type MeetingFiles struct {
 	StartedAt           time.Time `json:"started_at"`
 
 	// SummaryPath Reader-facing Markdown path under timeline/meetings in the personal memory tree.
-	SummaryPath          *string `json:"summary_path,omitempty"`
-	SummaryReady         bool    `json:"summary_ready"`
+	SummaryPath  *string `json:"summary_path,omitempty"`
+	SummaryReady bool    `json:"summary_ready"`
+
+	// Title Generated meeting title from ready quick notes when available.
+	Title                *string `json:"title,omitempty"`
 	TranscriptDocumentId string  `json:"transcript_document_id"`
 	TranscriptVersionId  string  `json:"transcript_version_id"`
 }

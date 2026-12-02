@@ -1,4 +1,9 @@
-import { storePocketNoteSource } from "../../src/memory/search/source-store.js";
+import {
+  listRawSourcesForAgent,
+  storePocketNoteSource,
+  storeSessionSource,
+} from "../../src/memory/search/source-store.js";
+import type { SessionlyCollection } from "../../src/memory/types.js";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -13,6 +18,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 import {
+  INDEX_PROFILE,
   MemoryChunkIndex,
   rankChunkCandidates,
   type ChunkCandidateRow,
@@ -375,6 +381,175 @@ describe("My Pages texts and PostgreSQL-safe content", () => {
       expect(stored).toBe("# Good\n\nBad byte \ufffd here.\n");
       expect(db.chunkContents.join("")).not.toContain("\u0000");
       expect(db.chunkContents.join("")).not.toMatch(/[\ud800-\udfff]/u);
+    } finally {
+      await index.close();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("re-indexes a recording when its generated title changes at the same contentHash", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "chunk-title-sync-"));
+    const identity = {
+      agent_id: "agent_1",
+      tenant_id: "tenant_1",
+      user_artifact_owner_actor_id: "human_1",
+    };
+    const collection = (title?: string): SessionlyCollection => ({
+      schemaVersion: 1,
+      date: "2026-09-29",
+      timeZone: "UTC",
+      generatedAt: "2026-09-29T10:05:00.000Z",
+      source: { teamhubDatabaseUrlSet: false, memoryRoot: root },
+      subjects: [
+        {
+          tenantId: identity.tenant_id,
+          agentActorId: "actor_agent_1",
+          agentManagementId: identity.agent_id,
+          agentDisplayName: "Another Me",
+          memorySubjectKey: identity.agent_id,
+          representedHumanActorId: identity.user_artifact_owner_actor_id,
+          representedHumanDisplayName: "Alice",
+          representedHumanAccountId: "account_1",
+        },
+      ],
+      rooms: [
+        {
+          tenantId: identity.tenant_id,
+          agentActorId: "actor_agent_1",
+          agentManagementId: identity.agent_id,
+          memorySubjectKey: identity.agent_id,
+          representedHumanActorId: identity.user_artifact_owner_actor_id,
+          roomId: "room_1",
+          roomName: "Direct",
+          relation: {
+            agentIsMember: true,
+            representedHumanIsMember: true,
+            agentIsCreator: false,
+            representedHumanIsCreator: true,
+            includedBecause: ["agent_member", "represented_human_member"],
+          },
+          messages: [
+            {
+              id: "ver_transcript",
+              roomId: "room_1",
+              authorActorId: identity.user_artifact_owner_actor_id,
+              authorDisplayName: "Alice",
+              authorKind: "human",
+              messageKind: "recording_transcript",
+              body: "We decided to ship on Friday.",
+              createdAt: "2026-09-29T10:05:00.000Z",
+              attachments: [],
+            },
+          ],
+        },
+      ],
+      recording: {
+        captureId: "capture_1",
+        documentId: "doc_transcript",
+        documentVersionId: "ver_transcript",
+        sha256: "a".repeat(64),
+        startedAt: "2026-09-29T10:00:00.000Z",
+        endedAt: "2026-09-29T10:05:00.000Z",
+        readyAt: "2026-09-29T10:05:00.000Z",
+        ...(title ? { title } : {}),
+      },
+      sourceCursor: {
+        after: {
+          messageId: "ver_transcript",
+          createdAt: "2026-09-29T10:05:00.000Z",
+        },
+      },
+    });
+    const evidencePath = path.join(
+      root,
+      identity.agent_id,
+      "memory-state/evidence/2026-09-29/sessions/recordings/capture_1.md",
+    );
+    await fs.mkdir(path.dirname(evidencePath), { recursive: true });
+    await fs.writeFile(evidencePath, "# Recording capture_1\n");
+    await storeSessionSource(root, collection());
+    const [initialRaw] = await listRawSourcesForAgent(
+      path.join(root, identity.agent_id),
+      identity.agent_id,
+    );
+    await fs.writeFile(evidencePath, "# Pricing Review\n");
+    await storeSessionSource(root, collection("Pricing Review"));
+    const [renamedRaw] = await listRawSourcesForAgent(
+      path.join(root, identity.agent_id),
+      identity.agent_id,
+    );
+    expect(renamedRaw!.contentHash).toBe(initialRaw!.contentHash);
+    expect(renamedRaw!.title).toBe("2026-09-29 Pricing Review");
+
+    const txQueries: Array<{ query: string; values: unknown[] }> = [];
+    let storedContent = "";
+    const txSql = Object.assign(
+      vi.fn(async (parts: TemplateStringsArray, ...values: unknown[]) => {
+        const query = parts.join("?");
+        txQueries.push({ query, values });
+        if (query.includes("UPDATE memory_index.sources"))
+          return [{ id: "src_1" }];
+        if (query.includes("INSERT INTO memory_index.source_versions"))
+          storedContent = typeof values[3] === "string" ? values[3] : "";
+        if (query.includes("SELECT content FROM memory_index.source_versions"))
+          return [{ content: storedContent }];
+        return [];
+      }),
+      { json: vi.fn((value: unknown) => value) },
+    );
+    mocks.sql.begin.mockImplementation(
+      async (callback: (sql: typeof txSql) => Promise<boolean>) =>
+        callback(txSql),
+    );
+    let storedRow = {
+      active_sha256: initialRaw!.contentHash,
+      index_profile: INDEX_PROFILE,
+      title: initialRaw!.title,
+      manifest_title: initialRaw!.title,
+      manifest_anchor_hash: initialRaw!.anchorHash,
+      raw_present: true,
+      chunk_count: 1,
+      indexed_chunk_count: 1,
+    };
+    mocks.sql.mockImplementation(async (parts: TemplateStringsArray) => {
+      const query = parts.join("?");
+      if (query.includes("SELECT source.active_sha256")) {
+        return [storedRow];
+      }
+      return [];
+    });
+
+    const index = new MemoryChunkIndex({
+      dataRoot: root,
+      sql: mocks.sql as never,
+    });
+    try {
+      expect(await index.syncRawSources(identity.agent_id)).toBe(1);
+      const versionUpsert = txQueries.find((entry) =>
+        entry.query.includes("INSERT INTO memory_index.source_versions"),
+      );
+      expect(versionUpsert?.query).toContain(
+        "ON CONFLICT (source_id, sha256) DO UPDATE",
+      );
+      expect(versionUpsert?.values[2]).toMatchObject({
+        title: "2026-09-29 Pricing Review",
+        anchorHash: renamedRaw!.anchorHash,
+      });
+      const chunkInsert = txQueries.find((entry) =>
+        entry.query.includes("INSERT INTO memory_index.chunks"),
+      );
+      expect(chunkInsert?.values).toContain("2026 09 29 pricing review");
+
+      // Once the stored title and manifest match, re-syncing is a no-op.
+      storedRow = {
+        ...storedRow,
+        title: renamedRaw!.title,
+        manifest_title: renamedRaw!.title,
+        manifest_anchor_hash: renamedRaw!.anchorHash,
+      };
+      const callsBeforeNoop = mocks.sql.begin.mock.calls.length;
+      expect(await index.syncRawSources(identity.agent_id)).toBe(0);
+      expect(mocks.sql.begin).toHaveBeenCalledTimes(callsBeforeNoop);
     } finally {
       await index.close();
       await fs.rm(root, { recursive: true, force: true });

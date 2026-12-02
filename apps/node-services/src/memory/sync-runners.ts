@@ -150,7 +150,8 @@ export async function stageSessionRawForWiki(
     ...relativePath.split("/"),
   );
   const title = collection.recording
-    ? `Recording ${collection.recording.captureId}`
+    ? collection.recording.title?.trim() ||
+      `Recording ${collection.recording.captureId}`
     : collection.rooms[0]!.roomName;
   const content = `---\ntype: Session Evidence\ntitle: ${JSON.stringify(title)}\ndate: ${collection.date}\nsource_kind: ${collection.recording ? "meeting" : "room"}\nsession_identity:\n  represented_human_actor_id: ${JSON.stringify(subject.representedHumanActorId)}\n  represented_human_display_name: ${JSON.stringify(subject.representedHumanDisplayName)}\n  attribution_basis: ${collection.recording ? "unknown_transcript_speakers" : "message_author_actor_id"}\n  attachment_attribution_basis: unknown_transcript_speakers\nsources:\n  - resource: ${sessionSourceUri(collection)}\n---\n\n# ${title.replace(/[\r\n]/gu, " ")}\n\n## Authoritative Raw Evidence\n\n${sessionSourceText(collection).trimEnd()}\n`;
   await ensureDir(path.dirname(targetPath));

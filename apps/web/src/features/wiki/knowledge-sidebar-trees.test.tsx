@@ -138,6 +138,55 @@ describe("knowledge collection expansion", () => {
     expect(screen.queryByRole("button", { name: /Expand 2026/ })).toBeNull();
   });
 
+  it("shows a generated meeting title in place of the timestamp row when available", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const entry: TeamHubMemoryEntry = {
+      id: "meeting_titled",
+      kind: "meeting",
+      title: "Design critique",
+      path: "Meetings/2026/09/23/Meeting 14-30-05",
+      summary: "",
+      content: "",
+      updated_at: "2026-09-23T06:30:05Z",
+      meeting: {
+        capture_id: "capture_titled",
+        started_at: "2026-09-23T06:30:05Z",
+        recording_document_id: "audio",
+        recording_version_id: "audio_v1",
+        recording_filename: "recording.m4a",
+        transcript_document_id: "transcript",
+        transcript_version_id: "transcript_v1",
+        summary_ready: false,
+        title: "Design critique",
+      },
+    };
+    runtime.server.on("GET", "/v0/tenants/{tenantId}/memory", ({ query }) => ({
+      items: query.get("kind") === "meeting" ? [entry] : [],
+    }));
+    render(
+      <QueryClientProvider
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
+      >
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <MemoryRouter initialEntries={["/t/tenant-northstar/library/wiki"]}>
+            <MeetingsSidebarTree tenantId="tenant-northstar" />
+          </MemoryRouter>
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Expand Meetings" }),
+    );
+    const row = await screen.findByRole("link", { name: "Design critique" });
+    expect(row).toHaveTextContent("Design critique");
+    expect(row).toHaveAttribute(
+      "title",
+      "Design critique · 2026-09-23 14:30:05",
+    );
+  });
+
   it("opens the folder holding the Document the route names", async () => {
     const runtime = createTestTeamHubRuntime();
 

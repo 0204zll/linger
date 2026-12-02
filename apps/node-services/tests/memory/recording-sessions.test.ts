@@ -531,4 +531,45 @@ describe("recorder's private questions and requests", () => {
       await readRawSource(agentWorkspaceRoot(root, "agent_1"), restaged!),
     ).not.toContain("## Questions asked during the meeting");
   });
+
+  it("writes the generated meeting title into Session Evidence and Raw Search and re-stages when it arrives", async () => {
+    mocks.recordings.mockResolvedValue([candidate()]);
+    const wikiArgv = argv();
+    await runWikiSessionSources(wikiArgv);
+    const [initialSource] = await listRawSourcesForAgent(
+      agentWorkspaceRoot(root, "agent_1"),
+      "agent_1",
+    );
+    expect(initialSource?.title).toBe("2026-09-15 Recording capture_1");
+
+    const titled = { ...candidate(), title: "Cobalt launch review" };
+    expect(recordingSourceVersion(titled)).not.toBe(
+      recordingSourceVersion(candidate()),
+    );
+    expect(
+      sourceVersionCoversTranscript(
+        recordingSourceVersion(titled),
+        titled.documentVersionId,
+        titled.sha256,
+      ),
+    ).toBe(true);
+
+    mocks.recordings.mockResolvedValue([titled]);
+    await runWikiSessionSources(wikiArgv);
+    const evidence = await fs.readFile(
+      memoryFilePath(
+        root,
+        "agent_1",
+        "evidence/2026-09-15/sessions/recordings/capture_1.md",
+      ),
+      "utf8",
+    );
+    expect(evidence).toContain('title: "Cobalt launch review"');
+    expect(evidence).toContain("# Cobalt launch review\n");
+    const [updatedSource] = await listRawSourcesForAgent(
+      agentWorkspaceRoot(root, "agent_1"),
+      "agent_1",
+    );
+    expect(updatedSource?.title).toBe("2026-09-15 Cobalt launch review");
+  });
 });

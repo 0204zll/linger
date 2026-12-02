@@ -51,7 +51,7 @@ const DEFAULT_RESULT_LIMIT = 10;
 /** The Memory scheduler runs a full sync this often, first at startup. */
 export const CHUNK_SYNC_INTERVAL_MS = 60 * 60 * 1_000;
 const DEFAULT_SOURCE_CONCURRENCY = 4;
-const INDEX_PROFILE = "raw-md-v5";
+export const INDEX_PROFILE = "raw-md-v5";
 
 export interface IndexedChunkMatch {
   chunkId: string;
@@ -109,6 +109,9 @@ interface IndexableChunkSource {
 interface SourceVersionRow {
   active_sha256: string | null;
   index_profile: string;
+  title: string;
+  manifest_title: string | null;
+  manifest_anchor_hash: string | null;
   raw_present: boolean;
   chunk_count: number;
   indexed_chunk_count: number;
@@ -695,28 +698,36 @@ export class MemoryChunkIndex implements ChunkSearchProvider {
       chunkNo,
       contentSha256: contentHash(chunk.content),
     }));
+    const manifestAnchorHash =
+      typeof source.manifest.anchorHash === "string"
+        ? source.manifest.anchorHash
+        : null;
     const [current] = await this.#sql<SourceVersionRow[]>`
-      SELECT source.active_sha256, source.index_profile,
-        EXISTS (
-          SELECT 1 FROM memory_index.source_versions version
-          WHERE version.source_id = source.id
-            AND version.sha256 = source.active_sha256
-        ) AS raw_present,
+      SELECT source.active_sha256, source.index_profile, source.title,
+        version.manifest IS NOT NULL AS raw_present,
+        version.manifest->>'title' AS manifest_title,
+        version.manifest->>'anchorHash' AS manifest_anchor_hash,
         (SELECT count(*)::int FROM memory_index.chunks chunk
           WHERE chunk.source_id = source.id) AS chunk_count,
         (SELECT count(*)::int FROM memory_index.chunks chunk
           WHERE chunk.source_id = source.id
             AND chunk.source_sha256 = source.active_sha256) AS indexed_chunk_count
       FROM memory_index.sources source
-      WHERE tenant_id = ${source.identity.tenant_id}
-        AND owner_id = ${source.identity.user_artifact_owner_actor_id}
-        AND agent_id = ${source.identity.agent_id}
-        AND document_id = ${source.documentId}
+      LEFT JOIN memory_index.source_versions version
+        ON version.source_id = source.id
+        AND version.sha256 = source.active_sha256
+      WHERE source.tenant_id = ${source.identity.tenant_id}
+        AND source.owner_id = ${source.identity.user_artifact_owner_actor_id}
+        AND source.agent_id = ${source.identity.agent_id}
+        AND source.document_id = ${source.documentId}
     `;
     if (
       current?.active_sha256 === source.contentHash &&
       current.index_profile === INDEX_PROFILE &&
+      current.title === source.title &&
       current.raw_present &&
+      current.manifest_title === source.title &&
+      current.manifest_anchor_hash === manifestAnchorHash &&
       current.chunk_count === prepared.length &&
       current.indexed_chunk_count === prepared.length
     )
@@ -766,7 +777,8 @@ export class MemoryChunkIndex implements ChunkSearchProvider {
             ${sql.json(source.manifest as postgres.JSONValue)}, ${source.content},
             ${Buffer.byteLength(source.content)}
           )
-          ON CONFLICT (source_id, sha256) DO NOTHING
+          ON CONFLICT (source_id, sha256) DO UPDATE
+          SET manifest = EXCLUDED.manifest
         `;
       const [stored] = await sql<{ content: string }[]>`
         SELECT content FROM memory_index.source_versions
