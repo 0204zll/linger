@@ -195,24 +195,26 @@ func (q *Queries) GetRoomLastConversationAt(ctx context.Context, roomID string) 
 
 const insertPendingWake = `-- name: InsertPendingWake :exec
 INSERT INTO proactive_pending_wakes (id, tenant_id, room_id, author_actor_id, agent_actor_id, body, tracking_item_id, source, connection_grant,
-                                     fired_routine_id, fired_routine_instruction)
+                                     fired_routine_id, fired_routine_instruction, deliver_at, urgent)
 VALUES ($1, $2, $3, $4,
         $5, $6, $7, $8, $9,
-        $10, $11)
+        $10, $11, $12, $13)
 `
 
 type InsertPendingWakeParams struct {
-	ID                      string      `json:"id"`
-	TenantID                string      `json:"tenant_id"`
-	RoomID                  string      `json:"room_id"`
-	AuthorActorID           string      `json:"author_actor_id"`
-	AgentActorID            string      `json:"agent_actor_id"`
-	Body                    string      `json:"body"`
-	TrackingItemID          pgtype.Text `json:"tracking_item_id"`
-	Source                  string      `json:"source"`
-	ConnectionGrant         []byte      `json:"connection_grant"`
-	FiredRoutineID          pgtype.Text `json:"fired_routine_id"`
-	FiredRoutineInstruction pgtype.Text `json:"fired_routine_instruction"`
+	ID                      string             `json:"id"`
+	TenantID                string             `json:"tenant_id"`
+	RoomID                  string             `json:"room_id"`
+	AuthorActorID           string             `json:"author_actor_id"`
+	AgentActorID            string             `json:"agent_actor_id"`
+	Body                    string             `json:"body"`
+	TrackingItemID          pgtype.Text        `json:"tracking_item_id"`
+	Source                  string             `json:"source"`
+	ConnectionGrant         []byte             `json:"connection_grant"`
+	FiredRoutineID          pgtype.Text        `json:"fired_routine_id"`
+	FiredRoutineInstruction pgtype.Text        `json:"fired_routine_instruction"`
+	DeliverAt               pgtype.Timestamptz `json:"deliver_at"`
+	Urgent                  bool               `json:"urgent"`
 }
 
 func (q *Queries) InsertPendingWake(ctx context.Context, arg InsertPendingWakeParams) error {
@@ -228,6 +230,8 @@ func (q *Queries) InsertPendingWake(ctx context.Context, arg InsertPendingWakePa
 		arg.ConnectionGrant,
 		arg.FiredRoutineID,
 		arg.FiredRoutineInstruction,
+		arg.DeliverAt,
+		arg.Urgent,
 	)
 	return err
 }
@@ -329,7 +333,7 @@ func (q *Queries) ListRoomConversationWindow(ctx context.Context, arg ListRoomCo
 }
 
 const listUndeliveredWakes = `-- name: ListUndeliveredWakes :many
-SELECT id, tenant_id, room_id, author_actor_id, agent_actor_id, body, tracking_item_id, created_at, delivered_at, source, message_id, connection_grant, fired_routine_id, fired_routine_instruction FROM proactive_pending_wakes
+SELECT id, tenant_id, room_id, author_actor_id, agent_actor_id, body, tracking_item_id, created_at, delivered_at, source, message_id, connection_grant, fired_routine_id, fired_routine_instruction, deliver_at, urgent FROM proactive_pending_wakes
 WHERE room_id=$1::text AND delivered_at IS NULL
 ORDER BY created_at, id
 `
@@ -358,6 +362,8 @@ func (q *Queries) ListUndeliveredWakes(ctx context.Context, roomID string) ([]Pr
 			&i.ConnectionGrant,
 			&i.FiredRoutineID,
 			&i.FiredRoutineInstruction,
+			&i.DeliverAt,
+			&i.Urgent,
 		); err != nil {
 			return nil, err
 		}

@@ -9,9 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/messagecreation"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/proactive"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/realtime"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/reminder"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
@@ -211,5 +214,199 @@ func postConversation(t *testing.T, pool *pgxpool.Pool, actorID, roomID, body st
 		TenantID: acmeTenant, RoomID: roomID, Author: author, Content: content,
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestQuietHoursOvernightWakeDeferralAndUrgentSeparation proves against real
+// Postgres that overnight non-urgent wakes persist deliver_at until 08:00, skip
+// live-voice notifications, stay deferred even when urgent or routine wakes
+// fire earlier, and order urgent due wakes ahead of non-urgent ones.
+func TestQuietHoursOvernightWakeDeferralAndUrgentSeparation(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	judge := func(context.Context, proactive.EventJudgeRequest) (string, error) {
+		return "[Proactive event: decide yourself]", nil
+	}
+	f := newListenerGrantFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "unexpected", http.StatusInternalServerError)
+	}, judge)
+	ctx := t.Context()
+
+	nowLocal := time.Now().In(time.Local)
+	tomorrow := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day()+1, 0, 0, 0, 0, time.Local)
+	night := time.Date(tomorrow.Year(), tomorrow.Month(), tomorrow.Day(), 23, 0, 0, 0, time.Local)
+	morning := time.Date(tomorrow.Year(), tomorrow.Month(), tomorrow.Day()+1, 8, 0, 0, 0, time.Local)
+	earlyMeeting := time.Date(tomorrow.Year(), tomorrow.Month(), tomorrow.Day()+1, 7, 30, 0, 0, time.Local)
+
+	listenConn, err := f.pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listenConn.Release()
+	if _, err := listenConn.Exec(ctx, "LISTEN "+pgx.Identifier{realtime.ChannelName}.Sanitize()); err != nil {
+		t.Fatal(err)
+	}
+
+	service := proactive.New(f.pool, judge, nil).WithClock(func() time.Time { return night })
+	out, err := service.HandleEvent(ctx, proactive.Event{
+		Source: reminder.ListenerGmail, ExternalID: "mail_nonurgent", Kind: "new_mail",
+		Summary: "Weekly newsletter", TenantID: acmeTenant, OwnerActorID: "actor_acme_alice", Grant: &f.grant,
+	})
+	if err != nil || out.Skipped != "gated_to_tracking" {
+		t.Fatalf("non-urgent night event: %+v %v", out, err)
+	}
+	deferredID := pendingWakeID(t, f.pool, f.room)
+
+	var deferredUrgent bool
+	var deferredDeliverAt, deferredDeliveredAt pgtype.Timestamptz
+	var deferredBody string
+	if err := f.pool.QueryRow(ctx, `SELECT urgent, deliver_at, delivered_at, body FROM proactive_pending_wakes WHERE id=$1`, deferredID).
+		Scan(&deferredUrgent, &deferredDeliverAt, &deferredDeliveredAt, &deferredBody); err != nil {
+		t.Fatal(err)
+	}
+	if deferredUrgent || !deferredDeliverAt.Valid || !deferredDeliverAt.Time.Equal(morning) || deferredDeliveredAt.Valid || strings.Contains(deferredBody, "Priority: urgent") {
+		t.Fatalf("deferred row unexpected: urgent=%t deliverAt=%+v deliveredAt=%+v body=%q", deferredUrgent, deferredDeliverAt, deferredDeliveredAt, deferredBody)
+	}
+	if unscheduled := countRows(t, f.env, `SELECT count(*) FROM river_job
+		WHERE kind='proactive.quiet_wake' AND args->>'wake_id'=$1 AND state='scheduled' AND scheduled_at>=$2`, deferredID, morning); unscheduled != 1 {
+		t.Fatalf("deferred job not scheduled for morning=%s", morning)
+	}
+
+	waitShort, cancelShort := context.WithTimeout(ctx, 100*time.Millisecond)
+	note, noteErr := listenConn.Conn().WaitForNotification(waitShort)
+	cancelShort()
+	if noteErr == nil && strings.Contains(note.Payload, "voice.tasks.changed") && strings.Contains(note.Payload, f.room) {
+		t.Fatalf("deferred wake emitted live voice alert: %s", note.Payload)
+	} else if noteErr != nil && !errors.Is(noteErr, context.DeadlineExceeded) {
+		t.Fatal(noteErr)
+	}
+
+	out, err = service.HandleEvent(ctx, proactive.Event{
+		Source: reminder.ListenerGCal, ExternalID: "cal_early_cancel", Kind: "calendar_cancelled",
+		Summary: "07:30 client review", OccursAt: &earlyMeeting,
+		TenantID: acmeTenant, OwnerActorID: "actor_acme_alice", Grant: &f.grant,
+	})
+	if err != nil || out.Skipped != "" {
+		t.Fatalf("urgent night cancellation: %+v %v", out, err)
+	}
+
+	waitAlert, cancelAlert := context.WithTimeout(ctx, 2*time.Second)
+	defer cancelAlert()
+	gotVoiceAlert := false
+	for !gotVoiceAlert {
+		note, err := listenConn.Conn().WaitForNotification(waitAlert)
+		if err != nil {
+			t.Fatalf("urgent wake did not emit voice.tasks.changed: %v", err)
+		}
+		if strings.Contains(note.Payload, "voice.tasks.changed") && strings.Contains(note.Payload, f.room) {
+			gotVoiceAlert = true
+		}
+	}
+
+	var urgentID, urgentBody string
+	var urgentFlag bool
+	var urgentDeliverAt pgtype.Timestamptz
+	if err := f.pool.QueryRow(ctx, `SELECT id, urgent, deliver_at, body FROM proactive_pending_wakes
+		WHERE room_id=$1 AND id<>$2 AND delivered_at IS NULL`, f.room, deferredID).
+		Scan(&urgentID, &urgentFlag, &urgentDeliverAt, &urgentBody); err != nil {
+		t.Fatal(err)
+	}
+	if !urgentFlag || urgentDeliverAt.Valid || !strings.Contains(urgentBody, "Priority: urgent\n") {
+		t.Fatalf("urgent row unexpected: flag=%t deliverAt=%+v body=%q", urgentFlag, urgentDeliverAt, urgentBody)
+	}
+
+	// Delivering while deferredID is target delivers the due urgent wake, returns positive snooze,
+	// and never flushes deferredID early.
+	deliveryNow := time.Now().Add(reminder.Window + time.Minute)
+	if wait, err := reminder.Deliver(ctx, f.pool, deferredID, deliveryNow, reminder.Window); err != nil || wait <= 0 {
+		t.Fatalf("deferred target with due urgent wake: wait=%v err=%v", wait, err)
+	}
+	var urgentDelivered, deferredStillPending pgtype.Timestamptz
+	if err := f.pool.QueryRow(ctx, `SELECT
+		(SELECT delivered_at FROM proactive_pending_wakes WHERE id=$1),
+		(SELECT delivered_at FROM proactive_pending_wakes WHERE id=$2)`, urgentID, deferredID).
+		Scan(&urgentDelivered, &deferredStillPending); err != nil {
+		t.Fatal(err)
+	}
+	if !urgentDelivered.Valid || deferredStillPending.Valid {
+		t.Fatalf("urgent=%+v deferred=%+v (urgent wake must deliver without flushing deferred wake)", urgentDelivered, deferredStillPending)
+	}
+
+	// Queue an older due routine and a newer due urgent wake; urgent must deliver first in Room sequence.
+	queries := store.New(f.pool)
+	author, err := queries.GetActor(ctx, store.GetActorParams{ID: "actor_acme_alice", TenantID: acmeTenant})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, err := queries.GetActor(ctx, store.GetActorParams{ID: f.agent, TenantID: acmeTenant})
+	if err != nil {
+		t.Fatal(err)
+	}
+	enqueueInTx := func(w reminder.Wake) {
+		t.Helper()
+		tx, err := f.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if err := reminder.EnqueueTx(ctx, tx, w); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	enqueueInTx(reminder.Wake{
+		Source: reminder.SourceRoutine, TenantID: acmeTenant, RoomID: f.room,
+		Author: author, Agent: agent, Body: "[Proactive routine] batch test routine",
+	})
+	enqueueInTx(reminder.Wake{
+		Source: reminder.SourceEvent, TenantID: acmeTenant, RoomID: f.room,
+		Author: author, Agent: agent, Body: "[Proactive event: decide yourself]\n<event>\nPriority: urgent\nlater urgent event\n</event>",
+		Grant: &f.grant, Urgent: true,
+	})
+	var routineID string
+	if err := f.pool.QueryRow(ctx, `SELECT id FROM proactive_pending_wakes WHERE room_id=$1 AND source='routine' AND delivered_at IS NULL`, f.room).Scan(&routineID); err != nil {
+		t.Fatal(err)
+	}
+	if wait, err := reminder.Deliver(ctx, f.pool, routineID, deliveryNow, reminder.Window); err != nil || wait != 0 {
+		t.Fatalf("routine/urgent batch delivery: wait=%v err=%v", wait, err)
+	}
+	if err := f.pool.QueryRow(ctx, `SELECT delivered_at FROM proactive_pending_wakes WHERE id=$1`, deferredID).Scan(&deferredStillPending); err != nil {
+		t.Fatal(err)
+	}
+	if deferredStillPending.Valid {
+		t.Fatalf("deferred wake was flushed before morning: %+v", deferredStillPending)
+	}
+
+	rows, err := f.pool.Query(ctx, `SELECT m.body FROM messages m
+		JOIN room_events e ON e.room_id=m.room_id AND e.resource_id=m.id AND e.event_type='message.created'
+		WHERE m.room_id=$1 AND (m.body LIKE '%batch test routine%' OR m.body LIKE '%later urgent event%')
+		ORDER BY e.room_seq`, f.room)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var orderedBodies []string
+	for rows.Next() {
+		var body string
+		if err := rows.Scan(&body); err != nil {
+			t.Fatal(err)
+		}
+		orderedBodies = append(orderedBodies, body)
+	}
+	if rows.Err() != nil || len(orderedBodies) != 2 ||
+		!strings.Contains(orderedBodies[0], "later urgent event") ||
+		!strings.Contains(orderedBodies[1], "batch test routine") {
+		t.Fatalf("due urgent wake must deliver ahead of older routine wake: %q", orderedBodies)
+	}
+
+	if wait, err := reminder.Deliver(ctx, f.pool, deferredID, morning.Add(time.Second), reminder.Window); err != nil || wait != 0 {
+		t.Fatalf("morning delivery failed: wait=%v err=%v", wait, err)
+	}
+	var finalDelivered pgtype.Timestamptz
+	if err := f.pool.QueryRow(ctx, `SELECT delivered_at FROM proactive_pending_wakes WHERE id=$1`, deferredID).Scan(&finalDelivered); err != nil {
+		t.Fatal(err)
+	}
+	if !finalDelivered.Valid {
+		t.Fatal("deferred wake was not marked delivered at morning")
 	}
 }

@@ -1381,6 +1381,8 @@ type ProactivePendingWake struct {
 	ConnectionGrant         []byte             `json:"connection_grant"`
 	FiredRoutineID          pgtype.Text        `json:"fired_routine_id"`
 	FiredRoutineInstruction pgtype.Text        `json:"fired_routine_instruction"`
+	DeliverAt               pgtype.Timestamptz `json:"deliver_at"`
+	Urgent                  bool               `json:"urgent"`
 }
 
 type ProactivePotentialItem struct {

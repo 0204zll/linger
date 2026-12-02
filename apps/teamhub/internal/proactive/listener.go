@@ -218,7 +218,7 @@ func EventFromListener(listened reminder.ListenerEvent) (Event, bool) {
 		// place/instruction changes matter, an otherwise identical revision does not.
 		digest := sha256.Sum256([]byte(event.Summary))
 		event.State = hex.EncodeToString(digest[:])
-		event.OccursAt = calendarTime(listened.Start)
+		event.OccursAt, event.AllDay = calendarTime(listened.Start)
 	case reminder.ListenerSlack:
 		event.Kind = "mention"
 		event.ExternalID = listened.ChannelID + ":" + firstNonEmpty(listened.ThreadID, listened.MessageID)
@@ -236,15 +236,15 @@ func EventFromListener(listened reminder.ListenerEvent) (Event, bool) {
 }
 
 // calendarTime reads a calendar event start: an RFC3339 instant, or an all-day
-// date in local time.
-func calendarTime(value string) *time.Time {
+// date in local time (reporting allDay=true for DateOnly values).
+func calendarTime(value string) (*time.Time, bool) {
 	if at, err := time.Parse(time.RFC3339, value); err == nil {
-		return &at
+		return &at, false
 	}
 	if at, err := time.ParseInLocation(time.DateOnly, value, time.Local); err == nil {
-		return &at
+		return &at, true
 	}
-	return nil
+	return nil, false
 }
 
 // calendarText writes a calendar instant in local time like every wake time;
