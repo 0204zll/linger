@@ -167,8 +167,8 @@ $script:PowerShellExe = (Get-Process -Id $PID).Path
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $script:TempDirsToClean = New-Object System.Collections.Generic.List[string]
 # >>> stack release pin
-$script:StackPinNpmVersion = '0.1.0-dev.100'
-$script:StackPinSha256 = '6614c609798abaa2622e18f84a4b9afda46ba8b21cf51801159c82e032b8fe04'
+$script:StackPinNpmVersion = '0.1.0-dev.102'
+$script:StackPinSha256 = 'cd62e06caa57f59cc8d39c1a60067c43c317ae0a8e18c1aad8388e558a837345'
 # <<< stack release pin
 $script:StackScriptPath = ''
 $script:KitHome = ''

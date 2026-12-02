@@ -2,15 +2,15 @@
   "platform": "darwin",
   "arch": "arm64",
   "localmodelsTool": {
-    "url": "https://d2ikbbcl3j6jz9.cloudfront.net/cli/localmodels/0.1.0.dev100/darwin-arm64.tgz",
+    "url": "https://d2ikbbcl3j6jz9.cloudfront.net/cli/localmodels/0.1.0.dev102/darwin-arm64.tgz",
     "mirrors": [
-      "https://registry.npmjs.org/@simplexai/localmodels-darwin-arm64/-/localmodels-darwin-arm64-0.1.0-dev.100.tgz",
-      "https://cdn.npmmirror.com/packages/@simplexai/localmodels-darwin-arm64/0.1.0-dev.100/localmodels-darwin-arm64-0.1.0-dev.100.tgz"
+      "https://registry.npmjs.org/@simplexai/localmodels-darwin-arm64/-/localmodels-darwin-arm64-0.1.0-dev.102.tgz",
+      "https://cdn.npmmirror.com/packages/@simplexai/localmodels-darwin-arm64/0.1.0-dev.102/localmodels-darwin-arm64-0.1.0-dev.102.tgz"
     ],
-    "sha256": "5bc385fdaa8a85c5230f12955dc2520ae189bc860282986b3b650ed55f3a1547",
-    "bytes": 15101855,
-    "sourceCommit": "dec338954621aef2359b2ea8f7117ba19e8e1f83",
-    "manifestSha256": "669b377bbd71b942cb9f59a45bc0605b1fc55c1ffc20eed6c420a916dd8f498a",
+    "sha256": "754170432463c31343fa0aad0bff423c22240c5e73f86f74ed22310c816f5f7b",
+    "bytes": 15118582,
+    "sourceCommit": "d4c3de858b2de935d7899649c74b094f215388f2",
+    "manifestSha256": "7f73ac9916eb97a097e2506a960252e4156fdc4eb7ef12fc77df24f8254672ed",
     "runtimeVersions": {
       "claude": "2.1.326",
       "codex": "0.171.0",

@@ -2,17 +2,17 @@
 set -eu
 
 # >>> release pin
-STACK_VERSION='0.1.0.dev100'
-STACK_SOURCE_COMMIT='dec338954621aef2359b2ea8f7117ba19e8e1f83'
-STACK_NPM_VERSION='0.1.0-dev.100'
+STACK_VERSION='0.1.0.dev102'
+STACK_SOURCE_COMMIT='d4c3de858b2de935d7899649c74b094f215388f2'
+STACK_NPM_VERSION='0.1.0-dev.102'
 # shellcheck disable=SC2034
 STACK_RUNTIMES='claude=2.1.326 codex=0.171.0 pi=1.5.2'
 # shellcheck disable=SC2034
 STACK_RUNTIME_BASELINES='claude=2.1.282 codex=0.166.0 pi=1.2.0'
-STACK_KIT_darwin_arm64='5bc385fdaa8a85c5230f12955dc2520ae189bc860282986b3b650ed55f3a1547'
-STACK_KIT_darwin_x64='63b50769201dcbdf86dcba35eb042b5b32e11f4932f1a939a887ba8ea40c2148'
-STACK_KIT_linux_arm64='59d10ed3d79f695df41fce4ced1811e7eb84a462bc5ee9bf186b02527372ae91'
-STACK_KIT_linux_x64='1bdf9c2449db6674dd43a9a54eac2ed25cc545442fddcfd0a26540ea941ad68a'
+STACK_KIT_darwin_arm64='754170432463c31343fa0aad0bff423c22240c5e73f86f74ed22310c816f5f7b'
+STACK_KIT_darwin_x64='883ccb0bfe9b271482c58aedcd99460f75333e2c8c129ba70d0df9daeb4e1531'
+STACK_KIT_linux_arm64='15c524d821ded9a26c3bd5a5877f29d57ba3f0efb9beddb2ce0ec2b5867bc1a6'
+STACK_KIT_linux_x64='19fb31330b2fbc4a9ab4d011ea20d006b0cf95d03e4e5c92327c67c6f50e6626'
 # <<< release pin
 
 die() {
@@ -50,10 +50,10 @@ esac
 manifest='' inventory='' bytes='' files='' entries='' python='' modules=''
 # >>> bootstrap targets
 case "$target" in
-  darwin-arm64) manifest='669b377bbd71b942cb9f59a45bc0605b1fc55c1ffc20eed6c420a916dd8f498a'; inventory='8a0d5e90206ef355ca8d434fd7868604e596a41671420e758b2bc95fa61369cf'; bytes='15101855'; files='1380'; entries='1522'; python='python/bin/python3.12'; modules='modules' ;;
-  darwin-x64) manifest='5ea137ffddac31b61a78afc0a6f3fd0356eb9cae699004702fc2ac853e0163bb'; inventory='715ae1aa9f4866fb37e074c5dab6734eb04bbeaeb758c93f4283e241d563a22d'; bytes='14934586'; files='1377'; entries='1518'; python='python/bin/python3.12'; modules='modules' ;;
-  linux-arm64) manifest='26aca67a8f4a147949945508ac22436331527893e548fb30222590378e16a6a9'; inventory='7d8afc5a96f765c88ad56b52eb6adb0b1fc551ff431c960826b474cc5ec23997'; bytes='17609569'; files='4251'; entries='4437'; python='python/bin/python3.12'; modules='modules' ;;
-  linux-x64) manifest='df15ffe95a400ad91044d5a205af86680d05dd3e74cc9b8a171d24e85fbebe19'; inventory='f96fd79b34bdc61164652e05e7b0a6d8626e9c8b42c7bea2db7582870187384f'; bytes='20937509'; files='4251'; entries='4437'; python='python/bin/python3.12'; modules='modules' ;;
+  darwin-arm64) manifest='7f73ac9916eb97a097e2506a960252e4156fdc4eb7ef12fc77df24f8254672ed'; inventory='82c9ac9441a3566456cdc7d09b48200ab0002e7c02221dfd5eb22566c3d413ab'; bytes='15118582'; files='1382'; entries='1524'; python='python/bin/python3.12'; modules='modules' ;;
+  darwin-x64) manifest='22a68b59a74cae227f56f039d353a39e0e1dfdbbbf2e635599d95a73d14f27e1'; inventory='0edc97548a6400451df0fe69a79a89355721f5345e0e6cf221d6d3b339e15b1d'; bytes='14953034'; files='1379'; entries='1520'; python='python/bin/python3.12'; modules='modules' ;;
+  linux-arm64) manifest='cc49a82cf04d320ab52e86a55ce71580b96981f0ea37054ecc8d25cccae27157'; inventory='e09b7bd55fcf4b21561a1342176f871f7b1b00466b8fbeb95349a29e3c9bc993'; bytes='17628599'; files='4253'; entries='4439'; python='python/bin/python3.12'; modules='modules' ;;
+  linux-x64) manifest='cbe14aaae62fda5a3f4281c44ef7cf169f4232f60b0089d35e2e7824bb23b531'; inventory='d89e914c19b0452c401a2a97455c9651651d8c68eb945b7fa060c3c8f86ee894'; bytes='20958887'; files='4253'; entries='4439'; python='python/bin/python3.12'; modules='modules' ;;
   *) die 'release lacks bootstrap pins' ;;
 esac
 # <<< bootstrap targets
