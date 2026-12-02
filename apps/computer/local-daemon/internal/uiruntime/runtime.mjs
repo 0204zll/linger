@@ -78,11 +78,33 @@ const bridgeBytecode = compiler.compile(`(() => {
   const stringify = JSON.stringify, parse = JSON.parse;
   const pending = new Map();
   let queue = [], outputs = [], outputSize = 0, next = 0;
-  let active = false, completed = false, finalValue = null, failure = '', epoch = 0;
-  const maxCalls = ${limits.maxCalls}, maxOutput = ${limits.maxOutputBytes}, maxFrame = ${limits.maxProtocolBytes};
-  const pasteModifier = ${JSON.stringify(limits.platform === "darwin" ? "cmd" : "ctrl")};
+  let active = false, completed = false, finalValue = undefined, lastHelpValue = undefined, failure = '', epoch = 0;
+  const maxCalls = ${limits.maxCalls}, maxOutput = ${limits.maxOutputBytes}, maxFrame = ${limits.maxProtocolBytes}, maxReturnedText = ${limits.maxReturnedTextBytes || 8192};
+  const utf8ByteLength = str => {
+    let bytes = 0;
+    for (let i = 0; i < str.length; i++) {
+      const code = str.charCodeAt(i);
+      if (code < 0x80) bytes += 1;
+      else if (code < 0x800) bytes += 2;
+      else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+        const next = str.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          bytes += 4;
+          i++;
+          continue;
+        }
+        bytes += 3;
+      } else bytes += 3;
+    }
+    return bytes;
+  };
+  const platform = ${JSON.stringify(String(limits.platform || ""))};
+  const isDarwin = platform === 'darwin';
+  const pasteModifier = isDarwin ? 'cmd' : 'ctrl';
   const windowRowCaches = new Map();
   const appHandleCache = new Map();
+  const appHandleLastView = new WeakMap();
+  let linuxBringToFrontMethod = null;
   const clone = value => {
     const text = stringify(value);
     if (text === undefined) return null;
@@ -117,7 +139,8 @@ const bridgeBytecode = compiler.compile(`(() => {
       failure = 'UI call limit exceeded';
       return Promise.reject(new Error(failure));
     }
-    if ((namespace === 'browser' && !(method === 'take_screenshot' && !argumentsValue?.expectedObservation)) || namespace === 'computer') ++revisions[namespace];
+    if (namespace !== 'help') lastHelpValue = undefined;
+    if ((namespace === 'browser' && !(method === 'take_screenshot' && !argumentsValue?.expectedObservation)) || (namespace === 'computer' && !(method === 'get_window_state' && argumentsValue?.include_accessibility_tree === false))) ++revisions[namespace];
     const id = next;
     const promise = new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
     queue.push({ type: 'call', id, namespace, method, arguments: argumentsValue });
@@ -134,6 +157,75 @@ const bridgeBytecode = compiler.compile(`(() => {
     if (typeof value !== 'string' || !value) return [];
     return value.toLowerCase().split(/[\\s"':;,./\\\\|()\\[\\]{}<>!?@#$%^&*+=~\\x60-]+/).filter(Boolean);
   };
+  const windowRoleGroups = Object.assign(Object.create(null), {
+    button: 'button',
+    axbutton: 'button',
+    pushbutton: 'button',
+    togglebutton: 'button',
+    axtextfield: 'textinput',
+    axtextarea: 'textinput',
+    axsearchfield: 'textinput',
+    axedit: 'textinput',
+    textfield: 'textinput',
+    textarea: 'textinput',
+    searchfield: 'textinput',
+    textbox: 'textinput',
+    searchbox: 'textinput',
+    edit: 'textinput',
+    document: 'textinput',
+    input: 'textinput',
+    entry: 'textinput',
+    passwordtext: 'textinput',
+    checkbox: 'checkbox',
+    axcheckbox: 'checkbox',
+    menuitem: 'menuitem',
+    axmenuitem: 'menuitem',
+    checkmenuitem: 'menuitem',
+    radiomenuitem: 'menuitem',
+    menubaritem: 'menuitem',
+    axmenubaritem: 'menuitem',
+    statictext: 'statictext',
+    axstatictext: 'statictext',
+    label: 'statictext',
+    link: 'link',
+    axlink: 'link',
+    hyperlink: 'link',
+    combobox: 'combobox',
+    axcombobox: 'combobox',
+    popupbutton: 'combobox',
+    axpopupbutton: 'combobox',
+    dropdown: 'combobox',
+    select: 'combobox',
+    slider: 'slider',
+    axslider: 'slider',
+    tabgroup: 'tabradio',
+    axtabgroup: 'tabradio',
+    radiobutton: 'tabradio',
+    axradiobutton: 'tabradio',
+    tabitem: 'tabradio',
+    pagetab: 'tabradio',
+    tab: 'tabradio',
+    radio: 'tabradio',
+    listitem: 'item',
+    treeitem: 'item',
+    dataitem: 'item',
+    axrow: 'item',
+  });
+  const canonicalWindowRole = role => {
+    if (typeof role !== 'string') return '';
+    const trimmed = role.trim();
+    if (!trimmed) return '';
+    // Keep Windows UIA static "Text" separate from Linux AT-SPI editable "text".
+    if (trimmed === 'Text') return 'statictext';
+    if (trimmed === 'text') return 'textinput';
+    const compact = trimmed.toLowerCase().replace(/[\\s_-]+/g, '');
+    return windowRoleGroups[compact] || '';
+  };
+  const rolesMatchAlias = (requestedRole, entryRole) => {
+    const reqGroup = canonicalWindowRole(requestedRole);
+    if (!reqGroup) return false;
+    return reqGroup === canonicalWindowRole(entryRole);
+  };
   const rankCandidates = (items, targetRole, targetName) => {
     if (!items.length) return items;
     const seen = new Set();
@@ -145,7 +237,8 @@ const bridgeBytecode = compiler.compile(`(() => {
     const queryTokens = Array.from(new Set(tokenizeLabel(query)));
     if (!queryTokens.length && !targetRole) return unique;
     const scored = unique.map((item, idx) => {
-      const space = item.indexOf(' ');
+      const quoteIdx = item.indexOf(' "');
+      const space = quoteIdx >= 0 ? quoteIdx : item.indexOf(' ');
       const candRole = space >= 0 ? item.slice(0, space) : item;
       const candLabel = (space >= 0 ? item.slice(space + 1) : '').toLowerCase();
       const candTokens = tokenizeLabel(candLabel);
@@ -159,7 +252,7 @@ const bridgeBytecode = compiler.compile(`(() => {
         if (query && candLabel.includes(query)) overlap += 4;
       }
       let score = overlap * 10;
-      if (targetRole && candRole === targetRole) score += overlap > 0 ? 5 : 1;
+      if (targetRole && (candRole === targetRole || rolesMatchAlias(targetRole, candRole))) score += overlap > 0 ? 5 : 1;
       return { item, score, idx };
     });
     scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
@@ -184,6 +277,72 @@ const bridgeBytecode = compiler.compile(`(() => {
     if (trailingPlus) parts.push('+');
     return parts;
   };
+  const desktopKeyAliases = Object.assign(Object.create(null), {
+    left: 'left',
+    arrowleft: 'left',
+    right: 'right',
+    arrowright: 'right',
+    up: 'up',
+    arrowup: 'up',
+    down: 'down',
+    arrowdown: 'down',
+    home: 'home',
+    end: 'end',
+    return: 'return',
+    enter: 'return',
+    escape: 'escape',
+    esc: 'escape',
+    tab: 'tab',
+    space: 'space',
+    spacebar: 'space',
+    pageup: 'pageup',
+    page_up: 'pageup',
+    pgup: 'pageup',
+    pagedown: 'pagedown',
+    page_down: 'pagedown',
+    pgdn: 'pagedown',
+    delete: 'delete',
+    del: 'delete',
+    insert: 'insert',
+    ins: 'insert',
+  });
+  const normalizeDesktopKey = (raw, inChord = false) => {
+    if (typeof raw !== 'string') return '';
+    if (raw === ' ') return 'space';
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    const lower = trimmed.toLowerCase();
+    if (lower === 'cmd' || lower === 'command') return isDarwin ? 'cmd' : 'ctrl';
+    if (lower === 'super' || lower === 'meta') return isDarwin ? 'cmd' : (inChord ? 'ctrl' : lower);
+    if (lower === 'ctrl' || lower === 'control') return 'ctrl';
+    if (lower === 'option' || lower === 'opt') return isDarwin ? 'option' : 'alt';
+    if (lower === 'alt') return 'alt';
+    if (lower === 'shift') return 'shift';
+    if (lower === 'backspace') return isDarwin ? 'delete' : 'backspace';
+    if (Object.prototype.hasOwnProperty.call(desktopKeyAliases, lower)) return desktopKeyAliases[lower];
+    if (/^f(?:[1-9]|1[0-2])$/.test(lower)) return lower;
+    if (inChord && /^[A-Z]$/.test(trimmed)) return lower;
+    return trimmed;
+  };
+  const normalizeDesktopChord = keys => keys.map(k => normalizeDesktopKey(k, true));
+  const normalizePageKey = raw => {
+    if (typeof raw !== 'string') return '';
+    if (raw === ' ') return ' ';
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    if (isDarwin || !trimmed.includes('+')) return trimmed;
+    const parts = splitKeyCombo(trimmed);
+    if (parts.length < 2) return trimmed;
+    return parts.map((part, idx) => {
+      if (idx === parts.length - 1) return part;
+      const lower = part.toLowerCase();
+      if (lower === 'cmd' || lower === 'command' || lower === 'super' || lower === 'meta' || lower === 'ctrl' || lower === 'control') return 'Control';
+      if (lower === 'option' || lower === 'opt' || lower === 'alt') return 'Alt';
+      if (lower === 'shift') return 'Shift';
+      return part;
+    }).join('+');
+  };
+  const isUnavailableMethodError = error => /UI method is unavailable|not available on Windows|unknown (?:tool|method)/i.test(errorText(error));
   const extractSnapshotLines = text => {
     const raw = text.split('\\n');
     if (!/^### Snapshot\\n\`\`\`yaml\\n/m.test(text)) return raw;
@@ -273,25 +432,33 @@ const bridgeBytecode = compiler.compile(`(() => {
     const clipped = freshText.length > 4000 ? freshText.slice(0, 4000) + '\\n...(truncated)' : freshText;
     throw new Error(baseMsg + '\\nCurrent view after failure:\\n' + clipped);
   };
-  const parseWindowView = (cacheKey, result, text, isFullTreeRead = true, turnEpoch = 0) => {
+  const parseWindowView = (cacheKey, result, text, isFullTreeRead = true) => {
     const sc = result && typeof result.structuredContent === 'object' && result.structuredContent ? result.structuredContent : null;
     const stamp = /^.*?\\bsnapshot_id=(s[0-9a-f]+)\\b/.exec(text);
     const snapshotId = (typeof sc?.snapshot_id === 'string' && sc.snapshot_id) || (stamp ? stamp[1] : '');
     const sinceStatus = typeof sc?.since_status === 'string' ? sc.since_status : '';
-    const isNoChange = sinceStatus === 'no_change' || /\\bsince_status=no_change\\b/.test(text);
+    const noChangeMatch = /^no change since\\s+(s[0-9a-f]+)\\b/m.exec(text);
+    const isNoChange = sinceStatus === 'no_change' || /\\bsince_status=no_change\\b/.test(text) || Boolean(noChangeMatch);
     const isDiff = sinceStatus === 'diff' || /\\bsince_status=diff\\b/.test(text) || (/^since\\s+s[0-9a-f]+:/m.test(text) && !isNoChange);
     const reindexed = sinceStatus === 'reindexed' || (typeof sc?.tree_diff === 'string' && /^reindexed:/m.test(sc.tree_diff)) || /^reindexed:/m.test(text);
-    const sinceMatch = /^since\\s+(s[0-9a-f]+):/m.exec(text) || /\\bsince=(s[0-9a-f]+)\\b/.exec(text);
+    const sinceMatch = /^since\\s+(s[0-9a-f]+):/m.exec(text) || /\\bsince=(s[0-9a-f]+)\\b/.exec(text) || noChangeMatch;
     const baselineId = (typeof sc?.since === 'string' && sc.since) || (sinceMatch ? sinceMatch[1] : '');
     const prev = windowRowCaches.get(cacheKey);
     const baselineMatches = Boolean(prev && prev.rows.size > 0 && baselineId && prev.snapshotId === baselineId);
     if ((isDiff || isNoChange) && !reindexed && !baselineMatches) {
       windowRowCaches.delete(cacheKey);
-      return { snapshotId, rows: new Map(), baselineMismatch: true };
+      return { snapshotId, rows: new Map(), baselineMismatch: true, unchangedFrom: new Set() };
     }
     let rows;
+    const unchangedFrom = new Set();
     if (isNoChange && baselineMatches) {
       rows = new Map(prev.rows);
+      if (prev.unchangedFrom) {
+        for (const id of Array.from(prev.unchangedFrom).slice(-15)) {
+          unchangedFrom.add(id);
+        }
+      }
+      unchangedFrom.add(baselineId);
     } else {
       rows = (isDiff && !reindexed && baselineMatches) ? new Map(prev.rows) : new Map();
       for (const line of text.split('\\n')) {
@@ -305,30 +472,45 @@ const bridgeBytecode = compiler.compile(`(() => {
             continue;
           }
         }
-        const match = /^\\s*(?:([-+~])\\s+)?\\[(\\d+)\\]\\s+([^\\s"]+)(?:\\s+("(?:[^"\\\\]|\\\\.)*"))?(?:\\s+=\\s+(?:"(?:[^"\\\\]|\\\\.)*"|[^\\s()\\[\\]]+))?(?:\\s+\\(([^()\\n]*(?:\\([^()\\n]*\\)[^()\\n]*)*)\\))?(?=\\s|$)/.exec(line);
+        const match = /^\\s*(?:([-+~])\\s+)?\\[(\\d+)\\]\\*?\\s+([^\\s"=(\\[\\]]+(?:\\s+(?:menu\\s+item|button|box|item|tab|bar|cell|text))?)(?:\\s+("(?:[^"\\\\]|\\\\.)*"))?(?:\\s+=\\s+("(?:[^"\\\\]|\\\\.)*"|[^\\s()\\[\\]]+))?(?:\\s+\\(([^()\\n]*(?:\\([^()\\n]*\\)[^()\\n]*)*)\\))?(?=\\s|$)/.exec(line);
         if (!match) continue;
         if (isDiff && match[1] === '-') {
           rows.delete(match[2]);
           continue;
         }
-        rows.set(match[2], { role: match[3], quotedName: match[4] || '', desc: match[5] ? match[5].trim() : '' });
+        let elemId = '';
+        const tail = line.slice(match[0].length);
+        const attrBracketIdx = tail.indexOf('[');
+        if (attrBracketIdx >= 0) {
+          const idMatch = /(?:\\[|\\s)id=(?:"((?:[^"\\\\]|\\\\.)*)"|([^\\]\\n]+?))(?=\\s+(?:actions|help|placeholder|role_desc|subrole|focused|disabled|selected|checked|expanded|bounds|frame|value|class|automation_id|url|title)=|\\s*\\]|$)/.exec(tail.slice(attrBracketIdx));
+          if (idMatch) elemId = (idMatch[1] !== undefined ? idMatch[1] : idMatch[2]).trim();
+        }
+        const rawVal = match[5] || '';
+        const quotedValue = rawVal ? (rawVal.startsWith('"') ? rawVal : stringify(rawVal)) : '';
+        rows.set(match[2], { role: match[3], quotedName: match[4] || '', quotedValue, desc: match[6] ? match[6].trim() : '', elemId });
       }
     }
     if (!isFullTreeRead || rows.size === 0) {
       windowRowCaches.delete(cacheKey);
     } else if (snapshotId) {
-      windowRowCaches.set(cacheKey, { snapshotId, rows: new Map(rows), autoDiffEpoch: turnEpoch });
+      const prevDelivered = Boolean(baselineMatches && prev && prev.deliveredToModel === true);
+      const isFullOrReindexed = !(isDiff || isNoChange) || reindexed;
+      const fitsModelTextCap = utf8ByteLength(text) <= maxReturnedText;
+      const canDeliverComplete = Boolean((isFullOrReindexed || prevDelivered) && fitsModelTextCap);
+      const deliveryText = canDeliverComplete ? text : '';
+      const deliveredToModel = Boolean(isNoChange && prevDelivered);
+      windowRowCaches.set(cacheKey, { snapshotId, rows: new Map(rows), deliveredToModel, canDeliverComplete, deliveryText, unchangedFrom: new Set(unchangedFrom) });
     }
-    return { snapshotId, rows, baselineMismatch: false };
+    return { snapshotId, rows, baselineMismatch: false, unchangedFrom };
   };
-  const resolveWindowTarget = (snapshotId, rows, targetOrRole, name) => {
-    if (!snapshotId) throw new Error('Window snapshot_id unavailable; observe again.');
+  const resolveWindowTarget = (snapshotId, rows, targetOrRole, name, unchangedFrom) => {
+    if (!snapshotId) throw new Error("Window snapshot_id unavailable; observe again (if this window has no accessibility tree, click logical screenshot coordinates with v.click({x, y}) or send keys with v.press('escape')/'return').");
     if (name === undefined && isExplicitWindowToken(targetOrRole)) {
       const trimmed = targetOrRole.trim();
       const colon = trimmed.indexOf(':');
       const tokSnap = trimmed.slice(0, colon);
       const tokIdx = trimmed.slice(colon + 1);
-      if (tokSnap !== snapshotId) {
+      if (tokSnap !== snapshotId && !(unchangedFrom && unchangedFrom.has(tokSnap))) {
         throw new Error('Element token ' + trimmed + ' belongs to snapshot ' + tokSnap + ', not current ' + snapshotId + '; observe again or use an index from the latest v.text.');
       }
       targetOrRole = tokIdx;
@@ -339,32 +521,52 @@ const bridgeBytecode = compiler.compile(`(() => {
         const candidates = [];
         for (const [id, entry] of rows.entries()) {
           if (candidates.length >= 20) break;
-          const label = entry.quotedName || (entry.desc ? '(' + entry.desc + ')' : '');
+          const label = entry.quotedName || (entry.desc ? '(' + entry.desc + ')' : (entry.elemId ? '[id=' + entry.elemId + ']' : (entry.quotedValue ? '= ' + entry.quotedValue : '')));
           candidates.push('[' + id + '] ' + entry.role + (label ? ' ' + label : ''));
         }
         throw new Error('No control with index [' + idx + '] in current window observation; inspect v.text or call v.observe().' + formatCandidates(candidates));
       }
       return snapshotId + ':' + idx;
     }
-    const matched = [];
-    const untitledDescMatched = [];
-    const titledDescMatched = [];
     const candidates = [];
     const wanted = stringify(name);
     const wantedDesc = typeof name === 'string' ? name : '';
-    for (const [id, entry] of rows.entries()) {
-      const hasQuoted = Boolean(entry.quotedName && entry.quotedName !== '""');
-      const display = hasQuoted ? entry.quotedName : (entry.desc ? stringify(entry.desc) : entry.quotedName);
-      if (candidates.length < 500 && display) candidates.push(entry.role + ' ' + display);
-      if (entry.role === targetOrRole) {
+    const collectMatches = matchRole => {
+      const matched = [];
+      const untitledDescMatched = [];
+      const titledDescMatched = [];
+      const idMatched = [];
+      const valueMatched = [];
+      for (const [id, entry] of rows.entries()) {
+        if (!matchRole(entry.role)) continue;
+        const hasQuoted = Boolean(entry.quotedName && entry.quotedName !== '""');
         if (entry.quotedName === wanted) matched.push(id);
         else if (wantedDesc && entry.desc === wantedDesc) {
           if (!hasQuoted) untitledDescMatched.push(id);
           else titledDescMatched.push(id);
+        } else if (wantedDesc && entry.elemId && entry.elemId === wantedDesc) {
+          idMatched.push(id);
+        } else if (entry.quotedValue && entry.quotedValue === wanted) {
+          valueMatched.push(id);
         }
       }
+      if (matched.length > 0) return matched;
+      if (untitledDescMatched.length > 0) return untitledDescMatched;
+      if (titledDescMatched.length > 0) return titledDescMatched;
+      if (idMatched.length > 0) return idMatched;
+      return valueMatched;
+    };
+    for (const [, entry] of rows.entries()) {
+      const hasQuoted = Boolean(entry.quotedName && entry.quotedName !== '""');
+      const display = hasQuoted ? entry.quotedName : (entry.desc ? stringify(entry.desc) : (entry.elemId ? stringify(entry.elemId) : (entry.quotedValue || entry.quotedName)));
+      if (candidates.length < 500 && display) candidates.push(entry.role + ' ' + display);
     }
-    const resolved = matched.length > 0 ? matched : (untitledDescMatched.length > 0 ? untitledDescMatched : titledDescMatched);
+    // Always try exact role match first; only fall back to canonical cross-OS
+    // role aliases when exact role match finds 0 controls.
+    let resolved = collectMatches(role => role === targetOrRole);
+    if (resolved.length === 0) {
+      resolved = collectMatches(role => rolesMatchAlias(targetOrRole, role));
+    }
     if (resolved.length !== 1) {
       const ranked = rankCandidates(candidates, targetOrRole, name);
       throw new Error((resolved.length > 1 ? 'Several controls match ' : 'No control matches ') + targetOrRole + ' ' + wanted + '; copy the role and the quoted name exactly from v.text.' + formatCandidates(ranked));
@@ -484,8 +686,9 @@ const bridgeBytecode = compiler.compile(`(() => {
           return {target: ui.ref(snapshot, roleOrRef, nameOrValues), values: maybeValues};
         }),
         press: key => act('press_key', () => {
-          if (typeof key !== 'string' || !key) throw new Error('press requires a non-empty key name');
-          return {key};
+          const normalized = normalizePageKey(key);
+          if (!normalized) throw new Error('press requires a non-empty key name');
+          return {key: normalized};
         }),
         scroll: (deltaY = 500) => act('mouse_wheel', () => {
           if (deltaY && typeof deltaY === 'object') {
@@ -635,13 +838,17 @@ const bridgeBytecode = compiler.compile(`(() => {
         throw new Error('A window requires positive numeric process and window identifiers');
       const cacheKey = pid + ':' + window_id;
       const prefix = 'window_id=' + window_id + ' pid=' + pid + ' ';
+      const invalidateDeliveredCache = () => {
+        const entry = windowRowCaches.get(cacheKey);
+        if (entry) entry.deliveredToModel = false;
+      };
       const hydrateView = async (result, revision, fallbackOpts, isFullTreeRead = true) => {
         const state = result.content?.find(part => part.type === 'text' && part.text.startsWith(prefix));
         if (!state) {
           if (!isFullTreeRead) windowRowCaches.delete(cacheKey);
-          return view(result, revision, { snapshotId: '', rows: new Map(), baselineMismatch: false });
+          return view(result, revision, { snapshotId: '', rows: new Map(), baselineMismatch: false, unchangedFrom: new Set() });
         }
-        const parsed = parseWindowView(cacheKey, result, state.text, isFullTreeRead, owner);
+        const parsed = parseWindowView(cacheKey, result, state.text, isFullTreeRead);
         if (parsed.baselineMismatch) {
           const priorImages = Array.isArray(result.content) ? result.content.filter(part => part && part.type === 'image') : [];
           const fullPending = c.get_window_state({...(fallbackOpts || {}), pid, window_id});
@@ -662,10 +869,36 @@ const bridgeBytecode = compiler.compile(`(() => {
             mergedResult._meta = {...result._meta, ...(mergedResult._meta && typeof mergedResult._meta === 'object' ? mergedResult._meta : {})};
           }
           const fullState = mergedResult.content.find(part => part.type === 'text' && part.text.startsWith(prefix));
-          const fullParsed = fullState ? parseWindowView(cacheKey, mergedResult, fullState.text, true, owner) : { snapshotId: '', rows: new Map(), baselineMismatch: false };
+          const fullParsed = fullState ? parseWindowView(cacheKey, mergedResult, fullState.text, true) : { snapshotId: '', rows: new Map(), baselineMismatch: false, unchangedFrom: new Set() };
           return view(mergedResult, fullRevision, fullParsed);
         }
         return view(result, revision, parsed);
+      };
+      const dispatchWindowCall = async (method, buildArgs) => {
+        const args = buildArgs();
+        invalidateDeliveredCache();
+        const pending = c[method](args);
+        const nextRevision = revisions.computer;
+        let res;
+        try {
+          res = await pending;
+        } catch (error) {
+          await attachViewContext(error, async () => {
+            const fresh = await c.get_window_state({pid, window_id});
+            return textOf(fresh);
+          });
+        }
+        return hydrateView(res, nextRevision);
+      };
+      const assertBoundWindowTarget = obj => {
+        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return;
+        if (obj.pid !== undefined && obj.pid !== pid) {
+          throw new Error('Target pid ' + obj.pid + ' does not match window pid ' + pid);
+        }
+        const targetWid = obj.window_id !== undefined ? obj.window_id : obj.windowId;
+        if (targetWid !== undefined && targetWid !== window_id) {
+          throw new Error('Target window_id ' + targetWid + ' does not match window ' + window_id);
+        }
       };
       const observe = async opts => {
         const extra = opts && typeof opts === 'object' ? {...opts} : {};
@@ -685,15 +918,59 @@ const bridgeBytecode = compiler.compile(`(() => {
         const canAutoDiff = !forceFull &&
           extra.since === undefined &&
           !isFiltered &&
-          Boolean(cached && cached.autoDiffEpoch === owner && cached.rows.size > 0);
+          Boolean(cached && cached.deliveredToModel === true && cached.rows.size > 0);
         if (canAutoDiff) extra.since = 'latest';
         const fallbackOpts = extra.include_screenshot === true ? {include_screenshot: true} : null;
         const pending = c.get_window_state({...extra, pid, window_id});
         const revision = revisions.computer;
         return hydrateView(await pending, revision, fallbackOpts, !isFiltered);
       };
-      const screenshot = () => c.get_window_state({pid, window_id, include_screenshot: true, include_accessibility_tree: false, display_only: true});
-      const bringToFront = () => c.bring_to_front({pid, window_id});
+      const screenshot = () => c.get_window_state({pid, window_id, include_screenshot: true, include_accessibility_tree: false});
+      const bringToFront = async () => {
+        if (isDarwin) {
+          return c.bring_to_front({pid, window_id});
+        }
+        if (platform === 'windows') {
+          return Object.freeze({
+            ok: true,
+            background_only: true,
+            pid,
+            window_id,
+            windowId: window_id,
+            content: [{type: 'text', text: 'Windows desktop inputs run in the background without bringing windows to the front; proceed with v.observe(), v.click(), v.type(), or v.hotkey() directly.'}],
+          });
+        }
+        if (platform === 'linux') {
+          const unsupported = () => Object.freeze({
+            ok: false,
+            supported: false,
+            pid,
+            window_id,
+            windowId: window_id,
+            content: [{type: 'text', text: 'Window focusing is unavailable on this desktop; act directly on the window or use ui.computer tools.'}],
+          });
+          if (linuxBringToFrontMethod === 'none') return unsupported();
+          if (linuxBringToFrontMethod === 'bring_to_front') return c.bring_to_front({pid, window_id});
+          if (linuxBringToFrontMethod === 'focus_window') return c.focus_window({pid, window_id});
+          try {
+            const out = await c.bring_to_front({pid, window_id});
+            linuxBringToFrontMethod = 'bring_to_front';
+            return out;
+          } catch (error) {
+            if (!isUnavailableMethodError(error)) throw error;
+          }
+          try {
+            const out = await c.focus_window({pid, window_id});
+            linuxBringToFrontMethod = 'focus_window';
+            return out;
+          } catch (error) {
+            if (!isUnavailableMethodError(error)) throw error;
+            linuxBringToFrontMethod = 'none';
+            return unsupported();
+          }
+        }
+        return c.bring_to_front({pid, window_id});
+      };
       const view = (result, revision, parsed) => {
         const parts = Array.isArray(result.content) ? result.content : [];
         const stateIndex = parts.findIndex(part => part.type === 'text' && part.text.startsWith(prefix));
@@ -708,20 +985,6 @@ const bridgeBytecode = compiler.compile(`(() => {
             text += '\\n\\n' + notes.join('\\n');
           }
         }
-        const dispatchWindowCall = async (method, buildArgs) => {
-          const pending = c[method](buildArgs());
-          const nextRevision = revisions.computer;
-          let res;
-          try {
-            res = await pending;
-          } catch (error) {
-            await attachViewContext(error, async () => {
-              const fresh = await c.get_window_state({pid, window_id});
-              return textOf(fresh);
-            });
-          }
-          return hydrateView(res, nextRevision);
-        };
         const send = async (method, buildArgs) => {
           if (revision !== revisions.computer) throw new Error('Window observation expired; observe again');
           return dispatchWindowCall(method, buildArgs);
@@ -730,6 +993,32 @@ const bridgeBytecode = compiler.compile(`(() => {
         // on snapshot element_tokens, so chaining await v.hotkey(...) then
         // await v.press(...) without reassigning v stays valid.
         const sendKey = (method, buildArgs) => dispatchWindowCall(method, buildArgs);
+        const runRepeatedKey = async (method, args, repeatCount) => {
+          if (repeatCount <= 1) return sendKey(method, () => args);
+          if (platform === 'linux') {
+            let nextView;
+            for (let i = 0; i < repeatCount; i++) {
+              nextView = await sendKey(method, () => args);
+            }
+            return nextView;
+          }
+          let remaining = repeatCount;
+          let nextView;
+          while (remaining > 0) {
+            const batchLen = Math.min(remaining, 20);
+            const actions = Array.from({length: batchLen}, () => ({tool: method, ...args}));
+            nextView = await sendKey('run_actions', () => ({actions}));
+            remaining -= batchLen;
+          }
+          return nextView;
+        };
+        const parseRepeatCount = raw => {
+          if (raw === undefined) return 1;
+          if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+            throw new Error('press repeat count must be a finite number between 1 and 50');
+          }
+          return Math.min(50, Math.max(1, Math.trunc(raw)));
+        };
         const parseCoordTarget = target => {
           if (Array.isArray(target) && target.length === 2 && typeof target[0] === 'number' && typeof target[1] === 'number') {
             if (!Number.isFinite(target[0]) || !Number.isFinite(target[1]) || target[0] < 0 || target[1] < 0)
@@ -754,13 +1043,13 @@ const bridgeBytecode = compiler.compile(`(() => {
           const coords = parseCoordTarget(item);
           if (coords) return {tool: 'click', pid, window_id, x: coords.x, y: coords.y};
           if (isNumericIndex(item)) {
-            return {tool: 'click', pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, item)};
+            return {tool: 'click', pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, item, undefined, parsed.unchangedFrom)};
           }
           if (Array.isArray(item) && item.length === 2 && typeof item[0] === 'string') {
-            return {tool: 'click', pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, item[0], item[1])};
+            return {tool: 'click', pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, item[0], item[1], parsed.unchangedFrom)};
           }
           if (item && typeof item === 'object' && !Array.isArray(item) && typeof item.role === 'string') {
-            return {tool: 'click', pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, item.role, item.name)};
+            return {tool: 'click', pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, item.role, item.name, parsed.unchangedFrom)};
           }
           throw new Error('clickMany target must be a numeric index, [role, name], {role, name}, {x, y}, or [x, y]');
         };
@@ -795,11 +1084,14 @@ const bridgeBytecode = compiler.compile(`(() => {
           ...result,
           pid,
           window_id,
+          windowId: window_id,
           text,
           observe,
           screenshot,
+          capture: screenshot,
           bringToFront,
           bring_to_front: bringToFront,
+          raiseToFront: bringToFront,
           click: (roleOrIdx, nameOrOpts, maybeOpts) => send('click', () => {
             if (isRoleNameTuple(roleOrIdx)) {
               maybeOpts = nameOrOpts;
@@ -821,8 +1113,8 @@ const bridgeBytecode = compiler.compile(`(() => {
             const args = coords
               ? {pid, window_id, x: coords.x, y: coords.y}
               : {pid, window_id, element_token: byDirect
-                  ? resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx)
-                  : resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, nameOrOpts)};
+                  ? resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, undefined, parsed.unchangedFrom)
+                  : resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, nameOrOpts, parsed.unchangedFrom)};
             if (visual !== undefined) args.visual = visual;
             if (delivery_mode !== undefined) args.delivery_mode = delivery_mode;
             return args;
@@ -832,27 +1124,69 @@ const bridgeBytecode = compiler.compile(`(() => {
             if (nameOrValue === undefined && maybeValue === undefined && typeof roleOrIdx === 'string') {
               return sendKey('type_text', () => ({pid, window_id, text: roleOrIdx}));
             }
+            if (
+              maybeValue === undefined &&
+              roleOrIdx &&
+              typeof roleOrIdx === 'object' &&
+              !Array.isArray(roleOrIdx) &&
+              typeof roleOrIdx.element_token === 'string'
+            ) {
+              return send('type_text', () => {
+                assertBoundWindowTarget(roleOrIdx);
+                const rawText = nameOrValue !== undefined ? nameOrValue : roleOrIdx.text;
+                if (rawText === undefined) throw new Error('type requires text');
+                return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx.element_token, undefined, parsed.unchangedFrom), text: String(rawText)};
+              });
+            }
+            if (
+              maybeValue === undefined &&
+              roleOrIdx &&
+              typeof roleOrIdx === 'object' &&
+              !Array.isArray(roleOrIdx) &&
+              typeof roleOrIdx.role !== 'string'
+            ) {
+              const hasWindowFields = 'pid' in roleOrIdx || 'window_id' in roleOrIdx || 'windowId' in roleOrIdx;
+              if (nameOrValue === undefined && typeof roleOrIdx.text === 'string') {
+                return sendKey('type_text', () => {
+                  assertBoundWindowTarget(roleOrIdx);
+                  return {pid, window_id, text: roleOrIdx.text};
+                });
+              }
+              if (hasWindowFields) {
+                return sendKey('type_text', () => {
+                  if (nameOrValue === undefined) throw new Error('type requires text');
+                  assertBoundWindowTarget(roleOrIdx);
+                  return {pid, window_id, text: String(nameOrValue)};
+                });
+              }
+            }
             return send('type_text', () => {
               if (isRoleNameTuple(roleOrIdx) && maybeValue === undefined) {
                 if (nameOrValue === undefined) throw new Error('type requires text');
-                return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx[0], roleOrIdx[1]), text: String(nameOrValue)};
+                return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx[0], roleOrIdx[1], parsed.unchangedFrom), text: String(nameOrValue)};
+              }
+              if (maybeValue === undefined && roleOrIdx && typeof roleOrIdx === 'object' && !Array.isArray(roleOrIdx) && typeof roleOrIdx.role === 'string') {
+                assertBoundWindowTarget(roleOrIdx);
+                const rawText = nameOrValue !== undefined ? nameOrValue : roleOrIdx.text;
+                if (rawText === undefined) throw new Error('type requires text');
+                return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx.role, roleOrIdx.name, parsed.unchangedFrom), text: String(rawText)};
               }
               if (maybeValue === undefined && (isNumericIndex(roleOrIdx) || isExplicitWindowToken(roleOrIdx))) {
                 if (nameOrValue === undefined) throw new Error('type requires text');
-                return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx), text: String(nameOrValue)};
+                return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, undefined, parsed.unchangedFrom), text: String(nameOrValue)};
               }
               if (maybeValue === undefined) throw new Error('type requires text');
-              return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, nameOrValue), text: String(maybeValue)};
+              return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, nameOrValue, parsed.unchangedFrom), text: String(maybeValue)};
             });
           },
           setValue: (roleOrIdx, nameOrValue, maybeValue) => send('set_value', () => {
             if (isRoleNameTuple(roleOrIdx) && maybeValue === undefined) {
-              return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx[0], roleOrIdx[1]), value: nameOrValue};
+              return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx[0], roleOrIdx[1], parsed.unchangedFrom), value: nameOrValue};
             }
             if (maybeValue === undefined && (isNumericIndex(roleOrIdx) || isExplicitWindowToken(roleOrIdx))) {
-              return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx), value: nameOrValue};
+              return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, undefined, parsed.unchangedFrom), value: nameOrValue};
             }
-            return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, nameOrValue), value: maybeValue};
+            return {pid, window_id, element_token: resolveWindowTarget(parsed.snapshotId, parsed.rows, roleOrIdx, nameOrValue, parsed.unchangedFrom), value: maybeValue};
           }),
           paste: async text => {
             const payload = String(text);
@@ -862,16 +1196,24 @@ const bridgeBytecode = compiler.compile(`(() => {
               const prior = await c.clipboard_read({});
               const sc = prior && typeof prior.structuredContent === 'object' ? prior.structuredContent : null;
               // Only use clipboard_write + paste hotkey when clipboard_read
-              // confirms plain text we can faithfully restore; otherwise fall
-              // back to type_text so non-text (image/file) clipboards are never
-              // clobbered.
-              if (sc && typeof sc.text === 'string' && sc.text.length > 0 && sc.has_image !== true && sc.is_text !== false) {
+              // confirms plain text (or an explicitly empty clipboard with
+              // is_text: true or types: []) that we can faithfully restore;
+              // otherwise fall back to type_text so non-text (image/file)
+              // clipboards are never clobbered.
+              if (
+                sc &&
+                typeof sc.text === 'string' &&
+                sc.has_image !== true &&
+                sc.is_text !== false &&
+                (sc.text.length > 0 || sc.is_text === true || (Array.isArray(sc.types) && sc.types.length === 0))
+              ) {
                 previous = sc.text;
                 canPreserveClipboard = true;
               }
             } catch {
               canPreserveClipboard = false;
             }
+            invalidateDeliveredCache();
             if (!canPreserveClipboard) {
               const typedResult = await c.type_text({pid, window_id, text: payload});
               return hydrateView(typedResult, revisions.computer);
@@ -893,20 +1235,74 @@ const bridgeBytecode = compiler.compile(`(() => {
             return hydrateView(pastedResult, revisions.computer);
           },
           press: (keyOrObj, ...rest) => {
-            if (keyOrObj && typeof keyOrObj === 'object' && !Array.isArray(keyOrObj) && typeof keyOrObj.key === 'string') {
-              return sendKey('press_key', () => (keyOrObj.modifiers ? {pid, window_id, key: keyOrObj.key, modifiers: keyOrObj.modifiers} : {pid, window_id, key: keyOrObj.key}));
+            if (
+              rest.length >= 1 &&
+              !Array.isArray(rest[0]) &&
+              (typeof keyOrObj === 'number' ||
+                isExplicitWindowToken(keyOrObj) ||
+                (typeof keyOrObj === 'string' && /^\\d+$/.test(keyOrObj) && rest[0] && typeof rest[0] === 'object' && (typeof rest[0].key === 'string' || Array.isArray(rest[0].keys))) ||
+                (keyOrObj && typeof keyOrObj === 'object' && !Array.isArray(keyOrObj) && keyOrObj.key === undefined && keyOrObj.keys === undefined))
+            ) {
+              assertBoundWindowTarget(keyOrObj);
+              keyOrObj = rest.shift();
+            }
+            const invalidKeyErr = () => new Error("press requires a key string like v.press('return') or v.press('" + pasteModifier + "+a')");
+            if (typeof keyOrObj === 'string' && rest.length === 1 && rest[0] && typeof rest[0] === 'object' && !Array.isArray(rest[0])) {
+              keyOrObj = {...rest[0], key: keyOrObj};
+              rest = [];
+            }
+            if (keyOrObj && typeof keyOrObj === 'object' && !Array.isArray(keyOrObj)) {
+              assertBoundWindowTarget(keyOrObj);
+              const repeatCount = parseRepeatCount(keyOrObj.n !== undefined ? keyOrObj.n : keyOrObj.repeat);
+              if (Array.isArray(keyOrObj.keys)) {
+                const keys = normalizeDesktopChord(keyOrObj.keys);
+                if (!keys.length || keys.some(k => !k)) throw invalidKeyErr();
+                return runRepeatedKey('hotkey', {pid, window_id, keys}, repeatCount);
+              }
+              if (typeof keyOrObj.key !== 'string' || (keyOrObj.key !== ' ' && !keyOrObj.key.trim())) {
+                throw invalidKeyErr();
+              }
+              const parts = keyOrObj.key === ' ' ? ['space'] : splitKeyCombo(keyOrObj.key);
+              const mods = Array.isArray(keyOrObj.modifiers) ? keyOrObj.modifiers.filter(m => typeof m === 'string' && m.trim()) : [];
+              if (parts.length >= 2) {
+                const keys = normalizeDesktopChord([...mods, ...parts]);
+                if (!keys.length || keys.some(k => !k)) throw invalidKeyErr();
+                return runRepeatedKey('hotkey', {pid, window_id, keys}, repeatCount);
+              }
+              if (mods.length > 0) {
+                const normMods = normalizeDesktopChord(mods);
+                const normKey = normalizeDesktopKey(parts[0], true);
+                if (!normKey || normMods.some(m => !m)) throw invalidKeyErr();
+                return runRepeatedKey('press_key', {pid, window_id, key: normKey, modifiers: normMods}, repeatCount);
+              }
+              const normKey = normalizeDesktopKey(parts[0], false);
+              if (!normKey) throw invalidKeyErr();
+              return runRepeatedKey('press_key', {pid, window_id, key: normKey}, repeatCount);
             }
             if (rest.length === 1 && Array.isArray(rest[0])) {
-              return sendKey('press_key', () => ({pid, window_id, key: keyOrObj, modifiers: rest[0]}));
+              if (typeof keyOrObj !== 'string') throw invalidKeyErr();
+              const normKey = normalizeDesktopKey(keyOrObj, true);
+              const normMods = normalizeDesktopChord(rest[0]);
+              if (!normKey || normMods.some(m => !m)) throw invalidKeyErr();
+              return sendKey('press_key', () => ({pid, window_id, key: normKey, modifiers: normMods}));
             }
             if (rest.length >= 1 && typeof keyOrObj === 'string' && rest.every(x => typeof x === 'string')) {
-              return sendKey('hotkey', () => ({pid, window_id, keys: [keyOrObj, ...rest]}));
+              const keys = normalizeDesktopChord([keyOrObj, ...rest]);
+              if (!keys.length || keys.some(k => !k)) throw invalidKeyErr();
+              return sendKey('hotkey', () => ({pid, window_id, keys}));
             }
-            if (typeof keyOrObj === 'string' && keyOrObj.includes('+')) {
+            if (typeof keyOrObj !== 'string') throw invalidKeyErr();
+            if (keyOrObj.includes('+')) {
               const parts = splitKeyCombo(keyOrObj);
-              if (parts.length >= 2) return sendKey('hotkey', () => ({pid, window_id, keys: parts}));
+              if (parts.length >= 2) {
+                const keys = normalizeDesktopChord(parts);
+                if (!keys.length || keys.some(k => !k)) throw invalidKeyErr();
+                return sendKey('hotkey', () => ({pid, window_id, keys}));
+              }
             }
-            return sendKey('press_key', () => ({pid, window_id, key: keyOrObj}));
+            const normKey = normalizeDesktopKey(keyOrObj, false);
+            if (!normKey) throw invalidKeyErr();
+            return sendKey('press_key', () => ({pid, window_id, key: normKey}));
           },
           hotkey: (...args) => sendKey('hotkey', () => {
             let keys = args[0];
@@ -914,19 +1310,33 @@ const bridgeBytecode = compiler.compile(`(() => {
               keys = args;
             } else if (typeof keys === 'string' && keys.includes('+')) {
               keys = splitKeyCombo(keys);
-            } else if (keys && typeof keys === 'object' && !Array.isArray(keys) && Array.isArray(keys.keys)) {
-              keys = keys.keys;
+            } else if (keys && typeof keys === 'object' && !Array.isArray(keys)) {
+              assertBoundWindowTarget(keys);
+              if (Array.isArray(keys.keys)) keys = keys.keys;
+              else if (typeof keys.key === 'string') keys = splitKeyCombo(keys.key);
             }
-            return {pid, window_id, keys};
+            if (!Array.isArray(keys) || keys.length === 0 || !keys.every(k => typeof k === 'string')) {
+              throw new Error("hotkey requires an array of key strings, e.g. v.hotkey(['" + pasteModifier + "', 's'])");
+            }
+            const normalized = normalizeDesktopChord(keys);
+            if (normalized.some(k => !k)) {
+              throw new Error("hotkey requires non-empty key strings, e.g. v.hotkey(['" + pasteModifier + "', 's'])");
+            }
+            return {pid, window_id, keys: normalized};
           }),
         });
       };
       const unread = () => { throw new Error('Read the window first: let v = await ui.window(pid, window_id).observe()'); };
       return Object.freeze({
+        pid,
+        window_id,
+        windowId: window_id,
         observe,
         screenshot,
+        capture: screenshot,
         bringToFront,
         bring_to_front: bringToFront,
+        raiseToFront: bringToFront,
         get text() { return unread(); },
         get click() { return unread(); },
         get clickMany() { return unread(); },
@@ -992,11 +1402,28 @@ const bridgeBytecode = compiler.compile(`(() => {
         });
         return sorted[0] || null;
       };
-      const normalizeAppName = value => String(value || '').trim().toLowerCase().replace(/\\.app$/i, '').replace(/[\\s_-]+/g, '');
+      const genericWrapperHosts = new Set([
+        'applicationframehost',
+        'powershell',
+        'pwsh',
+        'python',
+        'python3',
+        'pythonw',
+        'javaw',
+        'java',
+        'wscript',
+        'cscript',
+        'mshta',
+      ]);
+      const normalizeAppName = value => String(value || '').trim().toLowerCase().replace(/\\.(?:app|exe)$/i, '').replace(/[\\s_-]+/g, '');
       const targetNorm = normalizeAppName(target);
       const matchAppWindow = list => {
         if (!Array.isArray(list)) return null;
-        const exact = list.filter(w => String(w.app_name || '').trim().toLowerCase() === targetLower);
+        const exact = list.filter(w => {
+          const appName = String(w.app_name || '').trim().toLowerCase();
+          if (!appName) return false;
+          return appName === targetLower || (targetNorm.length >= 2 && normalizeAppName(appName) === targetNorm);
+        });
         if (exact.length) return sortBestWindow(exact);
         const partial = list.filter(w => {
           const appName = String(w.app_name || '').trim().toLowerCase();
@@ -1004,7 +1431,28 @@ const bridgeBytecode = compiler.compile(`(() => {
           if (appName.includes(targetLower)) return true;
           return targetNorm.length >= 2 && normalizeAppName(appName).includes(targetNorm);
         });
-        return sortBestWindow(partial);
+        if (partial.length) return sortBestWindow(partial);
+        // Only fall back to window titles when app_name misses:
+        // - Exact title match on all OSes (never hijacks e.g. VS Code "notes.md — repo").
+        // - Substring title match on non-Darwin ONLY for generic wrapper hosts
+        //   (e.g. WinForms powershell.exe, UWP ApplicationFrameHost, GTK python3).
+        const titleExact = list.filter(w => {
+          const title = String(w.title || '').trim().toLowerCase();
+          if (!title) return false;
+          return title === targetLower || (targetNorm.length >= 2 && normalizeAppName(title) === targetNorm);
+        });
+        if (titleExact.length) return sortBestWindow(titleExact);
+        if (!isDarwin) {
+          const titlePartial = list.filter(w => {
+            if (!genericWrapperHosts.has(normalizeAppName(w.app_name))) return false;
+            const title = String(w.title || '').trim().toLowerCase();
+            if (!title) return false;
+            if (title.includes(targetLower)) return true;
+            return targetNorm.length >= 2 && normalizeAppName(title).includes(targetNorm);
+          });
+          if (titlePartial.length) return sortBestWindow(titlePartial);
+        }
+        return null;
       };
       let pid = 0;
       let currentWindowId = 0;
@@ -1175,9 +1623,7 @@ const bridgeBytecode = compiler.compile(`(() => {
         }
         return observe();
       };
-      const actOnApp = async (method, args) => {
-        const v = await ensureView();
-        const next = await v[method](...args);
+      const recordAppActionResult = next => {
         const nextModal = extractModalWindowId(next);
         if (nextModal > 0 && nextModal !== currentWindowId) {
           modalWindowId = nextModal;
@@ -1205,16 +1651,24 @@ const bridgeBytecode = compiler.compile(`(() => {
         }
         return next;
       };
+      const actOnApp = async (method, args) => {
+        const v = await ensureView();
+        return recordAppActionResult(await v[method](...args));
+      };
+      const screenshot = () => runWithAppWindow(0, (p, w) => ui.window(p, w).screenshot());
       const bringToFront = () => runWithAppWindow(0, (p, w) => ui.window(p, w).bringToFront());
-      return Object.freeze({
+      const handle = Object.freeze({
         get pid() { return pid; },
         get windowId() { return currentWindowId; },
+        get window_id() { return currentWindowId; },
         windows: () => c.list_windows({pid}),
         window: (wid) => ui.window(pid, wid ?? currentWindowId),
         observe,
-        screenshot: () => runWithAppWindow(0, (p, w) => ui.window(p, w).screenshot()),
+        screenshot,
+        capture: screenshot,
         bringToFront,
         bring_to_front: bringToFront,
+        raiseToFront: bringToFront,
         click: (...args) => actOnApp('click', args),
         clickMany: (...args) => actOnApp('clickMany', args),
         type: (...args) => actOnApp('type', args),
@@ -1223,10 +1677,15 @@ const bridgeBytecode = compiler.compile(`(() => {
         press: (...args) => actOnApp('press', args),
         hotkey: (...args) => actOnApp('hotkey', args),
       });
+      appHandleLastView.set(handle, () => lastView);
+      return handle;
     },
     help(topic = "") {
       if (typeof topic !== 'string' || topic.length > 256) throw new Error('UI help requires a topic');
-      return call(owner, 'help', topic, {});
+      return call(owner, 'help', topic, {}).then(res => {
+        if (owner === epoch) lastHelpValue = res;
+        return res;
+      });
     },
     emit(value) {
       if (owner !== epoch || !active || completed) throw new Error('UI execution is not active');
@@ -1242,17 +1701,6 @@ const bridgeBytecode = compiler.compile(`(() => {
   // Scripts habitually log. Console lines join this execution's output within
   // a quarter of its byte budget, so a log never crowds out the return value;
   // later lines are dropped instead of failing the script.
-  const utf8Bytes = text => {
-    let size = 0;
-    for (let i = 0; i < text.length; i++) {
-      const code = text.charCodeAt(i);
-      if (code < 0x80) size += 1;
-      else if (code < 0x800) size += 2;
-      else if (code >= 0xd800 && code < 0xdc00 && i + 1 < text.length) { size += 4; i++; }
-      else size += 3;
-    }
-    return size;
-  };
   let consoleBytes = 0;
   const log = (...values) => {
     if (!active || completed) return;
@@ -1261,7 +1709,7 @@ const bridgeBytecode = compiler.compile(`(() => {
       if (value instanceof Error) return errorText(value);
       try { return stringify(value) ?? String(value); } catch { return String(value); }
     }).join(' ');
-    const size = utf8Bytes(stringify(line));
+    const size = utf8ByteLength(stringify(line));
     if (consoleBytes + size > Math.floor(maxOutput / 4) || outputSize + size > maxOutput) return;
     consoleBytes += size; outputSize += size; outputs.push(line);
   };
@@ -1270,7 +1718,7 @@ const bridgeBytecode = compiler.compile(`(() => {
     start(fn) {
       if (active || pending.size) throw new Error('UI runtime is busy');
       queue = []; outputs = []; outputSize = 0; consoleBytes = 0; next = 0;
-      completed = false; failure = ''; finalValue = null; active = true;
+      completed = false; failure = ''; finalValue = undefined; lastHelpValue = undefined; active = true;
       fn(makeUI(++epoch)).then(value => { finalValue = value; completed = true; }, error => {
         failure = errorText(error); completed = true;
       });
@@ -1288,11 +1736,38 @@ const bridgeBytecode = compiler.compile(`(() => {
       }
     },
     drain() {
-      if (failure) return stringify({ type: 'done', error: failure, output: outputs });
+      if (failure) {
+        lastHelpValue = undefined;
+        return stringify({ type: 'done', error: failure, output: outputs });
+      }
       if (completed) {
         if (pending.size) return stringify({ type: 'done', error: 'UI calls must be awaited before execution completes' });
-        const value = clone(finalValue);
-        if (outputSize + stringify(value).length > maxOutput) throw new Error('UI output exceeds byte limit');
+        let resolvedFinal = finalValue;
+        if (resolvedFinal && typeof resolvedFinal === 'object' && appHandleLastView.has(resolvedFinal)) {
+          const latestView = appHandleLastView.get(resolvedFinal)();
+          if (latestView) resolvedFinal = latestView;
+        } else if (resolvedFinal === undefined && outputs.length === 0 && lastHelpValue !== undefined) {
+          resolvedFinal = lastHelpValue;
+        }
+        const value = clone(resolvedFinal);
+        const serializedValue = stringify(value);
+        if (outputSize + serializedValue.length > maxOutput) throw new Error('UI output exceeds byte limit');
+        const serializedOutputs = outputs.length > 0 ? stringify(outputs) : '';
+        const valueFitsModelCap =
+          (typeof value !== 'string' || utf8ByteLength(value) <= maxReturnedText) &&
+          !(value && typeof value === 'object' && typeof value.text === 'string' && utf8ByteLength(value.text) > maxReturnedText);
+        for (const entry of windowRowCaches.values()) {
+          if (!entry.snapshotId || !entry.canDeliverComplete || !entry.deliveryText) continue;
+          const encodedBody = stringify(entry.deliveryText).slice(1, -1);
+          if (!encodedBody) continue;
+          if (
+            (valueFitsModelCap && serializedValue.includes(encodedBody)) ||
+            serializedOutputs.includes(encodedBody)
+          ) {
+            entry.deliveredToModel = true;
+          }
+        }
+        lastHelpValue = undefined;
         active = false;
         return stringify({ type: 'done', value, output: outputs });
       }
@@ -1325,12 +1800,20 @@ async function initGuest() {
 await initGuest();
 
 let currentCode = "";
+const errorHintModifier = limits.platform === "darwin" ? "cmd" : "ctrl";
 function annotateGuestError(errMessage) {
   if (typeof errMessage !== "string") {
     return errMessage;
   }
   if (errMessage.startsWith("ReferenceError: setTimeout is not defined")) {
     return `${errMessage} (setTimeout is unavailable in this sandbox; actions settle automatically, so remove setTimeout and await the next action directly)`;
+  }
+  if (
+    /^ReferenceError:\s*['"]?(?:v|app|w|win|p|page)['"]?\s+is\s+(?:not defined|not initialized)\b|^ReferenceError:\s*cannot access\s+['"]?(?:v|app|w|win|p|page)['"]?\s+before initialization/i.test(
+      errMessage,
+    )
+  ) {
+    return `${errMessage} (local variables do not persist across ui_exec calls; re-bind const app = await ui.app('...') and let v = await app.observe() in each call, or store data on state.*)`;
   }
   if (!errMessage.startsWith("TypeError: not a function")) {
     return errMessage;
@@ -1339,11 +1822,24 @@ function annotateGuestError(errMessage) {
     return `${errMessage} (v.text, v.url, and v.title are plain strings, not functions; read them without ())`;
   }
   if (
-    /(?:^|[^\w$.])(?!computer\b)[A-Za-z_$][\w$]*\.(?:press_key|type_text|run_script)\s*\(|(?:^|[^\w$.])ui\.run_script\s*\(/.test(
+    /(?:^|[^\w$.])ui\.(?:click|clickMany|press|type|type_text|press_key|hotkey|run_actions|run_script|set_value|setValue|paste|observe|screenshot|capture|bring_to_front|bringToFront|list_windows|get_window_state)\s*\(/.test(
       currentCode,
     )
   ) {
-    return `${errMessage} (use v.press(key), v.hotkey(['cmd','s']), v.paste(text), v.type(text), or ui.computer.<method>({...}))`;
+    return `${errMessage} (ui has no such direct method; call v.click/v.type/v.press/v.hotkey(['${errorHintModifier}','s']) on an observed view v, or call ui.computer.<method>({...}))`;
+  }
+  if (
+    /(?:^|[^\w$.])(?!computer\b)[A-Za-z_$][\w$]*\.(?:press_key|type_text|run_script|set_value|run_actions|get_window_state|list_windows)\s*\(/.test(
+      currentCode,
+    )
+  ) {
+    return `${errMessage} (use v.press(key), v.hotkey(['${errorHintModifier}','s']), v.paste(text), v.type(text), or ui.computer.<method>({...}))`;
+  }
+  if (
+    /\blist_windows\b/.test(currentCode) &&
+    /\.(?:find|filter|map|forEach)\s*\(/.test(currentCode)
+  ) {
+    return `${errMessage} (list_windows returns {structuredContent: {windows: [...]}}; iterate res.structuredContent.windows)`;
   }
   return errMessage;
 }

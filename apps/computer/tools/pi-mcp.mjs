@@ -394,7 +394,7 @@ const MCP_UI_IDENTICAL_BLOCK_THRESHOLD = 3;
 const MCP_UI_TOTAL_WARN_THRESHOLD = 4;
 const MCP_UI_TOTAL_BLOCK_THRESHOLD = 6;
 const PURE_UI_HELP_PATTERN =
-  /^(?:return\s+)?await\s+ui\.help\((?:\s*['"][A-Za-z0-9_-]*['"]\s*)?\)\s*;?$/u;
+  /^(?:(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*await\s+ui\.help\((?:\s*(?:'[A-Za-z0-9_-]*'|"[A-Za-z0-9_-]*")\s*)?\)\s*;?(?:\s*return\s+\1\s*;?)?|return\s+(?:await\s+)?ui\.help\((?:\s*(?:'[A-Za-z0-9_-]*'|"[A-Za-z0-9_-]*")\s*)?\)\s*;?|await\s+ui\.help\((?:\s*(?:'[A-Za-z0-9_-]*'|"[A-Za-z0-9_-]*")\s*)?\)\s*;?(?:\s*return\s*;?)?)$/u;
 
 function isPureUiHelpCall(input) {
   return (

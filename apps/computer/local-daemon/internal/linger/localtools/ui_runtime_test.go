@@ -1549,3 +1549,53 @@ func TestUnifiedUIOutputBudgetAndCompactHelp(t *testing.T) {
 		}
 	}
 }
+
+func TestIsPureUIHelpScriptAndCatalogMissLoopGuard(t *testing.T) {
+	for _, accepted := range []string{
+		`return await ui.help('guide');`,
+		`return ui.help("computer")`,
+		`await ui.help('computer');`,
+		`await ui.help('computer'); return;`,
+		`const h = await ui.help('computer'); return h;`,
+		`let h = await ui.help();`,
+	} {
+		if !isPureUIHelpScript(accepted) {
+			t.Errorf("isPureUIHelpScript(%q) = false, want true", accepted)
+		}
+	}
+	for _, rejected := range []string{
+		`ui.help('computer');`,
+		`ui.help('computer'); return;`,
+		`const h = ui.help('computer');`,
+		`const h = await ui.help('computer'); return other;`,
+		`const h = await ui.help('computer'); console.log(h);`,
+	} {
+		if isPureUIHelpScript(rejected) {
+			t.Errorf("isPureUIHelpScript(%q) = true, want false", rejected)
+		}
+	}
+
+	// A caught catalog miss (unavailable method probe) must NOT latch u.driverFailed
+	// and disable UI_LOOP_GUARD / JS fix hint on a subsequent deterministic JS throw.
+	f := newUIRuntimeDriverFixture(t, false, "computer", []string{"list_windows", "get_window_state"}, func(_ context.Context, _ string, _ json.RawMessage) (json.RawMessage, error) {
+		return uiTextResult("ok"), nil
+	})
+	clear, err := f.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear()
+	script := `try { await ui.computer.bring_to_front({pid: 1, window_id: 2}); } catch {} throw new Error("deterministic js bug");`
+	res1 := f.execute(t, script)
+	if !strings.Contains(string(res1), `"hint":"The script threw a JS error`) {
+		t.Fatalf("expected JS fix hint when only error was caught catalog miss + JS throw, got %s", res1)
+	}
+	res2 := f.execute(t, script)
+	if !strings.Contains(string(res2), `"loop_warning"`) {
+		t.Fatalf("expected UI_LOOP_GUARD warning on repeated JS throw after caught catalog miss, got %s", res2)
+	}
+	res3 := f.execute(t, script)
+	if !strings.Contains(string(res3), "UI_LOOP_GUARD") {
+		t.Fatalf("expected UI_LOOP_GUARD block on 3rd identical JS throw after caught catalog miss, got %s", res3)
+	}
+}

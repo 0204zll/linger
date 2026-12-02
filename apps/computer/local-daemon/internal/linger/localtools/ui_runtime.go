@@ -41,6 +41,8 @@ const maxReturnedTextBytes = 8 * 1024
 // a single failed ui_exec call never leaks a full 40K+ snapshot into context.
 const maxLastResultTextBytes = 2 * 1024
 
+var errUIMethodUnavailable = errors.New("UI method is unavailable; read this namespace's help")
+
 // Leave enough time for a driver to act and return its receipt.
 const minUIExecutionBudget = 3 * toolResponseMargin
 
@@ -129,7 +131,7 @@ func (m *Manager) BindUI(ctx context.Context, spec provider.OperationSpec, ident
 		u.endpoints[endpoint.Name] = endpoint
 	}
 	modules := filepath.Dir(filepath.Dir(filepath.Dir(m.options.PlaywrightEntry)))
-	engine, err := uiruntime.New(ctx, uiruntime.Options{NodePath: m.options.NodePath, QuickJSDirectory: filepath.Join(modules, "quickjs-wasi"), Dispatch: u.dispatch, Limits: uiruntime.Limits{MaxWallTime: 9 * time.Minute}})
+	engine, err := uiruntime.New(ctx, uiruntime.Options{NodePath: m.options.NodePath, QuickJSDirectory: filepath.Join(modules, "quickjs-wasi"), Dispatch: u.dispatch, Limits: uiruntime.Limits{MaxWallTime: 9 * time.Minute, MaxReturnedTextBytes: maxReturnedTextBytes}})
 	if err != nil {
 		cancel()
 		return err
@@ -164,10 +166,21 @@ func unifiedUITools() []tool {
 	}
 }
 
-var pureUIHelpPattern = regexp.MustCompile(`^(?:return\s+)?await\s+ui\.help\((?:\s*['"][A-Za-z0-9_-]*['"]\s*)?\)\s*;?$`)
+var (
+	pureUIHelpReturnPattern  = regexp.MustCompile(`^return\s+(?:await\s+)?ui\.help\((?:\s*(?:'[A-Za-z0-9_-]*'|"[A-Za-z0-9_-]*")\s*)?\)\s*;?$`)
+	pureUIHelpAwaitPattern   = regexp.MustCompile(`^await\s+ui\.help\((?:\s*(?:'[A-Za-z0-9_-]*'|"[A-Za-z0-9_-]*")\s*)?\)\s*;?(?:\s*return\s*;?)?$`)
+	pureUIHelpBindingPattern = regexp.MustCompile(`^(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*await\s+ui\.help\((?:\s*(?:'[A-Za-z0-9_-]*'|"[A-Za-z0-9_-]*")\s*)?\)\s*;?(?:\s*return\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*;?)?$`)
+)
 
 func isPureUIHelpScript(code string) bool {
-	return pureUIHelpPattern.MatchString(strings.TrimSpace(code))
+	trimmed := strings.TrimSpace(code)
+	if pureUIHelpReturnPattern.MatchString(trimmed) || pureUIHelpAwaitPattern.MatchString(trimmed) {
+		return true
+	}
+	if match := pureUIHelpBindingPattern.FindStringSubmatch(trimmed); match != nil {
+		return match[2] == "" || match[1] == match[2]
+	}
+	return false
 }
 
 func outputHasRetainedImage(outputs []json.RawMessage) bool {
@@ -341,9 +354,9 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 			summary["error_code"] = errCode
 		}
 		summary["last_results"] = compactLastResults(u.lastResults)
-		// A failed driver call, UI_NO_ACTION, or UI_LOOP_GUARD carries its own
-		// guidance; only a JavaScript runtime throw gets the concise script-fix hint.
-		if !u.driverFailed && errCode != "UI_NO_ACTION" && errCode != "UI_LOOP_GUARD" {
+		// A failed driver call, catalog miss, UI_NO_ACTION, or UI_LOOP_GUARD carries
+		// its own guidance; only a JavaScript runtime throw gets the concise script-fix hint.
+		if !u.driverFailed && errCode != "UI_NO_ACTION" && errCode != "UI_LOOP_GUARD" && !strings.Contains(strippedErrMsg, errUIMethodUnavailable.Error()) {
 			summary["hint"] = "The script threw a JS error (not an OS permission problem or site block), and state was already reset—do not call ui_reset. Helpers: ui.page(url?) for browsers; ui.app(name) or ui.window(pid,window_id).observe() for desktop apps; ui.help() for schemas. Confirmed receipts already ran."
 		}
 		if !isTransient && (u.failPairStreak >= 2 || u.failErrStreak >= 3) {
@@ -728,8 +741,9 @@ func normalizeUIErrorSignature(message string) string {
 
 func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output json.RawMessage, err error) {
 	structuredCode := ""
+	skipDriverFailed := false
 	defer func() {
-		if err != nil {
+		if err != nil && !skipDriverFailed {
 			u.driverFailed = true
 			u.lastDriverErr = err
 			if structuredCode != "" {
@@ -771,7 +785,8 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 		}
 	}
 	if !found {
-		return nil, errors.New("UI method is unavailable; read this namespace's help")
+		skipDriverFailed = true
+		return nil, errUIMethodUnavailable
 	}
 	var object map[string]json.RawMessage
 	if json.Unmarshal(call.Arguments, &object) != nil || object == nil {

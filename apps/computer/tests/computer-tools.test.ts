@@ -1742,19 +1742,50 @@ it("warns at 3 consecutive failures, blocks at 5, preserves structuredContent, e
       "Blocked after 2 consecutive guard failures of mcp__computer__ui_exec.",
     ),
   });
-  // Pure ui.help() stays reachable even when blocked, and succeeding does NOT
-  // clear the guard lockout for a subsequent non-help script.
-  const helpUiCall = {
-    toolCallId: "ui_help_ok",
-    toolName: "mcp__computer__ui_exec",
-    input: { code: "return await ui.help('guide');" },
-  };
-  expect(tracker.beforeToolCall(helpUiCall)).toBeUndefined();
-  tracker.onToolResult({
-    ...helpUiCall,
-    isError: false,
-    content: [{ type: "text", text: '{"topic":"guide"}' }],
-  });
+  // Pure ui.help() stays reachable even when blocked (across awaited/returned
+  // forms matching Go's isPureUIHelpScript), while unawaited ui.help() or
+  // mismatched return variables remain blocked, and succeeding does NOT clear
+  // the guard lockout for a subsequent non-help script.
+  for (const acceptedHelp of [
+    "return await ui.help('guide');",
+    "return ui.help('computer');",
+    "await ui.help('computer');",
+    "await ui.help('computer'); return;",
+    "const h = await ui.help('computer'); return h;",
+    "let info = await ui.help();",
+  ]) {
+    const helpUiCall = {
+      toolCallId: `ui_help_ok_${acceptedHelp}`,
+      toolName: "mcp__computer__ui_exec",
+      input: { code: acceptedHelp },
+    };
+    expect(tracker.beforeToolCall(helpUiCall)).toBeUndefined();
+    tracker.onToolResult({
+      ...helpUiCall,
+      isError: false,
+      content: [{ type: "text", text: '{"topic":"guide"}' }],
+    });
+  }
+  for (const rejectedHelp of [
+    "ui.help('computer');",
+    "ui.help('computer'); return;",
+    "const h = ui.help('computer');",
+    "const h = await ui.help('computer'); return other;",
+    "const h = await ui.help('computer'); console.log(h);",
+  ]) {
+    expect(
+      tracker.beforeToolCall({
+        toolCallId: `ui_help_rejected_${rejectedHelp}`,
+        toolName: "mcp__computer__ui_exec",
+        input: { code: rejectedHelp },
+      }),
+    ).toEqual({
+      block: true,
+      reason: expect.stringContaining(
+        "Blocked after 2 consecutive guard failures of mcp__computer__ui_exec.",
+      ),
+    });
+  }
   expect(
     tracker.beforeToolCall({
       toolCallId: "ui_guard_still_blocked_after_help",

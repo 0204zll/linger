@@ -971,7 +971,7 @@ calls also include visible named layer-3 floating utility panels such as
 and `await view.observe(opts?)` return the visible text and actions (`text`,
 `observe(opts?)`, `click`, `clickMany`, `type`, `setValue`, `paste`, `press`,
 `hotkey`, and `screenshot()`), while `ui.window(pid, window_id).screenshot()`
-also captures a display-only screenshot directly without requiring a prior
+also captures a coordinate-grounded screenshot directly without requiring a prior
 `observe()`. `view.click(...)` accepts `(role, name)` (matching quoted titles or macOS parenthesized AX descriptions such as `AXButton (All Clear)`), `[role, name]` tuples, numeric index `n`, explicit `snapshot_id:N` tokens, or
 logical window coordinates `{x, y}` / `[x, y]` with optional `{visual, delivery_mode}`;
 `view.clickMany(targets, opts?)` batches up to 20 clicks per `run_actions` call
@@ -1008,9 +1008,10 @@ macOS `list_windows` records known ordinary windows (including minimized ones)
 and merges visible floating panels before off-screen filtering, and
 `bring_to_front` overlay recovery fails closed if modal panel probing fails or
 no verified overlay/floating panel sits above the target window. `observe({screenshot: true})` attaches
-both the accessibility tree and screenshot; after an unfiltered read within the
-same `ui_exec` turn, subsequent unfiltered `observe()` calls automatically pass
-`since: "latest"` (pass `{full: true}` to force a full tree). Returning an
+both the accessibility tree and screenshot; once a complete unfiltered window
+tree has been delivered to the model, subsequent unfiltered `observe()` calls
+automatically pass `since: "latest"` across turns (pass `{full: true}` to force
+a full tree). Returning an
 observation object (`return v;`) emits `v.text` verbatim ahead of the summary
 JSON and strips duplicate text copies from `value.content`. Call
 `view.click(role, name)` on that observation and use its returned view for
