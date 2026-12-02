@@ -450,6 +450,11 @@ export async function prepareSourceConfiguration(
       DOCUMENT_RUNTIME_HTTP_PORT: String(ports.document),
       POSTGRES_PORT: String(ports.postgres),
       WEB_PUBLIC_ORIGIN: instance.origin,
+      // Serve Document previews through the Web proxy origin so desktop
+      // clients never bypass localhost:<web-port> onto an IPv4-only random
+      // TeamHub port. Both the response CSP and the Web iframe keep
+      // `sandbox="allow-scripts"` without `allow-same-origin`.
+      TEAMHUB_DOCUMENT_PREVIEW_PUBLIC_ORIGIN: instance.origin,
       AGENT_RUNNER_PUBLIC_GATEWAY_URL: localRunnerGatewayUrl(
         ports.nodeServices,
       ),

@@ -282,6 +282,31 @@ func TestDocumentFolderPreview(t *testing.T) {
 			t.Fatalf("download MIME changed: status=%d headers=%v", code, headers)
 		}
 	})
+
+	t.Run("filenames containing a literal percent sign preview cleanly without relaxing sandbox CSP", func(t *testing.T) {
+		entry := uploadPreviewDocument(t, env, alice, "preview-percent-html-"+unique, "", "Q3-100%-report.html", "text/html", []byte("<h1>100%</h1>"))
+		code, _, body := env.request(alice, http.MethodPost, "/v0/document-versions/"+entry.CurrentVersion.ID+"/preview-sessions", map[string]any{}, "")
+		if code != http.StatusCreated {
+			t.Fatalf("create percent HTML preview: %d %s", code, body)
+		}
+		var session documentPreviewSessionResponse
+		decode(t, body, &session)
+		if !strings.HasSuffix(session.PreviewURL, "/Q3-100%25-report.html") {
+			t.Fatalf("percent preview URL=%q", session.PreviewURL)
+		}
+		previewURL, err := url.Parse(session.PreviewURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		code, headers, content := documentPreviewContentRequest(t, server.URL+previewURL.EscapedPath(), http.MethodGet, nil)
+		if code != http.StatusOK || string(content) != "<h1>100%</h1>" {
+			t.Fatalf("percent HTML preview: status=%d body=%q", code, content)
+		}
+		csp := headers.Get("Content-Security-Policy")
+		if !strings.Contains(csp, "sandbox allow-scripts;") || strings.Contains(csp, "allow-same-origin") {
+			t.Fatalf("unexpected preview CSP=%q", csp)
+		}
+	})
 }
 
 func uploadPreviewDocument(

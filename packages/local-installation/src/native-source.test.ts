@@ -87,11 +87,17 @@ test("native checkout identities are stable", async () => {
   expect(first.env.TEAMHUB_HTTP_ADDRESS).toBe(
     `127.0.0.1:${first.instance.source!.ports.teamhub}`,
   );
+  expect(first.env.TEAMHUB_DOCUMENT_PREVIEW_PUBLIC_ORIGIN).toBe(
+    first.instance.origin,
+  );
   expect(first.env.TEAMHUB_DATABASE_URL).toContain(
     `:${first.instance.source!.ports.postgres}/simplexai`,
   );
   const nativeFile = path.join(first.instance.root, "native.env");
   const previous = parseEnv(await readFile(nativeFile, "utf8"));
+  expect(previous.TEAMHUB_DOCUMENT_PREVIEW_PUBLIC_ORIGIN).toBe(
+    first.instance.origin,
+  );
   const second = await prepareNativeConfiguration(f.repo, {
     home: f.home,
     name: "native-test",
