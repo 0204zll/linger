@@ -179,6 +179,40 @@ func TestGoogleCalendarDeletedTombstoneWithoutStartRemainsImportable(t *testing.
 	}
 }
 
+func TestGoogleCalendarRecurringInstanceDocumentDay(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		event GoogleCalendarEvent
+		day   string
+	}{
+		{"cancelled all-day instance", GoogleCalendarEvent{
+			Status: "cancelled", OriginalStartDate: "2026-08-10",
+		}, "2026-08-10"},
+		{"cancelled on a different day", GoogleCalendarEvent{
+			Status: "cancelled", OriginalStartDate: "2026-08-10",
+			UpdatedAt: time.Date(2026, 8, 8, 12, 0, 0, 0, time.UTC),
+		}, "2026-08-10"},
+		{"all-day instance moved to a timed start", GoogleCalendarEvent{
+			Status: "confirmed", OriginalStartDate: "2026-08-10",
+			StartDateTime: "2026-08-12T09:00:00Z",
+		}, "2026-08-12"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			docs, err := RenderGoogleCalendarDocumentsWithLimits(
+				GoogleCalendarIdentity{CalendarID: "primary"},
+				map[string]GoogleCalendar{"team": {ID: "team", TimeZone: "UTC"}},
+				map[string][]GoogleCalendarEvent{"team": {tc.event}}, DefaultAppImportLimits(),
+			)
+			if err != nil || len(docs) != 1 {
+				t.Fatalf("rendered %d documents, err=%v", len(docs), err)
+			}
+			if want := "google_calendar:team:" + tc.day; docs[0].RemoteID != want {
+				t.Errorf("document ID = %q, want %q", docs[0].RemoteID, want)
+			}
+		})
+	}
+}
+
 func newDiscordIdentityTestClient(t *testing.T, handler http.HandlerFunc) *Client {
 	t.Helper()
 	server := httptest.NewServer(handler)
