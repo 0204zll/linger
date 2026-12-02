@@ -11472,6 +11472,32 @@ describe("LocalServerModule setup sources", () => {
     ).toEqual(["inclusionai", undefined, undefined, undefined]);
   });
 
+  it("keeps colon-less models whose quant is empty while rejecting invalid quant values", () => {
+    const base = {
+      library: "Whisper-Large-v3",
+      name: "Whisper Large v3",
+      downloadBytes: 1,
+      memoryBytes: 1,
+      fits: true,
+    };
+    expect(
+      setupModelOptions([
+        { ...base, quant: "" },
+        { ...base, quant: "q".repeat(61) },
+        { ...base, quant: 42 },
+      ]),
+    ).toEqual([
+      {
+        library: "Whisper-Large-v3",
+        name: "Whisper Large v3",
+        quant: "",
+        downloadBytes: 1,
+        memoryBytes: 1,
+        fits: true,
+      },
+    ]);
+  });
+
   it("lists the kit's models, prices a pick and installs exactly that model", async () => {
     // A 1 MiB model keeps the install's free-space check off the host disk.
     const commands = setupCommands({

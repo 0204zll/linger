@@ -354,6 +354,8 @@ describe("parseSetupCommand", () => {
       { op: "local.runtime.copy", runtime: "codex", what: "code" },
       { op: "local.leave-local" },
       { op: "local.model.check", model: "inkling-2-mini:UD-Q4_K_M" },
+      { op: "local.model.check", model: "Qwen3-4B:Q4_K_M" },
+      { op: "local.model.check", model: "sensevoice-small" },
       {
         op: "local.start",
         runtime: "local",
@@ -361,7 +363,15 @@ describe("parseSetupCommand", () => {
       },
     ])
       expect(parseSetupCommand(command)).toEqual(command);
-    for (const model of ["--llm", "../x:y", "a", `a:${"b".repeat(200)}`])
+    for (const model of [
+      "",
+      "--llm",
+      "../x:y",
+      ":Q4",
+      "a b",
+      "a".repeat(161),
+      `a:${"b".repeat(160)}`,
+    ])
       expect(() =>
         parseSetupCommand({ op: "local.model.check", model }),
       ).toThrow();

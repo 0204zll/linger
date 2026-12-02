@@ -3,21 +3,22 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { isInkling2MiniModelId } from "@linger/service-kit/featured-models";
 import {
+  LOCAL_MODEL_ID_PATTERN,
+  MAX_LOCAL_MODEL_ID_LENGTH,
+  isLocalModelId,
+} from "@linger/service-kit/local-model-id";
+import {
   localmodelsBaseDirectory,
   runLocalmodels,
 } from "./localmodels-tool.js";
 import { DEFAULT_GPU_SHARING } from "./setup-selection.js";
 
-/** The id `localmodels library` uses for a model: `<catalog id>:<quant>`. */
-export const LIBRARY_MODEL_ID = /^[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+$/;
-export const LIBRARY_MODEL_ID_MAX = 200;
+/** The id `localmodels` uses for a model (aligned with Go `ValidModelID`). */
+export const LIBRARY_MODEL_ID = LOCAL_MODEL_ID_PATTERN;
+export const LIBRARY_MODEL_ID_MAX = MAX_LOCAL_MODEL_ID_LENGTH;
 
 export function isLibraryModel(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    value.length <= LIBRARY_MODEL_ID_MAX &&
-    LIBRARY_MODEL_ID.test(value)
-  );
+  return isLocalModelId(value);
 }
 
 /** `inkling-2-mini:UD-Q4_K_M` -> the catalog id and quant `stack plan` takes. */
@@ -27,6 +28,7 @@ export function splitLibraryModel(value: string): {
 } {
   if (!isLibraryModel(value)) throw new Error("Invalid local model id.");
   const at = value.indexOf(":");
+  if (at < 0) return { id: value, quant: "" };
   return { id: value.slice(0, at), quant: value.slice(at + 1) };
 }
 
@@ -318,10 +320,17 @@ export async function planChosenLibraryModel(
     const plan = record(JSON.parse(raw));
     const model = record(record(plan?.llm)?.model);
     if (model?.id !== chosen.id) return "id_mismatch";
-    return model?.quant === chosen.quant ? "match" : "quant_mismatch";
+    return !chosen.quant || model?.quant === chosen.quant
+      ? "match"
+      : "quant_mismatch";
   };
 
   const tryPinned = async (fallback?: StackPlanResult) => {
+    if (!chosen.quant) {
+      return fallback
+        ? ({ ok: false, substituted: false, result: fallback } as const)
+        : ({ ok: false, substituted: true } as const);
+    }
     await clearPlanFile?.();
     const pinned = await runPlan(["--llm", chosen.id, "--quant", chosen.quant]);
     if (pinned.code !== 0) {

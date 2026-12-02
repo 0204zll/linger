@@ -1,4 +1,5 @@
 import { app, ipcMain, type IpcMainInvokeEvent } from "electron";
+import { LOCAL_MODEL_ID_PATTERN } from "@linger/service-kit/local-model-id";
 import { z } from "zod";
 
 import {
@@ -101,11 +102,7 @@ const driverInstallRequestInput = z
       .trim()
       .regex(/^\d+(?:\.\d+){0,2}$/)
       .optional(),
-    resumeModelId: z
-      .string()
-      .trim()
-      .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/)
-      .optional(),
+    resumeModelId: z.string().trim().regex(LOCAL_MODEL_ID_PATTERN).optional(),
   })
   .strict();
 

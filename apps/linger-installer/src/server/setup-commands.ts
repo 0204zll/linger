@@ -37,8 +37,7 @@ export function setupRuntime(value: string): NativeRuntime {
   return value as NativeRuntime;
 }
 export function libraryModel(value: string): string {
-  if (value.length > 200 || !LIBRARY_MODEL_ID.test(value))
-    throw new Error("Invalid local model.");
+  if (!LIBRARY_MODEL_ID.test(value)) throw new Error("Invalid local model.");
   return value;
 }
 type Line = Record<string, unknown>;

@@ -870,9 +870,9 @@ components:
           description: Subscription runtimes signed in during setup that the Computer also configures beside setupChoice, which stays the default runtime. Requires setupChoice codex or claude.
         localModel:
           type: string
-          maxLength: 200
-          pattern: ^[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+$
-          description: The local model picked in setup as a model library id (`<catalog id>:<quant>`); the plan installs exactly this model. Requires setupChoice local-models.
+          maxLength: 160
+          pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$"
+          description: The local model picked in setup as a local model library id (for example `<catalog id>:<quant>` or a colon-less id); the plan installs exactly this model. Requires setupChoice local-models.
         localModelsApproval:
           type: string
           pattern: ^[a-f0-9]{64}$
@@ -1105,8 +1105,8 @@ components:
           description: Explicit consent to share currently free GPU memory with existing tasks; defaults to false and never stops other processes.
         localModel:
           type: string
-          maxLength: 200
-          pattern: ^[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+$
+          maxLength: 160
+          pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$"
           description: The local model picked in setup that this job installs, when one was picked.
         runtime:
           $ref: "#/components/schemas/InstanceRuntime"

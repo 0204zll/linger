@@ -7325,7 +7325,8 @@ export function setupModelOptions(value: unknown): SetupModelOption[] {
       !label(row.library, 200) ||
       !LIBRARY_MODEL_ID.test(row.library) ||
       !label(row.name, 120) ||
-      !label(row.quant, 60) ||
+      typeof row.quant !== "string" ||
+      row.quant.length > 60 ||
       !count(row.downloadBytes) ||
       !count(row.memoryBytes) ||
       typeof row.fits !== "boolean"

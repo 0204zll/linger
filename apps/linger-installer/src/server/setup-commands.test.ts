@@ -33,6 +33,12 @@ it("parses the setup commands without a source checkout and refuses bad values",
   expect(
     parseInstallerArguments(["--check-local-model", "qwen3-8b:Q4_K_M"]),
   ).toMatchObject({ checkModel: "qwen3-8b:Q4_K_M" });
+  expect(
+    parseInstallerArguments(["--check-local-model", "Qwen3-4B:Q4_K_M"]),
+  ).toMatchObject({ checkModel: "Qwen3-4B:Q4_K_M" });
+  expect(
+    parseInstallerArguments(["--check-local-model", "sensevoice-small"]),
+  ).toMatchObject({ checkModel: "sensevoice-small" });
   for (const args of [
     ["--prepare-runtime", "bash"],
     ["--runtime-login", "pi", "--device-login"],
@@ -43,7 +49,8 @@ it("parses the setup commands without a source checkout and refuses bad values",
     ["--download-local-model", "--base-dir"],
     ["--download-local-model", "../x:Q4"],
     ["--check-local-model", "--llm"],
-    ["--check-local-model", "x"],
+    ["--check-local-model", ":Q4"],
+    ["--check-local-model", "a".repeat(161)],
   ])
     expect(() => parseInstallerArguments(args)).toThrow();
   expect(() => setupRuntime("bash")).toThrow("Invalid runtime.");

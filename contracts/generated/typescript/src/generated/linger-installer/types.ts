@@ -496,7 +496,7 @@ export interface components {
       setupChoice?: components["schemas"]["SetupChoice"];
       /** @description Subscription runtimes signed in during setup that the Computer also configures beside setupChoice, which stays the default runtime. Requires setupChoice codex or claude. */
       linkedRuntimes?: ("codex" | "claude")[];
-      /** @description The local model picked in setup as a model library id (`<catalog id>:<quant>`); the plan installs exactly this model. Requires setupChoice local-models. */
+      /** @description The local model picked in setup as a local model library id (for example `<catalog id>:<quant>` or a colon-less id); the plan installs exactly this model. Requires setupChoice local-models. */
       localModel?: string;
       /** @description Approve only this saved plan. Must not be combined with localModelsReplan. */
       localModelsApproval?: string;

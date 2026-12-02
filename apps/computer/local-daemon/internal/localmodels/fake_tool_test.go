@@ -223,7 +223,10 @@ func runFakeSpeechTool(state string, args []string) int {
 		fmt.Print("{\n \"schema\": \"localmodels.speech-event/v1\",\n \"event\": \"error\",\n \"ok\": false,\n \"code\": \"MODEL_UNKNOWN\",\n \"message\": \"unknown speech model\",\n \"model\": \"bad-model\"\n}\n")
 		return 2
 	}
-	if data, err := os.ReadFile(filepath.Join(state, "speech-"+verb+".json")); err == nil {
+	if encoded, err := readFileRetrying(filepath.Join(state, "speech-"+verb+"-script.json")); err == nil {
+		return runFakeSidecarScript(state, "speech-status.json", encoded)
+	}
+	if data, err := readFileRetrying(filepath.Join(state, "speech-"+verb+".json")); err == nil {
 		_, _ = os.Stdout.Write(data)
 		return 0
 	}
@@ -289,7 +292,10 @@ func runFakeTtsTool(state string, args []string) int {
 			}
 		}
 	}
-	if data, err := os.ReadFile(filepath.Join(state, "tts-"+verb+".json")); err == nil {
+	if encoded, err := readFileRetrying(filepath.Join(state, "tts-"+verb+"-script.json")); err == nil {
+		return runFakeSidecarScript(state, "tts-status.json", encoded)
+	}
+	if data, err := readFileRetrying(filepath.Join(state, "tts-"+verb+".json")); err == nil {
 		_, _ = os.Stdout.Write(data)
 		return 0
 	}
@@ -315,6 +321,29 @@ func runFakeTtsTool(state string, args []string) int {
 		fmt.Println(`{"schema":"localmodels.tts-event/v1","event":"done"}`)
 		return 0
 	}
+}
+
+func runFakeSidecarScript(state, statusFile string, encoded []byte) int {
+	var script fakeScript
+	if err := json.Unmarshal(encoded, &script); err != nil {
+		return 1
+	}
+	for _, line := range script.Lines {
+		if line.WaitFile != "" {
+			waitForGateRemoval(filepath.Join(state, line.WaitFile), 30*time.Second)
+		}
+		if line.DelayMS > 0 {
+			time.Sleep(time.Duration(line.DelayMS) * time.Millisecond)
+		}
+		fmt.Println(string(line.Line))
+	}
+	if script.StatusAfter != nil {
+		if err := writeFileAtomic(state, statusFile, script.StatusAfter); err != nil {
+			fmt.Fprintf(os.Stderr, "write %s: %v\n", statusFile, err)
+			return 1
+		}
+	}
+	return script.Exit
 }
 
 // fakeTool lays out a Tool that runs the fake.

@@ -126,11 +126,21 @@ const answer = (args: string[]) => {
 
 it("validates and splits library ids", () => {
   expect(isLibraryModel("inkling-2-mini:UD-Q4_K_M")).toBe(true);
+  expect(isLibraryModel("Qwen3-4B:Q4_K_M")).toBe(true);
+  expect(isLibraryModel("sensevoice-small")).toBe(true);
+  expect(isLibraryModel("a".repeat(160))).toBe(true);
+  expect(isLibraryModel("")).toBe(false);
   expect(isLibraryModel("../x:y")).toBe(false);
-  expect(isLibraryModel(`a:${"b".repeat(200)}`)).toBe(false);
+  expect(isLibraryModel(":Q4")).toBe(false);
+  expect(isLibraryModel("a".repeat(161))).toBe(false);
+  expect(isLibraryModel(`a:${"b".repeat(160)}`)).toBe(false);
   expect(splitLibraryModel("qwen3.6-35b-a3b:UD-IQ4_XS")).toEqual({
     id: "qwen3.6-35b-a3b",
     quant: "UD-IQ4_XS",
+  });
+  expect(splitLibraryModel("Qwen3-Custom")).toEqual({
+    id: "Qwen3-Custom",
+    quant: "",
   });
   expect(() => splitLibraryModel("--llm")).toThrow();
 });

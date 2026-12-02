@@ -25,6 +25,11 @@ installation core.
   structured model-ID matching (`INKLING_2_MINI_ANNOUNCEMENT_URL`,
   `INKLING_2_MINI_HF_URL`, `isInkling2MiniModelId`), exported as
   `@linger/service-kit/featured-models` for Web, Desktop, and the installer.
+- `src/local-model-id.ts`: isomorphic localmodels identifier pattern and
+  validator (`LOCAL_MODEL_ID_PATTERN`, `MAX_LOCAL_MODEL_ID_LENGTH`,
+  `isLocalModelId`), kept in sync with Go `ValidModelID` and exported as
+  `@linger/service-kit/local-model-id` for `@linger/local-installation` and
+  Desktop.
 - `src/local-pi-model.ts`: isomorphic Pi local/BYOK model selector
   normalization, source classification, and catalog matching
   (`normalizeLocalPiModel`, `managedPiModelSource`, `findRuntimeModelMatch`),

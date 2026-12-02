@@ -1,12 +1,14 @@
 package localmodels
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func envEntries(env []string) map[string][]string {
@@ -32,7 +34,7 @@ func envValue(t *testing.T, env []string, key string) string {
 }
 
 func TestDerivedLocalmodelsSiblingPaths(t *testing.T) {
-	if ToolsDirectory("") != "" || HarnessRoot("") != "" {
+	if ToolsDirectory("") != "" || HarnessRoot("") != "" || RegionFile("") != "" {
 		t.Fatal("empty stateDir must return empty sibling paths")
 	}
 	stateDir := filepath.Join(t.TempDir(), "runtime", "localmodels", "state")
@@ -42,6 +44,9 @@ func TestDerivedLocalmodelsSiblingPaths(t *testing.T) {
 	}
 	if got := HarnessRoot(stateDir); got != filepath.Join(filepath.Dir(parent), "harness") {
 		t.Fatalf("HarnessRoot = %q, want %q", got, filepath.Join(filepath.Dir(parent), "harness"))
+	}
+	if got := RegionFile(stateDir); got != filepath.Join(filepath.Dir(parent), "region.json") {
+		t.Fatalf("RegionFile = %q, want %q", got, filepath.Join(filepath.Dir(parent), "region.json"))
 	}
 }
 
@@ -95,13 +100,185 @@ func TestCommandArgsIsolatesStateAndStripsAmbientEnvCaseInsensitively(t *testing
 		}
 	}
 
-	// Empty StateDirectory strips inherited LOCALMODELS_* without setting relative paths.
+	// Empty StateDirectory strips inherited LOCALMODELS_* and SIMPLEX_REGION_FILE
+	// without setting relative paths.
 	emptyTool := Tool{Python: tool.Python, ModuleDirectory: tool.ModuleDirectory}
 	emptyCmd := emptyTool.commandArgs(ambient, []string{"-P", "-s", "-m", "localmodels", "library", "status"})
 	emptyEntries := envEntries(emptyCmd.Env)
 	if _, found := emptyEntries["LOCALMODELS_TOOLS_DIR"]; found {
 		t.Fatalf("empty StateDirectory set LOCALMODELS_TOOLS_DIR = %v", emptyEntries["LOCALMODELS_TOOLS_DIR"])
 	}
+	if _, found := emptyEntries["SIMPLEX_REGION_FILE"]; found {
+		t.Fatalf("empty StateDirectory set SIMPLEX_REGION_FILE = %v", emptyEntries["SIMPLEX_REGION_FILE"])
+	}
+	if got := envValue(t, emptyCmd.Env, "SIMPLEX_REGION"); got != "auto" {
+		t.Fatalf("empty StateDirectory SIMPLEX_REGION = %q, want auto", got)
+	}
+}
+
+func TestCommandArgsResolvesRegionFromEnvAndRegionFile(t *testing.T) {
+	writeRegion := func(t *testing.T, path string, payload any) {
+		t.Helper()
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	newHomeTool := func(t *testing.T) (Tool, string) {
+		t.Helper()
+		root := t.TempDir()
+		stateDir := filepath.Join(root, "runtime", "localmodels", "state")
+		if err := os.MkdirAll(stateDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		tool := Tool{
+			Python:          filepath.Join(root, "python"),
+			ModuleDirectory: filepath.Join(root, "modules"),
+			StateDirectory:  stateDir,
+			BaseDirectory:   filepath.Join(root, "runtime", "localmodels", "models"),
+		}
+		return tool, RegionFile(stateDir)
+	}
+
+	t.Run("explicit SIMPLEX_REGION overrides region.json and strips case variants", func(t *testing.T) {
+		tool, regionPath := newHomeTool(t)
+		writeRegion(t, regionPath, map[string]any{
+			"schema":      regionSchema,
+			"region":      "global",
+			"resolved_at": time.Now().UTC().Format(time.RFC3339Nano),
+			"method":      "probe",
+		})
+		cmd := tool.commandArgs(map[string]string{
+			"simplex_region":      "cn",
+			"simplex_region_file": "/foreign/region.json",
+		}, tool.arguments(Action{Name: ActionRefresh}))
+		if got := envValue(t, cmd.Env, "SIMPLEX_REGION"); got != "cn" {
+			t.Fatalf("SIMPLEX_REGION = %q, want cn", got)
+		}
+		if got := envValue(t, cmd.Env, "SIMPLEX_REGION_FILE"); got != regionPath {
+			t.Fatalf("SIMPLEX_REGION_FILE = %q, want %q", got, regionPath)
+		}
+		entries := envEntries(cmd.Env)
+		if _, found := entries["simplex_region"]; found {
+			t.Fatalf("expected lowercase simplex_region stripped: %v", entries)
+		}
+		if _, found := entries["simplex_region_file"]; found {
+			t.Fatalf("expected lowercase simplex_region_file stripped: %v", entries)
+		}
+	})
+
+	t.Run("falls back to fresh region.json when SIMPLEX_REGION is unset or auto", func(t *testing.T) {
+		tool, regionPath := newHomeTool(t)
+		writeRegion(t, regionPath, map[string]any{
+			"schema":      regionSchema,
+			"region":      "cn",
+			"resolved_at": time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano),
+			"method":      "fallback",
+		})
+		for _, env := range []map[string]string{
+			{},
+			{"SIMPLEX_REGION": "auto"},
+			{"SIMPLEX_REGION": ""},
+		} {
+			cmd := tool.commandArgs(env, tool.arguments(Action{Name: ActionRefresh}))
+			if got := envValue(t, cmd.Env, "SIMPLEX_REGION"); got != "cn" {
+				t.Fatalf("env %v -> SIMPLEX_REGION = %q, want cn", env, got)
+			}
+			if got := envValue(t, cmd.Env, "SIMPLEX_REGION_FILE"); got != regionPath {
+				t.Fatalf("env %v -> SIMPLEX_REGION_FILE = %q, want %q", env, got, regionPath)
+			}
+		}
+	})
+
+	t.Run("missing, malformed, stale, or invalid region.json falls back to auto safely", func(t *testing.T) {
+		tool, regionPath := newHomeTool(t)
+		// Missing file.
+		cmd := tool.commandArgs(map[string]string{"SIMPLEX_REGION": "invalid"}, tool.arguments(Action{Name: ActionRefresh}))
+		if got := envValue(t, cmd.Env, "SIMPLEX_REGION"); got != "auto" {
+			t.Fatalf("missing region.json SIMPLEX_REGION = %q, want auto", got)
+		}
+		if got := envValue(t, cmd.Env, "SIMPLEX_REGION_FILE"); got != regionPath {
+			t.Fatalf("missing region.json SIMPLEX_REGION_FILE = %q, want %q", got, regionPath)
+		}
+
+		// Malformed JSON.
+		if err := os.WriteFile(regionPath, []byte("{not json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd = tool.commandArgs(map[string]string{}, tool.arguments(Action{Name: ActionRefresh}))
+		if got := envValue(t, cmd.Env, "SIMPLEX_REGION"); got != "auto" {
+			t.Fatalf("malformed region.json SIMPLEX_REGION = %q, want auto", got)
+		}
+
+		// Stale (>24h) record.
+		writeRegion(t, regionPath, map[string]any{
+			"schema":      regionSchema,
+			"region":      "cn",
+			"resolved_at": time.Now().UTC().Add(-25 * time.Hour).Format(time.RFC3339Nano),
+			"method":      "probe",
+		})
+		cmd = tool.commandArgs(map[string]string{}, tool.arguments(Action{Name: ActionRefresh}))
+		if got := envValue(t, cmd.Env, "SIMPLEX_REGION"); got != "auto" {
+			t.Fatalf("stale region.json SIMPLEX_REGION = %q, want auto", got)
+		}
+
+		// Wrong schema or unsupported region value.
+		writeRegion(t, regionPath, map[string]any{
+			"schema":      "other/v1",
+			"region":      "cn",
+			"resolved_at": time.Now().UTC().Format(time.RFC3339Nano),
+			"method":      "probe",
+		})
+		cmd = tool.commandArgs(map[string]string{}, tool.arguments(Action{Name: ActionRefresh}))
+		if got := envValue(t, cmd.Env, "SIMPLEX_REGION"); got != "auto" {
+			t.Fatalf("wrong schema region.json SIMPLEX_REGION = %q, want auto", got)
+		}
+
+		writeRegion(t, regionPath, map[string]any{
+			"schema":      regionSchema,
+			"region":      "mars",
+			"resolved_at": time.Now().UTC().Format(time.RFC3339Nano),
+			"method":      "probe",
+		})
+		cmd = tool.commandArgs(map[string]string{}, tool.arguments(Action{Name: ActionRefresh}))
+		if got := envValue(t, cmd.Env, "SIMPLEX_REGION"); got != "auto" {
+			t.Fatalf("unknown region value SIMPLEX_REGION = %q, want auto", got)
+		}
+
+		// Future timestamp is ignored safely.
+		writeRegion(t, regionPath, map[string]any{
+			"schema":      regionSchema,
+			"region":      "cn",
+			"resolved_at": time.Now().UTC().Add(10 * time.Minute).Format(time.RFC3339Nano),
+			"method":      "probe",
+		})
+		cmd = tool.commandArgs(map[string]string{}, tool.arguments(Action{Name: ActionRefresh}))
+		if got := envValue(t, cmd.Env, "SIMPLEX_REGION"); got != "auto" {
+			t.Fatalf("future region.json SIMPLEX_REGION = %q, want auto", got)
+		}
+
+		// Symlink region.json is rejected rather than dereferenced.
+		targetPath := filepath.Join(t.TempDir(), "outside-region.json")
+		writeRegion(t, targetPath, map[string]any{
+			"schema":      regionSchema,
+			"region":      "cn",
+			"resolved_at": time.Now().UTC().Format(time.RFC3339Nano),
+			"method":      "probe",
+		})
+		if err := os.Remove(regionPath); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(targetPath, regionPath); err == nil {
+			cmd = tool.commandArgs(map[string]string{}, tool.arguments(Action{Name: ActionRefresh}))
+			if got := envValue(t, cmd.Env, "SIMPLEX_REGION"); got != "auto" {
+				t.Fatalf("symlink region.json SIMPLEX_REGION = %q, want auto", got)
+			}
+		}
+	})
 }
 
 func TestToolArgumentsBuildStatelessLibraryCommands(t *testing.T) {

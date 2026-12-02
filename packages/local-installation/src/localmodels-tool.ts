@@ -7,6 +7,7 @@ import path from "node:path";
 import { Transform } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { isWindowsReservedName, sleep } from "@linger/service-kit";
+import { isLocalModelId } from "@linger/service-kit/local-model-id";
 import { x as extract, type ReadEntry } from "tar";
 import {
   cachedRegion,
@@ -818,11 +819,10 @@ export function localmodelsResumeModelsFile(home: string): string {
   );
 }
 const RESUME_MODELS_SCHEMA = "linger.localmodels-resume/v1";
-const LIBRARY_MODEL_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+$/;
 
 /** Reports whether `id` is a valid localmodels library model identifier. */
 export function isLibraryModelId(id: unknown): id is string {
-  return typeof id === "string" && LIBRARY_MODEL_ID_PATTERN.test(id);
+  return isLocalModelId(id);
 }
 
 /** Filters valid library model IDs and deduplicates them in order. */
@@ -1575,7 +1575,7 @@ export async function stopLocalmodels(
         "localmodels speech status: skipped to reserve budget for stack down",
       );
     } else if (speechStatus.code === 0) {
-      const parsed = parseSpeechStatusForStop(speechStatus.stdout);
+      const parsed = parseSidecarStatusForStop(speechStatus.stdout);
       for (const model of parsed.activeJobs) {
         const result = await step(
           ["speech", "cancel", model, "--base-dir", base, "--json"],
@@ -1595,6 +1595,45 @@ export async function stopLocalmodels(
       }
     }
   }
+  const ttsStateDir = path.join(stateDir, "tts");
+  if (await hasActiveTtsState(ttsStateDir)) {
+    const ttsStatus = await step(
+      ["tts", "status", "--base-dir", base, "--json"],
+      {
+        name: "tts status",
+        report: false,
+        timeoutCapMs: STOP_PROBE_TIMEOUT_MS,
+      },
+    );
+    if (ttsStatus.skipped) {
+      failed.push(
+        "localmodels tts status: skipped to reserve budget for stack down",
+      );
+    } else if (ttsStatus.code === 0) {
+      const parsed = parseSidecarStatusForStop(ttsStatus.stdout);
+      for (const model of parsed.activeJobs) {
+        const result = await step(
+          ["tts", "cancel", model, "--base-dir", base, "--json"],
+          {
+            name: `tts cancel ${model}`,
+            report: false,
+            timeoutCapMs: STOP_PROBE_TIMEOUT_MS,
+          },
+        );
+        if (result.skipped) break;
+      }
+      if (parsed.shouldStop) {
+        await step(["tts", "stop", "--base-dir", base, "--json"], {
+          name: "tts stop",
+          timeoutCapMs: STOP_UNLOAD_TIMEOUT_MS,
+        });
+      }
+    } else {
+      options.log?.(
+        `Skipping localmodels tts stop: tts status exited with ${stopFailure(ttsStatus)}.`,
+      );
+    }
+  }
   if (!options.keepController) {
     await retireLegacyFoundationsController(home, options.signal);
   }
@@ -1611,7 +1650,22 @@ export async function stopLocalmodels(
   if (failed.length) throw new Error(failed.join("; "));
 }
 
-function parseSpeechStatusForStop(stdout: string): {
+async function hasActiveTtsState(ttsStateDir: string): Promise<boolean> {
+  if (
+    existsSync(path.join(ttsStateDir, "runtime.json")) ||
+    existsSync(path.join(ttsStateDir, "server.pid"))
+  ) {
+    return true;
+  }
+  const jobEntries = await readdir(path.join(ttsStateDir, "jobs")).catch(
+    () => [] as string[],
+  );
+  return jobEntries.some(
+    (name) => name.endsWith(".json") || name.endsWith(".pid"),
+  );
+}
+
+function parseSidecarStatusForStop(stdout: string): {
   activeJobs: string[];
   shouldStop: boolean;
 } {
@@ -1624,7 +1678,7 @@ function parseSpeechStatusForStop(stdout: string): {
     let hasLoadedOrLoading = false;
     if (Array.isArray(doc.models)) {
       for (const model of doc.models) {
-        if (typeof model?.id !== "string" || typeof model?.state !== "string")
+        if (!isLocalModelId(model?.id) || typeof model?.state !== "string")
           continue;
         if (model.state === "downloading" || model.state === "loading") {
           activeJobs.push(model.id);

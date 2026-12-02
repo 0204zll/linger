@@ -37,6 +37,7 @@ import {
   isByokProtocol,
   validByokPath,
 } from "@linger/service-kit/byok-endpoint";
+import { isLocalModelId } from "@linger/service-kit/local-model-id";
 
 type LocalComputerHttpStatus =
   | 400
@@ -1066,7 +1067,6 @@ export function registerLocalComputerTtsRoutes(
   app.all(synthesizePath, (context) => methodNotAllowed(context, "POST"));
 }
 
-const LOCAL_MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/u;
 const LOCAL_MODEL_ACTIONS: ReadonlySet<unknown> = new Set([
   "download",
   "cancel",
@@ -1075,9 +1075,6 @@ const LOCAL_MODEL_ACTIONS: ReadonlySet<unknown> = new Set([
   "remove",
   "refresh",
 ]);
-
-const isLocalModelId = (value: unknown): value is string =>
-  typeof value === "string" && LOCAL_MODEL_ID_PATTERN.test(value);
 
 const parseLocalModelActionCommand = (value: unknown) => {
   const unloadFirst = isRecord(value) ? value.unload_first : undefined;

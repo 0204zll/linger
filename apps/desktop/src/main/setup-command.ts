@@ -2,6 +2,10 @@ import {
   BYOK_URL_PATH_PATTERN,
   MAX_BYOK_URL_PATH,
 } from "@linger/service-kit/byok-endpoint";
+import {
+  LOCAL_MODEL_ID_PATTERN,
+  MAX_LOCAL_MODEL_ID_LENGTH,
+} from "@linger/service-kit/local-model-id";
 import { z } from "zod";
 
 import { SETUP_EXTERNAL_URLS, type SetupCommand } from "../shared/setup.js";
@@ -41,12 +45,12 @@ const byokConfig = z
 
 const externalUrl = z.enum(SETUP_EXTERNAL_URLS);
 
-// A local model the page picked, `<catalog id>:<quant>` as localmodels
-// names it; LocalServer also requires it to be one the check listed.
+// A local model the page picked, aligned with localmodels and Go ValidModelID;
+// LocalServer also requires it to be one the check listed.
 const localModel = z
   .string()
-  .max(200)
-  .regex(/^[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+$/, "Invalid model");
+  .max(MAX_LOCAL_MODEL_ID_LENGTH)
+  .regex(LOCAL_MODEL_ID_PATTERN, "Invalid model");
 
 const setupRuntime = z.enum(["claude", "codex", "pi"]);
 const signInRuntime = z.enum(["claude", "codex"]);

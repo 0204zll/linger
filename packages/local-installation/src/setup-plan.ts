@@ -242,7 +242,10 @@ export { LIBRARY_MODEL_ID } from "./setup-models.js";
 function planLibraryModel(plan: UpstreamPlan): string | undefined {
   const { id, quant } = plan.llm.model;
   if (typeof id !== "string" || typeof quant !== "string") return undefined;
-  const value = `${id.trim()}:${quant.trim()}`;
+  const trimmedId = id.trim();
+  const trimmedQuant = quant.trim();
+  if (!trimmedId || !trimmedQuant) return undefined;
+  const value = `${trimmedId}:${trimmedQuant}`;
   return isLibraryModel(value) ? value : undefined;
 }
 export const setupChoices: readonly SetupChoice[] = [

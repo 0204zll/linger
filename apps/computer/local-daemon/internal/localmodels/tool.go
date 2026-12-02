@@ -6,14 +6,39 @@ package localmodels
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
 )
+
+const (
+	regionSchema       = "simplex.region/v1"
+	regionCacheTTL     = 24 * time.Hour
+	maxRegionFileBytes = 64 << 10
+)
+
+type regionRecord struct {
+	Schema     string `json:"schema"`
+	Region     string `json:"region"`
+	ResolvedAt string `json:"resolved_at"`
+	Method     string `json:"method"`
+}
+
+// RegionFile returns the shared runtime/region.json file sibling to the
+// localmodels directory under runtime/, or an empty string when stateDir is
+// unset.
+func RegionFile(stateDir string) string {
+	if stateDir == "" {
+		return ""
+	}
+	return filepath.Clean(filepath.Join(stateDir, "..", "..", "region.json"))
+}
 
 // HarnessRoot returns the shared runtime/harness directory sibling to a
 // localmodels StateDirectory, or an empty string when stateDir is unset.
@@ -112,20 +137,26 @@ func (t Tool) command(environment map[string]string, action Action) *exec.Cmd {
 
 // commandArgs builds one tool invocation: the sealed kit on PYTHONPATH and as
 // the working directory, no user site packages, no bytecode writes into the
-// sealed kit, forced UTF-8 mode, and per-home isolated LOCALMODELS_STATE and
-// LOCALMODELS_TOOLS_DIR.
+// sealed kit, forced UTF-8 mode, resolved SIMPLEX_REGION / SIMPLEX_REGION_FILE,
+// and per-home isolated LOCALMODELS_STATE and LOCALMODELS_TOOLS_DIR.
 func (t Tool) commandArgs(environment map[string]string, args []string) *exec.Cmd {
 	cmd := exec.Command(t.Python, args...)
 	cmd.Dir = t.ModuleDirectory
-	effective := make(map[string]string, len(environment)+8)
+	effective := make(map[string]string, len(environment)+10)
 	for key, value := range environment {
 		switch strings.ToUpper(key) {
 		case "PYTHONHOME", "PYTHONSTARTUP", "PYTHONINSPECT", "PYTHONPATH",
 			"PYTHONUTF8", "PYTHONIOENCODING",
-			"LOCALMODELS_STATE", "LOCALMODELS_TOOLS_DIR":
+			"LOCALMODELS_STATE", "LOCALMODELS_TOOLS_DIR",
+			"SIMPLEX_REGION", "SIMPLEX_REGION_FILE":
 			continue
 		}
 		effective[key] = value
+	}
+	regionFile := RegionFile(t.StateDirectory)
+	effective["SIMPLEX_REGION"] = resolveRegionEnv(environment, regionFile, time.Now())
+	if regionFile != "" {
+		effective["SIMPLEX_REGION_FILE"] = regionFile
 	}
 	effective["PYTHONPATH"] = t.ModuleDirectory
 	effective["LOCALMODELS_STATE"] = t.StateDirectory
@@ -145,6 +176,86 @@ func (t Tool) commandArgs(environment map[string]string, args []string) *exec.Cm
 		cmd.Env = append(cmd.Env, key+"="+value)
 	}
 	return cmd
+}
+
+func resolveRegionEnv(environment map[string]string, regionFile string, now time.Time) string {
+	if raw, ok := lookupEnvCaseInsensitive(environment, "SIMPLEX_REGION"); ok {
+		if explicit := parseExplicitRegion(raw); explicit != "" {
+			return explicit
+		}
+	}
+	if cached := readCachedRegion(regionFile, now); cached != "" {
+		return cached
+	}
+	return "auto"
+}
+
+func lookupEnvCaseInsensitive(environment map[string]string, canonical string) (string, bool) {
+	if value, ok := environment[canonical]; ok {
+		return value, true
+	}
+	var matchedKey string
+	found := false
+	for key := range environment {
+		if !strings.EqualFold(key, canonical) {
+			continue
+		}
+		if !found || key < matchedKey {
+			matchedKey = key
+			found = true
+		}
+	}
+	if !found {
+		return "", false
+	}
+	return environment[matchedKey], true
+}
+
+func parseExplicitRegion(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case "cn":
+		return "cn"
+	case "global":
+		return "global"
+	default:
+		return ""
+	}
+}
+
+func readCachedRegion(path string, now time.Time) string {
+	if path == "" {
+		return ""
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxRegionFileBytes {
+		return ""
+	}
+	raw, err := readBounded(path, maxRegionFileBytes)
+	if err != nil {
+		return ""
+	}
+	var rec regionRecord
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		return ""
+	}
+	if rec.Schema != regionSchema {
+		return ""
+	}
+	if rec.Region != "cn" && rec.Region != "global" {
+		return ""
+	}
+	if rec.Method != "env" && rec.Method != "probe" && rec.Method != "fallback" {
+		return ""
+	}
+	resolvedAt, err := time.Parse(time.RFC3339Nano, rec.ResolvedAt)
+	if err != nil {
+		return ""
+	}
+	age := now.Sub(resolvedAt)
+	if age < 0 || age >= regionCacheTTL {
+		return ""
+	}
+	return rec.Region
 }
 
 func dirExists(path string) bool {

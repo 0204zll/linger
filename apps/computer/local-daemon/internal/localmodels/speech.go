@@ -171,15 +171,15 @@ type SpeechLibrary struct {
 	stop             context.CancelFunc
 
 	refreshMu sync.Mutex
-	publishMu sync.Mutex
 	startMu   sync.Mutex
 	probeMu   sync.Mutex
 	wg        sync.WaitGroup
+	publisher sidecarProgressPublisher[wire.LocalSpeechSnapshot]
 
 	mu                sync.Mutex
 	closed            bool
 	polling           bool
-	jobs              map[string]struct{}
+	jobs              map[string]int
 	current           *wire.LocalSpeechSnapshot
 	speechSupport     speechSupportState
 	probedToolVersion string
@@ -253,7 +253,7 @@ func NewSpeech(options SpeechOptions) *SpeechLibrary {
 		now:              time.Now,
 		ctx:              ctx,
 		stop:             stop,
-		jobs:             make(map[string]struct{}),
+		jobs:             make(map[string]int),
 	}
 	if s.progressInterval <= 0 {
 		s.progressInterval = defaultProgressInterval
@@ -278,8 +278,11 @@ func (s *SpeechLibrary) Close() {
 	s.stop()
 	s.mu.Lock()
 	s.closed = true
+	s.publisher.stopTimerLocked()
 	s.mu.Unlock()
 	s.wg.Wait()
+	// Wait for any in-flight publish callback started by a timer right before Close.
+	s.publisher.waitPendingPublish()
 }
 
 func (s *SpeechLibrary) track(n int) bool {
@@ -302,17 +305,7 @@ func speechUnavailable(code, detail string, now time.Time) wire.LocalSpeechSnaps
 }
 
 func (s *SpeechLibrary) commitAndPublish(snapshot wire.LocalSpeechSnapshot) {
-	s.publishMu.Lock()
-	defer s.publishMu.Unlock()
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return
-	}
-	copied := snapshot
-	s.current = &copied
-	s.mu.Unlock()
-	s.publish(snapshot)
+	s.publisher.commitAndPublish(&s.mu, &s.closed, &s.current, s.publish, snapshot)
 }
 
 // Refresh probes `localmodels speech status --base-dir <dir> --json` and
@@ -340,11 +333,12 @@ func (s *SpeechLibrary) Refresh(ctx context.Context) wire.LocalSpeechSnapshot {
 			// Caller cancelled or its bounded refresh budget expired; keep the
 			// last healthy snapshot instead of overwriting it with TOOL_FAILED.
 			s.mu.Lock()
-			cached := s.current
-			s.mu.Unlock()
-			if cached != nil {
-				return *cached
+			if s.current != nil {
+				cached := cloneJSON(*s.current)
+				s.mu.Unlock()
+				return cached
 			}
+			s.mu.Unlock()
 			return speechUnavailable(CodeToolFailed, ctx.Err().Error(), s.now())
 		}
 		if detail, unsupported := s.checkSpeechUnsupported(runCtx); unsupported {
@@ -432,7 +426,7 @@ func (s *SpeechLibrary) hasAdoptedJobLocked(snapshot wire.LocalSpeechSnapshot) b
 		if model.State != "downloading" && model.State != "loading" {
 			continue
 		}
-		if _, supervised := s.jobs[model.ID]; !supervised {
+		if s.jobs[model.ID] == 0 {
 			return true
 		}
 	}
@@ -818,14 +812,14 @@ waitFirst:
 			firstLine = readFirstNonEmptyLine(outPath)
 			break waitFirst
 		case <-ctx.Done():
-			s.superviseStreamingAction(action.Model, doneCh, outPath, errPath, cleanupAsync)
+			s.superviseStreamingAction(action.Name, action.Model, doneCh, outPath, errPath, cleanupAsync)
 			return nil, false
 		case <-pollTicker.C:
 			if !deadline.After(s.now()) {
 				// The kit is still starting (a slow interpreter start or host
 				// probe) and keeps running after the answer is missed, so its
 				// progress must still reach TeamHub.
-				s.superviseStreamingAction(action.Model, doneCh, outPath, errPath, cleanupAsync)
+				s.superviseStreamingAction(action.Name, action.Model, doneCh, outPath, errPath, cleanupAsync)
 				return nil, false
 			}
 		}
@@ -875,48 +869,114 @@ waitFirst:
 		}
 		return nil, true
 	}
-	s.superviseStreamingAction(action.Model, doneCh, outPath, errPath, cleanupAsync)
+	s.superviseStreamingAction(action.Name, action.Model, doneCh, outPath, errPath, cleanupAsync)
 	return nil, true
 }
 
-// superviseStreamingAction refreshes snapshots while a started download or
-// load runs and once it exits, so its progress reaches Web.
-func (s *SpeechLibrary) superviseStreamingAction(modelID string, doneCh <-chan error, outPath, errPath string, cleanupAsync func()) {
-	if !s.track(1) {
-		cleanupAsync()
-		return
+// superviseStreamingAction tails the streaming action's JSONL output file to
+// apply live progress directly to cached state without mid-flight Python status
+// polls, then runs one final reconciliation Refresh once the process exits.
+func (s *SpeechLibrary) superviseStreamingAction(actionName, modelID string, doneCh <-chan error, outPath, errPath string, cleanupAsync func()) {
+	superviseSidecarStream(sidecarStreamConfig{
+		ctx:            s.ctx,
+		track:          s.track,
+		done:           s.wg.Done,
+		mu:             &s.mu,
+		jobs:           s.jobs,
+		modelID:        modelID,
+		outPath:        outPath,
+		errPath:        errPath,
+		expectedSchema: speechEventSchema,
+		doneCh:         doneCh,
+		cleanupAsync:   cleanupAsync,
+		hasCached:      s.hasCachedSnapshot,
+		refresh:        func(ctx context.Context) { s.Refresh(ctx) },
+		onProgress:     func(ev speechEventLine) { s.applyProgressEvent(actionName, modelID, ev) },
+	})
+}
+
+func (s *SpeechLibrary) hasCachedSnapshot() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.current != nil && s.current.Available
+}
+
+func (s *SpeechLibrary) applyProgressEvent(actionName, fallbackModelID string, ev speechEventLine) {
+	s.publisher.applyProgress(
+		s.ctx,
+		&s.mu,
+		&s.closed,
+		&s.current,
+		s.now,
+		s.progressInterval,
+		s.publish,
+		func(snapshot *wire.LocalSpeechSnapshot) (bool, bool) {
+			return applySpeechProgress(snapshot, actionName, fallbackModelID, ev, s.now())
+		},
+	)
+}
+
+func applySpeechProgress(snapshot *wire.LocalSpeechSnapshot, actionName, fallbackModelID string, ev speechEventLine, now time.Time) (changed bool, immediate bool) {
+	if snapshot == nil || !snapshot.Available {
+		return false, false
 	}
-	if modelID != "" {
-		s.mu.Lock()
-		s.jobs[modelID] = struct{}{}
-		s.mu.Unlock()
+	id := ev.modelID(fallbackModelID)
+	if id == "" {
+		return false, false
 	}
-	go func() {
-		defer s.wg.Done()
-		defer func() {
-			if modelID != "" {
-				s.mu.Lock()
-				delete(s.jobs, modelID)
-				s.mu.Unlock()
-			}
-			_ = os.Remove(outPath)
-			_ = os.Remove(errPath)
-		}()
-		s.Refresh(s.ctx)
-		ticker := time.NewTicker(s.progressInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-doneCh:
-				s.Refresh(s.ctx)
-				return
-			case <-s.ctx.Done():
-				return
-			case <-ticker.C:
-				s.Refresh(s.ctx)
-			}
+	step := strings.TrimSpace(ev.Step)
+	for i := range snapshot.Models {
+		model := &snapshot.Models[i]
+		if model.ID != id {
+			continue
 		}
-	}()
+		switch actionName {
+		case SpeechActionDownload:
+			if step != "" && step != "download" && step != "verify" {
+				return false, false
+			}
+			dlStep := "download"
+			if step == "verify" {
+				dlStep = "verify"
+			}
+			prevState := model.State
+			prevStep := ""
+			if model.Download != nil {
+				prevStep = model.Download.Step
+			}
+			model.State = "downloading"
+			model.Download = buildSidecarDownloadProgress(dlStep, ev)
+			model.Error = nil
+			snapshot.ObservedAt = now.UTC().Format(time.RFC3339Nano)
+			return true, prevState != "downloading" || prevStep != dlStep
+		case SpeechActionLoad:
+			if step != "" && step != "prepare" && step != "start" && step != "load" && step != "warm" {
+				return false, false
+			}
+			prevState := model.State
+			for j := range snapshot.Models {
+				if j != i {
+					snapshot.Models[j].Active = false
+					if snapshot.Models[j].State == "loaded" {
+						snapshot.Models[j].State = "idle"
+					}
+				}
+			}
+			model.State = "loading"
+			model.Active = true
+			model.Download = nil
+			model.Error = nil
+			if snapshot.Runtime != nil {
+				snapshot.Runtime.State = "loading"
+				snapshot.Runtime.ActiveModel = id
+			}
+			snapshot.ObservedAt = now.UTC().Format(time.RFC3339Nano)
+			return true, prevState != "loading"
+		default:
+			return false, false
+		}
+	}
+	return false, false
 }
 
 // Transcribe sends a 16 kHz mono WAV buffer to the local loopback speech sidecar
@@ -1533,15 +1593,6 @@ func attachSpeechRuntimeError(snap *wire.LocalSpeechSnapshot, doc speechStatusDo
 		}
 		return
 	}
-}
-
-// speechEventLine is one localmodels.speech-event/v1 document. An error event
-// carries its closed code and message at the top level.
-type speechEventLine struct {
-	Schema  string `json:"schema"`
-	Event   string `json:"event"`
-	Code    string `json:"code"`
-	Message string `json:"message"`
 }
 
 func parseSpeechRuntimeStart(raw string) (baseURL, keyFile string, err error) {

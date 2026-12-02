@@ -673,3 +673,441 @@ func TestTtsLibrarySynthesizeStreamChunksAlignmentAndCancel(t *testing.T) {
 		t.Fatal("SynthesizeStream did not stop promptly on context cancel")
 	}
 }
+
+func TestTtsStreamingDownloadAndLoadTailJSONLWithZeroMidFlightStatusPolls(t *testing.T) {
+	statusDoc := func(modelState, runtimeState, activeModel string) map[string]any {
+		var activePtr any
+		if activeModel != "" {
+			activePtr = activeModel
+		}
+		return map[string]any{
+			"schema":       ttsStatusSchema,
+			"tool_version": "0.1.0.dev103",
+			"observed_at":  "2026-12-02T12:00:00Z",
+			"runtime": map[string]any{
+				"running":             runtimeState != "stopped",
+				"state":               runtimeState,
+				"active_model":        activePtr,
+				"requested_device":    "cpu",
+				"vram_used_bytes":     0,
+				"ram_used_bytes":      0,
+				"keep_loaded_seconds": 600,
+				"active_sessions":     0,
+			},
+			"models": []any{map[string]any{
+				"id":                  "kokoro-v1.1-zh",
+				"name":                "Kokoro-82M v1.1-zh",
+				"engine":              "sherpa-onnx",
+				"languages":           []string{"zh", "en"},
+				"language_count":      2,
+				"license":             "Apache-2.0",
+				"license_url":         "https://www.apache.org/licenses/LICENSE-2.0",
+				"disk_size_bytes":     2000,
+				"vram_estimate_bytes": 0,
+				"ram_estimate_bytes":  2000,
+				"gpu_supported":       false,
+				"state":               modelState,
+				"active":              activeModel == "kokoro-v1.1-zh",
+			}},
+		}
+	}
+
+	countStatusCalls := func(state string) int {
+		raw, _ := os.ReadFile(filepath.Join(state, "calls.log"))
+		count := 0
+		for _, line := range strings.Split(string(raw), "\n") {
+			if strings.HasPrefix(line, "tts status ") {
+				count++
+			}
+		}
+		return count
+	}
+
+	t.Run("download tails JSONL progress with zero mid-flight status polls", func(t *testing.T) {
+		fake := newFakeTool(t)
+		fake.write("tts-status.json", statusDoc("absent", "stopped", ""))
+
+		afterBytes, err := json.Marshal(statusDoc("idle", "stopped", ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		gate1 := filepath.Join(fake.state, "tts-dl-gate-1")
+		gate2 := filepath.Join(fake.state, "tts-dl-gate-2")
+		if err := os.WriteFile(gate1, []byte("hold"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(gate2, []byte("hold"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			_ = os.Remove(gate1)
+			_ = os.Remove(gate2)
+		}()
+
+		fake.write("tts-download-script.json", fakeScript{
+			Lines: []fakeLine{
+				{Line: json.RawMessage(`{"schema":"localmodels.tts-event/v1","event":"progress","model":"kokoro-v1.1-zh","step":"download","done_bytes":400,"total_bytes":2000,"bytes_per_second":1000,"source":"modelscope","connections":2}`)},
+				{WaitFile: "tts-dl-gate-1", Line: json.RawMessage(`{"schema":"localmodels.tts-event/v1","event":"progress","model":"kokoro-v1.1-zh","step":"verify","done_bytes":2000,"total_bytes":2000,"bytes_per_second":0,"source":"modelscope","connections":0}`)},
+				{WaitFile: "tts-dl-gate-2", Line: json.RawMessage(`{"schema":"localmodels.tts-event/v1","event":"result","ok":true,"model":"kokoro-v1.1-zh","detail":"downloaded"}`)},
+			},
+			StatusAfter: afterBytes,
+			Exit:        0,
+		})
+
+		var pubMu sync.Mutex
+		var published []wire.LocalTtsSnapshot
+		lib := NewTts(TtsOptions{
+			Tool:             &fake.tool,
+			Environment:      fakeSpeechEnv(),
+			JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
+			ProgressInterval: 40 * time.Millisecond,
+			Publish: func(s wire.LocalTtsSnapshot) {
+				pubMu.Lock()
+				published = append(published, s)
+				pubMu.Unlock()
+			},
+		})
+		defer lib.Close()
+
+		initial := lib.Refresh(context.Background())
+		if !initial.Available || len(initial.Models) != 1 || initial.Models[0].State != "absent" {
+			t.Fatalf("unexpected initial snapshot: %+v", initial)
+		}
+		statusBefore := countStatusCalls(fake.state)
+
+		refusal, answered := lib.Act(context.Background(), TtsAction{Name: TtsActionDownload, Model: "kokoro-v1.1-zh"}, time.Now().Add(5*time.Second))
+		if !answered || refusal != nil {
+			t.Fatalf("download Act = (%+v, %v), want (nil, true)", refusal, answered)
+		}
+
+		waitFor(t, "first tts JSONL download progress", func() bool {
+			pubMu.Lock()
+			defer pubMu.Unlock()
+			for _, s := range published {
+				if len(s.Models) == 1 && s.Models[0].State == "downloading" && s.Models[0].Download != nil && s.Models[0].Download.DoneBytes == 400 && s.Models[0].Download.Source == "modelscope" {
+					return true
+				}
+			}
+			return false
+		})
+
+		time.Sleep(180 * time.Millisecond)
+		if got := countStatusCalls(fake.state) - statusBefore; got != 0 {
+			t.Fatalf("mid-flight tts status polls during download = %d, want 0", got)
+		}
+
+		_ = os.Remove(gate1)
+		waitFor(t, "verify step progress from tts JSONL", func() bool {
+			pubMu.Lock()
+			defer pubMu.Unlock()
+			for _, s := range published {
+				if len(s.Models) == 1 && s.Models[0].State == "downloading" && s.Models[0].Download != nil && s.Models[0].Download.Step == "verify" && s.Models[0].Download.DoneBytes == 2000 {
+					return true
+				}
+			}
+			return false
+		})
+		time.Sleep(120 * time.Millisecond)
+		if got := countStatusCalls(fake.state) - statusBefore; got != 0 {
+			t.Fatalf("mid-flight tts status polls during verify = %d, want 0", got)
+		}
+
+		_ = os.Remove(gate2)
+		waitFor(t, "final reconciled idle tts snapshot", func() bool {
+			pubMu.Lock()
+			defer pubMu.Unlock()
+			last := published[len(published)-1]
+			return len(last.Models) == 1 && last.Models[0].State == "idle"
+		})
+		if got := countStatusCalls(fake.state) - statusBefore; got != 1 {
+			t.Fatalf("final tts status polls after download exit = %d, want 1", got)
+		}
+	})
+
+	t.Run("load tails JSONL progress with zero mid-flight status polls", func(t *testing.T) {
+		fake := newFakeTool(t)
+		fake.write("tts-status.json", statusDoc("idle", "standby", ""))
+
+		afterBytes, err := json.Marshal(statusDoc("loaded", "loaded", "kokoro-v1.1-zh"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		gate := filepath.Join(fake.state, "tts-load-gate")
+		if err := os.WriteFile(gate, []byte("hold"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = os.Remove(gate) }()
+
+		fake.write("tts-load-script.json", fakeScript{
+			Lines: []fakeLine{
+				{Line: json.RawMessage(`{"schema":"localmodels.tts-event/v1","event":"progress","model":"kokoro-v1.1-zh","step":"prepare","detail":"verifying weights"}`)},
+				{WaitFile: "tts-load-gate", Line: json.RawMessage(`{"schema":"localmodels.tts-event/v1","event":"result","ok":true,"model":"kokoro-v1.1-zh","detail":"loaded"}`)},
+			},
+			StatusAfter: afterBytes,
+			Exit:        0,
+		})
+
+		var pubMu sync.Mutex
+		var published []wire.LocalTtsSnapshot
+		lib := NewTts(TtsOptions{
+			Tool:             &fake.tool,
+			Environment:      fakeSpeechEnv(),
+			JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
+			ProgressInterval: 40 * time.Millisecond,
+			Publish: func(s wire.LocalTtsSnapshot) {
+				pubMu.Lock()
+				published = append(published, s)
+				pubMu.Unlock()
+			},
+		})
+		defer lib.Close()
+
+		lib.Refresh(context.Background())
+		statusBefore := countStatusCalls(fake.state)
+
+		refusal, answered := lib.Act(context.Background(), TtsAction{Name: TtsActionLoad, Model: "kokoro-v1.1-zh"}, time.Now().Add(5*time.Second))
+		if !answered || refusal != nil {
+			t.Fatalf("load Act = (%+v, %v), want (nil, true)", refusal, answered)
+		}
+
+		waitFor(t, "loading state from tts JSONL", func() bool {
+			pubMu.Lock()
+			defer pubMu.Unlock()
+			for _, s := range published {
+				if len(s.Models) == 1 && s.Models[0].State == "loading" && s.Runtime != nil && s.Runtime.State == "loading" && s.Runtime.ActiveModel == "kokoro-v1.1-zh" {
+					return true
+				}
+			}
+			return false
+		})
+
+		time.Sleep(180 * time.Millisecond)
+		if got := countStatusCalls(fake.state) - statusBefore; got != 0 {
+			t.Fatalf("mid-flight tts status polls during load = %d, want 0", got)
+		}
+
+		_ = os.Remove(gate)
+		waitFor(t, "final reconciled loaded tts snapshot", func() bool {
+			pubMu.Lock()
+			defer pubMu.Unlock()
+			last := published[len(published)-1]
+			return len(last.Models) == 1 && last.Models[0].State == "loaded"
+		})
+		if got := countStatusCalls(fake.state) - statusBefore; got != 1 {
+			t.Fatalf("final tts status polls after load exit = %d, want 1", got)
+		}
+	})
+
+	t.Run("throttled download progress coalesces rapid updates and closes cleanly with pending timer", func(t *testing.T) {
+		fake := newFakeTool(t)
+		fake.write("tts-status.json", statusDoc("absent", "stopped", ""))
+
+		afterBytes, err := json.Marshal(statusDoc("idle", "stopped", ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		gate := filepath.Join(fake.state, "tts-throttle-gate")
+		if err := os.WriteFile(gate, []byte("hold"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = os.Remove(gate) }()
+
+		fake.write("tts-download-script.json", fakeScript{
+			Lines: []fakeLine{
+				{Line: json.RawMessage(`{"schema":"localmodels.tts-event/v1","event":"progress","model":"kokoro-v1.1-zh","step":"download","done_bytes":100,"total_bytes":1000,"bytes_per_second":500,"source":"huggingface","connections":2}`)},
+				{Line: json.RawMessage(`{"schema":"localmodels.tts-event/v1","event":"progress","model":"kokoro-v1.1-zh","step":"download","done_bytes":200,"total_bytes":1000,"bytes_per_second":500,"source":"huggingface","connections":2}`)},
+				{Line: json.RawMessage(`{"schema":"localmodels.tts-event/v1","event":"progress","model":"kokoro-v1.1-zh","step":"download","done_bytes":400,"total_bytes":1000,"bytes_per_second":500,"source":"huggingface","connections":2}`)},
+				{WaitFile: "tts-throttle-gate", Line: json.RawMessage(`{"schema":"localmodels.tts-event/v1","event":"result","ok":true,"model":"kokoro-v1.1-zh","detail":"downloaded"}`)},
+			},
+			StatusAfter: afterBytes,
+			Exit:        0,
+		})
+
+		var pubMu sync.Mutex
+		var published []wire.LocalTtsSnapshot
+		lib := NewTts(TtsOptions{
+			Tool:             &fake.tool,
+			Environment:      fakeSpeechEnv(),
+			JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
+			ProgressInterval: 80 * time.Millisecond,
+			Publish: func(s wire.LocalTtsSnapshot) {
+				pubMu.Lock()
+				published = append(published, s)
+				pubMu.Unlock()
+			},
+		})
+		defer lib.Close()
+
+		lib.Refresh(context.Background())
+		statusBefore := countStatusCalls(fake.state)
+
+		refusal, answered := lib.Act(context.Background(), TtsAction{Name: TtsActionDownload, Model: "kokoro-v1.1-zh"}, time.Now().Add(5*time.Second))
+		if !answered || refusal != nil {
+			t.Fatalf("download Act = (%+v, %v), want (nil, true)", refusal, answered)
+		}
+
+		waitFor(t, "coalesced throttled tts progress at 400 bytes", func() bool {
+			pubMu.Lock()
+			defer pubMu.Unlock()
+			for _, s := range published {
+				if len(s.Models) == 1 && s.Models[0].State == "downloading" && s.Models[0].Download != nil && s.Models[0].Download.DoneBytes == 400 {
+					return true
+				}
+			}
+			return false
+		})
+		if got := countStatusCalls(fake.state) - statusBefore; got != 0 {
+			t.Fatalf("mid-flight tts status polls during throttled download = %d, want 0", got)
+		}
+		_ = os.Remove(gate)
+		waitFor(t, "reconciled idle tts snapshot after throttled download", func() bool {
+			pubMu.Lock()
+			defer pubMu.Unlock()
+			last := published[len(published)-1]
+			return len(last.Models) == 1 && last.Models[0].State == "idle"
+		})
+
+		// Verify Close tears down promptly when a long throttle timer is armed.
+		fake2 := newFakeTool(t)
+		fake2.write("tts-status.json", statusDoc("absent", "stopped", ""))
+		holdGate := filepath.Join(fake2.state, "tts-close-gate")
+		if err := os.WriteFile(holdGate, []byte("hold"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = os.Remove(holdGate) }()
+		fake2.write("tts-download-script.json", fakeScript{
+			Lines: []fakeLine{
+				{Line: json.RawMessage(`{"schema":"localmodels.tts-event/v1","event":"progress","model":"kokoro-v1.1-zh","step":"download","done_bytes":100,"total_bytes":1000}`)},
+				{Line: json.RawMessage(`{"schema":"localmodels.tts-event/v1","event":"progress","model":"kokoro-v1.1-zh","step":"download","done_bytes":250,"total_bytes":1000}`)},
+				{WaitFile: "tts-close-gate", Line: json.RawMessage(`{"schema":"localmodels.tts-event/v1","event":"result","ok":true,"model":"kokoro-v1.1-zh"}`)},
+			},
+			Exit: 0,
+		})
+		var closeMu sync.Mutex
+		closed := false
+		publishedAfterClose := false
+		lib2 := NewTts(TtsOptions{
+			Tool:             &fake2.tool,
+			Environment:      fakeSpeechEnv(),
+			JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
+			ProgressInterval: 10 * time.Second,
+			Publish: func(wire.LocalTtsSnapshot) {
+				closeMu.Lock()
+				if closed {
+					publishedAfterClose = true
+				}
+				closeMu.Unlock()
+			},
+		})
+		lib2.Refresh(context.Background())
+		if refusal, answered := lib2.Act(context.Background(), TtsAction{Name: TtsActionDownload, Model: "kokoro-v1.1-zh"}, time.Now().Add(5*time.Second)); !answered || refusal != nil {
+			t.Fatalf("second tts download Act = (%+v, %v), want (nil, true)", refusal, answered)
+		}
+		var armedTimerID uint64
+		waitFor(t, "armed tts progress timer", func() bool {
+			lib2.mu.Lock()
+			defer lib2.mu.Unlock()
+			if lib2.current != nil &&
+				len(lib2.current.Models) == 1 &&
+				lib2.current.Models[0].Download != nil &&
+				lib2.current.Models[0].Download.DoneBytes == 250 &&
+				lib2.publisher.timer != nil {
+				armedTimerID = lib2.publisher.timerID
+				return true
+			}
+			return false
+		})
+		startClose := time.Now()
+		lib2.Close()
+		if elapsed := time.Since(startClose); elapsed > 2*time.Second {
+			t.Fatalf("Close() with pending throttle timer took %v, want < 2s", elapsed)
+		}
+		closeMu.Lock()
+		closed = true
+		closeMu.Unlock()
+		lib2.mu.Lock()
+		timerStillArmed := lib2.publisher.timer != nil
+		lib2.mu.Unlock()
+		if timerStillArmed {
+			t.Fatal("tts progress timer was not cleared by Close()")
+		}
+		_ = os.Remove(holdGate)
+		lib2.applyProgressEvent(TtsActionDownload, "kokoro-v1.1-zh", speechEventLine{
+			Event:      "progress",
+			Model:      json.RawMessage(`"kokoro-v1.1-zh"`),
+			Step:       "verify",
+			DoneBytes:  1000,
+			TotalBytes: 1000,
+		})
+		lib2.publisher.flush(lib2.ctx, &lib2.mu, &lib2.closed, &lib2.current, lib2.now, lib2.publish, armedTimerID)
+		time.Sleep(40 * time.Millisecond)
+		closeMu.Lock()
+		after := publishedAfterClose
+		closeMu.Unlock()
+		if after {
+			t.Fatal("Publish was invoked after TtsLibrary.Close() returned")
+		}
+	})
+}
+
+func TestApplyTtsProgressScopesByAction(t *testing.T) {
+	now := time.Date(2026, 4, 15, 12, 0, 0, 0, time.UTC)
+	snap := wire.LocalTtsSnapshot{
+		Available: true,
+		Runtime: &wire.LocalTtsRuntime{
+			State:       "loaded",
+			ActiveModel: "kokoro-v1.0",
+		},
+		Models: []wire.LocalTtsModel{
+			{ID: "kokoro-v1.0", State: "loaded", Active: true},
+			{ID: "kokoro-v1.1-zh", State: "absent", Active: false},
+		},
+	}
+
+	// A download emitting an unexpected load-phase step must not mutate Runtime or demote loaded models.
+	changed, immediate := applyTtsProgress(&snap, TtsActionDownload, "kokoro-v1.1-zh", speechEventLine{
+		Event: "progress",
+		Model: json.RawMessage(`"kokoro-v1.1-zh"`),
+		Step:  "prepare",
+	}, now)
+	if changed || immediate {
+		t.Fatalf("download with step=prepare returned (%v, %v), want (false, false)", changed, immediate)
+	}
+	if snap.Runtime.State != "loaded" || snap.Runtime.ActiveModel != "kokoro-v1.0" {
+		t.Fatalf("download step=prepare mutated runtime: %+v", snap.Runtime)
+	}
+	if snap.Models[0].State != "loaded" || !snap.Models[0].Active || snap.Models[1].State != "absent" {
+		t.Fatalf("download step=prepare mutated models: %+v", snap.Models)
+	}
+
+	// A load emitting an unexpected download-phase step must not write download progress.
+	changed, immediate = applyTtsProgress(&snap, TtsActionLoad, "kokoro-v1.1-zh", speechEventLine{
+		Event:      "progress",
+		Model:      json.RawMessage(`"kokoro-v1.1-zh"`),
+		Step:       "verify",
+		DoneBytes:  512,
+		TotalBytes: 1024,
+	}, now)
+	if changed || immediate {
+		t.Fatalf("load with step=verify returned (%v, %v), want (false, false)", changed, immediate)
+	}
+	if snap.Models[1].Download != nil || snap.Models[1].State != "absent" {
+		t.Fatalf("load step=verify mutated target model: %+v", snap.Models[1])
+	}
+
+	// A legitimate load step updates target model and runtime as expected.
+	changed, immediate = applyTtsProgress(&snap, TtsActionLoad, "kokoro-v1.1-zh", speechEventLine{
+		Event: "progress",
+		Model: json.RawMessage(`"kokoro-v1.1-zh"`),
+		Step:  "prepare",
+	}, now)
+	if !changed || !immediate {
+		t.Fatalf("load with step=prepare returned (%v, %v), want (true, true)", changed, immediate)
+	}
+	if snap.Runtime.State != "loading" || snap.Runtime.ActiveModel != "kokoro-v1.1-zh" {
+		t.Fatalf("load step=prepare runtime = %+v", snap.Runtime)
+	}
+	if snap.Models[0].State != "idle" || snap.Models[0].Active || snap.Models[1].State != "loading" || !snap.Models[1].Active {
+		t.Fatalf("load step=prepare models = %+v", snap.Models)
+	}
+}

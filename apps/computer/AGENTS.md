@@ -30,8 +30,13 @@
   or `key_file` over the wire), handling `execute:local_speech_action`, and
   relaying `execute:local_asr_transcribe` to the local loopback speech sidecar.
   A download or load is answered once the kit prints its first line; one that
-  misses the answer deadline keeps running and is still supervised, so its
-  progress snapshots are published. `SpeechLibrary` serializes `load`, `unload`,
+  misses the answer deadline keeps running and is still supervised by tailing
+  its JSONL event file directly into the cached snapshot (throttled updates
+  with zero mid-flight `status` polls, followed by one final reconciliation
+  `Refresh` on process exit). `Tool` invocations also propagate
+  `SIMPLEX_REGION` (explicit override, fresh `<home>/runtime/region.json`, or
+  `"auto"`) and `SIMPLEX_REGION_FILE` so Daemon downloads match the installer's
+  resolved mirror region. `SpeechLibrary` serializes `load`, `unload`,
   `configure`, and sidecar startup (`ensureSidecar`), terminates any superseded
   in-flight `load` subprocess, and unloads a previously loaded distinct model
   before loading the next one so switching speech models does not spawn

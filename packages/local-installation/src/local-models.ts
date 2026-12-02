@@ -2,6 +2,7 @@ import { revokeFoundationGpuSharing } from "./foundation-services.js";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { sleep } from "@linger/service-kit";
+import { isLocalModelId } from "@linger/service-kit/local-model-id";
 import { normalizeLocalPiModel } from "@linger/service-kit/local-pi-model";
 import { isLibraryModel } from "./setup-models.js";
 import {
@@ -85,7 +86,6 @@ export interface LocalModelsDegraded {
 const PLAN_SCHEMA = "linger.local-model-plan/v1";
 const LEGACY_STACK_PLAN_SCHEMA = "localmodels.stack-plan/v1";
 const REASON_CODE = /^[a-z][a-z0-9-]{0,63}$/;
-const LIBRARY_MODEL_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*:[A-Za-z0-9._-]+$/;
 const ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/;
 const LIBRARY_LOAD_IDLE_TIMEOUT_MS = 240_000;
 const LOCK_WAIT_MS = LOCAL_MODELS_LOCK_WAIT_MS;
@@ -323,7 +323,7 @@ function parseSavedPlan(raw: string): SavedLocalModelPlan {
     typeof parsed.plan_id !== "string" ||
     !/^[a-f0-9]{64}$/.test(parsed.plan_id) ||
     typeof parsed.model_id !== "string" ||
-    !LIBRARY_MODEL_ID_PATTERN.test(parsed.model_id) ||
+    !isLocalModelId(parsed.model_id) ||
     typeof parsed.share_gpu !== "boolean" ||
     typeof parsed.approved !== "boolean" ||
     !summary ||
@@ -372,13 +372,14 @@ function parseLegacyStackPlan(raw: string): LegacyStackPlan | undefined {
     const id = parsed.llm?.model?.id;
     const quant = parsed.llm?.model?.quant;
     const candidate =
-      typeof id === "string" && typeof quant === "string"
-        ? `${id}:${quant}`
+      typeof id === "string" &&
+      typeof quant === "string" &&
+      id.trim() !== "" &&
+      quant.trim() !== ""
+        ? `${id.trim()}:${quant.trim()}`
         : undefined;
     return {
-      ...(candidate && LIBRARY_MODEL_ID_PATTERN.test(candidate)
-        ? { modelId: candidate }
-        : {}),
+      ...(candidate && isLocalModelId(candidate) ? { modelId: candidate } : {}),
     };
   } catch {
     return undefined;
