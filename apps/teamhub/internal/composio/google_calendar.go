@@ -340,6 +340,9 @@ func googleCalendarEventDay(event GoogleCalendarEvent, calendarTimeZone string) 
 	}
 	dateTime, zone := event.StartDateTime, event.StartTimeZone
 	if dateTime == "" {
+		if event.OriginalStartDate != "" {
+			return event.OriginalStartDate, nil
+		}
 		dateTime, zone = event.OriginalStartDateTime, event.OriginalStartTimeZone
 	}
 	if dateTime == "" {
