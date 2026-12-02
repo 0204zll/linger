@@ -1308,6 +1308,13 @@ test("prepareLocalModels extracts structured note.code on idle download and pers
     code: "LOCAL_MODELS_RECOVERY_REQUIRED",
     causeCode: "NO_ROOM_TO_LOAD",
   });
+  const idleSavedPlan = JSON.parse(
+    await readFile(
+      path.join(home, "runtime", "localmodels", "plan.json"),
+      "utf8",
+    ),
+  ) as { approved?: boolean };
+  expect(idleSavedPlan.approved).toBe(true);
 
   // Approving while the model is already loading persists approved: true and
   // waits until the in-flight load reaches loaded so applyNativeSource does not

@@ -164,6 +164,12 @@ export function useModelSourceSwitch({
             mutation.mutate({ ...busy.body, force_terminate: true });
             setBusy(null);
           }}
+          piScoped={isPiScopedSwitch(
+            busy.body.mode,
+            queryClient.getQueryData<ModelSourceView>(
+              modelSourceQueryKey(tenantId, computerId),
+            )?.status?.direct_pi,
+          )}
         />
       ) : null}
     </>
@@ -171,12 +177,22 @@ export function useModelSourceSwitch({
   return { feedback, switcher };
 }
 
+function isPiScopedSwitch(
+  mode: ModelSourceMode,
+  directPi: boolean | undefined,
+) {
+  return directPi !== false && (mode === "byok" || mode === "local");
+}
+
 function switchedNotice(view: ModelSourceView, t: Translate) {
   if (!view.status) return t(m.switched);
   const updated = view.updated_agent_count ?? 0;
   const ended = view.terminated_run_count ?? 0;
+  const piScoped = isPiScopedSwitch(view.status.mode, view.status.direct_pi);
   const parts = [
-    t(m.agentsNowUse, { source: activeSourceLabel(view.status, t) }),
+    t(piScoped ? m.agentsNowUse : m.agentsNowUseAll, {
+      source: activeSourceLabel(view.status, t),
+    }),
   ];
   if (updated) parts.push(t(m.agentsMoved, { count: updated }));
   if (ended) parts.push(t(m.tasksEnded, { count: ended }));
@@ -188,11 +204,13 @@ function TerminateTasksDialog({
   computerName,
   onClose,
   onConfirm,
+  piScoped,
 }: {
   agents: string[];
   computerName: string;
   onClose: () => void;
   onConfirm: () => void;
+  piScoped: boolean;
 }) {
   const t = useT();
   return (
@@ -211,12 +229,17 @@ function TerminateTasksDialog({
     >
       <p className="px-5 py-4 text-sm text-muted-foreground">
         {agents.length
-          ? t(m.terminateDescription, {
+          ? t(piScoped ? m.terminateDescription : m.terminateDescriptionAll, {
               computer: computerName,
               count: agents.length,
               names: joinList(agents, t),
             })
-          : t(m.terminateDescriptionSome, { computer: computerName })}
+          : t(
+              piScoped
+                ? m.terminateDescriptionSome
+                : m.terminateDescriptionSomeAll,
+              { computer: computerName },
+            )}
       </p>
     </ModalDialog>
   );

@@ -43,7 +43,8 @@ func normalizeLocalPiModel(piModel string) string {
 // snapshot no longer exposes a literal `localmodels/localmodels-agent` entry.
 func legacyLocalAgentTargetIndex(models []httpapi.LocalModel) int {
 	loadedIndex := -1
-	fallbackIndex := -1
+	loadingIndex := -1
+	idleIndex := -1
 	for index, model := range models {
 		if model.PiModel == nil {
 			continue
@@ -55,16 +56,28 @@ func legacyLocalAgentTargetIndex(models []httpapi.LocalModel) int {
 		if !strings.HasPrefix(normalized, localPiProviderPrefix) {
 			continue
 		}
-		if loadedIndex < 0 && model.State == httpapi.LocalModelStateLoaded {
-			loadedIndex = index
-		} else if fallbackIndex < 0 && model.State != httpapi.LocalModelStateAbsent && model.State != httpapi.LocalModelStateDownloading {
-			fallbackIndex = index
+		switch model.State {
+		case httpapi.LocalModelStateLoaded:
+			if loadedIndex < 0 {
+				loadedIndex = index
+			}
+		case httpapi.LocalModelStateLoading:
+			if loadingIndex < 0 {
+				loadingIndex = index
+			}
+		case httpapi.LocalModelStateIdle:
+			if idleIndex < 0 {
+				idleIndex = index
+			}
 		}
 	}
 	if loadedIndex >= 0 {
 		return loadedIndex
 	}
-	return fallbackIndex
+	if loadingIndex >= 0 {
+		return loadingIndex
+	}
+	return idleIndex
 }
 
 var (

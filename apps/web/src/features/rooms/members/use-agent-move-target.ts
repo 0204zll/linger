@@ -136,11 +136,14 @@ export function useAgentMoveTarget(
   function selectRuntime(next: TeamHubLocalRuntimeType) {
     if (next === runtimeType) return;
     const nextRuntime = computer?.runtimes.find((item) => item.type === next);
-    const options = nextRuntime?.status === "ready" ? nextRuntime.models : [];
     setRuntimeType(next);
-    setModel(
-      options.find((item) => item.id === model)?.id ?? options[0]?.id ?? "",
-    );
+    if (nextRuntime?.status === "ready") {
+      const selection = resolveModelOnRuntime(registration, nextRuntime);
+      setModel(selection.model);
+      setRequestedReasoningEffort(selection.reasoningEffort ?? "");
+      return;
+    }
+    setModel("");
     setRequestedReasoningEffort("");
   }
 

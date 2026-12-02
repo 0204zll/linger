@@ -1211,6 +1211,10 @@ export async function prepareLocalModels(
           );
         }
         if (resultRow?.state === "idle") {
+          await atomicPrivate(
+            planFile,
+            JSON.stringify({ ...saved, approved: true }, null, 2),
+          );
           const rawNote = resultRow.note;
           const note =
             typeof rawNote === "string"

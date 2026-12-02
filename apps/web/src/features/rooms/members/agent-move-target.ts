@@ -113,12 +113,16 @@ export function resolveModelOnRuntime(
   // Keep explicit managed local/BYOK Pi Agents within their source category on
   // move; if the target Computer lacks that source category, leave the model
   // empty so the owner selects explicitly instead of crossing local <-> BYOK.
+  const matchingSourceModels = requestedSource
+    ? runtime.models.filter(
+        (item) => managedPiModelSource(item.id) === requestedSource,
+      )
+    : undefined;
   const model =
     matched ??
-    (requestedSource
-      ? runtime.models.find(
-          (item) => managedPiModelSource(item.id) === requestedSource,
-        )
+    (matchingSourceModels
+      ? (matchingSourceModels.find((item) => item.is_default) ??
+        matchingSourceModels[0])
       : runtime.models[0]);
   return {
     model: model?.id ?? "",

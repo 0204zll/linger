@@ -83,7 +83,7 @@ build:assets` to check the initial JS budget.
   capability/parameter/context badges (never matched against
   `name` or `description`), state-distinct cards (`loaded`, `recommended`,
   `failed` with short failure reasons and direct `Remove` for damaged/missing
-  files, `unavailable`), download speed/ETA, live direct-Pi `Gateway`
+  files, `unavailable`), download speed/ETA, live direct-Pi `Connection`
   readiness, and top diagnostic callouts with a two-column model-card facts
   grid (including `Engine`, `Concurrency`, and hybrid `System memory`) from
   structured `LocalModel` fields in `local-models-rules.ts`, resolves

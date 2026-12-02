@@ -337,8 +337,10 @@ export class RunnerModelInvocation {
       .connections()
       .getConnection(computerId)?.localModelsSnapshot;
     if (!snapshot?.available) return false;
-    if (request.model) {
-      const normalized = normalizeLocalPiModel(request.model);
+    const normalized = request.model
+      ? normalizeLocalPiModel(request.model)
+      : "";
+    if (normalized) {
       if (normalized === "localmodels/localmodels-agent") {
         return (
           snapshot.models.some((model) => Boolean(model.pi_model)) &&

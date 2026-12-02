@@ -294,6 +294,7 @@ export const localModelsMessages = defineMessages("localModels", {
     "Use your own OpenAI- or Anthropic-compatible endpoint with Pi.",
   switched: "Switched.",
   agentsNowUse: "Pi Agents now use {source}.",
+  agentsNowUseAll: "Agents now use {source}.",
   agentsMoved: {
     one: "{count} Agent was moved.",
     other: "{count} Agents were moved.",
@@ -308,8 +309,15 @@ export const localModelsMessages = defineMessages("localModels", {
     other:
       "{names} are working on tasks on {computer}. Switching Pi's model source ends them for good; to keep them, switch later.",
   },
+  terminateDescriptionAll: {
+    one: "{names} is working on tasks on {computer}. Switching the model source ends them for good; to keep them, switch later.",
+    other:
+      "{names} are working on tasks on {computer}. Switching the model source ends them for good; to keep them, switch later.",
+  },
   terminateDescriptionSome:
     "Some Pi Agents are working on tasks on {computer}. Switching now ends them for good; to keep them, switch later.",
+  terminateDescriptionSomeAll:
+    "Some Agents are working on tasks on {computer}. Switching now ends them for good; to keep them, switch later.",
   terminateConfirm: "Terminate tasks & Switch",
   modelSource: "Model source",
   inUse: "In use",

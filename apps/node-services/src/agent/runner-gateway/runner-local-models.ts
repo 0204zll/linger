@@ -363,6 +363,9 @@ export class RunnerLocalModels {
       return false;
     }
     const normalizedPiModel = normalizeLocalPiModel(options.piModel);
+    if (!normalizedPiModel) {
+      return false;
+    }
     const target = snapshot.models.find(
       (model) =>
         model.pi_model !== undefined &&

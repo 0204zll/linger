@@ -167,6 +167,30 @@ func TestLocalModelsViewAttributesLegacyLocalAgentSentinelToSingleDirectPiTarget
 	if users := singleView.Models[0].UsedBy; len(users) != 1 || users[0].AgentId != "agent_legacy" {
 		t.Fatalf("single direct-Pi local model must claim legacy local sentinel: %+v", users)
 	}
+
+	// Failed rows are excluded and loading takes precedence over idle.
+	failedAndLoadingSnapshot := `{"available":true,"observed_at":"2026-11-13T10:00:00Z","tool_version":"2.0.0","pools":[],"models":[
+	 {"id":"failed:Q4","name":"Failed","description":"","quant":"Q4","context_tokens":8192,"vision":false,
+	  "download_bytes":10,"memory_bytes":30,"fit":"gpu","recommended":false,"availability":{"downloadable":true},
+	  "state":"failed","pi_model":"localmodels-lib-failed-q4/Failed-Q4"},
+	 {"id":"idle:Q4","name":"Idle","description":"","quant":"Q4","context_tokens":8192,"vision":false,
+	  "download_bytes":10,"memory_bytes":30,"fit":"gpu","recommended":false,"availability":{"downloadable":true},
+	  "state":"idle","pi_model":"localmodels-lib-idle-q4/Idle-Q4"},
+	 {"id":"loading:Q4","name":"Loading","description":"","quant":"Q4","context_tokens":8192,"vision":false,
+	  "download_bytes":10,"memory_bytes":30,"fit":"gpu","recommended":false,"availability":{"downloadable":true},
+	  "state":"loading","pi_model":"localmodels-lib-loading-q4/Loading-Q4"}
+	]}`
+	record.Snapshot = json.RawMessage(failedAndLoadingSnapshot)
+	priorityView, err := localModelsView(record, "actor_owner", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(priorityView.Models[0].UsedBy) != 0 || len(priorityView.Models[1].UsedBy) != 0 {
+		t.Fatalf("failed and idle rows must not claim legacy sentinel when loading exists: failed=%+v idle=%+v", priorityView.Models[0].UsedBy, priorityView.Models[1].UsedBy)
+	}
+	if users := priorityView.Models[2].UsedBy; len(users) != 1 || users[0].AgentId != "agent_legacy" {
+		t.Fatalf("loading model must claim legacy local sentinel: %+v", users)
+	}
 }
 
 // The folder a gateway cause names is a path on the owner's machine: only

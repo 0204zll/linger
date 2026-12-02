@@ -89,9 +89,9 @@ func (s *ParkedSession) compactPi(ctx context.Context, instructions string, prep
 			s.parkPiOrRetire()
 			return CompactResult{Outcome: "failed", Reason: err.Error()}
 		}
-		if p.compactionSettingsStale(p.modelID()) {
+		if p.compactionSettingsStale(p.modelID()) || p.modelsConfigStale() {
 			s.retirePi()
-			return CompactResult{Outcome: "no_process", Reason: "Pi compaction settings changed after process launch"}
+			return CompactResult{Outcome: "no_process", Reason: "Pi settings or models changed after process launch"}
 		}
 	}
 	if ctx.Err() != nil {

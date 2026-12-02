@@ -1457,6 +1457,7 @@
     "byokExplanation": "为 Pi 配置你自己的 OpenAI 或 Anthropic 兼容端点，不影响其他订阅 Runtime。",
     "switched": "已切换。",
     "agentsNowUse": "Pi Agent 现在使用：{source}。",
+    "agentsNowUseAll": "Agent 现在使用：{source}。",
     "agentsMoved": {
       "other": "已移动 {count} 个 Agent。"
     },
@@ -1467,7 +1468,11 @@
     "terminateDescription": {
       "other": "{names} 正在 {computer} 上执行任务。现在切换 Pi 的模型来源会结束这些任务；想保留就稍后再切换。"
     },
+    "terminateDescriptionAll": {
+      "other": "{names} 正在 {computer} 上执行任务。现在切换模型来源会结束这些任务；想保留就稍后再切换。"
+    },
     "terminateDescriptionSome": "有 Pi Agent 正在 {computer} 上执行任务。现在切换会结束这些任务；想保留就稍后再切换。",
+    "terminateDescriptionSomeAll": "有 Agent 正在 {computer} 上执行任务。现在切换会结束这些任务；想保留就稍后再切换。",
     "terminateConfirm": "结束任务并切换",
     "modelSource": "模型来源",
     "inUse": "使用中",

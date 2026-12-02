@@ -158,4 +158,22 @@ describe("resolveModelOnRuntime", () => {
       ).model,
     ).toBe("");
   });
+
+  it("prefers the default model within the same Pi source category over an earlier standby model", () => {
+    const standbyLocal = {
+      id: "localmodels-lib-gemma3-4b/Gemma-3-4B",
+      label: "Gemma 3 4B",
+      is_default: false,
+    };
+    const defaultLocal = {
+      ...localModel,
+      is_default: true,
+    };
+    expect(
+      resolveModelOnRuntime(
+        piAgent("localmodels-lib-old/Old-Local"),
+        piRuntime([byokModel, standbyLocal, defaultLocal]),
+      ).model,
+    ).toBe(defaultLocal.id);
+  });
 });
