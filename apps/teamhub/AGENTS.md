@@ -391,20 +391,26 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   the epoch's `stop_reconcile_failures` budget with the shared `voiceRetryDelay`
   backoff; an exhausted budget fails the Capture with that epoch so its voice
   session can close. Never fail an epoch whose recorder recently reported active
-  writing: it keeps its owed stop; a stopped Capture whose recorder has gone
-  silent past the silent drain TTL (5 minutes) or an unconfirmed zero-media
-  `starting` Capture past its startup TTL (60 seconds) fails unconditionally. A
-  shutdown or not-yet-due deferral spends nothing. Foreground login-session
-  exclusivity (`voice_sessions_active_auth_session_idx`) covers only
-  `provisioning`, `connected`, and `reconnecting`; entering `closing` releases
-  the foreground slot immediately while keeping the LiveKit Room alive (human
-  publisher removed) until any `finalizing` Capture leaves LiveKit-dependent
-  drain. `CreateVoiceSession` immediately closes a failed initial `provisioning`
-  attempt and detaches a stale/reconnecting session with no `starting`/`recording`
-  Capture; idle `provisioning`/`reconnecting` sessions without active recording
-  expire after 2 minutes regardless of failure code, and `closing` sessions with
-  no remaining `finalizing` Capture force-close after 5 minutes even if LiveKit
-  remains unreachable.
+  writing: it keeps its owed stop. A stopped Capture whose non-terminal recorder
+  (`recorder_state IS NULL` or `'active'`) went silent past the silent drain TTL
+  (5 minutes) falls back to failing only after normal `ObserveCapture`, HLS
+  salvage, and recovery fail to settle (terminal `'available'`/`'failed'`
+  recorders keep their settle retry budget so completed audio is never wiped);
+  an unconfirmed zero-media `starting` Capture past its startup TTL (60 seconds)
+  fails unconditionally, and late staging uploads to `'failed'`/`'available'`
+  epochs are rejected. A shutdown or not-yet-due deferral spends nothing.
+  Foreground login-session exclusivity (`voice_sessions_active_auth_session_idx`)
+  covers only `provisioning`, `connected`, and `reconnecting`; entering
+  `closing` releases the foreground slot immediately while keeping the LiveKit
+  Room alive (human publisher removed) until any `finalizing` Capture leaves
+  LiveKit-dependent drain. Recording lookup and policy queries exclude sessions
+  owning a `finalizing` Capture, and `CreateVoiceSession` atomically closes a
+  failed initial `provisioning` attempt and detaches a stale/reconnecting or
+  finalizing-drain session (including same-Room `chat_live` retries) with no
+  `starting`/`recording` Capture; idle `provisioning`/`reconnecting` sessions
+  without active recording expire after 2 minutes regardless of failure code,
+  and `closing` sessions force-close after 5 minutes measured after no
+  `finalizing` Capture remains even if LiveKit remains unreachable.
 - A stopped Capture whose recorder saved no audio is not failed outright: its
   epoch fails with `audio_unavailable` and materialization finalizes the
   Capture from its live transcript, without an audio Document, once that

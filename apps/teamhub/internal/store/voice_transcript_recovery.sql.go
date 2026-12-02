@@ -215,27 +215,34 @@ func (q *Queries) GetVoiceTranscriptStreamStart(ctx context.Context, arg GetVoic
 }
 
 const hasForegroundLocalSpeechActivity = `-- name: HasForegroundLocalSpeechActivity :one
-SELECT EXISTS (
-  SELECT 1
-  FROM voice_sessions voice
-  LEFT JOIN capture_sessions capture
-    ON capture.voice_session_id=voice.id AND capture.status IN ('starting','recording')
-  WHERE voice.speech_config->>'provider'='local'
-    AND coalesce(voice.speech_config->>'computer_id','')=$1::text
-    AND (
-      (capture.id IS NOT NULL AND capture.id<>$2::text)
-      OR (voice.purpose='chat_dictation' AND voice.status='connected')
-    )
+SELECT (
+  EXISTS (
+    SELECT 1
+    FROM capture_sessions capture
+    JOIN voice_sessions voice ON voice.id=capture.voice_session_id
+    WHERE capture.status IN ('starting','recording')
+      AND capture.id<>$1::text
+      AND voice.speech_config->>'provider'='local'
+      AND coalesce(voice.speech_config->>'computer_id','')=$2::text
+  )
+  OR EXISTS (
+    SELECT 1
+    FROM voice_sessions voice
+    WHERE voice.status='connected'
+      AND voice.purpose='chat_dictation'
+      AND voice.speech_config->>'provider'='local'
+      AND coalesce(voice.speech_config->>'computer_id','')=$2::text
+  )
 )::boolean AS busy
 `
 
 type HasForegroundLocalSpeechActivityParams struct {
-	ComputerID       string `json:"computer_id"`
 	ExcludeCaptureID string `json:"exclude_capture_id"`
+	ComputerID       string `json:"computer_id"`
 }
 
 func (q *Queries) HasForegroundLocalSpeechActivity(ctx context.Context, arg HasForegroundLocalSpeechActivityParams) (bool, error) {
-	row := q.db.QueryRow(ctx, hasForegroundLocalSpeechActivity, arg.ComputerID, arg.ExcludeCaptureID)
+	row := q.db.QueryRow(ctx, hasForegroundLocalSpeechActivity, arg.ExcludeCaptureID, arg.ComputerID)
 	var busy bool
 	err := row.Scan(&busy)
 	return busy, err

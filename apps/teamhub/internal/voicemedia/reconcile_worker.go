@@ -118,9 +118,11 @@ func (s *Service) reconcileSession(ctx context.Context, record store.VoiceSessio
 				ID: record.ID, CredentialGeneration: record.CredentialGeneration,
 			})
 		}
-		if (record.Status == "provisioning" || record.Status == "reconnecting") &&
+		if ctx.Err() == nil && (record.Status == "provisioning" || record.Status == "reconnecting") &&
 			record.StatusChangedAt.Valid && time.Since(record.StatusChangedAt.Time) >= voiceSessionIdleTTL {
-			retired, retireErr := s.retireIdleSession(reconcileCtx, record)
+			retireCtx, retireCancel := context.WithTimeout(context.WithoutCancel(ctx), voiceRuntimeDispatchReconcileTimeout)
+			defer retireCancel()
+			retired, retireErr := s.retireIdleSession(retireCtx, record)
 			if retired || retireErr != nil {
 				return retireErr
 			}
@@ -234,13 +236,25 @@ func (s *Service) reconcileClosingSession(ctx context.Context, record store.Voic
 		return err
 	}
 	if err == nil && capture.Status == "finalizing" {
-		return nil
+		// Keep status_changed_at fresh while waiting for a finalizing Capture
+		// so the closing hard TTL measures teardown retries after finalization
+		// exits rather than time spent draining the recording.
+		return s.queries.TouchClosingVoiceSession(ctx, record.ID)
 	}
 	_, err = s.finishClosingVoiceSession(ctx, record)
-	if err != nil && record.StatusChangedAt.Valid && time.Since(record.StatusChangedAt.Time) >= voiceSessionClosingHardTTL {
-		slog.WarnContext(ctx, "voice.session_close_forced", "voice_session_id", record.ID, "error", err)
-		_, closeErr := s.queries.CloseVoiceSession(context.WithoutCancel(ctx), record.ID)
-		return closeErr
+	if err != nil && record.StatusChangedAt.Valid {
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), voiceRuntimeDispatchReconcileTimeout)
+		defer cancel()
+		closeReadyAt := record.StatusChangedAt.Time
+		if latestUpdatedAt, queryErr := s.queries.GetLatestCaptureUpdatedAtForVoiceSession(closeCtx, pgtype.Text{String: record.ID, Valid: true}); queryErr == nil &&
+			latestUpdatedAt.Valid && latestUpdatedAt.Time.After(closeReadyAt) {
+			closeReadyAt = latestUpdatedAt.Time
+		}
+		if time.Since(closeReadyAt) >= voiceSessionClosingHardTTL {
+			slog.WarnContext(ctx, "voice.session_close_forced", "voice_session_id", record.ID, "error", err)
+			_, closeErr := s.queries.CloseVoiceSession(closeCtx, record.ID)
+			return closeErr
+		}
 	}
 	return err
 }
@@ -319,18 +333,6 @@ func (s *Service) reconcileCaptureEpoch(ctx context.Context, captureID string) (
 			return true, err
 		}
 	}
-	if row.CaptureStatus == "finalizing" && row.StopRequestedAt.Valid && time.Since(row.StopRequestedAt.Time) >= voiceCaptureFinalizingSilentTTL {
-		lastReport := row.CreatedAt.Time
-		if row.RecorderReportedAt.Valid {
-			lastReport = row.RecorderReportedAt.Time
-		}
-		if !lastReport.IsZero() && time.Since(lastReport) >= voiceCaptureFinalizingSilentTTL {
-			ended, err := s.failSilentFinalizingCapture(ctx, row)
-			if ended || err != nil {
-				return true, err
-			}
-		}
-	}
 	if row.CaptureStatus == "starting" && row.EpochIndex == 0 && !row.FirstArchivedMs.Valid && row.SegmentCount == 0 &&
 		row.CreatedAt.Valid && time.Since(row.CreatedAt.Time) >= voiceCaptureStartingTTL {
 		ended, err := s.failAbandonedStartingCapture(ctx, row)
@@ -340,6 +342,17 @@ func (s *Service) reconcileCaptureEpoch(ctx context.Context, captureID string) (
 	}
 	defer func() {
 		if err != nil {
+			// Fall back to silent-drain failure only after ObserveCapture,
+			// salvage, and recovery fail to settle a non-terminal recorder past
+			// voiceCaptureFinalizingSilentTTL.
+			if ctx.Err() == nil && isSilentFinalizingExpired(row, time.Now()) {
+				failCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), voiceRuntimeDispatchReconcileTimeout)
+				defer cancel()
+				if ended, failErr := s.failSilentFinalizingCapture(failCtx, row); ended {
+					err = failErr
+					return
+				}
+			}
 			// A shutdown's cancellation says nothing about the recorder.
 			_ = s.queries.DeferVoiceMediaEpochReconcile(context.WithoutCancel(ctx), store.DeferVoiceMediaEpochReconcileParams{
 				ID: row.ID, Failed: ctx.Err() == nil,
@@ -475,6 +488,12 @@ func (s *Service) reconcileCaptureEpoch(ctx context.Context, captureID string) (
 	}
 	switch observation.State {
 	case "requested", "active", "sealing", "unknown":
+		if isSilentFinalizingExpired(row, time.Now()) {
+			ended, failErr := s.failSilentFinalizingCapture(ctx, row)
+			if ended || failErr != nil {
+				return true, failErr
+			}
+		}
 		_, updateErr := s.queries.AdvanceVoiceMediaEpochObservation(ctx, store.AdvanceVoiceMediaEpochObservationParams{
 			ID:                row.ID,
 			ProviderEgressID:  pgtype.Text{String: observation.EgressID, Valid: observation.EgressID != ""},
@@ -511,9 +530,9 @@ func (s *Service) failUnsettledCapture(ctx context.Context, row store.ListVoiceM
 	})
 }
 
-// failSilentFinalizingCapture fails a stopped Capture whose recorder has sent
-// no reports for voiceCaptureFinalizingSilentTTL so a crashed recorder cannot
-// keep finalization stuck indefinitely.
+// failSilentFinalizingCapture fails a stopped Capture whose non-terminal
+// recorder has sent no reports for voiceCaptureFinalizingSilentTTL after normal
+// observation and recovery failed to settle it.
 func (s *Service) failSilentFinalizingCapture(ctx context.Context, row store.ListVoiceMediaEpochsForReconcileRow) (bool, error) {
 	return s.commitFailedCapture(ctx, row, "voice.capture_stop_silent_timeout", func(queries *store.Queries) (store.FailUnsettledVoiceCaptureRow, error) {
 		failed, err := queries.FailSilentFinalizingVoiceCapture(ctx, store.FailSilentFinalizingVoiceCaptureParams{
@@ -522,6 +541,20 @@ func (s *Service) failSilentFinalizingCapture(ctx context.Context, row store.Lis
 		})
 		return store.FailUnsettledVoiceCaptureRow(failed), err
 	})
+}
+
+func isSilentFinalizingExpired(row store.ListVoiceMediaEpochsForReconcileRow, now time.Time) bool {
+	if row.CaptureStatus != "finalizing" || !row.StopRequestedAt.Valid || now.Sub(row.StopRequestedAt.Time) < voiceCaptureFinalizingSilentTTL {
+		return false
+	}
+	if row.RecorderState.Valid && row.RecorderState.String != "active" {
+		return false
+	}
+	lastReport := row.CreatedAt.Time
+	if row.RecorderReportedAt.Valid {
+		lastReport = row.RecorderReportedAt.Time
+	}
+	return !lastReport.IsZero() && now.Sub(lastReport) >= voiceCaptureFinalizingSilentTTL
 }
 
 // failAbandonedStartingCapture fails a starting Capture whose initial recorder

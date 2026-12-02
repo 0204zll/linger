@@ -129,6 +129,7 @@ function useVoiceControlProviderValue(
       runtime,
       tenantId,
       navigate,
+      cleanupMedia,
       enable,
       ensureTarget,
       setMicrophoneMuted,

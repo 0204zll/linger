@@ -29,6 +29,7 @@ interface VoiceCaptureCommandsInput {
   runtime: TeamHubRuntime;
   tenantId: string;
   navigate: NavigateFunction;
+  cleanupMedia: () => Promise<void>;
   enable: (automatic?: boolean) => Promise<void>;
   ensureTarget: (activeRoomOverride?: string) => Promise<VoiceTarget>;
   setMicrophoneMuted: (muted: boolean) => Promise<void>;
@@ -40,6 +41,7 @@ export function useVoiceCaptureCommands({
   runtime,
   tenantId,
   navigate,
+  cleanupMedia,
   enable,
   ensureTarget,
   setMicrophoneMuted,
@@ -52,6 +54,7 @@ export function useVoiceCaptureCommands({
     setListenerError,
     setPartialTranscript,
     setTranscriptItems,
+    setVoiceSessionId,
   } = state;
 
   const startCapture = useCallback(() => {
@@ -61,6 +64,34 @@ export function useVoiceCaptureCommands({
     const operation = (async () => {
       const target = await ensureTarget();
       controller.signal.throwIfAborted();
+      if (refs.enablePromiseRef.current) {
+        await refs.enablePromiseRef.current;
+      }
+      controller.signal.throwIfAborted();
+      const currentCapture = refs.captureRef.current;
+      const currentSession = refs.voiceSessionRef.current;
+      if (
+        currentCapture?.status === "finalizing" &&
+        currentSession &&
+        currentSession.id === currentCapture.voice_session_id
+      ) {
+        // Detach the draining session locally and on TeamHub before opening a
+        // fresh foreground session so the new recording cannot publish audio
+        // into the finalizing LiveKit Room or hit 409 VOICE_CAPTURE_CONFLICT.
+        refs.voiceSessionGenerationRef.current += 1;
+        refs.voiceSessionRef.current = undefined;
+        if (refs.mountedRef.current) setVoiceSessionId(undefined);
+        await cleanupMedia();
+        refs.publisherLeaseRef.current?.();
+        refs.publisherLeaseRef.current = undefined;
+        await teamHubData(
+          runtime.client.api.DELETE("/v0/voice-sessions/{voiceSessionId}", {
+            params: { path: { voiceSessionId: currentSession.id } },
+            keepalive: true,
+          }),
+        ).catch(() => undefined);
+        controller.signal.throwIfAborted();
+      }
       // Publishing the microphone precedes Runtime subscription and ASR input.
       // Wait for the current handshake even when the local track already exists,
       // so the recorder cannot start ahead of live transcript coverage.
@@ -127,6 +158,7 @@ export function useVoiceCaptureCommands({
     void operation.then(clear, clear);
     return operation;
   }, [
+    cleanupMedia,
     enable,
     ensureTarget,
     navigate,
@@ -136,6 +168,7 @@ export function useVoiceCaptureCommands({
     setCapture,
     setCaptureSyncStatus,
     setMicrophoneMuted,
+    setVoiceSessionId,
     tenantId,
   ]);
 

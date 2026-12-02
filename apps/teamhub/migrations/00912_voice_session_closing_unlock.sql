@@ -13,7 +13,13 @@ CREATE UNIQUE INDEX voice_sessions_active_auth_session_idx
 ALTER TABLE public.voice_sessions
     ADD COLUMN IF NOT EXISTS status_changed_at timestamp with time zone NOT NULL DEFAULT clock_timestamp();
 
+CREATE INDEX IF NOT EXISTS voice_sessions_active_local_speech_idx
+    ON public.voice_sessions USING btree ((coalesce(speech_config->>'computer_id', '')))
+    WHERE (status = 'connected'::text AND purpose = 'chat_dictation'::text AND speech_config->>'provider' = 'local'::text);
+
 -- +goose Down
+DROP INDEX IF EXISTS public.voice_sessions_active_local_speech_idx;
+
 ALTER TABLE public.voice_sessions
     DROP COLUMN IF EXISTS status_changed_at;
 

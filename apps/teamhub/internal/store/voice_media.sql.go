@@ -399,6 +399,54 @@ func (q *Queries) ClearVoiceSessionPartialTranscript(ctx context.Context, id str
 	return i, err
 }
 
+const closeFailedProvisioningVoiceSession = `-- name: CloseFailedProvisioningVoiceSession :one
+UPDATE voice_sessions
+SET status='closing',last_failure_code=$2,
+    status_changed_at=clock_timestamp(),
+    updated_at=clock_timestamp()
+WHERE id=$1 AND status='provisioning'
+RETURNING id, tenant_id, room_id, created_by_actor_id, status, provider_room_name, participant_identity, credential_generation, last_failure_code, created_at, updated_at, closed_at, latest_partial_text, latest_partial_start_offset_ms, latest_partial_end_offset_ms, latest_partial_updated_at, last_input_started_ms, last_input_ended_ms, purpose, auth_session_id, live_agent_actor_id, live_lease_until, next_media_epoch, speech_config, client, status_changed_at
+`
+
+type CloseFailedProvisioningVoiceSessionParams struct {
+	ID              string      `json:"id"`
+	LastFailureCode pgtype.Text `json:"last_failure_code"`
+}
+
+func (q *Queries) CloseFailedProvisioningVoiceSession(ctx context.Context, arg CloseFailedProvisioningVoiceSessionParams) (VoiceSession, error) {
+	row := q.db.QueryRow(ctx, closeFailedProvisioningVoiceSession, arg.ID, arg.LastFailureCode)
+	var i VoiceSession
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.RoomID,
+		&i.CreatedByActorID,
+		&i.Status,
+		&i.ProviderRoomName,
+		&i.ParticipantIdentity,
+		&i.CredentialGeneration,
+		&i.LastFailureCode,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ClosedAt,
+		&i.LatestPartialText,
+		&i.LatestPartialStartOffsetMs,
+		&i.LatestPartialEndOffsetMs,
+		&i.LatestPartialUpdatedAt,
+		&i.LastInputStartedMs,
+		&i.LastInputEndedMs,
+		&i.Purpose,
+		&i.AuthSessionID,
+		&i.LiveAgentActorID,
+		&i.LiveLeaseUntil,
+		&i.NextMediaEpoch,
+		&i.SpeechConfig,
+		&i.Client,
+		&i.StatusChangedAt,
+	)
+	return i, err
+}
+
 const closeVoiceSession = `-- name: CloseVoiceSession :one
 UPDATE voice_sessions
 SET status='closed',closed_at=coalesce(closed_at,clock_timestamp()),
@@ -880,7 +928,8 @@ func (q *Queries) CreateVoiceTranscriptSegment(ctx context.Context, arg CreateVo
 const failAbandonedStartingVoiceCapture = `-- name: FailAbandonedStartingVoiceCapture :one
 WITH failed_epoch AS (
   UPDATE voice_media_epochs epoch
-  SET desired_state='sealed',observed_state='failed',last_failure_code='start_timeout',
+  SET desired_state='sealed',observed_state='failed',recorder_state='failed',
+      last_failure_code='start_timeout',
       restart_retry_at=NULL,updated_at=clock_timestamp()
   WHERE epoch.id=$1::text AND epoch.epoch_index=0
     AND epoch.first_archived_ms IS NULL AND epoch.segment_count=0
@@ -1027,10 +1076,13 @@ func (q *Queries) FailLiveKitCaptureTranscriptFinalization(ctx context.Context, 
 const failSilentFinalizingVoiceCapture = `-- name: FailSilentFinalizingVoiceCapture :one
 WITH failed_epoch AS (
   UPDATE voice_media_epochs epoch
-  SET desired_state='sealed',observed_state='failed',last_failure_code='stop_unsettled',
+  SET desired_state='sealed',observed_state='failed',recorder_state='failed',
+      last_failure_code='stop_unsettled',
       restart_retry_at=NULL,updated_at=clock_timestamp()
   WHERE epoch.id=$1::text
-    AND epoch.observed_state IN ('requested','active','sealing','unknown')
+    AND (epoch.recorder_state IS NULL OR epoch.recorder_state='active')
+    AND (epoch.observed_state IN ('requested','active','sealing','unknown')
+         OR (epoch.observed_state='failed' AND epoch.last_failure_code='egress_failed_without_media'))
     AND coalesce(epoch.recorder_reported_at,epoch.created_at) <= clock_timestamp()-$2::interval
     AND EXISTS (SELECT 1 FROM capture_sessions capture
       WHERE capture.id=epoch.capture_session_id AND capture.status='finalizing'
@@ -1056,9 +1108,10 @@ type FailSilentFinalizingVoiceCaptureRow struct {
 	CreatedByActorID string `json:"created_by_actor_id"`
 }
 
-// Ends a stopped Capture whose recorder stopped reporting past the silent
-// drain TTL so a crashed or unreachable recorder cannot strand finalization
-// forever. A recorder with a recent report stays protected.
+// Ends a stopped Capture whose non-terminal recorder stopped reporting past
+// the silent drain TTL after normal observation/recovery failed to settle it.
+// Terminal recorders ('available'/'failed') stay excluded so sealed or
+// explicitly failed audio is never destroyed by a queue outage or retry delay.
 func (q *Queries) FailSilentFinalizingVoiceCapture(ctx context.Context, arg FailSilentFinalizingVoiceCaptureParams) (FailSilentFinalizingVoiceCaptureRow, error) {
 	row := q.db.QueryRow(ctx, failSilentFinalizingVoiceCapture, arg.EpochID, arg.SilentTtl)
 	var i FailSilentFinalizingVoiceCaptureRow
@@ -1390,6 +1443,11 @@ WHERE voice.room_id=$2::text
   AND voice.auth_session_id=$3::text
   AND voice.purpose='hardware_control'
   AND voice.status IN ('provisioning','connected','reconnecting')
+  AND NOT EXISTS (
+    SELECT 1 FROM capture_sessions capture
+    WHERE capture.voice_session_id=voice.id
+      AND capture.status='finalizing'
+  )
 `
 
 type GetActiveRecordingSessionForAuthSessionRoomParams struct {
@@ -1399,7 +1457,9 @@ type GetActiveRecordingSessionForAuthSessionRoomParams struct {
 }
 
 // The recording window resumes only this login session's recording session;
-// a dictation session is never reused for a recording.
+// a dictation session is never reused for a recording, and a session whose
+// Capture is already finalizing belongs to background drain rather than a new
+// foreground recording.
 func (q *Queries) GetActiveRecordingSessionForAuthSessionRoom(ctx context.Context, arg GetActiveRecordingSessionForAuthSessionRoomParams) (VoiceSession, error) {
 	row := q.db.QueryRow(ctx, getActiveRecordingSessionForAuthSessionRoom, arg.AccountID, arg.RoomID, arg.AuthSessionID)
 	var i VoiceSession
@@ -1551,6 +1611,20 @@ func (q *Queries) GetForegroundVoiceSessionForAuthSession(ctx context.Context, a
 		&i.StatusChangedAt,
 	)
 	return i, err
+}
+
+const getLatestCaptureUpdatedAtForVoiceSession = `-- name: GetLatestCaptureUpdatedAtForVoiceSession :one
+SELECT updated_at FROM capture_sessions
+WHERE voice_session_id=$1
+ORDER BY updated_at DESC
+LIMIT 1
+`
+
+func (q *Queries) GetLatestCaptureUpdatedAtForVoiceSession(ctx context.Context, voiceSessionID pgtype.Text) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, getLatestCaptureUpdatedAtForVoiceSession, voiceSessionID)
+	var updated_at pgtype.Timestamptz
+	err := row.Scan(&updated_at)
+	return updated_at, err
 }
 
 const getLatestVoiceMediaEpochForCapture = `-- name: GetLatestVoiceMediaEpochForCapture :one
@@ -1772,6 +1846,11 @@ SELECT caller.id AS actor_id,
   coalesce((SELECT voice.room_id FROM voice_sessions voice WHERE voice.created_by_actor_id=caller.id
     AND voice.auth_session_id=$1::text AND voice.purpose='hardware_control'
     AND voice.status IN ('provisioning','connected','reconnecting')
+    AND NOT EXISTS (
+      SELECT 1 FROM capture_sessions capture
+      WHERE capture.voice_session_id=voice.id
+        AND capture.status='finalizing'
+    )
     ORDER BY voice.created_at DESC LIMIT 1),'')::text AS livekit_room_id
 FROM actors caller
 WHERE caller.tenant_id=$2::text AND caller.account_id=$3::text AND caller.kind='human'
@@ -2972,6 +3051,17 @@ func (q *Queries) SealVoiceMediaEpochAtBoundary(ctx context.Context, arg SealVoi
 		&i.StopReconcileRetryAt,
 	)
 	return i, err
+}
+
+const touchClosingVoiceSession = `-- name: TouchClosingVoiceSession :exec
+UPDATE voice_sessions
+SET status_changed_at=clock_timestamp()
+WHERE id=$1 AND status='closing'
+`
+
+func (q *Queries) TouchClosingVoiceSession(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, touchClosingVoiceSession, id)
+	return err
 }
 
 const transitionLiveKitCaptureStatus = `-- name: TransitionLiveKitCaptureStatus :one

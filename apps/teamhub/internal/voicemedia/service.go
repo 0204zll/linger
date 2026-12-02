@@ -187,12 +187,12 @@ func (s *Service) CreateVoiceSession(ctx context.Context, input CreateVoiceSessi
 		return created, txErr
 	}
 	record, err := insertSession()
-	if isActiveVoiceSessionConflict(err) {
-		detached, detachErr := s.detachStaleForegroundSession(ctx, input.AuthSessionID)
+	if isActiveVoiceSessionConflict(err) || isLiveSessionActiveConflict(err) {
+		retry, detachErr := s.detachStaleForegroundSession(ctx, input.AuthSessionID)
 		if detachErr != nil {
 			return VoiceSession{}, detachErr
 		}
-		if detached {
+		if retry {
 			record, err = insertSession()
 		}
 	}
@@ -212,20 +212,26 @@ func (s *Service) CreateVoiceSession(ctx context.Context, input CreateVoiceSessi
 	return s.ensureSession(ctx, record)
 }
 
-// detachStaleForegroundSession moves a disconnected or expired foreground
-// VoiceSession without an active recording Capture into background closing
-// drain so a new session can claim the login session immediately. Healthy
-// connected sessions and sessions with a starting/recording Capture stay
-// protected and continue returning ErrCaptureConflict.
+// detachStaleForegroundSession moves a disconnected, idle-expired, or
+// finalizing-drain foreground VoiceSession without an active recording Capture
+// into background closing drain so a new session can claim the login session
+// immediately. Healthy connected sessions without a finalizing Capture and
+// sessions with a starting/recording Capture stay protected and continue
+// returning ErrCaptureConflict. It reports retry=true when the conflicting
+// session was detached or already closed concurrently.
 func (s *Service) detachStaleForegroundSession(ctx context.Context, authSessionID string) (bool, error) {
 	if authSessionID == "" {
 		return false, nil
 	}
-	var detached bool
+	var (
+		retry    bool
+		detached *store.VoiceSession
+	)
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		queries := s.queries.WithTx(tx)
 		existing, err := queries.GetForegroundVoiceSessionForAuthSession(ctx, authSessionID)
 		if errors.Is(err, pgx.ErrNoRows) {
+			retry = true
 			return nil
 		}
 		if err != nil {
@@ -233,13 +239,14 @@ func (s *Service) detachStaleForegroundSession(ctx context.Context, authSessionI
 		}
 		locked, err := queries.LockVoiceSession(ctx, existing.ID)
 		if errors.Is(err, pgx.ErrNoRows) {
+			retry = true
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		staleProvisioning := locked.Status == "provisioning" && locked.StatusChangedAt.Valid && time.Since(locked.StatusChangedAt.Time) >= voiceSessionIdleTTL
-		if locked.Status != "reconnecting" && !staleProvisioning {
+		if locked.Status == "closing" || locked.Status == "closed" {
+			retry = true
 			return nil
 		}
 		capture, captureErr := queries.GetActiveLiveKitCaptureForVoiceSession(ctx, pgtype.Text{String: locked.ID, Valid: true})
@@ -249,16 +256,37 @@ func (s *Service) detachStaleForegroundSession(ctx context.Context, authSessionI
 		if captureErr != nil && !errors.Is(captureErr, pgx.ErrNoRows) {
 			return captureErr
 		}
-		if _, err := queries.RequestVoiceSessionClose(ctx, locked.ID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		drainingCapture := captureErr == nil && capture.Status == "finalizing"
+		staleProvisioning := locked.Status == "provisioning" && locked.StatusChangedAt.Valid && time.Since(locked.StatusChangedAt.Time) >= voiceSessionIdleTTL
+		if locked.Status != "reconnecting" && !staleProvisioning && !drainingCapture {
+			return nil
+		}
+		closing, err := queries.RequestVoiceSessionClose(ctx, locked.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			retry = true
+			return nil
+		}
+		if err != nil {
 			return err
 		}
 		if err := enqueue(ctx, tx, VoiceSessionReconcileArgs{VoiceSessionID: locked.ID}); err != nil {
 			return err
 		}
-		detached = true
+		detached = &closing
+		retry = true
 		return nil
 	})
-	return detached, err
+	if err != nil {
+		return false, err
+	}
+	if detached != nil {
+		if disconnector, ok := s.provider.(publisherDisconnector); ok {
+			if disconnectErr := disconnector.DisconnectPublisher(ctx, providerSessionModel(*detached)); disconnectErr != nil {
+				slog.WarnContext(ctx, "voice.session_disconnect_publisher_failed", "voice_session_id", detached.ID, "error", disconnectErr)
+			}
+		}
+	}
+	return retry, nil
 }
 
 func (s *Service) ensureSession(ctx context.Context, record store.VoiceSession) (VoiceSession, error) {
@@ -274,11 +302,10 @@ func (s *Service) ensureSession(ctx context.Context, record store.VoiceSession) 
 			// Initial creation never handed a usable session to the caller;
 			// move it straight to background closing drain so the login session
 			// lock is released immediately instead of stranding a 409 zombie.
-			_, markErr := s.queries.MarkVoiceSessionReconnecting(cleanupCtx, store.MarkVoiceSessionReconnectingParams{
+			_, closeErr := s.queries.CloseFailedProvisioningVoiceSession(cleanupCtx, store.CloseFailedProvisioningVoiceSessionParams{
 				ID: record.ID, LastFailureCode: pgtype.Text{String: "provider_unavailable", Valid: true},
 			})
-			_, closeErr := s.queries.RequestVoiceSessionClose(cleanupCtx, record.ID)
-			return voiceSessionModel(record), joinCompensation(joinCompensation(fmt.Errorf("%w: %w", ErrProviderUnavailable, err), markErr), closeErr)
+			return voiceSessionModel(record), joinCompensation(fmt.Errorf("%w: %w", ErrProviderUnavailable, err), closeErr)
 		}
 		_, markErr := s.queries.MarkVoiceSessionReconnecting(cleanupCtx, store.MarkVoiceSessionReconnectingParams{
 			ID: record.ID, LastFailureCode: pgtype.Text{String: "provider_unavailable", Valid: true},

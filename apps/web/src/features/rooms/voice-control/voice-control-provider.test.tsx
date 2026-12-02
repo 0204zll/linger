@@ -2132,4 +2132,188 @@ describe("LiveKit voice input lifecycle", () => {
       view.unmount();
     }
   });
+
+  it("detaches an open finalizing voice session and creates a fresh session when starting a new recording", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const accepted = acceptVoice(runtime);
+    const createdSessions: string[] = [];
+    const deletedSessions: string[] = [];
+    const captureStartSessions: string[] = [];
+    let finalizingCapture: TeamHubVoiceCapture | undefined;
+
+    const createSession = accepted("POST", "/v0/rooms/{roomId}/voice-sessions");
+    const getSession = accepted("GET", "/v0/rooms/{roomId}/voice-sessions");
+    const deleteSession = accepted(
+      "DELETE",
+      "/v0/voice-sessions/{voiceSessionId}",
+    );
+    const startCapture = accepted(
+      "POST",
+      "/v0/voice-sessions/{voiceSessionId}/captures",
+    );
+    const stopCapture = accepted(
+      "POST",
+      "/v0/voice-captures/{captureSessionId}/stop",
+    );
+    const getCapture = accepted("GET", "/v0/voice-captures/{captureSessionId}");
+    const getActiveCapture = accepted(
+      "GET",
+      "/v0/rooms/{roomId}/active-voice-capture",
+    );
+
+    runtime.server.on(
+      "POST",
+      "/v0/rooms/{roomId}/voice-sessions",
+      async (request) => {
+        const answer = await createSession(request);
+        const created = (
+          answer instanceof Response ? await answer.json() : answer
+        ) as TeamHubVoiceSession;
+        createdSessions.push(created.id);
+        return Response.json(created, { status: 201 });
+      },
+    );
+    runtime.server.on(
+      "GET",
+      "/v0/rooms/{roomId}/voice-sessions",
+      async (request) => {
+        const answer = await getSession(request);
+        if (answer instanceof Response && !answer.ok) return answer;
+        const found = (
+          answer instanceof Response ? await answer.json() : answer
+        ) as TeamHubVoiceSession;
+        if (
+          finalizingCapture &&
+          finalizingCapture.voice_session_id === found.id &&
+          finalizingCapture.status === "finalizing"
+        ) {
+          return new Response(
+            JSON.stringify({
+              error: { code: "NOT_FOUND", message: "No active voice session" },
+            }),
+            { status: 404, headers: { "content-type": "application/json" } },
+          );
+        }
+        return found;
+      },
+    );
+    runtime.server.on(
+      "DELETE",
+      "/v0/voice-sessions/{voiceSessionId}",
+      async (request) => {
+        deletedSessions.push(request.params.voiceSessionId!);
+        return deleteSession(request);
+      },
+    );
+    runtime.server.on(
+      "POST",
+      "/v0/voice-sessions/{voiceSessionId}/captures",
+      async (request) => {
+        const sessionId = request.params.voiceSessionId!;
+        captureStartSessions.push(sessionId);
+        if (
+          finalizingCapture &&
+          finalizingCapture.voice_session_id === sessionId &&
+          finalizingCapture.status === "finalizing"
+        ) {
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: "VOICE_CAPTURE_CONFLICT",
+                message: "Capture already finalizing on session",
+              },
+            }),
+            { status: 409, headers: { "content-type": "application/json" } },
+          );
+        }
+        return startCapture(request);
+      },
+    );
+    runtime.server.on(
+      "POST",
+      "/v0/voice-captures/{captureSessionId}/stop",
+      async (request) => {
+        const answer = await stopCapture(request);
+        finalizingCapture = (
+          answer instanceof Response ? await answer.json() : answer
+        ) as TeamHubVoiceCapture;
+        return finalizingCapture;
+      },
+    );
+    runtime.server.on(
+      "GET",
+      "/v0/voice-captures/{captureSessionId}",
+      (request) => {
+        if (
+          finalizingCapture &&
+          request.params.captureSessionId === finalizingCapture.id
+        ) {
+          return finalizingCapture;
+        }
+        return getCapture(request);
+      },
+    );
+    runtime.server.on(
+      "GET",
+      "/v0/rooms/{roomId}/active-voice-capture",
+      async (request) => {
+        const answer = await getActiveCapture(request);
+        const active = (
+          answer instanceof Response ? await answer.json() : answer
+        ) as TeamHubVoiceCapture | null;
+        return active ?? finalizingCapture ?? null;
+      },
+    );
+
+    const view = render(
+      <TeamHubRuntimeProvider runtime={runtime}>
+        <MemoryRouter>
+          <LiveKitVoiceControlProvider tenantId="tenant-northstar">
+            <ListenerState />
+            <VoiceFocusSurface onExit={vi.fn()} />
+          </LiveKitVoiceControlProvider>
+        </MemoryRouter>
+      </TeamHubRuntimeProvider>,
+    );
+    try {
+      await waitFor(() =>
+        expect(screen.getByRole("status")).toHaveTextContent("listening"),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Start" }));
+      await waitFor(() =>
+        expect(screen.getByLabelText("capture")).toHaveTextContent(
+          /^recording:/,
+        ),
+      );
+      const firstCaptureId = screen
+        .getByLabelText("capture")
+        .textContent?.split(":")[1];
+      // Stop moves Capture 1 to finalizing while session 1 stays open locally.
+      fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+      await waitFor(() =>
+        expect(screen.getByLabelText("capture")).toHaveTextContent(
+          `finalizing:${firstCaptureId}`,
+        ),
+      );
+      expect(deletedSessions).toEqual([]);
+      expect(createdSessions).toHaveLength(1);
+      const firstSessionId = createdSessions[0]!;
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Start new recording" }),
+      );
+      await waitFor(() => {
+        const text = screen.getByLabelText("capture").textContent ?? "";
+        expect(text).toMatch(/^recording:/);
+        expect(text).not.toBe(`recording:${firstCaptureId}`);
+      });
+      expect(deletedSessions).toContain(firstSessionId);
+      expect(createdSessions).toHaveLength(2);
+      const secondSessionId = createdSessions[1]!;
+      expect(secondSessionId).not.toBe(firstSessionId);
+      expect(captureStartSessions).toEqual([firstSessionId, secondSessionId]);
+    } finally {
+      view.unmount();
+    }
+  });
 });

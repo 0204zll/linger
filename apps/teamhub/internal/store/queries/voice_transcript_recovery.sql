@@ -152,15 +152,22 @@ SET transcript_recovery_status='pending',
 WHERE id=sqlc.arg(capture_session_id)::text AND transcript_recovery_status='running';
 
 -- name: HasForegroundLocalSpeechActivity :one
-SELECT EXISTS (
-  SELECT 1
-  FROM voice_sessions voice
-  LEFT JOIN capture_sessions capture
-    ON capture.voice_session_id=voice.id AND capture.status IN ('starting','recording')
-  WHERE voice.speech_config->>'provider'='local'
-    AND coalesce(voice.speech_config->>'computer_id','')=sqlc.arg(computer_id)::text
-    AND (
-      (capture.id IS NOT NULL AND capture.id<>sqlc.arg(exclude_capture_id)::text)
-      OR (voice.purpose='chat_dictation' AND voice.status='connected')
-    )
+SELECT (
+  EXISTS (
+    SELECT 1
+    FROM capture_sessions capture
+    JOIN voice_sessions voice ON voice.id=capture.voice_session_id
+    WHERE capture.status IN ('starting','recording')
+      AND capture.id<>sqlc.arg(exclude_capture_id)::text
+      AND voice.speech_config->>'provider'='local'
+      AND coalesce(voice.speech_config->>'computer_id','')=sqlc.arg(computer_id)::text
+  )
+  OR EXISTS (
+    SELECT 1
+    FROM voice_sessions voice
+    WHERE voice.status='connected'
+      AND voice.purpose='chat_dictation'
+      AND voice.speech_config->>'provider'='local'
+      AND coalesce(voice.speech_config->>'computer_id','')=sqlc.arg(computer_id)::text
+  )
 )::boolean AS busy;

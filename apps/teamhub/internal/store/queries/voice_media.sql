@@ -46,7 +46,9 @@ WHERE voice.id=sqlc.arg(id)::text
 
 -- name: GetActiveRecordingSessionForAuthSessionRoom :one
 -- The recording window resumes only this login session's recording session;
--- a dictation session is never reused for a recording.
+-- a dictation session is never reused for a recording, and a session whose
+-- Capture is already finalizing belongs to background drain rather than a new
+-- foreground recording.
 SELECT voice.*
 FROM voice_sessions voice
 JOIN actors caller
@@ -58,7 +60,12 @@ JOIN active_room_members membership
 WHERE voice.room_id=sqlc.arg(room_id)::text
   AND voice.auth_session_id=sqlc.arg(auth_session_id)::text
   AND voice.purpose='hardware_control'
-  AND voice.status IN ('provisioning','connected','reconnecting');
+  AND voice.status IN ('provisioning','connected','reconnecting')
+  AND NOT EXISTS (
+    SELECT 1 FROM capture_sessions capture
+    WHERE capture.voice_session_id=voice.id
+      AND capture.status='finalizing'
+  );
 
 -- name: GetForegroundVoiceSessionForAuthSession :one
 SELECT * FROM voice_sessions
@@ -168,6 +175,25 @@ SET status='closing',
     updated_at=clock_timestamp()
 WHERE id=$1 AND status IN ('provisioning','connected','reconnecting','closing')
 RETURNING *;
+
+-- name: CloseFailedProvisioningVoiceSession :one
+UPDATE voice_sessions
+SET status='closing',last_failure_code=$2,
+    status_changed_at=clock_timestamp(),
+    updated_at=clock_timestamp()
+WHERE id=$1 AND status='provisioning'
+RETURNING *;
+
+-- name: TouchClosingVoiceSession :exec
+UPDATE voice_sessions
+SET status_changed_at=clock_timestamp()
+WHERE id=$1 AND status='closing';
+
+-- name: GetLatestCaptureUpdatedAtForVoiceSession :one
+SELECT updated_at FROM capture_sessions
+WHERE voice_session_id=$1
+ORDER BY updated_at DESC
+LIMIT 1;
 
 -- name: InvalidateUnauthorizedVoiceSession :one
 WITH revoked AS (
@@ -410,15 +436,19 @@ WHERE capture.id=failed_epoch.capture_session_id AND capture.status='finalizing'
 RETURNING capture.id,capture.tenant_id,capture.room_id,capture.created_by_actor_id;
 
 -- name: FailSilentFinalizingVoiceCapture :one
--- Ends a stopped Capture whose recorder stopped reporting past the silent
--- drain TTL so a crashed or unreachable recorder cannot strand finalization
--- forever. A recorder with a recent report stays protected.
+-- Ends a stopped Capture whose non-terminal recorder stopped reporting past
+-- the silent drain TTL after normal observation/recovery failed to settle it.
+-- Terminal recorders ('available'/'failed') stay excluded so sealed or
+-- explicitly failed audio is never destroyed by a queue outage or retry delay.
 WITH failed_epoch AS (
   UPDATE voice_media_epochs epoch
-  SET desired_state='sealed',observed_state='failed',last_failure_code='stop_unsettled',
+  SET desired_state='sealed',observed_state='failed',recorder_state='failed',
+      last_failure_code='stop_unsettled',
       restart_retry_at=NULL,updated_at=clock_timestamp()
   WHERE epoch.id=sqlc.arg(epoch_id)::text
-    AND epoch.observed_state IN ('requested','active','sealing','unknown')
+    AND (epoch.recorder_state IS NULL OR epoch.recorder_state='active')
+    AND (epoch.observed_state IN ('requested','active','sealing','unknown')
+         OR (epoch.observed_state='failed' AND epoch.last_failure_code='egress_failed_without_media'))
     AND coalesce(epoch.recorder_reported_at,epoch.created_at) <= clock_timestamp()-sqlc.arg(silent_ttl)::interval
     AND EXISTS (SELECT 1 FROM capture_sessions capture
       WHERE capture.id=epoch.capture_session_id AND capture.status='finalizing'
@@ -436,7 +466,8 @@ RETURNING capture.id,capture.tenant_id,capture.room_id,capture.created_by_actor_
 -- the startup lease expired, regardless of failure code.
 WITH failed_epoch AS (
   UPDATE voice_media_epochs epoch
-  SET desired_state='sealed',observed_state='failed',last_failure_code='start_timeout',
+  SET desired_state='sealed',observed_state='failed',recorder_state='failed',
+      last_failure_code='start_timeout',
       restart_retry_at=NULL,updated_at=clock_timestamp()
   WHERE epoch.id=sqlc.arg(epoch_id)::text AND epoch.epoch_index=0
     AND epoch.first_archived_ms IS NULL AND epoch.segment_count=0
@@ -757,6 +788,11 @@ SELECT caller.id AS actor_id,
   coalesce((SELECT voice.room_id FROM voice_sessions voice WHERE voice.created_by_actor_id=caller.id
     AND voice.auth_session_id=sqlc.arg(auth_session_id)::text AND voice.purpose='hardware_control'
     AND voice.status IN ('provisioning','connected','reconnecting')
+    AND NOT EXISTS (
+      SELECT 1 FROM capture_sessions capture
+      WHERE capture.voice_session_id=voice.id
+        AND capture.status='finalizing'
+    )
     ORDER BY voice.created_at DESC LIMIT 1),'')::text AS livekit_room_id
 FROM actors caller
 WHERE caller.tenant_id=sqlc.arg(tenant_id)::text AND caller.account_id=sqlc.arg(account_id)::text AND caller.kind='human';
