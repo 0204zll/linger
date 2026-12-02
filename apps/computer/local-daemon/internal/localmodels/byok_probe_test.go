@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
@@ -124,7 +126,13 @@ func TestByokCredentialsV1MigrationAndSummaryRedaction(t *testing.T) {
 }
 
 func TestProbeByokUpstreamAndListModelsProtocols(t *testing.T) {
+	var bodiesMu sync.Mutex
 	receivedBodies := make(map[string]map[string]any)
+	receivedBody := func(path string) map[string]any {
+		bodiesMu.Lock()
+		defer bodiesMu.Unlock()
+		return receivedBodies[path]
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodPost {
@@ -133,7 +141,9 @@ func TestProbeByokUpstreamAndListModelsProtocols(t *testing.T) {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
+			bodiesMu.Lock()
 			receivedBodies[r.URL.Path] = body
+			bodiesMu.Unlock()
 		}
 		switch r.URL.Path {
 		case "/v1/chat/completions":
@@ -188,7 +198,7 @@ func TestProbeByokUpstreamAndListModelsProtocols(t *testing.T) {
 		}
 	}
 
-	if chatBody := receivedBodies["/v1/chat/completions"]; chatBody == nil {
+	if chatBody := receivedBody("/v1/chat/completions"); chatBody == nil {
 		t.Fatal("missing /v1/chat/completions probe body")
 	} else {
 		if _, has := chatBody["max_tokens"]; has {
@@ -201,7 +211,7 @@ func TestProbeByokUpstreamAndListModelsProtocols(t *testing.T) {
 			t.Fatalf("openai-chat probe stream = %v, want false", chatBody["stream"])
 		}
 	}
-	if respBody := receivedBodies["/v1/responses"]; respBody == nil {
+	if respBody := receivedBody("/v1/responses"); respBody == nil {
 		t.Fatal("missing /v1/responses probe body")
 	} else {
 		if _, has := respBody["max_output_tokens"]; has {
@@ -211,7 +221,7 @@ func TestProbeByokUpstreamAndListModelsProtocols(t *testing.T) {
 			t.Fatalf("openai-responses probe stream = %v, want false", respBody["stream"])
 		}
 	}
-	if antBody := receivedBodies["/v1/messages"]; antBody == nil {
+	if antBody := receivedBody("/v1/messages"); antBody == nil {
 		t.Fatal("missing /v1/messages probe body")
 	} else if got, ok := antBody["max_tokens"].(float64); !ok || got != 16 {
 		t.Fatalf("anthropic probe max_tokens = %v, want 16", antBody["max_tokens"])
@@ -322,6 +332,14 @@ func TestProbeByokUpstreamSurfacesSanitizedUpstreamErrorDetail(t *testing.T) {
 			wantContain:    "returned HTTP 502.",
 			wantNotContain: "<html>",
 		},
+		{
+			name:        "long multi-byte upstream JSON error stays within TeamHub byte limit",
+			status:      http.StatusTooManyRequests,
+			body:        `{"error":{"message":"` + strings.Repeat("\u3042", 400) + `"}}`,
+			apiKey:      "sk-good",
+			wantCode:    "BYOK_UPSTREAM_REJECTED",
+			wantContain: "returned HTTP 429: \u3042\u3042",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -349,6 +367,9 @@ func TestProbeByokUpstreamSurfacesSanitizedUpstreamErrorDetail(t *testing.T) {
 			}
 			if tc.wantNotContain != "" && strings.Contains(msErr.Message, tc.wantNotContain) {
 				t.Fatalf("message = %q, must not contain %q", msErr.Message, tc.wantNotContain)
+			}
+			if len(msErr.Message) > maxModelSourceMessageBytes || !utf8.ValidString(msErr.Message) {
+				t.Fatalf("message len=%d validUTF8=%v, want <= %d valid UTF-8", len(msErr.Message), utf8.ValidString(msErr.Message), maxModelSourceMessageBytes)
 			}
 		})
 	}

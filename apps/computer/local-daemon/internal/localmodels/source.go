@@ -1595,6 +1595,13 @@ func lastJSONDocument(stdout []byte) []byte {
 	}
 }
 
+const (
+	maxModelSourceMessageRunes = 500
+	// Match TeamHub's safeComputerMessage byte limit so multi-byte upstream
+	// errors are trimmed on a rune boundary instead of discarded wholesale.
+	maxModelSourceMessageBytes = 1024
+)
+
 var modelSourceURLQueryPattern = regexp.MustCompile(`(?i)(\b[a-z][a-z0-9+.-]*://[^\s?#"'\)\]}]+)\?[^\s"'<>)\]}]*`)
 
 // sanitizeModelSourceMessage removes the submitted BYOK secret, URL query
@@ -1612,7 +1619,25 @@ func sanitizeModelSourceMessage(raw, fallback, secret string) string {
 	if cleaned == "" {
 		return fallback
 	}
-	return clip(cleaned, 500)
+	clipped := strings.TrimSpace(clipUTF8Bytes(clip(cleaned, maxModelSourceMessageRunes), maxModelSourceMessageBytes))
+	if clipped == "" {
+		return fallback
+	}
+	return clipped
+}
+
+func clipUTF8Bytes(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	cut := 0
+	for i := range text {
+		if i > limit {
+			break
+		}
+		cut = i
+	}
+	return text[:cut]
 }
 
 func redactSecret(text, secret string) string {

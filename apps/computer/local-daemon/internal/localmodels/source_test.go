@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
@@ -723,6 +724,24 @@ func TestSanitizeModelSourceMessageRedactsSecretsAndURLQueryStrings(t *testing.T
 	}
 	if !strings.Contains(got, "https://api.example.com/v1/chat?[REDACTED]") {
 		t.Fatalf("expected redacted query string in %q", got)
+	}
+}
+
+func TestSanitizeModelSourceMessageBoundsUTF8BytesOnRuneBoundary(t *testing.T) {
+	prefix := "https://api.example.com/v1/chat/completions returned HTTP 429: "
+	raw := prefix + strings.Repeat("\u3042", 400)
+	got := sanitizeModelSourceMessage(raw, "fallback", "")
+	if !strings.HasPrefix(got, prefix) {
+		t.Fatalf("got = %q, want prefix %q", got, prefix)
+	}
+	if len(got) > maxModelSourceMessageBytes {
+		t.Fatalf("len(got) = %d bytes, want <= %d", len(got), maxModelSourceMessageBytes)
+	}
+	if !utf8.ValidString(got) {
+		t.Fatalf("got is not valid UTF-8: %q", got)
+	}
+	if got == prefix {
+		t.Fatalf("expected multi-byte detail after prefix, got %q", got)
 	}
 }
 
