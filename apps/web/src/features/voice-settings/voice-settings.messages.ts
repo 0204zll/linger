@@ -292,16 +292,13 @@ export const voiceSettingsMessages = defineMessages("voiceSettings", {
   ttsCoexistDescription:
     "Control how TTS shares memory with your local chat LLM.",
   ttsCoexistYieldToLlm: "Yield to chat model (Recommended)",
-  ttsCoexistKeepBoth: "Keep both loaded",
-  ttsCoexistUnloadChat: "Unload chat model while reading",
+  ttsCoexistKeepBoth: "Keep loaded longer (15 min idle)",
   ttsCoexistHintCpuOnly:
     "{name} runs on CPU using 0 VRAM and coexists with your local chat model without unloading it.",
   ttsCoexistHintGpuYield:
-    "{name} runs at lower priority (RANK=3), auto-unloads after idle, and falls back to CPU whenever your local chat model needs VRAM.",
+    "{name} runs at lower priority (RANK=3), unloads after 10 minutes idle, and falls back to CPU whenever your local chat model needs VRAM.",
   ttsCoexistHintGpuKeepBoth:
-    "Keeps both {name} and your chat model resident when VRAM allows; requires more available GPU memory.",
-  ttsCoexistHintGpuUnloadChat:
-    "Allows the local chat model to unload during read-aloud so {name} gets full GPU memory.",
+    "Keeps {name} resident for 15 minutes of idle time when VRAM allows while still honoring your GPU setting and memory guardrails.",
   ttsCoexistHintGenericYield:
     "CPU-only TTS models use 0 VRAM; GPU-capable models automatically yield to CPU when VRAM is tight.",
   ttsVoiceLabel: "Voice",

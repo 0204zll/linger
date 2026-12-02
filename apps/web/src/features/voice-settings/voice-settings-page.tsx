@@ -67,7 +67,6 @@ import { VoiceTtsSection } from "./voice-tts-section";
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
 import {
   configureLocalComputerSpeech,
-  configureLocalComputerTts,
   DEFAULT_VOICE_SETTINGS,
   localSpeechQueryKey,
   localSpeechQueryOptions,
@@ -79,6 +78,7 @@ import {
   voiceSettingsQueryKey,
   voiceSettingsQueryOptions,
 } from "./voice-settings-queries";
+import { configureLocalComputerTts } from "./voice-tts-queries";
 import {
   speechActionErrorCopy,
   speechLanguageOptions,

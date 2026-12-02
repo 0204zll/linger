@@ -25,12 +25,16 @@ import { useT } from "@/i18n/use-translation";
 
 import { voiceSettingsMessages as m } from "./voice-settings.messages";
 import {
-  actOnLocalComputerTts,
   DEFAULT_VOICE_SETTINGS,
   localTtsQueryKey,
+} from "./voice-settings-queries";
+import {
+  actOnLocalComputerTts,
+  isValidLocalTtsVoiceId,
+  localTtsActionMutationKey,
   localTtsQueryOptions,
   refreshLocalComputerTts,
-} from "./voice-settings-queries";
+} from "./voice-tts-queries";
 import {
   formatSpeedBadge,
   formatTtsCoexistHint,
@@ -116,9 +120,7 @@ export function VoiceTtsSection({
   const engine: TeamHubVoiceTtsEngine =
     settings.tts_engine ?? DEFAULT_VOICE_SETTINGS.tts_engine ?? "local";
   const coexistPolicy: TeamHubVoiceTtsCoexistPolicy =
-    settings.tts_coexist_policy ??
-    DEFAULT_VOICE_SETTINGS.tts_coexist_policy ??
-    "yield_to_llm";
+    settings.tts_coexist_policy === "keep_both" ? "keep_both" : "yield_to_llm";
   const showReadButton =
     settings.tts_show_read_button ??
     DEFAULT_VOICE_SETTINGS.tts_show_read_button ??
@@ -215,13 +217,10 @@ export function VoiceTtsSection({
     [models, settings.tts_model_id],
   );
 
-  const canAct = Boolean(
-    localSpeech &&
-    computerId &&
-    !computerOffline &&
-    view?.available &&
-    view.viewer_is_owner,
+  const canRefresh = Boolean(
+    localSpeech && computerId && !computerOffline && view?.viewer_is_owner,
   );
+  const canAct = Boolean(canRefresh && view?.available);
 
   const refreshMutation = useMutation({
     mutationFn: async () => {
@@ -247,6 +246,7 @@ export function VoiceTtsSection({
       if (!computerId) throw new Error("No computer selected");
       return actOnLocalComputerTts(client, tenantId, computerId, body);
     },
+    mutationKey: localTtsActionMutationKey(tenantId, computerId ?? ""),
     onError: (error) => {
       const code = error instanceof TeamHubError ? error.code : undefined;
       setActionError(ttsActionErrorCopy(code, t));
@@ -306,7 +306,7 @@ export function VoiceTtsSection({
     onUpdateSettings(
       {
         tts_model_id: nextModelId,
-        ...(nextVoice !== null ? { tts_voice: nextVoice } : {}),
+        tts_voice: nextVoice,
       },
       { forwardTtsConfigure: true },
     );
@@ -428,9 +428,10 @@ export function VoiceTtsSection({
     setPreviewError(null);
     const voiceParam =
       engine === "local"
-        ? activeLocalVoiceId === MODEL_DEFAULT_VOICE
-          ? undefined
-          : activeLocalVoiceId
+        ? activeLocalVoiceId !== MODEL_DEFAULT_VOICE &&
+          isValidLocalTtsVoiceId(activeLocalVoiceId)
+          ? activeLocalVoiceId
+          : undefined
         : activeSystemVoiceId === SYSTEM_DEFAULT_VOICE
           ? undefined
           : activeSystemVoiceId;
@@ -442,6 +443,7 @@ export function VoiceTtsSection({
         engine,
         modelId: selectedModel?.id,
         onProgress: setPlayback,
+        sampleRate: selectedModel?.sample_rate,
         speed: displayedSpeed,
         tenantId,
         text: t(m.ttsPreviewSample),
@@ -485,7 +487,7 @@ export function VoiceTtsSection({
             {t(m.ttsSectionDescription)}
           </p>
         </div>
-        {canAct ? (
+        {canRefresh ? (
           <Button
             aria-label={t(m.ttsRefreshAction)}
             loading={refreshMutation.isPending}
@@ -577,12 +579,23 @@ export function VoiceTtsSection({
                 className="w-full"
                 disabled={savingSettings}
                 onValueChange={(nextEngine) => {
+                  const typedEngine = nextEngine as TeamHubVoiceTtsEngine;
                   playerRef.current?.stop();
                   setPlayback({ status: "idle" });
                   setPreviewError(null);
-                  onUpdateSettings({
-                    tts_engine: nextEngine as TeamHubVoiceTtsEngine,
-                  });
+                  const nextVoice =
+                    typedEngine === "local"
+                      ? (selectedModel?.default_voice ??
+                        selectedModel?.voices?.[0]?.id ??
+                        null)
+                      : null;
+                  onUpdateSettings(
+                    {
+                      tts_engine: typedEngine,
+                      tts_voice: nextVoice,
+                    },
+                    { forwardTtsConfigure: typedEngine === "local" },
+                  );
                 }}
                 value={engine}
               >
@@ -607,6 +620,7 @@ export function VoiceTtsSection({
         {engine === "local" ? (
           <VoiceTtsModelRow
             canAct={canAct}
+            canRefresh={canRefresh}
             computerId={computerId}
             computerName={computerName}
             computerOffline={computerOffline}
@@ -620,7 +634,9 @@ export function VoiceTtsSection({
             onRemoveRequest={setDeleteTarget}
             onRetryQuery={() => void ttsQuery.refetch()}
             onSelectModel={handleSelectModel}
-            onSwitchToSystem={() => onUpdateSettings({ tts_engine: "system" })}
+            onSwitchToSystem={() =>
+              onUpdateSettings({ tts_engine: "system", tts_voice: null })
+            }
             pendingAction={pendingAction}
             refreshing={refreshMutation.isPending}
             selectedModel={selectedModel}
@@ -662,9 +678,6 @@ export function VoiceTtsSection({
                   </SelectItem>
                   <SelectItem value="keep_both">
                     {t(m.ttsCoexistKeepBoth)}
-                  </SelectItem>
-                  <SelectItem value="unload_chat">
-                    {t(m.ttsCoexistUnloadChat)}
                   </SelectItem>
                 </Select>
               </div>

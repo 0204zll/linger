@@ -312,3 +312,160 @@ func TestTtsLibraryStatusActionsAndSynthesize(t *testing.T) {
 		t.Fatalf("expected MODEL_UNKNOWN refusal, got answered=%v refusal=%+v", answered, refusal)
 	}
 }
+
+func TestTtsLibraryLoadCoalescingSupersedeUnloadAndConcurrentSynthesize(t *testing.T) {
+	keyFile := filepath.Join(t.TempDir(), "tts.key")
+	if err := os.WriteFile(keyFile, []byte("secret-tts-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wav := makeTinyWav(24000, 120)
+	sidecar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			w.WriteHeader(http.StatusOK)
+		case "/v1/audio/speech":
+			w.Header().Set("Content-Type", "audio/wav")
+			w.Header().Set("X-TTS-Sample-Rate", "24000")
+			w.Header().Set("X-TTS-Model", "qwen3-tts-0.6b-customvoice")
+			w.Header().Set("X-TTS-Voice", "vivian")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(wav)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer sidecar.Close()
+
+	fake := newFakeTool(t)
+	fake.write("tts-load-hold-model", "kokoro-v1.1-zh")
+	fake.write("tts-start.json", map[string]any{
+		"schema":   ttsRuntimeSchema,
+		"base_url": sidecar.URL,
+		"key_file": keyFile,
+	})
+	fake.write("tts-status.json", map[string]any{
+		"schema":       ttsStatusSchema,
+		"tool_version": "0.1.0.dev102",
+		"observed_at":  "2026-12-02T12:00:00Z",
+		"runtime": map[string]any{
+			"running":             true,
+			"state":               "loaded",
+			"base_url":            sidecar.URL,
+			"key_file":            keyFile,
+			"active_model":        "qwen3-tts-0.6b-customvoice",
+			"requested_device":    "gpu",
+			"effective_device":    "metal",
+			"vram_used_bytes":     0,
+			"ram_used_bytes":      390000000,
+			"keep_loaded_seconds": 600,
+			"active_sessions":     0,
+		},
+		"models": []any{},
+	})
+
+	lib := NewTts(TtsOptions{
+		Tool:             &fake.tool,
+		Environment:      fakeSpeechEnv(),
+		JobDirectory:     filepath.Join(t.TempDir(), "jobs"),
+		HTTPClient:       sidecar.Client(),
+		ProgressInterval: 20 * time.Millisecond,
+	})
+	defer lib.Close()
+
+	// 1. Start a held load of kokoro-v1.1-zh.
+	useGPU := false
+	ref, answered := lib.Act(context.Background(), TtsAction{Name: TtsActionLoad, Model: "kokoro-v1.1-zh", UseGPU: &useGPU}, time.Now().Add(5*time.Second))
+	if !answered || ref != nil {
+		t.Fatalf("first load failed: answered=%v ref=%+v", answered, ref)
+	}
+
+	// 2. Duplicate load for the exact same model+useGPU coalesces without spawning a second load.
+	ref, answered = lib.Act(context.Background(), TtsAction{Name: TtsActionLoad, Model: "kokoro-v1.1-zh", UseGPU: &useGPU}, time.Now().Add(5*time.Second))
+	if !answered || ref != nil {
+		t.Fatalf("duplicate load failed: answered=%v ref=%+v", answered, ref)
+	}
+
+	// 3. Switch to a distinct model while kokoro is still loading: must kill superseded load and run unload before loading qwen.
+	gpuTrue := true
+	ref, answered = lib.Act(context.Background(), TtsAction{Name: TtsActionLoad, Model: "qwen3-tts-0.6b-customvoice", UseGPU: &gpuTrue}, time.Now().Add(5*time.Second))
+	if !answered || ref != nil {
+		t.Fatalf("superseded switch load failed: answered=%v ref=%+v", answered, ref)
+	}
+
+	// 4. Explicit unload must clear sidecar cache so next Synthesize restarts via `tts start`.
+	fake.write("tts-status.json", map[string]any{
+		"schema":       ttsStatusSchema,
+		"tool_version": "0.1.0.dev102",
+		"observed_at":  "2026-12-02T12:00:05Z",
+		"runtime": map[string]any{
+			"running":             false,
+			"state":               "stopped",
+			"requested_device":    "cpu",
+			"vram_used_bytes":     0,
+			"ram_used_bytes":      0,
+			"keep_loaded_seconds": 600,
+			"active_sessions":     0,
+		},
+		"models": []any{},
+	})
+	lib.mu.Lock()
+	lib.sidecarBaseURL = sidecar.URL
+	lib.sidecarKeyFile = keyFile
+	lib.mu.Unlock()
+	ref, answered = lib.Act(context.Background(), TtsAction{Name: TtsActionUnload}, time.Now().Add(5*time.Second))
+	if !answered || ref != nil {
+		t.Fatalf("unload failed: answered=%v ref=%+v", answered, ref)
+	}
+	lib.mu.Lock()
+	if lib.sidecarBaseURL != "" || lib.sidecarKeyFile != "" || lib.lastLoadedModel != "" {
+		lib.mu.Unlock()
+		t.Fatalf("expected unload to clear sidecar cache and lastLoadedModel")
+	}
+	lib.mu.Unlock()
+
+	// 5. Concurrent Synthesize + Configure + Refresh under -race.
+	var wg sync.WaitGroup
+	errs := make(chan error, 4)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := lib.Synthesize(context.Background(), TtsSynthesizeRequest{
+				Input:   "Concurrent synthesis check",
+				ModelID: "qwen3-tts-0.6b-customvoice",
+				Voice:   "vivian",
+			})
+			if err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_, _ = lib.Act(context.Background(), TtsAction{Name: TtsActionConfigure, Voice: "vivian"}, time.Now().Add(5*time.Second))
+	}()
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent synthesize error: %v", err)
+	}
+
+	callsBytes, err := os.ReadFile(filepath.Join(fake.state, "calls.log"))
+	if err != nil {
+		t.Fatalf("read calls.log: %v", err)
+	}
+	calls := string(callsBytes)
+	kokoroLoadCount := strings.Count(calls, "tts load kokoro-v1.1-zh")
+	if kokoroLoadCount != 1 {
+		t.Fatalf("expected duplicate kokoro load to coalesce to 1 call, got %d in:\n%s", kokoroLoadCount, calls)
+	}
+	unloadIdx := strings.Index(calls, "tts unload")
+	qwenLoadIdx := strings.Index(calls, "tts load qwen3-tts-0.6b-customvoice")
+	if unloadIdx == -1 || qwenLoadIdx == -1 || unloadIdx > qwenLoadIdx {
+		t.Fatalf("expected unload before switching to qwen3-tts-0.6b-customvoice, calls:\n%s", calls)
+	}
+	if !strings.Contains(calls, "tts start") {
+		t.Fatalf("expected Synthesize after unload to call tts start, calls:\n%s", calls)
+	}
+}

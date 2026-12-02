@@ -18,6 +18,7 @@ function makeMessage(
   id: string,
   kind: "agent" | "human",
   raw: string,
+  createdAt = "2026-12-01T12:00:00Z",
 ): TeamHubMessage {
   return {
     attachments: [],
@@ -27,7 +28,7 @@ function makeMessage(
       kind,
       tenant_id: tenantId,
     },
-    created_at: "2026-12-01T12:00:00Z",
+    created_at: createdAt,
     id,
     message_kind: "conversation",
     raw_message: raw,
@@ -127,5 +128,174 @@ describe("useRoomReadAloud", () => {
     });
 
     await waitFor(() => expect(spoken).toEqual(["Fresh assistant answer!"]));
+
+    // Prepending older paginated history messages before the seen tail must NOT
+    // trigger auto-read.
+    act(() => {
+      rerender({
+        messages: [
+          makeMessage(
+            "msg-0-older",
+            "agent",
+            "Old historical agent message from yesterday",
+            "2026-11-30T09:00:00Z",
+          ),
+          ...initialMessages,
+          makeMessage("msg-2", "human", "Hello agent"),
+          makeMessage("msg-3", "agent", "Fresh **assistant** answer!"),
+        ],
+      });
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(spoken).toEqual(["Fresh assistant answer!"]);
+  });
+
+  it("cancels pending playback when stopped, room changes, or unmounted during lazy player load and drops non-local voice IDs", async () => {
+    const speak = vi.fn((utterance: { onend?: () => void }) => {
+      queueMicrotask(() => utterance.onend?.());
+    });
+    const cancel = vi.fn();
+    Object.defineProperty(window, "speechSynthesis", {
+      configurable: true,
+      value: {
+        cancel,
+        getVoices: () => [],
+        speak,
+      },
+    });
+    vi.stubGlobal(
+      "SpeechSynthesisUtterance",
+      class FakeUtterance {
+        lang = "";
+        onend: (() => void) | null = null;
+        onerror: ((event: unknown) => void) | null = null;
+        rate = 1;
+        text: string;
+        voice: unknown = null;
+        volume = 1;
+        constructor(text: string) {
+          this.text = text;
+        }
+      },
+    );
+
+    const runtime = createTestTeamHubRuntime();
+    const template = runtime.seed.localComputers[0]!;
+    runtime.seed.localComputers = [
+      { ...template, computer_id: "comp-1", status: "online" },
+    ];
+    const synthesizeCalls: unknown[] = [];
+    runtime.server
+      .on("GET", "/v0/tenants/{tenantId}/voice-settings", () => ({
+        keep_loaded_seconds: 900,
+        language: "auto",
+        local_computer_id: "comp-1",
+        silence_timeout_seconds: 0,
+        speech_provider: "local",
+        tts_auto_read_reply: false,
+        tts_coexist_policy: "yield_to_llm",
+        tts_engine: "local",
+        tts_model_id: "kokoro-v1.1-zh",
+        tts_show_read_button: true,
+        tts_speed: 1,
+        // Stale OS system voice containing spaces must not be forwarded to local TTS
+        tts_voice: "Google US English",
+        tts_volume: 100,
+        use_gpu: true,
+      }))
+      .on(
+        "POST",
+        "/v0/tenants/{tenantId}/local-computers/{computerId}/local-tts/synthesize",
+        ({ body }) => {
+          synthesizeCalls.push(body);
+          return {
+            audio_wav_base64: btoa("RIFF\x24\x00\x00\x00WAVEfmt "),
+            content_type: "audio/wav",
+            duration_seconds: 0.5,
+            effective_device: "cpu",
+            model: "kokoro-v1.1-zh",
+            requested_device: "cpu",
+            sample_rate: 24_000,
+            voice: "zf_001",
+          };
+        },
+      );
+
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:tts-room");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    vi.stubGlobal(
+      "Audio",
+      class InstantAudio {
+        onended: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        pause = vi.fn();
+        play = vi.fn(() => {
+          queueMicrotask(() => this.onended?.());
+          return Promise.resolve();
+        });
+        volume = 1;
+      },
+    );
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          {children}
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>
+    );
+
+    const msg = makeMessage("msg-1", "agent", "Read this aloud.");
+    const { rerender, result, unmount } = renderHook(
+      ({ messages, roomId }) =>
+        useRoomReadAloud({ messages, roomId, tenantId }),
+      { initialProps: { messages: [msg], roomId: "room-1" }, wrapper },
+    );
+    await waitFor(() => expect(result.current.showButton).toBe(true));
+
+    // Toggle play then immediately toggle stop in the same tick while lazy
+    // import is in flight: playback must NOT start.
+    act(() => {
+      result.current.toggleMessage(msg);
+      result.current.toggleMessage(msg);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(synthesizeCalls).toHaveLength(0);
+    expect(result.current.playingMessageId).toBeNull();
+
+    // Switching rooms immediately after clicking play must also suppress start.
+    act(() => {
+      result.current.toggleMessage(msg);
+      rerender({ messages: [], roomId: "room-2" });
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(synthesizeCalls).toHaveLength(0);
+
+    // Playing normally forwards to local TTS WITHOUT the invalid system voice.
+    act(() => {
+      result.current.toggleMessage(msg);
+    });
+    await waitFor(() => expect(synthesizeCalls).toHaveLength(1));
+    expect(synthesizeCalls[0]).not.toHaveProperty("voice");
+
+    // Unmounting mid-start must not throw or trigger playback.
+    act(() => {
+      result.current.toggleMessage(msg);
+    });
+    unmount();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(synthesizeCalls).toHaveLength(1);
   });
 });

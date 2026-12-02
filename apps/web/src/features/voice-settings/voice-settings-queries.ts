@@ -9,8 +9,6 @@ import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 import type {
   TeamHubLocalComputerPage,
   TeamHubLocalSpeechActionRequest,
-  TeamHubLocalTtsActionRequest,
-  TeamHubLocalTtsSynthesizeRequest,
   TeamHubUpdateVoiceSettingsRequest,
   TeamHubVoiceSettings,
 } from "@/features/teamhub/teamhub-types";
@@ -20,12 +18,6 @@ const localSpeechPath =
   "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech";
 const localSpeechActionPath =
   "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech/actions";
-const localTtsPath =
-  "/v0/tenants/{tenantId}/local-computers/{computerId}/local-tts";
-const localTtsActionPath =
-  "/v0/tenants/{tenantId}/local-computers/{computerId}/local-tts/actions";
-const localTtsSynthesizePath =
-  "/v0/tenants/{tenantId}/local-computers/{computerId}/local-tts/synthesize";
 
 export const DEFAULT_VOICE_SETTINGS: TeamHubVoiceSettings = {
   keep_loaded_seconds: 900,
@@ -100,38 +92,27 @@ export function resolveSpeechComputer({
   return computers[0];
 }
 
-export function voiceSettingsQueryKey(tenantId: string) {
-  return ["teamhub", tenantId, "voice-settings"] as const;
-}
+import {
+  localSpeechQueryKey,
+  localTtsQueryKey,
+  tenantLocalSpeechQueryKey,
+  tenantLocalTtsQueryKey,
+  voiceSettingsQueryKey,
+} from "./voice-settings-query-keys";
 
-export function tenantLocalSpeechQueryKey(tenantId: string) {
-  return ["teamhub", tenantId, "local-speech"] as const;
-}
-
-export function localSpeechQueryKey(tenantId: string, computerId: string) {
-  return [...tenantLocalSpeechQueryKey(tenantId), computerId] as const;
-}
+export {
+  localSpeechQueryKey,
+  localTtsQueryKey,
+  tenantLocalSpeechQueryKey,
+  tenantLocalTtsQueryKey,
+  voiceSettingsQueryKey,
+};
 
 export function localSpeechActionMutationKey(
   tenantId: string,
   computerId: string,
 ) {
   return ["teamhub", tenantId, "local-speech-action", computerId] as const;
-}
-
-export function tenantLocalTtsQueryKey(tenantId: string) {
-  return ["teamhub", tenantId, "local-tts"] as const;
-}
-
-export function localTtsQueryKey(tenantId: string, computerId: string) {
-  return [...tenantLocalTtsQueryKey(tenantId), computerId] as const;
-}
-
-export function localTtsActionMutationKey(
-  tenantId: string,
-  computerId: string,
-) {
-  return ["teamhub", tenantId, "local-tts-action", computerId] as const;
 }
 
 export function voiceSettingsQueryOptions(
@@ -220,100 +201,6 @@ export function actOnLocalComputerSpeech(
       params: { path: { computerId, tenantId } },
     }),
   );
-}
-
-export function localTtsQueryOptions(
-  client: TeamHubClient,
-  tenantId: string,
-  computerId: string,
-) {
-  return queryOptions({
-    queryFn: ({ signal }) =>
-      teamHubData(
-        client.api.GET(localTtsPath, {
-          params: { path: { computerId, tenantId } },
-          signal,
-        }),
-      ),
-    queryKey: localTtsQueryKey(tenantId, computerId),
-    refetchOnMount: "always",
-    refetchOnWindowFocus: true,
-    retry: false,
-  });
-}
-
-export function refreshLocalComputerTts(
-  client: TeamHubClient,
-  tenantId: string,
-  computerId: string,
-) {
-  return teamHubData(
-    client.api.POST(localTtsPath, {
-      params: { path: { computerId, tenantId } },
-    }),
-  );
-}
-
-export function actOnLocalComputerTts(
-  client: TeamHubClient,
-  tenantId: string,
-  computerId: string,
-  body: TeamHubLocalTtsActionRequest,
-) {
-  return teamHubData(
-    client.api.POST(localTtsActionPath, {
-      body,
-      params: { path: { computerId, tenantId } },
-    }),
-  );
-}
-
-export function synthesizeLocalComputerTts(
-  client: TeamHubClient,
-  tenantId: string,
-  computerId: string,
-  body: TeamHubLocalTtsSynthesizeRequest,
-  signal?: AbortSignal,
-) {
-  return teamHubData(
-    client.api.POST(localTtsSynthesizePath, {
-      body,
-      params: { path: { computerId, tenantId } },
-      signal,
-    }),
-  );
-}
-
-/**
- * Forwards persisted TTS settings to an online Computer's local TTS runtime.
- * Transport errors are ignored because the Computer reconciles from settings.
- */
-export async function configureLocalComputerTts(
-  client: TeamHubClient,
-  tenantId: string,
-  computerId: string,
-  settings: TeamHubVoiceSettings,
-  overrides?: {
-    modelId?: string;
-    voice?: string;
-  },
-) {
-  const resolvedModelId = overrides?.modelId ?? settings.tts_model_id;
-  const resolvedVoice = overrides?.voice ?? settings.tts_voice;
-  const keepLoadedSeconds =
-    settings.tts_coexist_policy === "keep_both" ? 900 : 600;
-  const useGpu =
-    settings.tts_coexist_policy === "unload_chat" ? true : settings.use_gpu;
-  await actOnLocalComputerTts(client, tenantId, computerId, {
-    action: "configure",
-    keep_loaded_seconds: keepLoadedSeconds,
-    language: settings.language,
-    ...(resolvedModelId ? { model_id: resolvedModelId } : {}),
-    response_format: "wav",
-    speed: settings.tts_speed ?? DEFAULT_VOICE_SETTINGS.tts_speed,
-    use_gpu: useGpu,
-    ...(resolvedVoice ? { voice: resolvedVoice } : {}),
-  }).catch(() => undefined);
 }
 
 /**

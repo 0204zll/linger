@@ -23,7 +23,7 @@ import {
   tenantLocalSpeechQueryKey,
   tenantLocalTtsQueryKey,
   voiceSettingsQueryKey,
-} from "@/features/voice-settings/voice-settings-queries";
+} from "@/features/voice-settings/voice-settings-query-keys";
 import { teamHubDocumentsQueryKey } from "@/features/teamhub/document-queries";
 import type { TeamHubEventSignal } from "@/features/teamhub/event-transport";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";

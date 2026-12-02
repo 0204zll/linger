@@ -642,11 +642,145 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
       within(section).getByRole("button", { name: "Use system speech" }),
     );
     await waitFor(() =>
-      expect(fixture.settingsUpdates).toContainEqual({ tts_engine: "system" }),
+      expect(fixture.settingsUpdates).toContainEqual({
+        tts_engine: "system",
+        tts_voice: null,
+      }),
     );
 
     fireEvent.click(within(section).getByRole("button", { name: "Preview" }));
     await waitFor(() => expect(speak).toHaveBeenCalledTimes(1));
     vi.unstubAllGlobals();
+  });
+
+  it("exposes Refresh when local TTS is unavailable (NOT_REPORTED/TOOL_FAILED), surfaces idle runtime errors, omits unbacked unload_chat, and resets tts_voice on engine/model switch", async () => {
+    const refreshCalls: number[] = [];
+    const fixture = setupTtsFixture({
+      settings: {
+        // Legacy persisted unload_chat value should coerce cleanly to yield_to_llm
+        tts_coexist_policy: "unload_chat",
+        tts_model_id: "kokoro-v1.1-zh",
+        tts_voice: "zf_001",
+      },
+      view: {
+        available: false,
+        models: [],
+        reason: {
+          code: "NOT_REPORTED",
+          detail: "waiting for first status report",
+        },
+        runtime: undefined,
+      },
+    });
+    fixture.runtime.server.on("POST", localTtsPath, () => {
+      refreshCalls.push(1);
+      return Response.json(
+        { computer_id: computerId, refreshed: true },
+        { status: 202 },
+      );
+    });
+    renderPage(fixture);
+
+    const section = await screen.findByRole("region", { name: "Read aloud" });
+    // Both header refresh icon button and notice Refresh button must be available
+    // even while view.available === false.
+    const noticeRefreshButton = await within(section).findByRole("button", {
+      name: "Refresh",
+    });
+    fireEvent.click(noticeRefreshButton);
+    await waitFor(() => expect(refreshCalls).toHaveLength(1));
+
+    // Coexistence select only exposes backed options (no unload_chat).
+    fireEvent.click(
+      within(section).getByRole("combobox", { name: "Keep chat model loaded" }),
+    );
+    expect(
+      await screen.findByRole("option", {
+        name: "Yield to chat model (Recommended)",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("option", { name: "Keep loaded longer (15 min idle)" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("option", { name: /Unload chat model/u }),
+    ).toBeNull();
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Escape",
+    });
+
+    // Now transition to available with an idle model carrying a load/runtime error
+    // plus a second model with no default voice.
+    fixture.view = ttsView({
+      models: [
+        kokoroModel({
+          error: {
+            code: "LOAD_FAILED",
+            message: "ONNX runtime DLL failed to initialize",
+          },
+          state: "idle",
+        }),
+        mossTtsModel({
+          default_voice: undefined,
+          voices: [],
+        }),
+      ],
+      observed_at: "2026-12-01T12:00:10Z",
+      runtime: {
+        active_model: "kokoro-v1.1-zh",
+        active_sessions: 0,
+        default_voice: "zf_001",
+        effective_device: "cpu",
+        engine: "sherpa-onnx",
+        keep_loaded_seconds: 600,
+        ram_used_bytes: 0,
+        requested_device: "cpu",
+        running: false,
+        state: "error",
+        vram_used_bytes: 0,
+      },
+    });
+    act(() => {
+      fixture.runtime.events.emitSignal({
+        hint: { id: computerId, resource: "local-tts", tenant_id: tenantId },
+        type: "resource.invalidated",
+      });
+    });
+
+    // Error must surface even though model.state === "idle".
+    expect(
+      await within(section).findByText("Failed to load"),
+    ).toBeInTheDocument();
+    expect(within(section).getByRole("alert")).toHaveTextContent(
+      "ONNX runtime DLL failed to initialize",
+    );
+
+    // Selecting a model with no default voice must explicitly clear tts_voice: null.
+    fireEvent.click(
+      within(section).getByRole("combobox", { name: "TTS model" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("option", { name: "MOSS-TTS-Nano-100M" }),
+    );
+    await waitFor(() =>
+      expect(fixture.settingsUpdates).toContainEqual({
+        tts_model_id: "moss-tts-nano-100m",
+        tts_voice: null,
+      }),
+    );
+
+    // Switching engine from local to system via engine select clears tts_voice: null.
+    fireEvent.click(
+      within(section).getByRole("combobox", { name: "TTS engine" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("option", { name: "System speech" }),
+    );
+    await waitFor(() =>
+      expect(fixture.settingsUpdates).toContainEqual({
+        tts_engine: "system",
+        tts_voice: null,
+      }),
+    );
   });
 });

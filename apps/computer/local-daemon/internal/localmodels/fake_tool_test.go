@@ -286,6 +286,17 @@ func runFakeTtsTool(state string, args []string) int {
 	switch verb {
 	case "download", "load":
 		fmt.Println(`{"schema":"localmodels.tts-event/v1","event":"progress","done_bytes":10,"total_bytes":100}`)
+		if verb == "load" {
+			if hold, err := os.ReadFile(filepath.Join(state, "tts-load-hold-model")); err == nil && len(args) >= 2 {
+				var heldModel string
+				if json.Unmarshal(hold, &heldModel) != nil {
+					heldModel = strings.TrimSpace(string(hold))
+				}
+				if heldModel == args[1] {
+					time.Sleep(10 * time.Second)
+				}
+			}
+		}
 		return 0
 	case "configure":
 		fmt.Println(`{"schema":"localmodels.tts-config/v1","config":{"voice":"zf_001"}}`)

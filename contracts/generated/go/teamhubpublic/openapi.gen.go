@@ -3274,6 +3274,7 @@ const (
 	LocalTtsErrorCodePlatformUnsupported  LocalTtsErrorCode = "LOCAL_TTS_PLATFORM_UNSUPPORTED"
 	LocalTtsErrorCodeServiceUnavailable   LocalTtsErrorCode = "LOCAL_TTS_SERVICE_UNAVAILABLE"
 	LocalTtsErrorCodeUnavailable          LocalTtsErrorCode = "LOCAL_TTS_UNAVAILABLE"
+	LocalTtsErrorCodeVoiceUnknown         LocalTtsErrorCode = "LOCAL_TTS_VOICE_UNKNOWN"
 )
 
 // Valid indicates whether the value is a known member of the LocalTtsErrorCode enum.
@@ -3302,6 +3303,8 @@ func (e LocalTtsErrorCode) Valid() bool {
 	case LocalTtsErrorCodeServiceUnavailable:
 		return true
 	case LocalTtsErrorCodeUnavailable:
+		return true
+	case LocalTtsErrorCodeVoiceUnknown:
 		return true
 	default:
 		return false

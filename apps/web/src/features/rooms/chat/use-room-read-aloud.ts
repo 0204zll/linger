@@ -13,7 +13,6 @@ import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import type { TeamHubMessage } from "@/features/teamhub/teamhub-types";
 import {
   DEFAULT_VOICE_SETTINGS,
-  resolveSpeechComputer,
   voiceSettingsQueryOptions,
 } from "@/features/voice-settings/voice-settings-queries";
 import type { VoiceTtsPlayer } from "@/features/voice-settings/voice-tts-player";
@@ -28,6 +27,17 @@ export interface RoomReadAloudState {
   readonly playingMessageId: string | null;
   readonly showButton: boolean;
   readonly toggleMessage: (message: TeamHubMessage) => void;
+}
+
+function maxMessageTimestampMs(messages: readonly TeamHubMessage[]): number {
+  let maxMs = 0;
+  for (const item of messages) {
+    const parsed = Date.parse(item.created_at);
+    if (Number.isFinite(parsed) && parsed > maxMs) {
+      maxMs = parsed;
+    }
+  }
+  return maxMs;
 }
 
 /**
@@ -60,17 +70,21 @@ export function useRoomReadAloud({
 
   const playerRef = useRef<VoiceTtsPlayer | null>(null);
   const playingIdRef = useRef<string | null>(null);
+  const playbackGenerationRef = useRef(0);
   const seenRoomIdRef = useRef<string>(roomId);
   const seenMessageIdsRef = useRef<Set<string> | null>(null);
+  const tailCreatedAtMsRef = useRef(0);
 
   useEffect(() => {
     return () => {
+      playbackGenerationRef.current += 1;
       playerRef.current?.stop();
       playingIdRef.current = null;
     };
   }, []);
 
   const stopPlayback = useCallback(() => {
+    playbackGenerationRef.current += 1;
     playerRef.current?.stop();
     playingIdRef.current = null;
     setPlayingMessageId(null);
@@ -78,66 +92,30 @@ export function useRoomReadAloud({
 
   const playMessage = useCallback(
     async (message: TeamHubMessage) => {
-      const activeSettings = settings ?? DEFAULT_VOICE_SETTINGS;
-      const { createVoiceTtsPlayer, stripMarkdownForTts } =
-        await import("@/features/voice-settings/voice-tts-player");
-      const plainText = stripMarkdownForTts(message.raw_message);
-      if (!plainText) return;
-
-      playerRef.current ??= createVoiceTtsPlayer();
-      const player = playerRef.current;
-
+      const generation = playbackGenerationRef.current + 1;
+      playbackGenerationRef.current = generation;
+      playerRef.current?.stop();
       playingIdRef.current = message.id;
       setPlayingMessageId(message.id);
 
-      const resolvedComputer = resolveSpeechComputer({
-        computers: computersQuery.data?.items ?? [],
-        configuredComputerId: activeSettings.local_computer_id,
-        desktopComputerId: desktop?.status?.computerId,
-      });
-      const canUseLocal =
-        engine === "local" && resolvedComputer?.status === "online";
-      const speed =
-        activeSettings.tts_speed ?? DEFAULT_VOICE_SETTINGS.tts_speed ?? 1;
-      const volume =
-        activeSettings.tts_volume ?? DEFAULT_VOICE_SETTINGS.tts_volume ?? 100;
-
       try {
-        if (canUseLocal && resolvedComputer) {
-          try {
-            await player.play({
-              client,
-              computerId: resolvedComputer.computer_id,
-              engine: "local",
-              modelId: activeSettings.tts_model_id ?? undefined,
-              speed,
-              tenantId,
-              text: plainText,
-              voice: activeSettings.tts_voice ?? undefined,
-              volume,
-            });
-            return;
-          } catch (error) {
-            if (error instanceof DOMException && error.name === "AbortError") {
-              return;
-            }
-            if (playingIdRef.current !== message.id) return;
-          }
-        }
-        await player.play({
-          engine: "system",
-          speed,
-          text: plainText,
-          voice:
-            engine === "system"
-              ? (activeSettings.tts_voice ?? undefined)
-              : undefined,
-          volume,
+        const tts = await import("@/features/voice-settings/voice-tts-player");
+        if (generation !== playbackGenerationRef.current) return;
+        playerRef.current ??= tts.createVoiceTtsPlayer();
+        await tts.playRoomMessageAloud({
+          client,
+          computers: computersQuery.data?.items ?? [],
+          desktopComputerId: desktop?.status?.computerId,
+          isCurrent: () => generation === playbackGenerationRef.current,
+          player: playerRef.current,
+          rawMessage: message.raw_message,
+          settings: settings ?? DEFAULT_VOICE_SETTINGS,
+          tenantId,
         });
       } catch {
         // Swallow playback failures so chat interaction stays uninterrupted.
       } finally {
-        if (playingIdRef.current === message.id) {
+        if (generation === playbackGenerationRef.current) {
           playingIdRef.current = null;
           setPlayingMessageId(null);
         }
@@ -147,7 +125,6 @@ export function useRoomReadAloud({
       client,
       computersQuery.data?.items,
       desktop?.status?.computerId,
-      engine,
       settings,
       tenantId,
     ],
@@ -180,6 +157,7 @@ export function useRoomReadAloud({
       const switchedRoom = seenRoomIdRef.current !== roomId;
       seenRoomIdRef.current = roomId;
       seenMessageIdsRef.current = new Set(messages.map((item) => item.id));
+      tailCreatedAtMsRef.current = maxMessageTimestampMs(messages);
       if (switchedRoom) {
         onRoomChanged();
       }
@@ -187,10 +165,33 @@ export function useRoomReadAloud({
     }
 
     const seen = seenMessageIdsRef.current;
+    // Ignore unseen messages prepended before the last seen item (history
+    // pagination) or older than the room's tail timestamp watermark.
+    let lastSeenIndex = -1;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (seen.has(messages[i]!.id)) {
+        lastSeenIndex = i;
+        break;
+      }
+    }
+
     let newestAgentReply: TeamHubMessage | undefined;
-    for (const message of messages) {
+    for (let i = 0; i < messages.length; i += 1) {
+      const message = messages[i]!;
       if (seen.has(message.id)) continue;
       seen.add(message.id);
+      const messageMs = Date.parse(message.created_at);
+      const olderThanWatermark =
+        tailCreatedAtMsRef.current > 0 &&
+        Number.isFinite(messageMs) &&
+        messageMs < tailCreatedAtMsRef.current;
+      if (
+        Number.isFinite(messageMs) &&
+        messageMs > tailCreatedAtMsRef.current
+      ) {
+        tailCreatedAtMsRef.current = messageMs;
+      }
+      if (i <= lastSeenIndex || olderThanWatermark) continue;
       if (
         message.author.kind === "agent" &&
         message.message_kind !== "room_notice" &&

@@ -1216,9 +1216,9 @@ const localAsrTranscribeRequestError = (error: unknown): Error => {
     : new Error("Local ASR transcription failed");
 };
 
-const LOCAL_TTS_VOICE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
-const LOCAL_TTS_MAX_INPUT_CHARS = 4000;
-const LOCAL_TTS_MAX_INSTRUCTIONS_CHARS = 512;
+const LOCAL_TTS_VOICE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/u;
+const LOCAL_TTS_MAX_INPUT_CHARS = 4096;
+const LOCAL_TTS_MAX_INSTRUCTIONS_CHARS = 1000;
 
 const isLocalTtsVoiceId = (value: unknown): value is string =>
   typeof value === "string" && LOCAL_TTS_VOICE_ID_PATTERN.test(value);

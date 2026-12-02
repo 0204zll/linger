@@ -67,7 +67,7 @@ var (
 		"ENGINE_START_FAILED", "MODEL_FILES_MISSING", "CANCELLED",
 		"TTS_UNSUPPORTED", "TOOL_NOT_INSTALLED", "TOOL_FAILED", "UNKNOWN_ERROR",
 	}
-	ttsVoiceIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+	ttsVoiceIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$`)
 )
 
 // ValidTtsVoiceID reports whether voice is a safe local TTS voice identifier.
@@ -172,9 +172,28 @@ type TtsLibrary struct {
 	probedToolVersion string
 	sidecarBaseURL    string
 	sidecarKeyFile    string
+	lastLoadedModel   string
+	activeLoad        *runningTtsLoad
 	lastEffectiveDev  string
 	lastFallbackRsn   string
 	synthesizeFailing bool
+}
+
+type runningTtsLoad struct {
+	model  string
+	useGPU *bool
+	cmd    *exec.Cmd
+	done   chan struct{}
+}
+
+func (r *runningTtsLoad) matches(action TtsAction) bool {
+	if r == nil || r.model != action.Model {
+		return false
+	}
+	if r.useGPU == nil && action.UseGPU == nil {
+		return true
+	}
+	return r.useGPU != nil && action.UseGPU != nil && *r.useGPU == *action.UseGPU
 }
 
 // NewTts returns a TtsLibrary. Close stops supervision goroutines.
@@ -321,6 +340,11 @@ func (t *TtsLibrary) Refresh(ctx context.Context) wire.LocalTtsSnapshot {
 	if snap.Runtime != nil {
 		t.lastEffectiveDev = snap.Runtime.EffectiveDevice
 		t.lastFallbackRsn = snap.Runtime.FallbackReason
+		if snap.Runtime.ActiveModel != "" {
+			t.lastLoadedModel = snap.Runtime.ActiveModel
+		} else if t.activeLoad == nil && (snap.Runtime.State == "stopped" || snap.Runtime.State == "standby") {
+			t.lastLoadedModel = ""
+		}
 	}
 	t.mu.Unlock()
 	t.ensureTtsPlatformPreload()
@@ -386,8 +410,23 @@ func (t *TtsLibrary) Act(ctx context.Context, action TtsAction, deadline time.Ti
 	if detail, unsupported := t.cachedTtsUnsupported(); unsupported {
 		return &wire.LocalTtsActionRefusal{Code: CodeTtsUnsupported, Detail: clip(detail, 4000)}, true
 	}
-	if action.Name == TtsActionDownload || action.Name == TtsActionLoad {
+	if action.Name == TtsActionDownload {
 		return t.startStreamingAction(ctx, action, deadline)
+	}
+	if action.Name == TtsActionLoad {
+		return t.loadTtsModel(ctx, action, deadline)
+	}
+	if action.Name == TtsActionUnload || action.Name == TtsActionConfigure {
+		t.startMu.Lock()
+		defer t.startMu.Unlock()
+		if t.requestExpired(ctx, deadline) {
+			return nil, false
+		}
+		if action.Name == TtsActionUnload {
+			if !t.stopSupersededLoad(ctx, deadline) {
+				return nil, false
+			}
+		}
 	}
 	runCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
@@ -410,6 +449,13 @@ func (t *TtsLibrary) Act(ctx context.Context, action TtsAction, deadline time.Ti
 		return &wire.LocalTtsActionRefusal{Code: CodeToolFailed, Detail: clip(detail, 4000)}, true
 	}
 	t.setTtsSupport(speechSupportYes, "")
+	if action.Name == TtsActionUnload {
+		t.mu.Lock()
+		t.sidecarBaseURL = ""
+		t.sidecarKeyFile = ""
+		t.lastLoadedModel = ""
+		t.mu.Unlock()
+	}
 	if t.track(1) {
 		refreshDone := make(chan struct{})
 		go func() {
@@ -428,6 +474,163 @@ func (t *TtsLibrary) Act(ctx context.Context, action TtsAction, deadline time.Ti
 			}
 		}
 	}
+	return nil, true
+}
+
+func (t *TtsLibrary) requestExpired(ctx context.Context, deadline time.Time) bool {
+	return ctx.Err() != nil || (!deadline.IsZero() && !deadline.After(t.now()))
+}
+
+// loadTtsModel serializes TTS model switches, coalesces duplicate in-flight
+// loads for the same target, kills a superseded different-model load, and
+// confirms the previous model unloaded before starting the new load so
+// switching across engines cannot leave duplicate sidecars.
+func (t *TtsLibrary) loadTtsModel(ctx context.Context, action TtsAction, deadline time.Time) (*wire.LocalTtsActionRefusal, bool) {
+	t.startMu.Lock()
+	defer t.startMu.Unlock()
+	if t.requestExpired(ctx, deadline) {
+		return nil, false
+	}
+	var supersededModel string
+	var forceUnload bool
+	t.mu.Lock()
+	active := t.activeLoad
+	t.mu.Unlock()
+	if active != nil {
+		select {
+		case <-active.done:
+		default:
+			if active.matches(action) {
+				return nil, true
+			}
+			supersededModel = active.model
+			forceUnload = true
+		}
+	}
+	if !t.stopSupersededLoad(ctx, deadline) {
+		return nil, false
+	}
+	if refusal, proceed := t.unloadBeforeModelSwitch(ctx, action.Model, supersededModel, forceUnload, deadline); !proceed || refusal != nil {
+		return refusal, proceed
+	}
+	if t.requestExpired(ctx, deadline) {
+		return nil, false
+	}
+	refusal, answered := t.startStreamingAction(ctx, action, deadline)
+	if refusal == nil {
+		t.mu.Lock()
+		t.lastLoadedModel = action.Model
+		t.mu.Unlock()
+	}
+	return refusal, answered
+}
+
+func (t *TtsLibrary) stopSupersededLoad(ctx context.Context, deadline time.Time) bool {
+	if t.requestExpired(ctx, deadline) {
+		return false
+	}
+	t.mu.Lock()
+	active := t.activeLoad
+	t.mu.Unlock()
+	if active == nil {
+		return true
+	}
+	select {
+	case <-active.done:
+		return true
+	default:
+	}
+	if t.requestExpired(ctx, deadline) {
+		return false
+	}
+	if active.cmd != nil && active.cmd.Process != nil {
+		_ = active.cmd.Process.Kill()
+	}
+	if deadline.IsZero() {
+		select {
+		case <-active.done:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+	waitTime := deadline.Sub(t.now())
+	if waitTime <= 0 {
+		return false
+	}
+	timer := time.NewTimer(waitTime)
+	defer timer.Stop()
+	select {
+	case <-active.done:
+		return true
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return false
+	}
+}
+
+func (t *TtsLibrary) waitForActiveLoad(ctx context.Context) error {
+	t.mu.Lock()
+	active := t.activeLoad
+	t.mu.Unlock()
+	if active == nil {
+		return nil
+	}
+	select {
+	case <-active.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (t *TtsLibrary) unloadBeforeModelSwitch(ctx context.Context, targetModel, supersededModel string, forceUnload bool, deadline time.Time) (*wire.LocalTtsActionRefusal, bool) {
+	if t.requestExpired(ctx, deadline) {
+		return nil, false
+	}
+	t.mu.Lock()
+	previous := t.lastLoadedModel
+	if previous == "" && t.current != nil && t.current.Runtime != nil {
+		previous = t.current.Runtime.ActiveModel
+	}
+	t.mu.Unlock()
+	if previous == "" {
+		previous = supersededModel
+	}
+	if !forceUnload && (previous == "" || previous == targetModel) {
+		return nil, true
+	}
+	unloadDeadline := t.now().Add(10 * time.Second)
+	if !deadline.IsZero() && deadline.Before(unloadDeadline) {
+		unloadDeadline = deadline
+	}
+	if !unloadDeadline.After(t.now()) {
+		return nil, false
+	}
+	unloadCtx, cancel := context.WithDeadline(ctx, unloadDeadline)
+	defer cancel()
+	stdout, stderr, err := t.runTool(unloadCtx, t.ttsActionArgs(TtsAction{Name: TtsActionUnload}))
+	if err != nil {
+		slog.Warn("local_tts.unload_before_switch_failed", "previous_model", previous, "target_model", targetModel, "error", err)
+		t.refreshInBackground()
+		if t.requestExpired(ctx, deadline) {
+			return nil, false
+		}
+		if ref := parseTtsRefusal(stdout, stderr); ref != nil {
+			return ref, true
+		}
+		detail := strings.TrimSpace(stderr)
+		if detail == "" {
+			detail = err.Error()
+		}
+		return &wire.LocalTtsActionRefusal{Code: CodeToolFailed, Detail: clip(detail, 4000)}, true
+	}
+	t.mu.Lock()
+	t.sidecarBaseURL = ""
+	t.sidecarKeyFile = ""
+	t.lastLoadedModel = ""
+	t.mu.Unlock()
 	return nil, true
 }
 
@@ -520,8 +723,30 @@ func (t *TtsLibrary) startStreamingAction(ctx context.Context, action TtsAction,
 	_ = errFile.Close()
 
 	doneCh := make(chan error, 1)
+	closedCh := make(chan struct{})
+	var trackedLoad *runningTtsLoad
+	if action.Name == TtsActionLoad {
+		trackedLoad = &runningTtsLoad{
+			model:  action.Model,
+			useGPU: cloneBoolPtr(action.UseGPU),
+			cmd:    cmd,
+			done:   closedCh,
+		}
+		t.mu.Lock()
+		t.activeLoad = trackedLoad
+		t.mu.Unlock()
+	}
 	go func() {
-		doneCh <- cmd.Wait()
+		err := cmd.Wait()
+		if trackedLoad != nil {
+			t.mu.Lock()
+			if t.activeLoad == trackedLoad {
+				t.activeLoad = nil
+			}
+			t.mu.Unlock()
+		}
+		close(closedCh)
+		doneCh <- err
 	}()
 
 	pollTicker := time.NewTicker(50 * time.Millisecond)
@@ -732,7 +957,33 @@ func ttsFailureChangesRuntime(err error) bool {
 }
 
 func (t *TtsLibrary) ensureSidecar(ctx context.Context, forceRestart bool) (baseURL, keyFile string, err error) {
-	t.startMu.Lock()
+	// Wait for any in-flight model load outside startMu so a newer model switch
+	// can supersede that load promptly without queuing behind synthesis.
+	for {
+		if ctx.Err() != nil {
+			return "", "", ctx.Err()
+		}
+		if err := t.waitForActiveLoad(ctx); err != nil {
+			return "", "", err
+		}
+		t.startMu.Lock()
+		t.mu.Lock()
+		active := t.activeLoad
+		t.mu.Unlock()
+		if active != nil {
+			select {
+			case <-active.done:
+			default:
+				t.startMu.Unlock()
+				continue
+			}
+		}
+		if ctx.Err() != nil {
+			t.startMu.Unlock()
+			return "", "", ctx.Err()
+		}
+		break
+	}
 	defer t.startMu.Unlock()
 
 	t.ensureTtsPlatformPreload()

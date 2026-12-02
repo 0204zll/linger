@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"time"
 
@@ -176,8 +177,15 @@ func (g *HTTPGateway) SynthesizeLocalTts(ctx context.Context, command LocalTtsSy
 	if command.Instructions != "" {
 		request.Instructions = &command.Instructions
 	}
-	response, err := g.localModelsClient.SynthesizeLocalComputerTtsWithResponse(ctx, command.TenantID, command.OwnerActorID, command.ComputerID, request)
+	synthClient := g.localTtsSynthesizeClient
+	if synthClient == nil {
+		synthClient = g.localModelsClient
+	}
+	response, err := synthClient.SynthesizeLocalComputerTtsWithResponse(ctx, command.TenantID, command.OwnerActorID, command.ComputerID, request)
 	if err != nil {
+		if isLocalTtsTimeoutError(err) {
+			return LocalTtsSynthesizeResult{}, ErrLocalTtsTimeout
+		}
 		return LocalTtsSynthesizeResult{}, fmt.Errorf("local-tts synthesize: %w", err)
 	}
 	switch code := response.StatusCode(); {
@@ -221,4 +229,12 @@ func (g *HTTPGateway) SynthesizeLocalTts(ctx context.Context, command LocalTtsSy
 		return LocalTtsSynthesizeResult{}, ErrLocalTtsTimeout
 	}
 	return LocalTtsSynthesizeResult{}, fmt.Errorf("AgentManagement returned status %d for local-tts synthesize", response.StatusCode())
+}
+
+func isLocalTtsTimeoutError(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
 }

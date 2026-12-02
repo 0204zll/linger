@@ -211,3 +211,25 @@ func TestLocalTtsViewRedactsHostStoragePathsForNonOwners(t *testing.T) {
 		t.Fatalf("non-owner serialized localTtsView leaked host path: %s", encoded)
 	}
 }
+
+func TestLocalTtsRefusalMapsVoiceUnknownAndValidatesBounds(t *testing.T) {
+	if got := localTtsRefusalCodes["VOICE_UNKNOWN"]; got != httpapi.LocalTtsErrorCodeVoiceUnknown {
+		t.Fatalf("VOICE_UNKNOWN mapped to %q, want %q", got, httpapi.LocalTtsErrorCodeVoiceUnknown)
+	}
+	if msg := localTtsErrorMessages[httpapi.LocalTtsErrorCodeVoiceUnknown]; msg == "" {
+		t.Fatal("expected error message for LocalTtsErrorCodeVoiceUnknown")
+	}
+	systemVoice := "Google US English"
+	if validLocalTtsSynthesize(httpapi.LocalTtsSynthesizeRequest{Input: "Hello", Voice: &systemVoice}) {
+		t.Fatal("expected browser system voice name with spaces to fail local TTS voice validation")
+	}
+	longInput := strings.Repeat("a", 4096)
+	longInstructions := strings.Repeat("b", 1000)
+	if !validLocalTtsSynthesize(httpapi.LocalTtsSynthesizeRequest{Input: longInput, Instructions: &longInstructions}) {
+		t.Fatal("expected 4096-rune input and 1000-rune instructions to be accepted")
+	}
+	tooLongInput := strings.Repeat("a", 4097)
+	if validLocalTtsSynthesize(httpapi.LocalTtsSynthesizeRequest{Input: tooLongInput}) {
+		t.Fatal("expected 4097-rune input to be rejected")
+	}
+}

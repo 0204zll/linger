@@ -39,6 +39,7 @@ import {
 
 export interface VoiceTtsModelRowProps {
   canAct: boolean;
+  canRefresh: boolean;
   computerId?: string;
   computerName?: string;
   computerOffline: boolean;
@@ -62,6 +63,7 @@ export interface VoiceTtsModelRowProps {
 
 export function VoiceTtsModelRow({
   canAct,
+  canRefresh,
   computerId,
   computerName,
   computerOffline,
@@ -178,7 +180,7 @@ export function VoiceTtsModelRow({
       <div className="px-4 py-3.5">
         <TtsUnavailableNotice
           extraAction={
-            canAct ? (
+            canRefresh ? (
               <Button
                 loading={refreshing}
                 onClick={onRefresh}
@@ -260,6 +262,10 @@ export function VoiceTtsModelRow({
               ? runtime.effective_device
               : undefined
           }
+          runtimeFailed={
+            runtime?.state === "error" &&
+            (!runtime.active_model || runtime.active_model === selectedModel.id)
+          }
         />
       ) : null}
 
@@ -281,6 +287,7 @@ function TtsModelInlineSubrow({
   onRemoveRequest,
   pendingAction,
   runtimeEffectiveDevice,
+  runtimeFailed = false,
 }: {
   canAct: boolean;
   isOwner: boolean;
@@ -290,14 +297,26 @@ function TtsModelInlineSubrow({
   onRemoveRequest: () => void;
   pendingAction?: string;
   runtimeEffectiveDevice?: string | null;
+  runtimeFailed?: boolean;
 }) {
   const t = useT();
   const displayName = speechModelDisplayName(model.name);
   const isDownloading =
     model.state === "downloading" || pendingAction === "download";
-  const isLoading = model.state === "loading" || pendingAction === "load";
-  const isDownloaded = model.state === "idle" || model.state === "loaded";
-  const isFailed = model.state === "failed";
+  const isFailed = model.state === "failed" && pendingAction !== "download";
+  const isAbsent = model.state === "absent" && pendingAction !== "download";
+  const isLoadFailed =
+    !isDownloading &&
+    !isAbsent &&
+    !isFailed &&
+    (runtimeFailed || Boolean(model.error?.message));
+  const isLoading =
+    (model.state === "loading" || pendingAction === "load") && !isLoadFailed;
+  const isDownloaded =
+    (model.state === "idle" || model.state === "loaded") && !isLoadFailed;
+  const hasError = isFailed || isLoadFailed;
+  const errorMessage =
+    model.error?.message ?? (runtimeFailed ? t(m.runtimeError) : undefined);
   const percent = formatSpeechDownloadPercent(model.download);
   const sampleRateKhz = model.sample_rate
     ? Math.round(model.sample_rate / 1000)
@@ -314,10 +333,10 @@ function TtsModelInlineSubrow({
             aria-hidden="true"
             className={cn(
               "size-2 shrink-0 rounded-full",
-              isDownloaded
-                ? "bg-app-success"
-                : isFailed
-                  ? "bg-app-danger"
+              hasError
+                ? "bg-app-danger"
+                : isDownloaded
+                  ? "bg-app-success"
                   : isDownloading || isLoading
                     ? "bg-app-info"
                     : "bg-muted-foreground/45",
@@ -326,16 +345,20 @@ function TtsModelInlineSubrow({
           <span
             className={cn(
               "font-medium",
-              isDownloaded
-                ? "text-app-success"
-                : isFailed
-                  ? "text-app-danger"
+              hasError
+                ? "text-app-danger"
+                : isDownloaded
+                  ? "text-app-success"
                   : "text-foreground",
             )}
           >
-            {formatTtsModelStatus(model, t)}
+            {isLoadFailed
+              ? t(m.statusLoadFailed)
+              : formatTtsModelStatus(model, t)}
           </span>
-          {model.state === "loaded" && runtimeEffectiveDevice ? (
+          {model.state === "loaded" &&
+          !isLoadFailed &&
+          runtimeEffectiveDevice ? (
             <span className="inline-flex h-5 items-center rounded-md bg-muted px-1.5 font-mono text-[11px] font-medium text-muted-foreground">
               {isGpuDevice(runtimeEffectiveDevice as "cpu" | "cuda" | "metal")
                 ? t(m.badgeGpu)
@@ -357,7 +380,7 @@ function TtsModelInlineSubrow({
               <Icon icon={Cancel01Icon} size={13} />
               <span>{t(m.ttsModelActionCancel)}</span>
             </Button>
-          ) : isDownloaded ? (
+          ) : isDownloaded || isLoadFailed ? (
             <Button
               aria-label={`${t(m.ttsModelActionRemove)} ${displayName}`}
               data-voice-risk="never"
@@ -449,9 +472,9 @@ function TtsModelInlineSubrow({
         </div>
       ) : null}
 
-      {isFailed && model.error?.message ? (
+      {hasError && errorMessage ? (
         <p className="text-xs text-app-danger" role="alert">
-          {model.error.message}
+          {errorMessage}
         </p>
       ) : null}
 

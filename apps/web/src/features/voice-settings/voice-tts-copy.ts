@@ -138,8 +138,6 @@ export function formatTtsCoexistHint(
   switch (policy) {
     case "keep_both":
       return t(m.ttsCoexistHintGpuKeepBoth, { name });
-    case "unload_chat":
-      return t(m.ttsCoexistHintGpuUnloadChat, { name });
     default:
       return t(m.ttsCoexistHintGpuYield, { name });
   }

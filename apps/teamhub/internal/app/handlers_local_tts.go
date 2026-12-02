@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
@@ -18,12 +20,14 @@ import (
 
 const localTtsActionLifetime = 30 * time.Second
 
+var localTtsVoiceIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$`)
+
 var localTtsRefusalCodes = map[string]httpapi.LocalTtsErrorCode{
 	"TOOL_NOT_INSTALLED":   httpapi.LocalTtsErrorCodeUnavailable,
 	"TTS_UNSUPPORTED":      httpapi.LocalTtsErrorCodeUnavailable,
 	"TOOL_FAILED":          httpapi.LocalTtsErrorCodeUnavailable,
 	"MODEL_UNKNOWN":        httpapi.LocalTtsErrorCodeModelUnknown,
-	"VOICE_UNKNOWN":        httpapi.LocalTtsErrorCodeModelUnknown,
+	"VOICE_UNKNOWN":        httpapi.LocalTtsErrorCodeVoiceUnknown,
 	"INVALID_STATE":        httpapi.LocalTtsErrorCodeInvalidState,
 	"JOB_RUNNING":          httpapi.LocalTtsErrorCodeJobRunning,
 	"DISK_INSUFFICIENT":    httpapi.LocalTtsErrorCodeDiskInsufficient,
@@ -36,6 +40,7 @@ var localTtsErrorMessages = map[httpapi.LocalTtsErrorCode]string{
 	httpapi.LocalTtsErrorCodeActionForbidden:      "Only the Computer's owner can change its local TTS models",
 	httpapi.LocalTtsErrorCodeUnavailable:          "The Computer has no usable local TTS runtime",
 	httpapi.LocalTtsErrorCodeModelUnknown:         "The Computer does not know this TTS model",
+	httpapi.LocalTtsErrorCodeVoiceUnknown:         "The Computer does not know this TTS voice",
 	httpapi.LocalTtsErrorCodeInvalidState:         "The TTS model cannot do that in its current state",
 	httpapi.LocalTtsErrorCodeJobRunning:           "The Computer is already working on a TTS model job",
 	httpapi.LocalTtsErrorCodeDiskInsufficient:     "The Computer does not have enough disk space for this TTS model",
@@ -357,7 +362,7 @@ func validLocalTtsAction(request httpapi.LocalTtsActionRequest) bool {
 	if request.ModelId != nil && !localSpeechModelIDPattern.MatchString(*request.ModelId) {
 		return false
 	}
-	if request.Voice != nil && (strings.TrimSpace(*request.Voice) == "" || len(*request.Voice) > 200) {
+	if request.Voice != nil && !localTtsVoiceIDPattern.MatchString(*request.Voice) {
 		return false
 	}
 	if request.Speed != nil && (*request.Speed < 0.5 || *request.Speed > 2.0) {
@@ -391,13 +396,13 @@ func validLocalTtsAction(request httpapi.LocalTtsActionRequest) bool {
 
 func validLocalTtsSynthesize(request httpapi.LocalTtsSynthesizeRequest) bool {
 	trimmed := strings.TrimSpace(request.Input)
-	if trimmed == "" || len(request.Input) > 4096 {
+	if trimmed == "" || utf8.RuneCountInString(request.Input) > 4096 {
 		return false
 	}
 	if request.ModelId != nil && !localSpeechModelIDPattern.MatchString(*request.ModelId) {
 		return false
 	}
-	if request.Voice != nil && (strings.TrimSpace(*request.Voice) == "" || len(*request.Voice) > 200) {
+	if request.Voice != nil && !localTtsVoiceIDPattern.MatchString(*request.Voice) {
 		return false
 	}
 	if request.Speed != nil && (*request.Speed < 0.5 || *request.Speed > 2.0) {
@@ -409,7 +414,7 @@ func validLocalTtsSynthesize(request httpapi.LocalTtsSynthesizeRequest) bool {
 	if request.KeepLoadedSeconds != nil && (*request.KeepLoadedSeconds < -1 || *request.KeepLoadedSeconds > 86400) {
 		return false
 	}
-	if request.Instructions != nil && len(*request.Instructions) > 1000 {
+	if request.Instructions != nil && utf8.RuneCountInString(*request.Instructions) > 1000 {
 		return false
 	}
 	return true

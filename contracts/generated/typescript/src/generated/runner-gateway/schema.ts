@@ -4157,8 +4157,7 @@ export const runnerGatewayEnvelopeSchema = {
     },
     LocalTtsVoiceId: {
       type: "string",
-      minLength: 1,
-      maxLength: 200,
+      pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$",
     },
     LocalTtsResponseFormat: {
       type: "string",

@@ -83,4 +83,151 @@ describe("voice-tts-player", () => {
     player.stop();
     expect(cancel).toHaveBeenCalled();
   });
+
+  it("caps non-ASCII chunks under the 2.6 MB WAV ceiling at 48 kHz and 0.5x speed", () => {
+    // 12-char sentence in escaped CJK code points repeated 40x = 480 chars.
+    const sentence =
+      "\u4f60\u597d\u4e16\u754c\uff0c\u8fd9\u662f\u4e00\u6bb5\u6d4b\u8bd5\u3002";
+    const text = sentence.repeat(40);
+    expect(text.length).toBe(480);
+
+    const chunks48kHalfSpeed = splitTtsTextChunks(text, {
+      modelId: "moss-tts-nano-100m",
+      sampleRate: 48_000,
+      speed: 0.5,
+    });
+    expect(chunks48kHalfSpeed.length).toBeGreaterThanOrEqual(20);
+    for (const chunk of chunks48kHalfSpeed) {
+      // <= 24 CJK chars at 0.5x (~1.5 chars/s -> <= 16s @ 48 kHz = ~1.5 MB < 2.6 MB)
+      expect(chunk.length).toBeLessThanOrEqual(24);
+    }
+    expect(chunks48kHalfSpeed.join("")).toBe(text);
+
+    const chunks24kNormal = splitTtsTextChunks(text, {
+      modelId: "kokoro-v1.1-zh",
+      sampleRate: 24_000,
+      speed: 1.0,
+    });
+    expect(chunks24kNormal.length).toBeGreaterThan(1);
+    for (const chunk of chunks24kNormal) {
+      expect(chunk.length).toBeLessThanOrEqual(90);
+    }
+
+    // Also verifies unpunctuated dense text splits safely without hanging.
+    const unpunctuated = "\u6d4b".repeat(200);
+    const hardSplit = splitTtsTextChunks(unpunctuated, {
+      sampleRate: 48_000,
+      speed: 0.5,
+    });
+    expect(hardSplit.length).toBeGreaterThanOrEqual(9);
+    for (const chunk of hardSplit) {
+      expect(chunk.length).toBeLessThanOrEqual(24);
+    }
+    expect(hardSplit.join("")).toBe(unpunctuated);
+  });
+
+  it("settles in-flight play() promises promptly when stop() interrupts local audio or system speech", async () => {
+    // 1. Local Audio playback interrupted before onended fires
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:tts-interrupt");
+    const revokeObjectURL = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {});
+    const pauseSpy = vi.fn();
+    let resolvePlayStarted!: () => void;
+    const playStarted = new Promise<void>((resolve) => {
+      resolvePlayStarted = resolve;
+    });
+    vi.stubGlobal(
+      "Audio",
+      class HangingAudio {
+        onended: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        pause = pauseSpy;
+        play = vi.fn(() => {
+          resolvePlayStarted();
+          return Promise.resolve();
+        });
+        volume = 1;
+      },
+    );
+
+    const fakeClient = {
+      api: {
+        POST: vi.fn().mockResolvedValue({
+          data: {
+            audio_wav_base64: btoa("RIFF\x24\x00\x00\x00WAVEfmt "),
+            content_type: "audio/wav",
+            duration_seconds: 2.5,
+            effective_device: "cpu",
+            model: "kokoro-v1.1-zh",
+            requested_device: "cpu",
+            sample_rate: 24_000,
+            voice: "zf_001",
+          },
+          response: new Response(null, { status: 200 }),
+        }),
+      },
+    } as unknown as Parameters<
+      ReturnType<typeof createVoiceTtsPlayer>["play"]
+    >[0]["client"];
+
+    const player = createVoiceTtsPlayer();
+    const localPlayPromise = player.play({
+      client: fakeClient,
+      computerId: "comp-1",
+      engine: "local",
+      modelId: "kokoro-v1.1-zh",
+      sampleRate: 24_000,
+      speed: 1,
+      tenantId: "tenant-1",
+      text: "Interrupt me mid playback.",
+      voice: "zf_001",
+      volume: 100,
+    });
+    await playStarted;
+    player.stop();
+    await expect(localPlayPromise).resolves.toBeUndefined();
+    expect(pauseSpy).toHaveBeenCalled();
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:tts-interrupt");
+
+    // 2. System speech interrupted when speechSynthesis.cancel() does not fire onerror
+    const cancel = vi.fn();
+    let resolveSpeakStarted!: () => void;
+    const speakStarted = new Promise<void>((resolve) => {
+      resolveSpeakStarted = resolve;
+    });
+    vi.stubGlobal("speechSynthesis", {
+      cancel,
+      getVoices: () => [],
+      speak: vi.fn(() => {
+        resolveSpeakStarted();
+      }),
+    });
+    vi.stubGlobal(
+      "SpeechSynthesisUtterance",
+      class SilentCancelUtterance {
+        lang = "";
+        onend: (() => void) | null = null;
+        onerror: ((event: unknown) => void) | null = null;
+        rate = 1;
+        text: string;
+        voice: unknown = null;
+        volume = 1;
+        constructor(text: string) {
+          this.text = text;
+        }
+      },
+    );
+
+    const systemPlayPromise = player.play({
+      engine: "system",
+      speed: 1,
+      text: "Cancel without firing browser utterance callbacks.",
+      volume: 100,
+    });
+    await speakStarted;
+    player.stop();
+    await expect(systemPlayPromise).resolves.toBeUndefined();
+    expect(cancel).toHaveBeenCalled();
+  });
 });
