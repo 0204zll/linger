@@ -1228,6 +1228,28 @@ func TestSyncLocalPiProfileReturnsKeptNonFirstDefaultModel(t *testing.T) {
 	}
 }
 
+func TestSyncByokProviderOnlyNeverHijacksSettingsDefaultWhenNoLocalLoaded(t *testing.T) {
+	stateDir := t.TempDir()
+	piDir := ManagedPiDir(stateDir)
+	creds := ByokCredentials{
+		Protocol: "openai-chat", BaseURL: "https://api.openai.com", Path: "/v1", Endpoint: "/chat/completions",
+		APIKey: "sk-paid", ModelID: "gpt-5.4", ContextWindow: 128000,
+	}
+	// Even with empty models.json and no existing settings.json, SyncByokProviderOnly
+	// must materialize the BYOK provider without setting defaultProvider to localmodels-byok.
+	if _, _, err := SyncByokProviderOnly(stateDir, creds, "https://api.openai.com/v1", "openai-completions"); err != nil {
+		t.Fatal(err)
+	}
+	providers := readManagedPiModels(piDir)
+	if _, ok := providers[byokPiProviderID]; !ok {
+		t.Fatalf("expected %s in models.json, got %+v", byokPiProviderID, providers)
+	}
+	settings := readManagedPiSettings(piDir)
+	if settings.DefaultProvider == byokPiProviderID {
+		t.Fatalf("SyncByokProviderOnly hijacked defaultProvider to paid BYOK: %+v", settings)
+	}
+}
+
 func TestEnsureGatewayInLocalModeIgnoresCorruptByokCredentials(t *testing.T) {
 	stateDir := t.TempDir()
 	piDir := ManagedPiDir(stateDir)

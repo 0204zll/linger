@@ -1743,12 +1743,20 @@ function Build-ComputerEnvOverrides([string]$BinDir) {
     $userHome = Get-UserHome
     $localBin = Join-Path $userHome '.local\bin'
     $piAgentDir = ''
+    $explicitPiAgentDir = $false
     if ($env:LINGER_PI_AGENT_DIR) {
         $piAgentDir = $env:LINGER_PI_AGENT_DIR
+        $explicitPiAgentDir = $true
     } else {
         $candidates = New-Object System.Collections.Generic.List[string]
+        if ($env:LINGER_LOCALMODELS_STATE) {
+            $null = $candidates.Add((Join-Path $env:LINGER_LOCALMODELS_STATE 'pi-home\.pi\agent'))
+        }
         if ($env:LOCALMODELS_STATE) {
             $null = $candidates.Add((Join-Path $env:LOCALMODELS_STATE 'pi-home\.pi\agent'))
+        }
+        if ($env:LINGER_HOME) {
+            $null = $candidates.Add((Join-Path $env:LINGER_HOME 'runtime\localmodels\state\pi-home\.pi\agent'))
         }
         $null = $candidates.Add((Join-Path $userHome '.local\share\localmodels\state\pi-home\.pi\agent'))
         $null = $candidates.Add((Join-Path $userHome '.linger\runtime\localmodels\state\pi-home\.pi\agent'))
@@ -1757,14 +1765,6 @@ function Build-ComputerEnvOverrides([string]$BinDir) {
             if (Test-Path -LiteralPath (Join-Path $candidate 'models.json') -PathType Leaf) {
                 $piAgentDir = $candidate
                 break
-            }
-        }
-        if (-not $piAgentDir) {
-            foreach ($candidate in $candidates) {
-                if (Test-Path -LiteralPath $candidate) {
-                    $piAgentDir = $candidate
-                    break
-                }
             }
         }
     }
@@ -1780,7 +1780,7 @@ function Build-ComputerEnvOverrides([string]$BinDir) {
     }
     if ($env:SystemRoot) { $overrides['SystemRoot'] = $env:SystemRoot }
     if ($env:PATHEXT) { $overrides['PATHEXT'] = $env:PATHEXT }
-    if ($piAgentDir -and (Test-Path -LiteralPath $piAgentDir)) {
+    if ($piAgentDir -and ($explicitPiAgentDir -or (Test-Path -LiteralPath (Join-Path $piAgentDir 'models.json') -PathType Leaf)) -and (Test-Path -LiteralPath $piAgentDir)) {
         $overrides['PI_CODING_AGENT_DIR'] = $piAgentDir
     }
     return $overrides

@@ -313,3 +313,48 @@ func TestEnsureGatewaySkipsWriteWhenContextCanceled(t *testing.T) {
 		t.Fatalf("expected no models.json written after canceled EnsureGateway, stat err=%v", err)
 	}
 }
+
+func TestEnsureGatewayForExplicitByokModelWorksInSubscriptionMode(t *testing.T) {
+	stateDir := t.TempDir()
+	creds := ByokCredentials{
+		Schema: byokCredentialsSchema, Protocol: "openai-chat",
+		BaseURL: "https://api.example.com", Path: "/custom/v1", Endpoint: "/custom/completions",
+		APIKey: "sk-key-sub", ModelID: "gpt-5.4", ContextWindow: 128000, KeySaved: true,
+	}
+	if err := SaveByokCredentials(stateDir, creds); err != nil {
+		t.Fatal(err)
+	}
+	writeModelSourceJSON(t, stateDir, map[string]any{
+		"schema":        modelSourceSchema,
+		"mode":          "subscription",
+		"runtime":       "claude",
+		"runtime_model": "claude-default",
+		"gateway_url":   nil,
+		"environment":   map[string]string{},
+	})
+	ms := NewModelSource(ModelSourceOptions{StateDirectory: stateDir})
+	defer ms.Close()
+
+	// Without an explicit BYOK model, subscription mode skips BYOK proxy/profile setup.
+	if err := ms.EnsureGatewayForModel(t.Context(), "pi", ""); err != nil {
+		t.Fatalf("EnsureGatewayForModel(empty): %v", err)
+	}
+	if providers := readManagedPiModels(ManagedPiDir(stateDir)); len(providers) != 0 {
+		t.Fatalf("expected no models.json written for non-BYOK call in subscription mode, got %+v", providers)
+	}
+
+	// An explicit localmodels-byok/* call in subscription mode must start the
+	// custom-path loopback proxy and materialize localmodels-byok without
+	// writing settings.json's default to paid BYOK.
+	if err := ms.EnsureGatewayForModel(t.Context(), "pi", "localmodels-byok/gpt-5.4"); err != nil {
+		t.Fatalf("EnsureGatewayForModel(explicit BYOK): %v", err)
+	}
+	providers := readManagedPiModels(ManagedPiDir(stateDir))
+	entry, ok := providers[byokPiProviderID]
+	if !ok || !strings.HasPrefix(entry.BaseURL, "http://127.0.0.1:") {
+		t.Fatalf("expected proxy-backed BYOK entry in models.json, got %+v", entry)
+	}
+	if settings := readManagedPiSettings(ManagedPiDir(stateDir)); settings.DefaultProvider == byokPiProviderID {
+		t.Fatalf("explicit BYOK in subscription mode must not hijack settings.json default: %+v", settings)
+	}
+}

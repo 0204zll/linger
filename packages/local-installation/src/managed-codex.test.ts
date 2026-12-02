@@ -229,6 +229,40 @@ it("managedRuntimeEnvironment prefers daemon runtime probe plus saved model-sour
     }),
   );
   expect(localmodels).not.toHaveBeenCalled();
+
+  // Retired Bifrost homes under tools/{byok-home,gateway-home} must not leak
+  // into CODEX_HOME / CLAUDE_CONFIG_DIR on upgrade.
+  const retiredToolsCodexHome = path.join(
+    scratch,
+    "runtime",
+    "localmodels",
+    "tools",
+    "byok-home",
+    ".codex",
+  );
+  await writeFile(
+    path.join(stateDir, "model-source.json"),
+    JSON.stringify({
+      schema: "localmodels.model-source/v1",
+      mode: "byok",
+      runtime: "codex",
+      runtime_model: "localmodels/localmodels-byok",
+      model_label: null,
+      gateway_url: null,
+      environment: {
+        CODEX_HOME: retiredToolsCodexHome,
+      },
+    }),
+    { mode: 0o600 },
+  );
+  const envAfterLegacy = await managedRuntimeEnvironment(
+    scratch,
+    instanceRoot,
+    { localmodels, probeRuntimes },
+  );
+  expect(envAfterLegacy).toEqual({
+    LINGER_CODEX_PATH: managedCodex,
+  });
 });
 
 it("managedRuntimeEnvironment falls back to localmodels harness status when daemon probe is unavailable", async () => {

@@ -364,8 +364,7 @@ func writeByokPiProfile(stateDir string, creds ByokCredentials, piBaseURL, piAPI
 	if err := writePrivateJSON(modelsPath, piModelsFile{Providers: providers}); err != nil {
 		return "", "", &ModelSourceError{Code: CodeToolFailed, Message: "Could not write the managed Pi models configuration."}
 	}
-	existing := readManagedPiSettings(piDir)
-	if setDefault || !providerHasModel(providers, existing.DefaultProvider, existing.DefaultModel) {
+	if setDefault {
 		settingsDoc := piSettingsFile{
 			DefaultProvider:      byokPiProviderID,
 			DefaultModel:         creds.ModelID,

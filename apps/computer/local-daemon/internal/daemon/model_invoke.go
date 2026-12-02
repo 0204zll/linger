@@ -175,13 +175,13 @@ func (d *Daemon) runModelInvoke(ctx context.Context, stream transport.Stream, co
 		if !d.isLocalModelLoadedHealthy(ctx, command.RuntimeType, request.Model) {
 			releaseLocalModel()
 			result = provider.ModelInvokeResult{Outcome: provider.ModelInvokeUnavailable, Reason: "Local model is on standby"}
-		} else if failureCode, err := d.ensureModelGateway(ctx, command.RuntimeType, false); err != nil {
+		} else if failureCode, err := d.ensureModelGateway(ctx, command.RuntimeType, request.Model, false); err != nil {
 			releaseLocalModel()
 			result = modelGatewayInvokeFailure(ctx, failureCode, err)
 		} else {
 			result = d.invokeModelWithLease(ctx, command, request, entry, releaseLocalModel)
 		}
-	} else if failureCode, err := d.ensureModelGateway(ctx, command.RuntimeType, false); err != nil {
+	} else if failureCode, err := d.ensureModelGateway(ctx, command.RuntimeType, request.Model, false); err != nil {
 		result = modelGatewayInvokeFailure(ctx, failureCode, err)
 	} else if failureCode, err := d.ensureLocalModel(ctx, command.RuntimeType, request.Model); err != nil {
 		result = localModelInvokeFailure(ctx, failureCode, err)

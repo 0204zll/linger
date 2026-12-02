@@ -67,7 +67,7 @@ func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Co
 		// Off the admission lock: a gateway that must be mounted again
 		// probes the endpoint first.
 		gatewayStartedAt := time.Now()
-		failureCode, err = d.ensureModelGateway(ctx, spec.Provider, modelGatewayUnavailable)
+		failureCode, err = d.ensureModelGateway(ctx, spec.Provider, spec.Model, modelGatewayUnavailable)
 		gatewayMs = time.Since(gatewayStartedAt).Milliseconds()
 	}
 	if err == nil {

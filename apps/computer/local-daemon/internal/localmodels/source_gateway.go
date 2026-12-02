@@ -79,20 +79,29 @@ func (m *ModelSource) ReconcileOnStartup(ctx context.Context) bool {
 // running. It operates only on Pi and never affects external subscription
 // Runtimes (Codex, Claude, Antigravity).
 func (m *ModelSource) EnsureGateway(ctx context.Context, runtimeType string) error {
+	return m.EnsureGatewayForModel(ctx, runtimeType, "")
+}
+
+// EnsureGatewayForModel behaves like EnsureGateway and additionally ensures an
+// explicitly requested `localmodels-byok/*` model is materialized (with any
+// custom-path loopback proxy running) even when the Computer's primary source
+// mode is `subscription`, without changing `settings.json`'s default provider.
+func (m *ModelSource) EnsureGatewayForModel(ctx context.Context, runtimeType, model string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if m.stateDir == "" || m.oneShot || runtimeType != "pi" {
 		return nil
 	}
+	explicitByok := IsByokRuntimeModel(model)
 	overlay := ReadOverlay(m.stateDir)
-	if overlay != nil && overlay.Mode == "subscription" {
+	if overlay != nil && overlay.Mode == "subscription" && !explicitByok {
 		return nil
 	}
 	isByokMode := overlay != nil && overlay.Mode == "byok"
 	creds, err := LoadByokCredentials(m.stateDir)
 	if err != nil {
-		if !isByokMode {
+		if !isByokMode && !explicitByok {
 			slog.Warn("local_models.byok_secondary_sync_failed", "error", err)
 			return nil
 		}
@@ -124,13 +133,13 @@ func (m *ModelSource) EnsureGateway(ctx context.Context, runtimeType string) err
 	}
 
 	overlay = ReadOverlay(m.stateDir)
-	if overlay != nil && overlay.Mode == "subscription" {
+	if overlay != nil && overlay.Mode == "subscription" && !explicitByok {
 		return nil
 	}
 	isByokMode = overlay != nil && overlay.Mode == "byok"
 	creds, err = LoadByokCredentials(m.stateDir)
 	if err != nil {
-		if !isByokMode {
+		if !isByokMode && !explicitByok {
 			slog.Warn("local_models.byok_secondary_sync_failed", "error", err)
 			return nil
 		}
@@ -158,10 +167,10 @@ func (m *ModelSource) EnsureGateway(ctx context.Context, runtimeType string) err
 		return err
 	}
 
-	// Local or uninitialized mode: keep the saved BYOK provider and any
-	// custom-path loopback proxy materialized inside Pi's unified models.json
-	// without overwriting model-source.json or settings.json's local default,
-	// and never fail local-model execution if secondary BYOK sync errors.
+	// Local, subscription (explicit BYOK model), or uninitialized mode: keep the
+	// saved BYOK provider and any custom-path loopback proxy materialized inside
+	// Pi's unified models.json without overwriting model-source.json or
+	// settings.json's default. Only fail the call when it explicitly targeted BYOK.
 	if direct && managedPiMatchesByok(m.stateDir, *creds, piBaseURL, piAPI) {
 		return nil
 	}
@@ -171,10 +180,16 @@ func (m *ModelSource) EnsureGateway(ctx context.Context, runtimeType string) err
 	}
 	resolvedBaseURL, resolvedAPI, _, err := m.ensureByokTargetLocked(*creds)
 	if err != nil {
+		if explicitByok {
+			return err
+		}
 		slog.Warn("local_models.byok_secondary_sync_failed", "error", err)
 		return nil
 	}
 	if _, _, err = SyncByokProviderOnly(m.stateDir, *creds, resolvedBaseURL, resolvedAPI); err != nil {
+		if explicitByok {
+			return err
+		}
 		slog.Warn("local_models.byok_secondary_sync_failed", "error", err)
 	}
 	return nil

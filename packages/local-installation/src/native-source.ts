@@ -1572,6 +1572,7 @@ async function runNativeSource(
           : restoreByokSource(home, { signal, onEvent: emit });
       const restoreSavedLocalModel = async (
         daemonExecutable = initialDaemonExecutable,
+        allowDefer = true,
       ) => {
         try {
           signal.throwIfAborted();
@@ -1593,10 +1594,10 @@ async function runNativeSource(
             if (
               !options.externalComputer &&
               isMissingDaemonOutcome(restored) &&
-              daemonExecutable === initialDaemonExecutable
+              allowDefer
             ) {
               deferredSourceApply = async (installedDaemon) => {
-                await restoreSavedLocalModel(installedDaemon);
+                await restoreSavedLocalModel(installedDaemon, false);
               };
               return;
             }

@@ -82,11 +82,11 @@ export async function retireLegacyFoundationsController(
   fetcher: typeof fetch = fetch,
 ): Promise<void> {
   const rootDir = path.join(path.resolve(home), "runtime", "model-services");
+  const controlJson = path.join(rootDir, "control.json");
+  const controlKey = path.join(rootDir, "control.key");
   const [configRaw, keyRaw] = await Promise.all([
-    readOwnedRegularFile(path.join(rootDir, "control.json")).catch(
-      () => undefined,
-    ),
-    readPrivate(path.join(rootDir, "control.key")).catch(() => undefined),
+    readOwnedRegularFile(controlJson).catch(() => undefined),
+    readPrivate(controlKey).catch(() => undefined),
   ]);
   if (!configRaw || !keyRaw) return;
   signal?.throwIfAborted();
@@ -113,20 +113,51 @@ export async function retireLegacyFoundationsController(
   ) {
     return;
   }
+  let shouldRemoveStale = false;
   try {
     const requestSignal = signal
       ? AbortSignal.any([signal, AbortSignal.timeout(2_000)])
       : AbortSignal.timeout(2_000);
-    await fetcher(`http://127.0.0.1:${port}/v1/controller/stop`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${key}`,
-        "Content-Type": "application/json",
+    const response = await fetcher(
+      `http://127.0.0.1:${port}/v1/controller/stop`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${key}`,
+          "Content-Type": "application/json",
+        },
+        body: "{}",
+        redirect: "error",
+        signal: requestSignal,
       },
-      body: "{}",
-      signal: requestSignal,
-    });
-  } catch {
+    );
+    if (response.ok) {
+      shouldRemoveStale = true;
+    }
+  } catch (error) {
     signal?.throwIfAborted();
+    if (isConnectionRefusedError(error)) {
+      shouldRemoveStale = true;
+    }
   }
+  if (shouldRemoveStale) {
+    await Promise.all([
+      rm(controlJson, { force: true }),
+      rm(controlKey, { force: true }),
+    ]);
+  }
+}
+
+function isConnectionRefusedError(error: unknown): boolean {
+  let current: unknown = error;
+  for (
+    let depth = 0;
+    depth < 4 && current && typeof current === "object";
+    depth += 1
+  ) {
+    const record = current as { code?: unknown; cause?: unknown };
+    if (record.code === "ECONNREFUSED") return true;
+    current = record.cause;
+  }
+  return false;
 }

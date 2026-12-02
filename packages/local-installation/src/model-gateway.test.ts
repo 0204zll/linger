@@ -132,7 +132,12 @@ it("retires legacy foundations controller over loopback", async () => {
     path.join(msDir, "control.key"),
     JSON.stringify("secret-k"),
   );
-  const requests: { url: string; auth: string | null; method?: string }[] = [];
+  const requests: {
+    url: string;
+    auth: string | null;
+    method?: string;
+    redirect?: RequestRedirect;
+  }[] = [];
   const fakeFetch: typeof fetch = async (input, init) => {
     const headers = new Headers(init?.headers);
     const url =
@@ -145,6 +150,7 @@ it("retires legacy foundations controller over loopback", async () => {
       url,
       auth: headers.get("Authorization"),
       method: init?.method,
+      redirect: init?.redirect,
     });
     return new Response("{}", { status: 202 });
   };
@@ -154,8 +160,39 @@ it("retires legacy foundations controller over loopback", async () => {
       url: "http://127.0.0.1:19442/v1/controller/stop",
       auth: "Bearer secret-k",
       method: "POST",
+      redirect: "error",
     },
   ]);
+  expect(await exists(path.join(msDir, "control.json"))).toBe(false);
+  expect(await exists(path.join(msDir, "control.key"))).toBe(false);
+});
+
+it("removes stale legacy foundations control files after ECONNREFUSED", async () => {
+  const f = await fixture();
+  const msDir = path.join(f.home, "runtime", "model-services");
+  await privateDirectory(msDir);
+  await atomicPrivate(
+    path.join(msDir, "control.json"),
+    JSON.stringify({
+      schema: "localmodels.service-controller/v1",
+      port: 19444,
+    }),
+  );
+  await atomicPrivate(
+    path.join(msDir, "control.key"),
+    JSON.stringify("secret-k-refused"),
+  );
+  const refused = Object.assign(new TypeError("fetch failed"), {
+    cause: Object.assign(new Error("connect ECONNREFUSED"), {
+      code: "ECONNREFUSED",
+    }),
+  });
+  const fakeFetch: typeof fetch = async () => {
+    throw refused;
+  };
+  await retireLegacyFoundationsController(f.home, f.signal, fakeFetch);
+  expect(await exists(path.join(msDir, "control.json"))).toBe(false);
+  expect(await exists(path.join(msDir, "control.key"))).toBe(false);
 });
 
 it("retires legacy foundations controller when control.json is owner-readable 0644", async () => {

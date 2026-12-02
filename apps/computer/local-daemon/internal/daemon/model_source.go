@@ -30,16 +30,25 @@ type ModelSourceManager interface {
 	GatewayMode(runtimeType string) string
 }
 
+type modelAwareGatewayManager interface {
+	EnsureGatewayForModel(ctx context.Context, runtimeType, model string) error
+}
+
 // ensureModelGateway brings back the model gateway runtimeType runs on, if
 // any, before a Run or model call starts it. On failure it returns the
 // public Run failure code the tool's structured code maps to, empty when
 // none fits, so the Room names the cause instead of a refused connection
 // the Runtime cannot classify.
-func (d *Daemon) ensureModelGateway(ctx context.Context, runtimeType string, modelGatewayUnavailable bool) (string, error) {
+func (d *Daemon) ensureModelGateway(ctx context.Context, runtimeType, model string, modelGatewayUnavailable bool) (string, error) {
 	if d.modelSource == nil {
 		return "", nil
 	}
-	err := d.modelSource.EnsureGateway(ctx, runtimeType)
+	var err error
+	if aware, ok := d.modelSource.(modelAwareGatewayManager); ok {
+		err = aware.EnsureGatewayForModel(ctx, runtimeType, model)
+	} else {
+		err = d.modelSource.EnsureGateway(ctx, runtimeType)
+	}
 	if err == nil || ctx.Err() != nil {
 		return "", err
 	}

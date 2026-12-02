@@ -157,7 +157,7 @@ func (d *Daemon) executeSessionCompact(ctx context.Context, runtimeType, instruc
 	var prepare func(ctx context.Context, modelID string) error
 	if runtimeType == "pi" {
 		prepare = func(prepareCtx context.Context, modelID string) error {
-			_, err := d.ensureModelGateway(prepareCtx, "pi", false)
+			_, err := d.ensureModelGateway(prepareCtx, "pi", modelID, false)
 			if err == nil && modelID != "" {
 				if releaseLocalModel != nil {
 					releaseLocalModel()

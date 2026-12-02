@@ -6,12 +6,14 @@ import {
   realpath,
   stat,
 } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { readLinkedRuntimes, readSetupChoice } from "./setup-selection.js";
 import { privateDirectory, readPrivate } from "./instance.js";
 import {
   localmodelsStateDirectory,
+  localmodelsToolsDirectory,
   pinnedToolSource,
   runLocalmodels,
 } from "./localmodels-tool.js";
@@ -306,9 +308,22 @@ export async function readModelSourceRuntimeHints(
       return { environment: {}, runtimePaths: {} };
     }
     const stateDir = localmodelsStateDirectory(home);
+    const toolsDir = localmodelsToolsDirectory(home);
+    const sharedLocalmodels = path.join(
+      homedir(),
+      ".local",
+      "share",
+      "localmodels",
+    );
     const legacyBifrostHomes = [
       path.join(stateDir, "byok-home"),
       path.join(stateDir, "gateway-home"),
+      path.join(toolsDir, "byok-home"),
+      path.join(toolsDir, "gateway-home"),
+      path.join(sharedLocalmodels, "tools", "byok-home"),
+      path.join(sharedLocalmodels, "tools", "gateway-home"),
+      path.join(sharedLocalmodels, "state", "byok-home"),
+      path.join(sharedLocalmodels, "state", "gateway-home"),
     ];
     const environment: Record<string, string> = {};
     if (parsed.environment && typeof parsed.environment === "object") {

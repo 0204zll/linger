@@ -92,6 +92,7 @@ export function findRuntimeModelMatch<T extends LocalPiRuntimeModelCandidate>(
     return undefined;
   }
   const normalized = normalizeLocalPiModel(modelId);
+  if (!normalized) return undefined;
   const byNormalized = models.find(
     ({ id }) => normalizeLocalPiModel(id) === normalized,
   );

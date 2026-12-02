@@ -905,7 +905,9 @@ resolve_computer_env() {
   else
     local candidate
     for candidate in \
+      "${LINGER_LOCALMODELS_STATE:+${LINGER_LOCALMODELS_STATE}/pi-home/.pi/agent}" \
       "${LOCALMODELS_STATE:+${LOCALMODELS_STATE}/pi-home/.pi/agent}" \
+      "${LINGER_HOME:+${LINGER_HOME}/runtime/localmodels/state/pi-home/.pi/agent}" \
       "$HOME/.local/share/localmodels/state/pi-home/.pi/agent" \
       "$HOME/.linger/runtime/localmodels/state/pi-home/.pi/agent" \
       "$HOME/.local/share/localmodels/tools/gateway-home/.pi/agent"; do

@@ -1309,11 +1309,18 @@ test("prepareLocalModels extracts structured note.code on idle download and pers
     causeCode: "NO_ROOM_TO_LOAD",
   });
 
-  // Approving while the model is already loading persists approved: true.
+  // Approving while the model is already loading persists approved: true and
+  // waits until the in-flight load reaches loaded so applyNativeSource does not
+  // collide with JOB_RUNNING.
   const loadingStatus = {
     ...baseStatus,
     models: [{ ...baseStatus.models[0], state: "loading" }],
   };
+  const loadedStatus = {
+    ...baseStatus,
+    models: [{ ...baseStatus.models[0], state: "loaded" }],
+  };
+  let statusChecks = 0;
   const loadingOutcome = await prepareLocalModels(
     instance,
     {
@@ -1322,14 +1329,21 @@ test("prepareLocalModels extracts structured note.code on idle download and pers
       onEvent: (e) => events.push(e),
     },
     {
-      localmodels: vi.fn(async () => ({
-        code: 0,
-        stdout: JSON.stringify(loadingStatus),
-        stderr: "",
-      })),
+      loadingPollMs: 5,
+      localmodels: vi.fn(async () => {
+        statusChecks += 1;
+        return {
+          code: 0,
+          stdout: JSON.stringify(
+            statusChecks === 1 ? loadingStatus : loadedStatus,
+          ),
+          stderr: "",
+        };
+      }),
     },
   );
   expect(loadingOutcome).toBeUndefined();
+  expect(statusChecks).toBe(2);
   const savedPlan = JSON.parse(
     await readFile(
       path.join(home, "runtime", "localmodels", "plan.json"),
@@ -1337,6 +1351,20 @@ test("prepareLocalModels extracts structured note.code on idle download and pers
     ),
   ) as { approved?: boolean };
   expect(savedPlan.approved).toBe(true);
+
+  // Verify stackProgress emits load/warm events even when done/total are absent.
+  expect(stackProgress({ event: "progress", phase: "load" })).toEqual({
+    kind: "stage",
+    stage: "runtime",
+    state: "running",
+    message: "Loading the local model…",
+  });
+  expect(stackProgress({ event: "progress", phase: "warm" })).toEqual({
+    kind: "stage",
+    stage: "runtime",
+    state: "running",
+    message: "Warming up the local model…",
+  });
 });
 
 test("restoreLocalModels matches legacy localmodels-library/ runtime_model and legacy stack-plan/v1", async () => {
