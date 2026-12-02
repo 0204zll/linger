@@ -506,6 +506,13 @@ the setup page does not offer installing on this computer. `src/main/distributio
 target's PostgreSQL and the localmodels release `scripts/installs/stack.sh`
 pins.
 
+When the release bundles a localmodels kit, `desktop-release.sh` verifies its
+size, SHA-256, and packaged JSON manifests (`scripts/ci/check-localmodels-kit-downloads.mjs`)
+during `fetch-kit`, `compile`, and staging, rejecting non-HTTPS URLs, embedded
+credentials, non-public/multicast IP addresses, and local-only or internal host
+names (demo fixtures under `fixtures/` keep loopback endpoints only). The same
+checks apply to cached kits, fresh downloads, and pre-populated kit directories.
+
 ### Computer Tools
 
 The daemon offers Agents browser and computer-control tools only when it

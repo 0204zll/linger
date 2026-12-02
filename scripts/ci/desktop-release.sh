@@ -231,7 +231,7 @@ bundled_localmodels_kit_pin() {
   ' "$dist_file"
 }
 
-verify_bundled_localmodels_kit_file() {
+verify_bundled_localmodels_kit_pin_match() {
   local target="$1" file="$2" pin expected_sha expected_bytes actual_bytes actual_sha
   pin="$(bundled_localmodels_kit_pin "$target")"
   read -r expected_sha expected_bytes <<<"$pin"
@@ -248,6 +248,17 @@ verify_bundled_localmodels_kit_file() {
   fi
 }
 
+verify_bundled_localmodels_kit_contents() {
+  local file="$1"
+  node "$repo_root/scripts/ci/check-localmodels-kit-downloads.mjs" "$file"
+}
+
+verify_bundled_localmodels_kit_file() {
+  local target="$1" file="$2"
+  verify_bundled_localmodels_kit_pin_match "$target" "$file"
+  verify_bundled_localmodels_kit_contents "$file" || exit 1
+}
+
 verify_bundled_localmodels_kit() {
   local target="$1" kit_dir="${LINGER_BUNDLED_LOCALMODELS_KIT_DIR:-}" kit
   [[ -n "${kit_dir//[[:space:]]/}" ]] || return 0
@@ -257,13 +268,14 @@ verify_bundled_localmodels_kit() {
 
 # Downloads the pinned kit into LINGER_BUNDLED_LOCALMODELS_KIT_DIR when it is
 # set and the archive is not already there, trying the url and then each
-# mirror; a download is kept only when it matches the pinned size and sha256.
+# mirror; a kit must match the pin and use public HTTPS artifact download hosts.
 cmd_fetch_kit() {
   local target="${1:-}" kit_dir="${LINGER_BUNDLED_LOCALMODELS_KIT_DIR:-}" kit part url urls
   check_target "$target"
   [[ -n "${kit_dir//[[:space:]]/}" ]] || return 0
   kit="${kit_dir%/}/$target.tgz"
-  if [[ -f "$kit" && ! -L "$kit" ]] && (verify_bundled_localmodels_kit_file "$target" "$kit") 2>/dev/null; then
+  if [[ -f "$kit" && ! -L "$kit" ]] && (verify_bundled_localmodels_kit_pin_match "$target" "$kit") 2>/dev/null; then
+    verify_bundled_localmodels_kit_contents "$kit" || return 1
     echo "desktop-release: localmodels kit for $target is cached"
     return 0
   fi
@@ -278,7 +290,11 @@ cmd_fetch_kit() {
   while read -r url; do
     [[ -n "$url" ]] || continue
     echo "desktop-release: downloading localmodels kit for $target from $url"
-    if curl -fsSL --retry 3 -o "$part" "$url" && (verify_bundled_localmodels_kit_file "$target" "$part"); then
+    if curl -fsSL --retry 3 -o "$part" "$url" && (verify_bundled_localmodels_kit_pin_match "$target" "$part"); then
+      if ! verify_bundled_localmodels_kit_contents "$part"; then
+        rm -f "$part"
+        return 1
+      fi
       mv "$part" "$kit"
       return 0
     fi

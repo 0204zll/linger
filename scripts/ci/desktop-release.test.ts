@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -463,6 +464,29 @@ describe("desktop-release.sh build", () => {
     ).toBe("0.0.0");
   });
 
+  function kitWithManifests(manifests: Record<string, unknown>) {
+    const staging = folder();
+    const moduleDir = join(staging, "package/modules/localmodels");
+    mkdirSync(moduleDir, { recursive: true });
+    for (const [name, data] of Object.entries(manifests)) {
+      const targetPath = join(moduleDir, name);
+      mkdirSync(dirname(targetPath), { recursive: true });
+      writeFileSync(targetPath, JSON.stringify(data));
+    }
+    return execFileSync("tar", ["-czf", "-", "-C", staging, "package"], {
+      env: { ...process.env, COPYFILE_DISABLE: "1" },
+    });
+  }
+
+  const kitManifests = {
+    "catalog.json": {
+      components: [{ url: "https://models.example.com/weights" }],
+    },
+    "engines.json": {
+      builds: [{ url: "https://engines.example.com/engine.tgz" }],
+    },
+  };
+
   function setupCompileFixture(options: {
     target?: string;
     kitBytes?: Buffer;
@@ -470,7 +494,7 @@ describe("desktop-release.sh build", () => {
   }) {
     const target = options.target ?? "linux-x64";
     const [platform, arch] = target.split("-");
-    const kitBytes = options.kitBytes ?? Buffer.from("bundled-localmodels-kit");
+    const kitBytes = options.kitBytes ?? kitWithManifests(kitManifests);
     const kitSha = createHash("sha256").update(kitBytes).digest("hex");
     const root = folder();
     const out = folder();
@@ -479,6 +503,12 @@ describe("desktop-release.sh build", () => {
     mkdirSync(join(root, "scripts/ci"), { recursive: true });
     mkdirSync(join(root, "apps/desktop/distribution"), { recursive: true });
     copyFileSync(script, join(root, "scripts/ci/desktop-release.sh"));
+    for (const helper of [
+      "scripts/ci/check-localmodels-kit-downloads.mjs",
+      "scripts/ci/desktop-smoke-helpers.mjs",
+    ]) {
+      copyFileSync(join(process.cwd(), helper), join(root, helper));
+    }
     copyFileSync(
       join(process.cwd(), "scripts/prepare-source-archive.mjs"),
       join(root, "scripts/prepare-source-archive.mjs"),
@@ -552,6 +582,119 @@ describe("desktop-release.sh build", () => {
       script: join(root, "scripts/ci/desktop-release.sh"),
     };
   }
+
+  it("fetch-kit accepts a pinned cached archive with public download hosts", () => {
+    const fixture = setupCompileFixture({
+      kitBytes: kitWithManifests(kitManifests),
+    });
+    writeFileSync(join(fixture.kitDir, "linux-x64.tgz"), fixture.kitBytes);
+    const result = run(
+      ["fetch-kit", "linux-x64"],
+      { LINGER_BUNDLED_LOCALMODELS_KIT_DIR: fixture.kitDir },
+      fixture.script,
+    );
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("localmodels kit for linux-x64 is cached");
+  });
+
+  it.each([
+    [
+      "catalog.json",
+      { components: [{ url: "http://10.0.0.4:6001/model" }] },
+      "non-public download host 10.0.0.4",
+    ],
+    [
+      "engines-alt.json",
+      { builds: [{ provenance: "http://localhost/provenance.json" }] },
+      "non-public download host localhost",
+    ],
+    [
+      "download-mirrors.json",
+      { mirrors: [{ url: "http://models.example.com/weights.gguf" }] },
+      "non-HTTPS download scheme http",
+    ],
+  ] as const)(
+    "fetch-kit declines a pinned cached archive with an invalid URL in %s",
+    (name, manifest, reason) => {
+      const fixture = setupCompileFixture({
+        kitBytes: kitWithManifests({ ...kitManifests, [name]: manifest }),
+      });
+      writeFileSync(join(fixture.kitDir, "linux-x64.tgz"), fixture.kitBytes);
+      const result = run(
+        ["fetch-kit", "linux-x64"],
+        { LINGER_BUNDLED_LOCALMODELS_KIT_DIR: fixture.kitDir },
+        fixture.script,
+      );
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(`${name} uses ${reason}`);
+      expect(result.stdout).not.toContain("is cached");
+    },
+  );
+
+  it("compile rejects a pre-populated kit archive with a non-public host even when fetch-kit is skipped", () => {
+    const fixture = setupCompileFixture({
+      kitBytes: kitWithManifests({
+        ...kitManifests,
+        "engines.json": {
+          builds: [{ url: "https://192.168.10.117:6001/engine.tgz" }],
+        },
+      }),
+    });
+    writeFileSync(join(fixture.kitDir, "linux-x64.tgz"), fixture.kitBytes);
+    const result = run(
+      ["compile", "linux-x64"],
+      {
+        DESKTOP_VERSION: "1.2.3",
+        RELEASE_OUT: fixture.out,
+        RECORD_FILE: fixture.record,
+        LINGER_BUNDLED_LOCALMODELS_KIT_DIR: fixture.kitDir,
+      },
+      fixture.script,
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      "engines.json uses non-public download host 192.168.10.117",
+    );
+    expect(existsSync(fixture.record)).toBe(false);
+  });
+
+  it("fetch-kit does not cache a matching download with a non-public mirror", () => {
+    const fixture = setupCompileFixture({
+      kitBytes: kitWithManifests({
+        ...kitManifests,
+        "engines.json": {
+          builds: [{ mirrors: ["http://[::1]/engine.tgz"] }],
+        },
+      }),
+    });
+    const download = join(folder(), "download.tgz");
+    writeFileSync(download, fixture.kitBytes);
+    const bashEnv = join(folder(), "curl-fixture.sh");
+    writeFileSync(
+      bashEnv,
+      [
+        "curl() {",
+        "  while [[ $# -gt 0 && $1 != -o ]]; do shift; done",
+        '  [[ $# -ge 2 ]] && cp "$KIT_DOWNLOAD" "$2"',
+        "}",
+        "",
+      ].join("\n"),
+    );
+    const result = run(
+      ["fetch-kit", "linux-x64"],
+      {
+        BASH_ENV: bashEnv.replaceAll("\\", "/"),
+        KIT_DOWNLOAD: download,
+        LINGER_BUNDLED_LOCALMODELS_KIT_DIR: fixture.kitDir,
+      },
+      fixture.script,
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      "engines.json uses non-public download host ::1",
+    );
+    expect(readdirSync(fixture.kitDir)).toEqual([]);
+  });
 
   it("stages matching <target>.tgz as bundled-localmodels-kit.tgz when LINGER_BUNDLED_LOCALMODELS_KIT_DIR is set", () => {
     const fixture = setupCompileFixture({});
