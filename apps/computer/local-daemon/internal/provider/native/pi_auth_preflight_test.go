@@ -257,7 +257,8 @@ func TestPiAuthCheckClassifierAgreesWithProbe(t *testing.T) {
 		{"not_ready", `{"status":"not_ready"}`, errors.New("exit 1"), PiAuthCredentialsMissing},
 		{"credentials_not_configured", `{"status":"not_ready","reason":"credentials_not_configured"}`, errors.New("exit 1"), PiAuthCredentialsMissing},
 		{"provider_not_found is inconclusive", `{"status":"not_ready","reason":"provider_not_found"}`, errors.New("exit 1"), PiAuthInconclusive},
-		{"invalid is inconclusive", `{"status":"invalid"}`, errors.New("exit 2"), PiAuthInconclusive},
+		{"invalid", `{"status":"invalid"}`, errors.New("exit 2"), PiAuthInvalid},
+		{"invalid_state", `{"status":"invalid","reason":"invalid_state"}`, errors.New("exit 2"), PiAuthInvalid},
 		{"unparseable", `not json`, errors.New("exit 7"), PiAuthInconclusive},
 		{"empty", ``, nil, PiAuthInconclusive},
 	}

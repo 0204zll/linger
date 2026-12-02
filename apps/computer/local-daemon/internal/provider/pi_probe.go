@@ -94,7 +94,7 @@ func checkPiModelAuthentication(ctx context.Context, executable string, prepared
 	switch native.ClassifyPiAuthCheck(stdout, runErr).Status {
 	case native.PiAuthReady:
 		return runtimeProbeOutcome{Status: "ready", catalog: &catalog}
-	case native.PiAuthCredentialsMissing:
+	case native.PiAuthCredentialsMissing, native.PiAuthInvalid:
 		return required
 	}
 	return failure

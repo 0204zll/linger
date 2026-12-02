@@ -18,12 +18,19 @@ const (
 	// PiAuthReady is Pi's definitive "credentials exist" verdict.
 	PiAuthReady PiAuthCheckStatus = iota
 	// PiAuthCredentialsMissing is Pi's definitive "this provider has no
-	// credentials" verdict. The user must configure a key or log in.
+	// credentials" verdict (`not_ready` for reasons other than
+	// `provider_not_found`). The user must configure a key or log in.
 	PiAuthCredentialsMissing
+	// PiAuthInvalid is Pi's `invalid` verdict (exit 2), such as
+	// `reason: "invalid_state"` when OAuth refresh fails or an unknown-model
+	// error under `--no-refresh`. The runtime probe (without `--no-refresh`)
+	// treats it as authentication_required, whereas the `--no-refresh`
+	// pre-flight treats it as advisory so the Run can surface the real error.
+	PiAuthInvalid
 	// PiAuthInconclusive covers everything that says nothing about the
-	// user's credentials: Pi's own runtime is in a bad state (`invalid`),
-	// the provider is unknown (`provider_not_found`), the output did not
-	// parse, or the command failed in a way that is not a verdict.
+	// user's credentials: the provider is unknown (`provider_not_found`),
+	// the output did not parse, or the command failed in a way that is not
+	// a verdict.
 	PiAuthInconclusive
 )
 
@@ -59,9 +66,13 @@ func ClassifyPiAuthCheck(stdout string, exitErr error) PiAuthCheckVerdict {
 		// credentials_not_configured / credential_not_available / invalid_state
 		// are all "this provider has no usable credential" from Pi's view.
 		return PiAuthCheckVerdict{Status: PiAuthCredentialsMissing, Reason: payload.Reason}
+	case "invalid":
+		// In Pi 1.5.2, `invalid` (exit 2) reports OAuth refresh failure
+		// (`invalid_state`) or an invalid/unknown model state under
+		// `--no-refresh`. Keep it distinct from `not_ready` and `inconclusive`
+		// so the probe and pre-flight can each apply their own policy.
+		return PiAuthCheckVerdict{Status: PiAuthInvalid, Reason: payload.Reason}
 	}
-	// "invalid" means Pi's own model runtime is in a bad state, which says
-	// nothing about the user's credentials, so it is inconclusive.
 	return PiAuthCheckVerdict{Status: PiAuthInconclusive, Reason: payload.Reason}
 }
 

@@ -357,3 +357,34 @@ exit 7
 		t.Fatalf("log kept unredacted credential: %s", logged)
 	}
 }
+
+func TestPiAuthenticationInvalidStatusRequiresAuthentication(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX shell")
+	}
+	root := t.TempDir()
+	executable := filepath.Join(root, "pi")
+	script := `#!/bin/sh
+if [ "$1" = "--version" ]; then echo '1.5.2'; exit 0; fi
+if [ "$1" = "auth" ]; then
+  [ "$2 $3 $4 $5" = "check --model fixture/model --json" ] || exit 41
+  echo '{"status":"invalid","reason":"invalid_state"}'
+  exit 2
+fi
+while IFS= read -r line; do
+  case "$line" in
+  *linger-state*) echo '{"type":"response","id":"linger-state","command":"get_state","success":true,"data":{"model":{"provider":"fixture","id":"model"},"thinkingLevel":"off"}}' ;;
+  *linger-models*) echo '{"type":"response","id":"linger-models","command":"get_available_models","success":true,"data":{"models":[{"provider":"fixture","id":"model","reasoning":false}]}}' ;;
+  esac
+done
+`
+	if err := os.WriteFile(executable, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	primeTestExecutable(t, executable, "PATH=/usr/bin:/bin")
+
+	outcome := probePiAuthentication(t.Context(), executable, map[string]string{"HOME": root, "PATH": root}, 5*time.Second, probeOptions{})
+	if outcome.Status != "authentication_required" || outcome.Code != "RUNTIME_AUTHENTICATION_REQUIRED" {
+		t.Fatalf("invalid status outcome = %+v, want authentication_required", outcome)
+	}
+}
