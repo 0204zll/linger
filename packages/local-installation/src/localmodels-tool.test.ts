@@ -2714,28 +2714,32 @@ test("stopLocalmodels never dips into 30s stack down reserve when deadlineAt is 
   await mkdir(stacksDir, { recursive: true });
   await writeFile(path.join(stacksDir, "main.run.json"), "{}");
   const calls: { args: string[]; timeoutMs?: number }[] = [];
-  await expect(
-    stopLocalmodels(
-      f.home,
-      {
-        signal: new AbortController().signal,
-        keepController: true,
-        deadlineAt: Date.now() + 32_000,
-      },
-      {
-        installed: async () => true,
-        run: async (_home, args, runOptions) => {
-          calls.push({ args, timeoutMs: runOptions?.timeoutMs });
-          return { code: 0, stdout: "{}", stderr: "" };
+  const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+  try {
+    await expect(
+      stopLocalmodels(
+        f.home,
+        {
+          signal: new AbortController().signal,
+          keepController: true,
+          deadlineAt: 1_000_000 + 32_000,
         },
-      },
-    ),
-  ).rejects.toThrow(
-    "localmodels library status: skipped to reserve budget for stack down",
-  );
+        {
+          installed: async () => true,
+          run: async (_home, args, runOptions) => {
+            calls.push({ args, timeoutMs: runOptions?.timeoutMs });
+            return { code: 0, stdout: "{}", stderr: "" };
+          },
+        },
+      ),
+    ).rejects.toThrow(
+      "localmodels library status: skipped to reserve budget for stack down",
+    );
+  } finally {
+    nowSpy.mockRestore();
+  }
   expect(calls.map((c) => c.args)).toEqual([["stack", "down", "--json"]]);
-  expect(calls[0]?.timeoutMs).toBeGreaterThanOrEqual(30_000);
-  expect(calls[0]?.timeoutMs).toBeLessThanOrEqual(32_000);
+  expect(calls[0]?.timeoutMs).toBe(32_000);
 });
 
 test("stopLocalmodels records every remaining model when unloadAll skips to reserve budget for stack down", async () => {
@@ -2824,4 +2828,52 @@ test("stopLocalmodels does not reserve stack down budget on direct-Pi installs w
   expect(calls[0]?.timeoutMs).toBeLessThanOrEqual(25_000);
   expect(calls[1]?.timeoutMs).toBeGreaterThan(20_000);
   expect(calls[1]?.timeoutMs).toBeLessThanOrEqual(25_000);
+});
+
+test("stopLocalmodels records failure when speech status skips to reserve budget for stack down", async () => {
+  const f = await fixture();
+  const stateDir = localmodelsStateDirectory(f.home);
+  const stacksDir = path.join(stateDir, "stacks");
+  await mkdir(stacksDir, { recursive: true });
+  await writeFile(path.join(stacksDir, "main.run.json"), "{}");
+  await mkdir(path.join(stateDir, "speech"), { recursive: true });
+  const calls: string[][] = [];
+  let now = 1_000_000;
+  const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+  try {
+    await expect(
+      stopLocalmodels(
+        f.home,
+        {
+          signal: new AbortController().signal,
+          keepController: true,
+          deadlineAt: now + 40_000,
+        },
+        {
+          installed: async () => true,
+          run: async (_home, args) => {
+            calls.push(args);
+            if (args[0] === "library" && args[1] === "status") {
+              // Advance clock so less than 35s remains before speech status runs.
+              now += 6_000;
+              return {
+                code: 0,
+                stdout: JSON.stringify({ models: [] }),
+                stderr: "",
+              };
+            }
+            return { code: 0, stdout: "{}", stderr: "" };
+          },
+        },
+      ),
+    ).rejects.toThrow(
+      "localmodels speech status: skipped to reserve budget for stack down",
+    );
+  } finally {
+    nowSpy.mockRestore();
+  }
+  expect(calls).toEqual([
+    ["library", "status", "--base-dir", expect.any(String), "--json"],
+    ["stack", "down", "--json"],
+  ]);
 });

@@ -1570,7 +1570,11 @@ export async function stopLocalmodels(
         timeoutCapMs: STOP_PROBE_TIMEOUT_MS,
       },
     );
-    if (speechStatus.code === 0) {
+    if (speechStatus.skipped) {
+      failed.push(
+        "localmodels speech status: skipped to reserve budget for stack down",
+      );
+    } else if (speechStatus.code === 0) {
       const parsed = parseSpeechStatusForStop(speechStatus.stdout);
       for (const model of parsed.activeJobs) {
         const result = await step(
