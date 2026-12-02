@@ -62,23 +62,26 @@ SET description=$1::text,runtime_model=$2::text,
     workspace_grant_id=$6::text,
     configuration_revision=$7::bigint,
     runtime_configuration_revision=$7::bigint,
-    instructions=$8::text,updated_at=now()
-WHERE actor_id=$9::text AND tenant_id=$10::text AND status='active'
-  AND configuration_revision=$11::bigint
+    instructions=$8::text,
+    follows_another_me_runtime=$9::boolean,
+    updated_at=now()
+WHERE actor_id=$10::text AND tenant_id=$11::text AND status='active'
+  AND configuration_revision=$12::bigint
 `
 
 type ApplyAgentConfigurationUpdateParams struct {
-	Description            string      `json:"description"`
-	RuntimeModel           string      `json:"runtime_model"`
-	RuntimeReasoningEffort pgtype.Text `json:"runtime_reasoning_effort"`
-	ComputerID             string      `json:"computer_id"`
-	LocalRuntimeType       string      `json:"local_runtime_type"`
-	WorkspaceGrantID       string      `json:"workspace_grant_id"`
-	NextRevision           int64       `json:"next_revision"`
-	Instructions           string      `json:"instructions"`
-	ActorID                string      `json:"actor_id"`
-	TenantID               string      `json:"tenant_id"`
-	ExpectedRevision       int64       `json:"expected_revision"`
+	Description             string      `json:"description"`
+	RuntimeModel            string      `json:"runtime_model"`
+	RuntimeReasoningEffort  pgtype.Text `json:"runtime_reasoning_effort"`
+	ComputerID              string      `json:"computer_id"`
+	LocalRuntimeType        string      `json:"local_runtime_type"`
+	WorkspaceGrantID        string      `json:"workspace_grant_id"`
+	NextRevision            int64       `json:"next_revision"`
+	Instructions            string      `json:"instructions"`
+	FollowsAnotherMeRuntime bool        `json:"follows_another_me_runtime"`
+	ActorID                 string      `json:"actor_id"`
+	TenantID                string      `json:"tenant_id"`
+	ExpectedRevision        int64       `json:"expected_revision"`
 }
 
 // A new Computer, local Runtime or workspace grant is a new Runtime
@@ -93,6 +96,7 @@ func (q *Queries) ApplyAgentConfigurationUpdate(ctx context.Context, arg ApplyAg
 		arg.WorkspaceGrantID,
 		arg.NextRevision,
 		arg.Instructions,
+		arg.FollowsAnotherMeRuntime,
 		arg.ActorID,
 		arg.TenantID,
 		arg.ExpectedRevision,
@@ -213,7 +217,8 @@ const createAgentRegistration = `-- name: CreateAgentRegistration :one
 INSERT INTO agent_registrations(
     actor_id,tenant_id,agent_management_id,status,description,avatar_key,instructions,
     runtime_model,runtime_reasoning_effort,computer_id,local_runtime_type,workspace_grant_id,
-    created_by_actor_id,visibility_scope,agent_type,represented_human_actor_id,receives_all_messages
+    created_by_actor_id,visibility_scope,agent_type,represented_human_actor_id,receives_all_messages,
+    follows_another_me_runtime
 )
 VALUES(
     $1::text,$2::text,$3::text,'active',
@@ -221,14 +226,15 @@ VALUES(
     $7::text,$8::text,
     $9::text,$10::text,$11::text,
     $12::text,$13::text,$14::text,
-    $15::text,$16::boolean
+    $15::text,$16::boolean,
+    $17::boolean
 )
 ON CONFLICT (actor_id) DO NOTHING
 RETURNING actor_id,tenant_id,agent_management_id,status,instructions,runtime_model,created_by_actor_id,
           created_at,updated_at,computer_id,local_runtime_type,workspace_grant_id,visibility_scope,
           description,configuration_revision,agent_type,represented_human_actor_id,
           user_artifact_owner_actor_id,runtime_reasoning_effort,avatar_key,
-          runtime_configuration_revision,assignment_revision
+          runtime_configuration_revision,assignment_revision,follows_another_me_runtime
 `
 
 type CreateAgentRegistrationParams struct {
@@ -248,6 +254,7 @@ type CreateAgentRegistrationParams struct {
 	AgentType               string      `json:"agent_type"`
 	RepresentedHumanActorID pgtype.Text `json:"represented_human_actor_id"`
 	ReceivesAllMessages     bool        `json:"receives_all_messages"`
+	FollowsAnotherMeRuntime bool        `json:"follows_another_me_runtime"`
 }
 
 type CreateAgentRegistrationRow struct {
@@ -273,6 +280,7 @@ type CreateAgentRegistrationRow struct {
 	AvatarKey                    pgtype.Text        `json:"avatar_key"`
 	RuntimeConfigurationRevision int64              `json:"runtime_configuration_revision"`
 	AssignmentRevision           int64              `json:"assignment_revision"`
+	FollowsAnotherMeRuntime      bool               `json:"follows_another_me_runtime"`
 }
 
 // Registration reads name their columns so the avatar image and template
@@ -295,6 +303,7 @@ func (q *Queries) CreateAgentRegistration(ctx context.Context, arg CreateAgentRe
 		arg.AgentType,
 		arg.RepresentedHumanActorID,
 		arg.ReceivesAllMessages,
+		arg.FollowsAnotherMeRuntime,
 	)
 	var i CreateAgentRegistrationRow
 	err := row.Scan(
@@ -320,6 +329,7 @@ func (q *Queries) CreateAgentRegistration(ctx context.Context, arg CreateAgentRe
 		&i.AvatarKey,
 		&i.RuntimeConfigurationRevision,
 		&i.AssignmentRevision,
+		&i.FollowsAnotherMeRuntime,
 	)
 	return i, err
 }
@@ -489,7 +499,7 @@ SELECT actor_id,tenant_id,agent_management_id,status,instructions,runtime_model,
        created_at,updated_at,computer_id,local_runtime_type,workspace_grant_id,visibility_scope,
        description,configuration_revision,agent_type,represented_human_actor_id,
        user_artifact_owner_actor_id,runtime_reasoning_effort,avatar_key,
-       runtime_configuration_revision,assignment_revision
+       runtime_configuration_revision,assignment_revision,follows_another_me_runtime
 FROM agent_registrations
 WHERE actor_id=$1::text AND tenant_id=$2::text
 `
@@ -522,6 +532,7 @@ type GetAgentRegistrationRow struct {
 	AvatarKey                    pgtype.Text        `json:"avatar_key"`
 	RuntimeConfigurationRevision int64              `json:"runtime_configuration_revision"`
 	AssignmentRevision           int64              `json:"assignment_revision"`
+	FollowsAnotherMeRuntime      bool               `json:"follows_another_me_runtime"`
 }
 
 func (q *Queries) GetAgentRegistration(ctx context.Context, arg GetAgentRegistrationParams) (GetAgentRegistrationRow, error) {
@@ -550,6 +561,7 @@ func (q *Queries) GetAgentRegistration(ctx context.Context, arg GetAgentRegistra
 		&i.AvatarKey,
 		&i.RuntimeConfigurationRevision,
 		&i.AssignmentRevision,
+		&i.FollowsAnotherMeRuntime,
 	)
 	return i, err
 }
@@ -557,7 +569,7 @@ func (q *Queries) GetAgentRegistration(ctx context.Context, arg GetAgentRegistra
 const getAgentRegistrationByActor = `-- name: GetAgentRegistrationByActor :one
 SELECT actor_id,tenant_id,agent_management_id,status,description,avatar_key,configuration_revision,instructions,runtime_model,runtime_reasoning_effort,
        computer_id,local_runtime_type,workspace_grant_id,
-       created_by_actor_id,visibility_scope,agent_type,created_at,updated_at
+       created_by_actor_id,visibility_scope,agent_type,created_at,updated_at,follows_another_me_runtime
 FROM agent_registrations
 WHERE actor_id=$1 AND tenant_id=$2
 `
@@ -568,24 +580,25 @@ type GetAgentRegistrationByActorParams struct {
 }
 
 type GetAgentRegistrationByActorRow struct {
-	ActorID                string             `json:"actor_id"`
-	TenantID               string             `json:"tenant_id"`
-	AgentManagementID      pgtype.Text        `json:"agent_management_id"`
-	Status                 string             `json:"status"`
-	Description            string             `json:"description"`
-	AvatarKey              pgtype.Text        `json:"avatar_key"`
-	ConfigurationRevision  int64              `json:"configuration_revision"`
-	Instructions           string             `json:"instructions"`
-	RuntimeModel           string             `json:"runtime_model"`
-	RuntimeReasoningEffort pgtype.Text        `json:"runtime_reasoning_effort"`
-	ComputerID             pgtype.Text        `json:"computer_id"`
-	LocalRuntimeType       pgtype.Text        `json:"local_runtime_type"`
-	WorkspaceGrantID       pgtype.Text        `json:"workspace_grant_id"`
-	CreatedByActorID       string             `json:"created_by_actor_id"`
-	VisibilityScope        string             `json:"visibility_scope"`
-	AgentType              string             `json:"agent_type"`
-	CreatedAt              pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
+	ActorID                 string             `json:"actor_id"`
+	TenantID                string             `json:"tenant_id"`
+	AgentManagementID       pgtype.Text        `json:"agent_management_id"`
+	Status                  string             `json:"status"`
+	Description             string             `json:"description"`
+	AvatarKey               pgtype.Text        `json:"avatar_key"`
+	ConfigurationRevision   int64              `json:"configuration_revision"`
+	Instructions            string             `json:"instructions"`
+	RuntimeModel            string             `json:"runtime_model"`
+	RuntimeReasoningEffort  pgtype.Text        `json:"runtime_reasoning_effort"`
+	ComputerID              pgtype.Text        `json:"computer_id"`
+	LocalRuntimeType        pgtype.Text        `json:"local_runtime_type"`
+	WorkspaceGrantID        pgtype.Text        `json:"workspace_grant_id"`
+	CreatedByActorID        string             `json:"created_by_actor_id"`
+	VisibilityScope         string             `json:"visibility_scope"`
+	AgentType               string             `json:"agent_type"`
+	CreatedAt               pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt               pgtype.Timestamptz `json:"updated_at"`
+	FollowsAnotherMeRuntime bool               `json:"follows_another_me_runtime"`
 }
 
 func (q *Queries) GetAgentRegistrationByActor(ctx context.Context, arg GetAgentRegistrationByActorParams) (GetAgentRegistrationByActorRow, error) {
@@ -610,6 +623,7 @@ func (q *Queries) GetAgentRegistrationByActor(ctx context.Context, arg GetAgentR
 		&i.AgentType,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.FollowsAnotherMeRuntime,
 	)
 	return i, err
 }
@@ -680,7 +694,7 @@ SELECT actor_id,tenant_id,agent_management_id,status,instructions,runtime_model,
        created_at,updated_at,computer_id,local_runtime_type,workspace_grant_id,visibility_scope,
        description,configuration_revision,agent_type,represented_human_actor_id,
        user_artifact_owner_actor_id,runtime_reasoning_effort,avatar_key,
-       runtime_configuration_revision,assignment_revision
+       runtime_configuration_revision,assignment_revision,follows_another_me_runtime
 FROM agent_registrations
 WHERE agent_management_id=$1 AND status='active'
 `
@@ -708,6 +722,7 @@ type GetAgentRegistrationForIdentityByExternalIDRow struct {
 	AvatarKey                    pgtype.Text        `json:"avatar_key"`
 	RuntimeConfigurationRevision int64              `json:"runtime_configuration_revision"`
 	AssignmentRevision           int64              `json:"assignment_revision"`
+	FollowsAnotherMeRuntime      bool               `json:"follows_another_me_runtime"`
 }
 
 func (q *Queries) GetAgentRegistrationForIdentityByExternalID(ctx context.Context, agentManagementID pgtype.Text) (GetAgentRegistrationForIdentityByExternalIDRow, error) {
@@ -736,6 +751,7 @@ func (q *Queries) GetAgentRegistrationForIdentityByExternalID(ctx context.Contex
 		&i.AvatarKey,
 		&i.RuntimeConfigurationRevision,
 		&i.AssignmentRevision,
+		&i.FollowsAnotherMeRuntime,
 	)
 	return i, err
 }
@@ -744,7 +760,7 @@ const getAgentRegistrationForUpdate = `-- name: GetAgentRegistrationForUpdate :o
 SELECT actor_id,tenant_id,agent_management_id,status,description,avatar_key,configuration_revision,instructions,runtime_model,runtime_reasoning_effort,
        computer_id,local_runtime_type,workspace_grant_id,
        created_by_actor_id,visibility_scope,agent_type,created_at,updated_at,
-       runtime_configuration_revision,assignment_revision
+       runtime_configuration_revision,assignment_revision,follows_another_me_runtime
 FROM agent_registrations
 WHERE actor_id=$1 AND tenant_id=$2
 FOR UPDATE
@@ -776,6 +792,7 @@ type GetAgentRegistrationForUpdateRow struct {
 	UpdatedAt                    pgtype.Timestamptz `json:"updated_at"`
 	RuntimeConfigurationRevision int64              `json:"runtime_configuration_revision"`
 	AssignmentRevision           int64              `json:"assignment_revision"`
+	FollowsAnotherMeRuntime      bool               `json:"follows_another_me_runtime"`
 }
 
 func (q *Queries) GetAgentRegistrationForUpdate(ctx context.Context, arg GetAgentRegistrationForUpdateParams) (GetAgentRegistrationForUpdateRow, error) {
@@ -802,6 +819,7 @@ func (q *Queries) GetAgentRegistrationForUpdate(ctx context.Context, arg GetAgen
 		&i.UpdatedAt,
 		&i.RuntimeConfigurationRevision,
 		&i.AssignmentRevision,
+		&i.FollowsAnotherMeRuntime,
 	)
 	return i, err
 }
@@ -1131,6 +1149,54 @@ func (q *Queries) ListLocalAgentComputerObservations(ctx context.Context, arg Li
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSponsorRuntimeFollowerActorIDs = `-- name: ListSponsorRuntimeFollowerActorIDs :many
+SELECT actor_id
+FROM agent_registrations
+WHERE tenant_id=$1::text
+  AND created_by_actor_id=$2::text
+  AND agent_type='general'
+  AND status='active'
+  AND follows_another_me_runtime=true
+  AND computer_id=$3::text
+  AND workspace_grant_id=$4::text
+ORDER BY actor_id
+`
+
+type ListSponsorRuntimeFollowerActorIDsParams struct {
+	TenantID         string `json:"tenant_id"`
+	SponsorActorID   string `json:"sponsor_actor_id"`
+	ComputerID       string `json:"computer_id"`
+	WorkspaceGrantID string `json:"workspace_grant_id"`
+}
+
+// Active General Agents on the same Computer and workspace grant that follow
+// their Sponsor's Another Me runtime configuration, ordered by actor_id so
+// multi-Agent updates take locks in a consistent order.
+func (q *Queries) ListSponsorRuntimeFollowerActorIDs(ctx context.Context, arg ListSponsorRuntimeFollowerActorIDsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listSponsorRuntimeFollowerActorIDs,
+		arg.TenantID,
+		arg.SponsorActorID,
+		arg.ComputerID,
+		arg.WorkspaceGrantID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var actor_id string
+		if err := rows.Scan(&actor_id); err != nil {
+			return nil, err
+		}
+		items = append(items, actor_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

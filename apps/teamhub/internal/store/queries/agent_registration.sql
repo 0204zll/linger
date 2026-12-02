@@ -10,7 +10,8 @@ ON CONFLICT (id) DO NOTHING;
 INSERT INTO agent_registrations(
     actor_id,tenant_id,agent_management_id,status,description,avatar_key,instructions,
     runtime_model,runtime_reasoning_effort,computer_id,local_runtime_type,workspace_grant_id,
-    created_by_actor_id,visibility_scope,agent_type,represented_human_actor_id,receives_all_messages
+    created_by_actor_id,visibility_scope,agent_type,represented_human_actor_id,receives_all_messages,
+    follows_another_me_runtime
 )
 VALUES(
     sqlc.arg(actor_id)::text,sqlc.arg(tenant_id)::text,sqlc.arg(agent_management_id)::text,'active',
@@ -18,7 +19,8 @@ VALUES(
     sqlc.arg(runtime_model)::text,sqlc.narg(runtime_reasoning_effort)::text,
     sqlc.arg(computer_id)::text,sqlc.arg(local_runtime_type)::text,sqlc.arg(workspace_grant_id)::text,
     sqlc.arg(created_by_actor_id)::text,sqlc.arg(visibility_scope)::text,sqlc.arg(agent_type)::text,
-    sqlc.narg(represented_human_actor_id)::text,sqlc.arg(receives_all_messages)::boolean
+    sqlc.narg(represented_human_actor_id)::text,sqlc.arg(receives_all_messages)::boolean,
+    sqlc.arg(follows_another_me_runtime)::boolean
 )
 ON CONFLICT (actor_id) DO NOTHING
 -- Registration reads name their columns so the avatar image and template
@@ -27,21 +29,21 @@ RETURNING actor_id,tenant_id,agent_management_id,status,instructions,runtime_mod
           created_at,updated_at,computer_id,local_runtime_type,workspace_grant_id,visibility_scope,
           description,configuration_revision,agent_type,represented_human_actor_id,
           user_artifact_owner_actor_id,runtime_reasoning_effort,avatar_key,
-          runtime_configuration_revision,assignment_revision;
+          runtime_configuration_revision,assignment_revision,follows_another_me_runtime;
 
 -- name: GetAgentRegistration :one
 SELECT actor_id,tenant_id,agent_management_id,status,instructions,runtime_model,created_by_actor_id,
        created_at,updated_at,computer_id,local_runtime_type,workspace_grant_id,visibility_scope,
        description,configuration_revision,agent_type,represented_human_actor_id,
        user_artifact_owner_actor_id,runtime_reasoning_effort,avatar_key,
-       runtime_configuration_revision,assignment_revision
+       runtime_configuration_revision,assignment_revision,follows_another_me_runtime
 FROM agent_registrations
 WHERE actor_id=sqlc.arg(actor_id)::text AND tenant_id=sqlc.arg(tenant_id)::text;
 
 -- name: GetAgentRegistrationByActor :one
 SELECT actor_id,tenant_id,agent_management_id,status,description,avatar_key,configuration_revision,instructions,runtime_model,runtime_reasoning_effort,
        computer_id,local_runtime_type,workspace_grant_id,
-       created_by_actor_id,visibility_scope,agent_type,created_at,updated_at
+       created_by_actor_id,visibility_scope,agent_type,created_at,updated_at,follows_another_me_runtime
 FROM agent_registrations
 WHERE actor_id=$1 AND tenant_id=$2;
 
@@ -111,7 +113,7 @@ SELECT actor_id,tenant_id,agent_management_id,status,instructions,runtime_model,
        created_at,updated_at,computer_id,local_runtime_type,workspace_grant_id,visibility_scope,
        description,configuration_revision,agent_type,represented_human_actor_id,
        user_artifact_owner_actor_id,runtime_reasoning_effort,avatar_key,
-       runtime_configuration_revision,assignment_revision
+       runtime_configuration_revision,assignment_revision,follows_another_me_runtime
 FROM agent_registrations
 WHERE agent_management_id=$1 AND status='active';
 
@@ -241,7 +243,7 @@ LIMIT sqlc.arg(page_limit)::int;
 SELECT actor_id,tenant_id,agent_management_id,status,description,avatar_key,configuration_revision,instructions,runtime_model,runtime_reasoning_effort,
        computer_id,local_runtime_type,workspace_grant_id,
        created_by_actor_id,visibility_scope,agent_type,created_at,updated_at,
-       runtime_configuration_revision,assignment_revision
+       runtime_configuration_revision,assignment_revision,follows_another_me_runtime
 FROM agent_registrations
 WHERE actor_id=$1 AND tenant_id=$2
 FOR UPDATE;
@@ -279,6 +281,21 @@ WHERE tenant_id=sqlc.arg(tenant_id)::text
   AND agent_type='general'
   AND status='active';
 
+-- name: ListSponsorRuntimeFollowerActorIDs :many
+-- Active General Agents on the same Computer and workspace grant that follow
+-- their Sponsor's Another Me runtime configuration, ordered by actor_id so
+-- multi-Agent updates take locks in a consistent order.
+SELECT actor_id
+FROM agent_registrations
+WHERE tenant_id=sqlc.arg(tenant_id)::text
+  AND created_by_actor_id=sqlc.arg(sponsor_actor_id)::text
+  AND agent_type='general'
+  AND status='active'
+  AND follows_another_me_runtime=true
+  AND computer_id=sqlc.arg(computer_id)::text
+  AND workspace_grant_id=sqlc.arg(workspace_grant_id)::text
+ORDER BY actor_id;
+
 -- name: ApplyAgentConfigurationUpdate :execrows
 -- A new Computer, local Runtime or workspace grant is a new Runtime
 -- Assignment: its revision fences the Runners and Operations of the old one.
@@ -294,7 +311,9 @@ SET description=sqlc.arg(description)::text,runtime_model=sqlc.arg(runtime_model
     workspace_grant_id=sqlc.arg(workspace_grant_id)::text,
     configuration_revision=sqlc.arg(next_revision)::bigint,
     runtime_configuration_revision=sqlc.arg(next_revision)::bigint,
-    instructions=sqlc.arg(instructions)::text,updated_at=now()
+    instructions=sqlc.arg(instructions)::text,
+    follows_another_me_runtime=sqlc.arg(follows_another_me_runtime)::boolean,
+    updated_at=now()
 WHERE actor_id=sqlc.arg(actor_id)::text AND tenant_id=sqlc.arg(tenant_id)::text AND status='active'
   AND configuration_revision=sqlc.arg(expected_revision)::bigint;
 

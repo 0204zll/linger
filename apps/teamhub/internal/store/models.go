@@ -257,6 +257,7 @@ type AgentRegistration struct {
 	AvatarUpdatedAt              pgtype.Timestamptz `json:"avatar_updated_at"`
 	AssignmentRevision           int64              `json:"assignment_revision"`
 	ReceivesAllMessages          bool               `json:"receives_all_messages"`
+	FollowsAnotherMeRuntime      bool               `json:"follows_another_me_runtime"`
 }
 
 type AgentRuntimeInput struct {

@@ -3,6 +3,7 @@ package agentregistry
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
@@ -106,12 +107,14 @@ func (s *Service) SwitchComputerRuntime(ctx context.Context, input ComputerRunti
 	}
 	defer tx.Rollback(ctx)
 	queries := s.queries.WithTx(tx)
-	// Ordered by Agent, so concurrent switches take the Agents' locks in the
-	// same order.
+	// Lock Another Me first and then General Agents by actor_id so concurrent
+	// switches and Another Me follower syncs acquire Agent locks in the same
+	// order.
 	placements, err := queries.ListAgentRunnerPlacementsOnComputer(ctx, input.ComputerID)
 	if err != nil {
 		return ComputerRuntimeSwitchResult{}, err
 	}
+	sortPlacementsForUpdateLocks(placements)
 	var (
 		result  ComputerRuntimeSwitchResult
 		updated []string
@@ -177,6 +180,7 @@ func (s *Service) SwitchComputerRuntime(ctx context.Context, input ComputerRunti
 			Description: row.Description, Instructions: row.Instructions,
 			RuntimeModel: input.Model, RuntimeReasoningEffort: textValue(input.ReasoningEffort),
 			ComputerID: input.ComputerID, LocalRuntimeType: input.RuntimeType, WorkspaceGrantID: row.WorkspaceGrantID.String,
+			FollowsAnotherMeRuntime: row.FollowsAnotherMeRuntime,
 		})
 		if err != nil {
 			return ComputerRuntimeSwitchResult{}, err
@@ -220,6 +224,22 @@ func (s *Service) SwitchComputerRuntime(ctx context.Context, input ComputerRunti
 	}
 	result.UpdatedAgents = len(updated)
 	return result, nil
+}
+
+func sortPlacementsForUpdateLocks(placements []store.ListAgentRunnerPlacementsOnComputerRow) {
+	slices.SortFunc(placements, func(left, right store.ListAgentRunnerPlacementsOnComputerRow) int {
+		leftRank, rightRank := 1, 1
+		if left.AgentType == "anotherme" {
+			leftRank = 0
+		}
+		if right.AgentType == "anotherme" {
+			rightRank = 0
+		}
+		if leftRank != rightRank {
+			return leftRank - rightRank
+		}
+		return strings.Compare(left.ActorID, right.ActorID)
+	})
 }
 
 func busyComputerAgent(ctx context.Context, queries *store.Queries, tenantID, actorID, agentID string) (BusyComputerAgent, error) {

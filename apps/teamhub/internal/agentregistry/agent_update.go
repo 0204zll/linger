@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentruntimestate"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/collaboration"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
@@ -57,15 +58,37 @@ func (s *Service) ExecuteTenantAgentUpdate(
 		// Sponsor may only rename it or change its Runtime.
 		row.AgentType == "anotherme" && (request.Description != nil || request.Instructions != nil):
 		return httpapi.TenantAgent{}, ErrAgentUpdateUnavailable
-	case row.ConfigurationRevision != request.ExpectedConfigurationRevision:
-		return httpapi.TenantAgent{}, ErrAgentConfigurationConflict
 	}
 	runtime := *request.Runtime
 	placement := runtime.Placement
 	computerChanged := *placement.ComputerId != row.ComputerID.String
+	workspaceGrantChanged := *placement.WorkspaceGrantId != row.WorkspaceGrantID.String
+	if row.ConfigurationRevision != request.ExpectedConfigurationRevision {
+		// Parallel client switches (such as Local Models switching Another Me
+		// and its followers together) can race behind Another Me's automatic
+		// follower sync; treat a stale runtime-only write that already matches
+		// the synced Runtime as settled instead of failing with a conflict.
+		if canTreatStaleFollowerUpdateAsSynced(row, request, computerChanged, workspaceGrantChanged) {
+			resolved := runtime
+			if computer, err := queries.GetAgentRuntimeLocalComputer(ctx, *placement.ComputerId); err == nil {
+				resolved.ReasoningEffort = resolveRegistrationReasoningEffort(
+					computer.RuntimeDiagnostics,
+					string(*placement.RuntimeType),
+					resolved.Model,
+					resolved.ReasoningEffort,
+				)
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return httpapi.TenantAgent{}, err
+			}
+			if followerRuntimeMatches(row, string(*placement.RuntimeType), resolved.Model, optionalAgentReasoningEffort(resolved.ReasoningEffort)) {
+				return tenantAgentUpdateResponse(ctx, tx, queries, tenantID, actorID, row)
+			}
+		}
+		return httpapi.TenantAgent{}, ErrAgentConfigurationConflict
+	}
 	var targetComputer store.RuntimeLocalComputer
 	var hasTargetComputer bool
-	if computerChanged || *placement.WorkspaceGrantId != row.WorkspaceGrantID.String {
+	if computerChanged || workspaceGrantChanged {
 		var err error
 		targetComputer, err = requireAgentPlacementTarget(ctx, queries, tenantID, creator.ID, *placement.ComputerId, *placement.WorkspaceGrantId)
 		if err != nil {
@@ -113,15 +136,16 @@ func (s *Service) ExecuteTenantAgentUpdate(
 	nextEffort := optionalAgentReasoningEffort(runtime.ReasoningEffort)
 	updated, err := queries.ApplyAgentConfigurationUpdate(ctx, store.ApplyAgentConfigurationUpdateParams{
 		ActorID: actorID, TenantID: tenantID,
-		ExpectedRevision:       row.ConfigurationRevision,
-		NextRevision:           row.ConfigurationRevision + 1,
-		Description:            description,
-		Instructions:           instructions,
-		RuntimeModel:           runtime.Model,
-		RuntimeReasoningEffort: nextEffort,
-		ComputerID:             *placement.ComputerId,
-		LocalRuntimeType:       string(*placement.RuntimeType),
-		WorkspaceGrantID:       *placement.WorkspaceGrantId,
+		ExpectedRevision:        row.ConfigurationRevision,
+		NextRevision:            row.ConfigurationRevision + 1,
+		Description:             description,
+		Instructions:            instructions,
+		RuntimeModel:            runtime.Model,
+		RuntimeReasoningEffort:  nextEffort,
+		ComputerID:              *placement.ComputerId,
+		LocalRuntimeType:        string(*placement.RuntimeType),
+		WorkspaceGrantID:        *placement.WorkspaceGrantId,
+		FollowsAnotherMeRuntime: false,
 	})
 	if err != nil {
 		return httpapi.TenantAgent{}, err
@@ -160,6 +184,17 @@ func (s *Service) ExecuteTenantAgentUpdate(
 			return httpapi.TenantAgent{}, err
 		}
 	}
+	var syncedAgentIDs []string
+	if row.AgentType == "anotherme" && !computerChanged && !workspaceGrantChanged {
+		syncedAgentIDs, err = syncAnotherMeRuntimeFollowersTx(
+			ctx, queries, tenantID, creator.ID,
+			*placement.ComputerId, *placement.WorkspaceGrantId,
+			string(*placement.RuntimeType), runtime.Model, nextEffort,
+		)
+		if err != nil {
+			return httpapi.TenantAgent{}, err
+		}
+	}
 	if err := createTenantAgentDirectoryDeliveries(ctx, queries, tenantID); err != nil {
 		return httpapi.TenantAgent{}, err
 	}
@@ -172,7 +207,111 @@ func (s *Service) ExecuteTenantAgentUpdate(
 		return httpapi.TenantAgent{}, err
 	}
 	s.NotifyAgentRegistrationChanged(ctx, row.AgentManagementID.String)
+	for _, managementID := range syncedAgentIDs {
+		s.NotifyAgentRegistrationChanged(ctx, managementID)
+	}
 	return agent, nil
+}
+
+// syncAnotherMeRuntimeFollowersTx mirrors an in-place Another Me Runtime
+// update to the Sponsor's idle follower Agents on the same Computer and
+// workspace grant. Busy followers stay on their active Run and keep following
+// for subsequent updates. Locks are acquired in actor_id order after Another Me
+// to match SwitchComputerRuntime and avoid lock-order deadlocks.
+func syncAnotherMeRuntimeFollowersTx(
+	ctx context.Context,
+	queries *store.Queries,
+	tenantID, sponsorActorID, computerID, workspaceGrantID, runtimeType, model string,
+	reasoningEffort pgtype.Text,
+) ([]string, error) {
+	followerIDs, err := queries.ListSponsorRuntimeFollowerActorIDs(ctx, store.ListSponsorRuntimeFollowerActorIDsParams{
+		TenantID:         tenantID,
+		SponsorActorID:   sponsorActorID,
+		ComputerID:       computerID,
+		WorkspaceGrantID: workspaceGrantID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var updated []string
+	for _, followerID := range followerIDs {
+		if err := queries.AcquireAdvisoryTransactionLock(ctx, tenantID+"|agent-update|"+followerID); err != nil {
+			return nil, err
+		}
+		if err := queries.AcquireAdvisoryTransactionLock(ctx, "agent-skill-bindings|"+followerID); err != nil {
+			return nil, err
+		}
+		follower, err := queries.GetAgentRegistrationForUpdate(ctx, store.GetAgentRegistrationForUpdateParams{
+			ActorID: followerID, TenantID: tenantID,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if follower.Status != "active" || follower.AgentType != "general" ||
+			follower.CreatedByActorID != sponsorActorID || !follower.FollowsAnotherMeRuntime ||
+			follower.ComputerID.String != computerID || follower.WorkspaceGrantID.String != workspaceGrantID {
+			continue
+		}
+		if followerRuntimeMatches(follower, runtimeType, model, reasoningEffort) {
+			continue
+		}
+		pending, err := queries.HasPendingAgentLocalWork(ctx, store.HasPendingAgentLocalWorkParams{
+			TenantID: tenantID, AgentActorID: followerID,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if pending {
+			continue
+		}
+		changed, err := queries.ApplyAgentConfigurationUpdate(ctx, store.ApplyAgentConfigurationUpdateParams{
+			ActorID: followerID, TenantID: tenantID,
+			ExpectedRevision:        follower.ConfigurationRevision,
+			NextRevision:            follower.ConfigurationRevision + 1,
+			Description:             follower.Description,
+			Instructions:            follower.Instructions,
+			RuntimeModel:            model,
+			RuntimeReasoningEffort:  reasoningEffort,
+			ComputerID:              computerID,
+			LocalRuntimeType:        runtimeType,
+			WorkspaceGrantID:        workspaceGrantID,
+			FollowsAnotherMeRuntime: true,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if changed != 1 {
+			return nil, ErrAgentConfigurationConflict
+		}
+		updated = append(updated, follower.AgentManagementID.String)
+	}
+	return updated, nil
+}
+
+func canTreatStaleFollowerUpdateAsSynced(
+	row store.GetAgentRegistrationForUpdateRow,
+	request httpapi.TenantAgentUpdateRequest,
+	computerChanged, workspaceGrantChanged bool,
+) bool {
+	return row.AgentType == "general" &&
+		row.FollowsAnotherMeRuntime &&
+		request.ExpectedConfigurationRevision < row.ConfigurationRevision &&
+		!computerChanged && !workspaceGrantChanged &&
+		request.Name == nil && request.Description == nil && request.Instructions == nil
+}
+
+func followerRuntimeMatches(
+	row store.GetAgentRegistrationForUpdateRow,
+	runtimeType, model string,
+	reasoningEffort pgtype.Text,
+) bool {
+	return row.LocalRuntimeType.String == runtimeType &&
+		row.RuntimeModel == model &&
+		row.RuntimeReasoningEffort.Valid == reasoningEffort.Valid &&
+		row.RuntimeReasoningEffort.String == reasoningEffort.String
 }
 
 // agentComputerOnline reports whether the Computer is online. A Computer that
@@ -225,6 +364,6 @@ func agentRegistrationFromUpdateRow(row store.GetAgentRegistrationForUpdateRow) 
 		RuntimeReasoningEffort: row.RuntimeReasoningEffort,
 		ComputerID:             row.ComputerID, LocalRuntimeType: row.LocalRuntimeType, WorkspaceGrantID: row.WorkspaceGrantID,
 		CreatedByActorID: row.CreatedByActorID, VisibilityScope: row.VisibilityScope, AgentType: row.AgentType,
-		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, FollowsAnotherMeRuntime: row.FollowsAnotherMeRuntime,
 	}
 }

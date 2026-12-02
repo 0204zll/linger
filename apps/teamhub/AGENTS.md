@@ -118,6 +118,19 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   The instruction template describes the delegate's role without overriding
   its display name. Template migrations preserve custom instructions and
   advance only the profile configuration revision.
+- Starter Agents (`insertStarterAgent`) and General Agents spawned from Another
+  Me or another follower (`CreateSponsorAgent`) set
+  `agent_registrations.follows_another_me_runtime = true` while Web-created
+  Agents default to `false`. An in-place Runtime update to Another Me
+  (`ExecuteTenantAgentUpdate` on the same Computer and workspace grant) syncs
+  its idle followers on that placement in the same transaction (skipping busy
+  followers without failing Another Me's update, and keeping their follower
+  flag so they catch up on a later update). A Computer-wide model-source switch
+  (`SwitchComputerRuntime`) preserves the flag and locks Another Me before
+  General Agents in `actor_id` order to match `ExecuteTenantAgentUpdate`. An
+  explicit Runtime `PATCH` on a follower clears the flag; a stale runtime-only
+  `PATCH` whose target Runtime already matches the synced row settles as a
+  no-op so concurrent multi-Agent switches do not fail with a revision conflict.
 - Gmail canvas drafts persist their source digest alongside the provider draft ID.
   Preparing and executing a send confirmation both check the current authorized
   canvas against that source; changed recipients, body, or attachments require a

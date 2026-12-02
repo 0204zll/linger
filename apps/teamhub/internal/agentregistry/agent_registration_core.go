@@ -123,5 +123,6 @@ func AgentRegistrationFromRecord(row store.GetAgentRegistrationRow) store.AgentR
 		UserArtifactOwnerActorID: row.UserArtifactOwnerActorID, RuntimeReasoningEffort: row.RuntimeReasoningEffort,
 		AvatarKey:                    row.AvatarKey,
 		RuntimeConfigurationRevision: row.RuntimeConfigurationRevision,
+		FollowsAnotherMeRuntime:      row.FollowsAnotherMeRuntime,
 	}
 }

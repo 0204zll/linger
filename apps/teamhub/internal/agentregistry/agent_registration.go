@@ -285,6 +285,10 @@ func truncateActivity(value string) string {
 // A non-empty key replays an earlier creation with that key; a Human
 // creation passes none.
 func (s *Service) ExecuteTenantAgentRegistration(ctx context.Context, accountID, tenantID string, request httpapi.TenantAgentCreateRequest, key string) (idempotency.Result, error) {
+	return s.executeTenantAgentRegistration(ctx, accountID, tenantID, request, key, false)
+}
+
+func (s *Service) executeTenantAgentRegistration(ctx context.Context, accountID, tenantID string, request httpapi.TenantAgentCreateRequest, key string, followsAnotherMeRuntime bool) (idempotency.Result, error) {
 	idempotencyKey := idempotency.AccountKey(accountID, "createTenantAgent:"+tenantID, key)
 	requestHash := idempotency.HashRequest(request)
 	tx, err := s.pool.Begin(ctx)
@@ -317,7 +321,7 @@ func (s *Service) ExecuteTenantAgentRegistration(ctx context.Context, accountID,
 		return idempotency.Result{Status: record.Status, Body: append([]byte(nil), record.Body...), Replay: true}, nil
 	}
 
-	actorID, body, err := insertTenantAgent(ctx, tx, queries, tenantID, creator.ID, request)
+	actorID, body, err := insertTenantAgent(ctx, tx, queries, tenantID, creator.ID, request, followsAnotherMeRuntime)
 	if err != nil {
 		return idempotency.Result{}, err
 	}
@@ -334,7 +338,7 @@ func (s *Service) ExecuteTenantAgentRegistration(ctx context.Context, accountID,
 
 // insertTenantAgent creates an active Agent for its Sponsor in the caller's
 // transaction and returns its Actor ID and the created Agent's response body.
-func insertTenantAgent(ctx context.Context, tx pgx.Tx, queries *store.Queries, tenantID, creatorID string, request httpapi.TenantAgentCreateRequest) (string, []byte, error) {
+func insertTenantAgent(ctx context.Context, tx pgx.Tx, queries *store.Queries, tenantID, creatorID string, request httpapi.TenantAgentCreateRequest, followsAnotherMeRuntime bool) (string, []byte, error) {
 	if *request.AgentType == httpapi.CreatableAgentTypeGeneral {
 		// The cap counts Agents created on the Web and by Agents alike.
 		count, err := queries.CountSponsorGeneralAgents(ctx, store.CountSponsorGeneralAgentsParams{
@@ -366,7 +370,7 @@ func insertTenantAgent(ctx context.Context, tx pgx.Tx, queries *store.Queries, t
 		return "", nil, err
 	}
 	registration, err := CreateAgentRegistration(ctx, queries, AgentRegistrationSpec{
-		CreateAgentRegistrationParams: agentRegistrationParams(actorID, tenantID, creatorID, idgen.New("agent"), request),
+		CreateAgentRegistrationParams: agentRegistrationParams(actorID, tenantID, creatorID, idgen.New("agent"), request, followsAnotherMeRuntime),
 		DisplayName:                   request.Name,
 	})
 	if err != nil {
@@ -405,18 +409,19 @@ func insertTenantAgent(ctx context.Context, tx pgx.Tx, queries *store.Queries, t
 	return actorID, body, nil
 }
 
-func agentRegistrationParams(actorID, tenantID, creatorID, agentManagementID string, request httpapi.TenantAgentCreateRequest) store.CreateAgentRegistrationParams {
+func agentRegistrationParams(actorID, tenantID, creatorID, agentManagementID string, request httpapi.TenantAgentCreateRequest, followsAnotherMeRuntime bool) store.CreateAgentRegistrationParams {
 	return store.CreateAgentRegistrationParams{
 		ActorID: actorID, TenantID: tenantID, AgentManagementID: agentManagementID, Description: optionalString(request.Description),
 		AvatarKey: optionalText(request.AvatarKey), Instructions: request.Instructions,
-		RuntimeModel:           request.Runtime.Model,
-		RuntimeReasoningEffort: optionalAgentReasoningEffort(request.Runtime.ReasoningEffort),
-		CreatedByActorID:       creatorID,
-		VisibilityScope:        string(*request.VisibilityScope),
-		AgentType:              string(*request.AgentType),
-		ComputerID:             *request.Runtime.Placement.ComputerId,
-		LocalRuntimeType:       string(*request.Runtime.Placement.RuntimeType),
-		WorkspaceGrantID:       *request.Runtime.Placement.WorkspaceGrantId,
+		RuntimeModel:            request.Runtime.Model,
+		RuntimeReasoningEffort:  optionalAgentReasoningEffort(request.Runtime.ReasoningEffort),
+		CreatedByActorID:        creatorID,
+		VisibilityScope:         string(*request.VisibilityScope),
+		AgentType:               string(*request.AgentType),
+		ComputerID:              *request.Runtime.Placement.ComputerId,
+		LocalRuntimeType:        string(*request.Runtime.Placement.RuntimeType),
+		WorkspaceGrantID:        *request.Runtime.Placement.WorkspaceGrantId,
+		FollowsAnotherMeRuntime: followsAnotherMeRuntime && *request.AgentType == httpapi.CreatableAgentTypeGeneral,
 	}
 }
 
@@ -440,6 +445,7 @@ func agentRegistrationFromRow(row store.GetAgentRegistrationByActorRow) store.Ag
 		VisibilityScope:  row.VisibilityScope,
 		AgentType:        row.AgentType,
 		CreatedAt:        row.CreatedAt, UpdatedAt: row.UpdatedAt,
+		FollowsAnotherMeRuntime: row.FollowsAnotherMeRuntime,
 	}
 }
 

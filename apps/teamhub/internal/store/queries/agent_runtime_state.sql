@@ -1095,6 +1095,7 @@ ORDER BY display_name,computer_id;
 -- The Agent Runners a Computer should hold: every active Agent its owner placed on it.
 SELECT COALESCE(registration.agent_management_id,'')::text AS agent_management_id,
        registration.actor_id,registration.tenant_id,registration.created_by_actor_id,
+       registration.agent_type,
        COALESCE(registration.local_runtime_type,'')::text AS local_runtime_type,
        registration.runtime_model,registration.runtime_reasoning_effort,
        COALESCE(registration.workspace_grant_id,'')::text AS workspace_grant_id,

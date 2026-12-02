@@ -2430,6 +2430,7 @@ func (q *Queries) ListAgentPerRoomMetaContextCandidates(ctx context.Context, age
 const listAgentRunnerPlacementsOnComputer = `-- name: ListAgentRunnerPlacementsOnComputer :many
 SELECT COALESCE(registration.agent_management_id,'')::text AS agent_management_id,
        registration.actor_id,registration.tenant_id,registration.created_by_actor_id,
+       registration.agent_type,
        COALESCE(registration.local_runtime_type,'')::text AS local_runtime_type,
        registration.runtime_model,registration.runtime_reasoning_effort,
        COALESCE(registration.workspace_grant_id,'')::text AS workspace_grant_id,
@@ -2448,6 +2449,7 @@ type ListAgentRunnerPlacementsOnComputerRow struct {
 	ActorID                string      `json:"actor_id"`
 	TenantID               string      `json:"tenant_id"`
 	CreatedByActorID       string      `json:"created_by_actor_id"`
+	AgentType              string      `json:"agent_type"`
 	LocalRuntimeType       string      `json:"local_runtime_type"`
 	RuntimeModel           string      `json:"runtime_model"`
 	RuntimeReasoningEffort pgtype.Text `json:"runtime_reasoning_effort"`
@@ -2470,6 +2472,7 @@ func (q *Queries) ListAgentRunnerPlacementsOnComputer(ctx context.Context, compu
 			&i.ActorID,
 			&i.TenantID,
 			&i.CreatedByActorID,
+			&i.AgentType,
 			&i.LocalRuntimeType,
 			&i.RuntimeModel,
 			&i.RuntimeReasoningEffort,

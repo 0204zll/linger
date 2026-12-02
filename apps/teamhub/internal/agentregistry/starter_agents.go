@@ -171,7 +171,7 @@ func insertStarterAgent(ctx context.Context, tx pgx.Tx, queries *store.Queries, 
 	if err := NormalizeAgentRegistrationBindings(&request); err != nil {
 		return "", err
 	}
-	actorID, _, err := insertTenantAgent(ctx, tx, queries, human.TenantID, human.ID, request)
+	actorID, _, err := insertTenantAgent(ctx, tx, queries, human.TenantID, human.ID, request, true)
 	if err != nil {
 		return "", err
 	}
