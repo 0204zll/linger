@@ -87,8 +87,8 @@ func TestLiveKitArchiveRecoverySavesAudioAndRedoesStoppedRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The recorder uploads while the epoch records; a sealed epoch refuses
-	// late uploads.
+	// The recorder uploads while the epoch records; Put refuses uploads
+	// once the epoch is available or failed.
 	input := filepath.Join(t.TempDir(), "archive.m4a")
 	if output, err := exec.CommandContext(t.Context(), ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-t", "90", "-c:a", "aac", input).CombinedOutput(); err != nil {
 		t.Fatalf("fixture: %v %s", err, output)

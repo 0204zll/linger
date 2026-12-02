@@ -106,8 +106,8 @@ func TestVoiceInitialMediaStartKeepsSpeechAudioAndTranscriptTail(t *testing.T) {
 			if _, err = q.TransitionLiveKitCaptureStatus(t.Context(), store.TransitionLiveKitCaptureStatusParams{ID: captureID, Status: "finalizing"}); err != nil {
 				t.Fatal(err)
 			}
-			// The recorder uploads while the epoch records; a sealed epoch
-			// refuses late uploads.
+			// The recorder uploads while the epoch records; Put refuses
+			// uploads once the epoch is available or failed.
 			input := filepath.Join(t.TempDir(), "audio.m4a")
 			if body, err := exec.CommandContext(t.Context(), ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2", "-c:a", "aac", input).CombinedOutput(); err != nil {
 				t.Fatalf("audio fixture: %v %s", err, body)
