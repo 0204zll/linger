@@ -1,4 +1,4 @@
-import { Cancel01Icon, Download04Icon } from "@hugeicons/core-free-icons";
+import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -12,10 +12,7 @@ import {
 } from "@/features/teamhub/teamhub-runtime";
 import { useT } from "@/i18n/use-translation";
 
-import {
-  loadArtifactPreview,
-  triggerArtifactDownload,
-} from "./artifact-preview-loader";
+import { loadArtifactPreview } from "./artifact-preview-loader";
 import {
   chatImageSize,
   localMessageImage,
@@ -29,8 +26,13 @@ import {
   artifactFileTypeLabel,
   type ArtifactFileKind,
 } from "./artifact-file-kind";
+import {
+  FileDownloadActionButton,
+  FileDownloadProgressBar,
+} from "./file-download-control";
 import { filePreviewMessages } from "./file-preview.messages";
 import { fileItemDetail, MessageFileItem } from "./message-file-item";
+import { useFileDownload, type FileDownloadState } from "./use-file-download";
 import { chatMessages } from "../chat/chat.messages";
 import { FileVoiceMaterialButton } from "../chat/voice-mode/file-voice-material-button";
 
@@ -81,10 +83,24 @@ export function MessageFileAttachment({
     sizeBytes: sizeBytes ?? 0,
   }).kind;
   const canOpen = previewEnabled && !disabled;
-  const download = useMessageFileDownload(
-    canOpen ? documentId : undefined,
-    downloadFilename ?? sourceFilename,
-  );
+  // Message rows also render outside a TeamHub runtime, where nothing can
+  // be downloaded.
+  const client = useOptionalTeamHubRuntime()?.client;
+  const activeDocumentId = canOpen ? documentId : undefined;
+  const download = useFileDownload({
+    download:
+      activeDocumentId && client
+        ? async ({ onProgress, signal }) =>
+            (
+              await client.downloadLatestDocument(activeDocumentId, {
+                onProgress,
+                signal,
+              })
+            ).blob
+        : undefined,
+    filename: downloadFilename ?? sourceFilename,
+    resetKey: activeDocumentId,
+  });
   const image =
     canOpen && documentId && versionId && renderer === "image"
       ? { documentId, versionId }
@@ -115,8 +131,9 @@ export function MessageFileAttachment({
         sizeBytes,
       )}
       disabled={disabled}
-      downloadPending={download.pending}
+      downloadState={download.state}
       name={filename}
+      onCancelDownload={download.cancel}
       onDownload={download.start}
       onOpen={canOpen ? onOpen : undefined}
       visual={icon}
@@ -129,9 +146,11 @@ export function MessageFileAttachment({
       {image ? (
         <MessageImage
           {...image}
+          downloadState={download.state}
           fallback={item}
           filename={filename}
           key={`${image.documentId}:${image.versionId}`}
+          onCancelDownload={download.cancel}
           onDownload={download.start}
         />
       ) : video ? (
@@ -144,11 +163,6 @@ export function MessageFileAttachment({
       ) : (
         item
       )}
-      {download.failed ? (
-        <p className="mt-1 text-xs text-destructive" role="alert">
-          {t(chatMessages.downloadFileFailed, { name: filename })}
-        </p>
-      ) : null}
       {documentId && !disabled ? (
         <FileVoiceMaterialButton
           documentId={documentId}
@@ -217,56 +231,23 @@ function MessageVideo({
 }
 
 /**
- * Saves a Message file's latest content under `filename`. Absent
- * `documentId` means the file cannot be downloaded here.
- */
-function useMessageFileDownload(
-  documentId: string | undefined,
-  filename: string,
-) {
-  // Message rows also render outside a TeamHub runtime, where nothing can
-  // be downloaded.
-  const client = useOptionalTeamHubRuntime()?.client;
-  const [pending, setPending] = useState(false);
-  const [failed, setFailed] = useState(false);
-  if (!documentId || !client)
-    return { failed: false, pending: false, start: undefined };
-  const start = () => {
-    if (pending) return;
-    setPending(true);
-    setFailed(false);
-    client.downloadLatestDocument(documentId).then(
-      (content) => {
-        triggerArtifactDownload(content.blob, safeFilename(filename));
-        setPending(false);
-      },
-      () => {
-        setFailed(true);
-        setPending(false);
-      },
-    );
-  };
-  return { failed, pending, start };
-}
-
-function safeFilename(filename: string) {
-  return filename.replaceAll(/[\\/:*?"<>|]/g, "-");
-}
-
-/**
  * An image shown in the chat at a readable size; opening it shows it full
  * screen.
  */
 function MessageImage({
   documentId,
+  downloadState,
   fallback,
   filename,
+  onCancelDownload,
   onDownload,
   versionId,
 }: {
   documentId: string;
+  downloadState: FileDownloadState;
   fallback: ReactNode;
   filename: string;
+  onCancelDownload?: () => void;
   onDownload?: () => void;
   versionId: string;
 }) {
@@ -373,7 +354,9 @@ function MessageImage({
       )}
       {viewing && (local || objectUrl) ? (
         <MessageImageViewer
+          downloadState={downloadState}
           filename={filename}
+          onCancelDownload={onCancelDownload}
           onClose={() => setViewing(false)}
           onDownload={onDownload}
           src={local?.url ?? objectUrl ?? ""}
@@ -385,12 +368,16 @@ function MessageImage({
 
 /** A Message image at full size over a dimmed screen. */
 function MessageImageViewer({
+  downloadState,
   filename,
+  onCancelDownload,
   onClose,
   onDownload,
   src,
 }: {
+  downloadState: FileDownloadState;
   filename: string;
+  onCancelDownload?: () => void;
   onClose: () => void;
   onDownload?: () => void;
   src: string;
@@ -403,22 +390,40 @@ function MessageImageViewer({
       closeOnBackdrop
       onClose={onClose}
     >
+      <div className="pointer-events-none absolute inset-x-0 top-0">
+        <FileDownloadProgressBar filename={filename} state={downloadState} />
+      </div>
       <img
         alt={filename}
         className="block max-h-full max-w-full rounded-lg object-contain shadow-2xl"
         src={src}
       />
-      <div className="absolute top-4 right-4 flex gap-2">
-        {onDownload ? (
-          <Button
-            aria-label={t(filePreviewMessages.downloadFile, { name: filename })}
-            onClick={onDownload}
-            size="icon"
-            title={t(filePreviewMessages.download)}
-            tone="subtle"
+      <div className="absolute top-4 right-4 flex items-center gap-2">
+        {downloadState.status === "error" ? (
+          <span
+            className="rounded-lg bg-card/95 px-2.5 py-1 text-xs font-medium text-destructive shadow-sm"
+            role="alert"
           >
-            <Icon icon={Download04Icon} />
-          </Button>
+            {t(filePreviewMessages.downloadFailedShort)}
+          </span>
+        ) : downloadState.status === "done" ||
+          downloadState.status === "preparing" ? (
+          <span className="sr-only" role="status">
+            {t(
+              downloadState.status === "done"
+                ? filePreviewMessages.downloaded
+                : filePreviewMessages.preparingDownload,
+            )}
+          </span>
+        ) : null}
+        {onDownload ? (
+          <FileDownloadActionButton
+            filename={filename}
+            onCancel={onCancelDownload}
+            onDownload={onDownload}
+            state={downloadState}
+            tone="subtle"
+          />
         ) : null}
         <Button
           aria-label={t(commonMessages.close)}

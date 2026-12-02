@@ -1,7 +1,10 @@
 /* oxlint-disable react-doctor/no-create-object-url-without-revoke -- Every loaded preview carries a required dispose callback; both dialog and inline consumers invoke it for late responses and effect cleanup. */
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 import { teamHubData } from "@/features/teamhub/teamhub-api";
-import type { TeamHubDocumentVersion } from "@/features/teamhub/teamhub-types";
+import type {
+  TeamHubArtifactDownloadProgress,
+  TeamHubDocumentVersion,
+} from "@/features/teamhub/teamhub-types";
 
 import {
   type ArtifactRendererDecision,
@@ -35,10 +38,12 @@ export interface LoadedArtifactPreview {
 
 export async function downloadArtifactPreview({
   client,
+  onProgress,
   preview,
   signal,
 }: {
   client: TeamHubClient;
+  onProgress?: (progress: TeamHubArtifactDownloadProgress) => void;
   preview: LoadedArtifactPreview;
   signal: AbortSignal;
 }) {
@@ -51,6 +56,7 @@ export async function downloadArtifactPreview({
       preview.version,
       await client.downloadDocumentVersion(preview.version.id, {
         expectedSizeBytes: preview.version.size_bytes,
+        onProgress,
         signal,
       }),
     )

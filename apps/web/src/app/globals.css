@@ -5689,6 +5689,29 @@ button.question-choice:focus-visible {
   box-shadow: var(--town-shadow-outline);
   clip-path: inset(-1px -1px 0 -1px);
 }
+@keyframes file-download-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+.file-download-bar-indeterminate {
+  width: 35%;
+  animation: file-download-indeterminate 1.25s cubic-bezier(0.4, 0, 0.2, 1)
+    infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .file-download-bar-indeterminate {
+    width: 100%;
+    animation: none;
+    opacity: 0.45;
+  }
+}
+
 /* Voice windows can be dragged up under the macOS window drag strip; they
    keep their own drag and controls there instead of moving the app window. */
 :root[data-desktop-chrome="inset"]

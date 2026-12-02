@@ -423,8 +423,16 @@ export interface TeamHubArtifactUploadOptions {
   timeoutMs?: number;
 }
 
+export interface TeamHubArtifactDownloadProgress {
+  loadedBytes: number;
+  phase: "preparing" | "downloading";
+  progress?: number;
+  totalBytes?: number;
+}
+
 export interface TeamHubArtifactDownloadOptions {
   expectedSizeBytes?: number;
+  onProgress?: (progress: TeamHubArtifactDownloadProgress) => void;
   signal?: AbortSignal;
   timeoutMs?: number;
 }

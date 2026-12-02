@@ -1,6 +1,5 @@
 import {
   Copy01Icon,
-  Download01Icon,
   File01Icon,
   FolderOpenIcon,
 } from "@hugeicons/core-free-icons";
@@ -14,7 +13,12 @@ import { dateTimeFormat } from "@/lib/date-format";
 import { ActionMenu } from "@/components/ui/action-menu";
 import { Icon } from "@/components/ui/icon";
 import { documentDetailPath } from "@/features/rooms/files/document-detail-routes";
-import { triggerArtifactDownload } from "@/features/rooms/files/artifact-preview-loader";
+import {
+  FileDownloadActionButton,
+  FileDownloadProgressBar,
+} from "@/features/rooms/files/file-download-control";
+import { filePreviewMessages } from "@/features/rooms/files/file-preview.messages";
+import { useFileDownload } from "@/features/rooms/files/use-file-download";
 import { writeDocumentLinkClipboard } from "@/features/rooms/files/document-clipboard-link";
 import { ActorAvatar } from "@/features/rooms/members/actor-avatar";
 
@@ -53,7 +57,6 @@ export function FileLibraryPanelTab({
   onOpenDocument: (document: TeamHubDocument) => void;
 }) {
   const t = useT();
-  const { client } = useTeamHubRuntime();
   const [busyDocumentId, setBusyDocumentId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<Message<string> | null>(null);
   // Newest first, matching the Library recency view; the name breaks ties so
@@ -83,12 +86,6 @@ export function FileLibraryPanelTab({
     } finally {
       setBusyDocumentId(null);
     }
-  }
-
-  async function downloadDocument(document: TeamHubDocument) {
-    const filename = documentFileName(document);
-    const content = await client.downloadLatestDocument(document.id);
-    triggerArtifactDownload(content.blob, filename);
   }
 
   return (
@@ -121,60 +118,21 @@ export function FileLibraryPanelTab({
           </p>
         ) : null}
         {rows.length ? (
-          rows.map((document) => {
-            const filename = documentFileName(document);
-            const busy = busyDocumentId === document.id;
-            return (
-              <div className="workspace-file-row group" key={document.id}>
-                <button
-                  aria-label={filename}
-                  className="workspace-file-name min-w-0 text-left text-app-body"
-                  onClick={() => onOpenDocument(document)}
-                  title={t(m.openFile, { name: filename })}
-                  type="button"
-                >
-                  <WorkspaceFileIcon className="shrink-0" filename={filename} />
-                  <span className="min-w-0">
-                    <strong>{filename}</strong>
-                  </span>
-                </button>
-                <RoomFileMetadata document={document} />
-                <button
-                  aria-label={t(m.downloadFile, { name: filename })}
-                  className="workspace-file-action"
-                  disabled={!document.capabilities.export || busy}
-                  onClick={() =>
-                    void runDocumentAction(
-                      document,
-                      () => downloadDocument(document),
-                      m.downloadFailed,
-                    )
-                  }
-                  title={t(m.downloadFile, { name: filename })}
-                  type="button"
-                >
-                  <Icon icon={Download01Icon} size={16} />
-                </button>
-                <ActionMenu
-                  buttonClassName="workspace-file-action"
-                  items={[
-                    {
-                      disabled: busy,
-                      icon: <Icon icon={Copy01Icon} size={14} />,
-                      label: t(m.copyLink),
-                      onSelect: () =>
-                        void runDocumentAction(
-                          document,
-                          () => copyDocumentLink(document),
-                          m.copyLinkFailed,
-                        ),
-                    },
-                  ]}
-                  label={t(m.actionsFor, { name: filename })}
-                />
-              </div>
-            );
-          })
+          rows.map((document) => (
+            <FileLibraryRow
+              busy={busyDocumentId === document.id}
+              document={document}
+              key={document.id}
+              onCopyLink={() =>
+                void runDocumentAction(
+                  document,
+                  () => copyDocumentLink(document),
+                  m.copyLinkFailed,
+                )
+              }
+              onOpenDocument={onOpenDocument}
+            />
+          ))
         ) : (
           <div className="flex h-full min-h-40 flex-col items-center justify-center px-4 text-center">
             <Icon className="text-app-subtle" icon={File01Icon} size={20} />
@@ -187,6 +145,97 @@ export function FileLibraryPanelTab({
           </div>
         )}
       </nav>
+    </div>
+  );
+}
+
+function FileLibraryRow({
+  busy,
+  document,
+  onCopyLink,
+  onOpenDocument,
+}: {
+  busy: boolean;
+  document: TeamHubDocument;
+  onCopyLink: () => void;
+  onOpenDocument: (document: TeamHubDocument) => void;
+}) {
+  const t = useT();
+  const { client } = useTeamHubRuntime();
+  const filename = documentFileName(document);
+  const download = useFileDownload({
+    download: document.capabilities.export
+      ? async ({ onProgress, signal }) =>
+          (
+            await client.downloadLatestDocument(document.id, {
+              onProgress,
+              signal,
+            })
+          ).blob
+      : undefined,
+    filename,
+    resetKey: document.id,
+  });
+
+  return (
+    <div>
+      <div className="workspace-file-row group relative">
+        <button
+          aria-label={filename}
+          className="workspace-file-name min-w-0 text-left text-app-body"
+          onClick={() => onOpenDocument(document)}
+          title={t(m.openFile, { name: filename })}
+          type="button"
+        >
+          <WorkspaceFileIcon className="shrink-0" filename={filename} />
+          <span className="min-w-0">
+            <strong>{filename}</strong>
+          </span>
+        </button>
+        <RoomFileMetadata document={document} />
+        <FileDownloadActionButton
+          compact
+          disabled={!document.capabilities.export || busy}
+          filename={filename}
+          onCancel={download.cancel}
+          onDownload={() => download.start?.()}
+          state={download.state}
+        />
+        <ActionMenu
+          buttonClassName="workspace-file-action"
+          items={[
+            {
+              disabled: busy,
+              icon: <Icon icon={Copy01Icon} size={14} />,
+              label: t(m.copyLink),
+              onSelect: onCopyLink,
+            },
+          ]}
+          label={t(m.actionsFor, { name: filename })}
+        />
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 overflow-hidden rounded-b-lg">
+          <FileDownloadProgressBar filename={filename} state={download.state} />
+        </div>
+        {download.state.status === "preparing" ||
+        download.state.status === "done" ? (
+          <span className="sr-only" role="status">
+            {t(
+              download.state.status === "done"
+                ? filePreviewMessages.downloaded
+                : filePreviewMessages.preparingDownload,
+            )}
+          </span>
+        ) : null}
+      </div>
+      {download.state.status === "error" ? (
+        <p
+          className="px-2 pb-1 text-xs text-destructive"
+          role="alert"
+          title={download.state.errorMessage}
+        >
+          {t(filePreviewMessages.downloadFailedShort)}
+        </p>
+      ) : null}
     </div>
   );
 }

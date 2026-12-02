@@ -388,4 +388,98 @@ describe("TeamHub Artifact download", () => {
 
     await assertion;
   });
+
+  it("reports preparing on 202 retry and chunked byte progress while streaming", async () => {
+    const events: Array<{
+      loadedBytes: number;
+      phase: string;
+      progress?: number;
+      totalBytes?: number;
+    }> = [];
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode("he"));
+        controller.enqueue(encoder.encode("llo"));
+        controller.close();
+      },
+    });
+    const fetchRequest = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(null, {
+          headers: { "retry-after": "0.1" },
+          status: 202,
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(stream, {
+          headers: {
+            "content-length": "5",
+            "content-type": "text/plain",
+            "x-content-sha256": helloSha256,
+          },
+          status: 200,
+        }),
+      );
+    const client = createHttpTeamHubClient({ fetchRequest });
+    const content = await client.downloadLatestDocument("doc-1", {
+      onProgress: (progress) => events.push({ ...progress }),
+    });
+    expect(await content.blob.text()).toBe("hello");
+    expect(events).toEqual([
+      { loadedBytes: 0, phase: "preparing", totalBytes: undefined },
+      { loadedBytes: 0, phase: "downloading", progress: 0, totalBytes: 5 },
+      { loadedBytes: 2, phase: "downloading", progress: 0.4, totalBytes: 5 },
+      { loadedBytes: 5, phase: "downloading", progress: 1, totalBytes: 5 },
+    ]);
+  });
+
+  it("reports streaming progress for bounded range downloads", async () => {
+    const events: number[] = [];
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode("he"));
+        controller.enqueue(encoder.encode("ll"));
+        controller.close();
+      },
+    });
+    const fetchRequest = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(stream, {
+        headers: {
+          "content-length": "4",
+          "content-range": "bytes 0-3/5",
+          "content-type": "text/plain",
+          etag: `"${helloSha256}"`,
+        },
+        status: 206,
+      }),
+    );
+    const client = createHttpTeamHubClient({ fetchRequest });
+    await client.downloadDocumentVersionRange("ver-1", {
+      endInclusive: 3,
+      expectedSha256: helloSha256,
+      expectedTotalSize: 5,
+      onProgress: (progress) => events.push(progress.loadedBytes),
+    });
+    expect(events).toEqual([0, 2, 4]);
+  });
+
+  it("cancels and unlocks the response body if onProgress throws", async () => {
+    const cancel = vi.fn();
+    const response = new Response(new ReadableStream({ cancel }), {
+      headers: { "content-length": "5" },
+    });
+    await expect(
+      readBoundedArtifactContent(response, {
+        onProgress: () => {
+          throw new Error("progress callback failed");
+        },
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toThrow("progress callback failed");
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(response.body?.locked).toBe(false);
+  });
 });

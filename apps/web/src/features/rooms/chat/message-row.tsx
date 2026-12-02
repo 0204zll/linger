@@ -443,7 +443,7 @@ function ConversationMessageRow({
           ? documentFileName(metadata)
           : (metadata.version?.filename ?? attachedName),
       previewEnabled: messageFilePreview === "enabled",
-      sizeBytes: attachment?.sizeBytes,
+      sizeBytes: attachment?.sizeBytes ?? metadata?.version?.size_bytes,
     };
   };
   const renderBlock = (

@@ -10,8 +10,6 @@ export const roomDocumentsMessages = defineMessages("roomDocuments", {
   fileCount: { one: "{count} file", other: "{count} files" },
   roomFiles: "Room files",
   openFile: "Open {name}",
-  downloadFile: "Download {name}",
-  downloadFailed: "The file could not be downloaded.",
   copyLink: "Copy link",
   copyLinkFailed: "The file link could not be copied.",
   actionsFor: "Actions for {name}",

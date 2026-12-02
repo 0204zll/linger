@@ -7,6 +7,7 @@ import {
   FileNotFoundIcon,
   LinkSquare02Icon,
   RefreshIcon,
+  Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { Spinner } from "@/components/ui/spinner";
 import { Icon } from "@/components/ui/icon";
@@ -33,11 +34,15 @@ import {
   downloadArtifactPreview,
   loadArtifactPreview,
   type LoadedArtifactPreview,
-  triggerArtifactDownload,
 } from "./artifact-preview-loader";
+import {
+  FileDownloadActionButton,
+  FileDownloadProgressBar,
+} from "./file-download-control";
 import { PreviewSessionExpiryNotice } from "./preview-session-expiry-notice";
 import { resolveArtifactPreviewMediaType } from "./artifact-renderer-policy";
 import { filePreviewMessages as m } from "./file-preview.messages";
+import { useFileDownload, type FileDownloadState } from "./use-file-download";
 
 export type DocumentPreviewTarget = Pick<
   TeamHubDocument,
@@ -69,7 +74,6 @@ export function ArtifactPreviewSurface({
   const { client } = useTeamHubRuntime();
   const [preview, setPreview] = useState<LoadedArtifactPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [isDownloading, setIsDownloading] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const activeTransferRef = useRef<AbortController | null>(null);
   const documentId = node.id;
@@ -130,75 +134,93 @@ export function ArtifactPreviewSurface({
     };
   }, [client, documentId, knownVersion, loadAttempt, versionId]);
 
-  async function download() {
-    const version = preview?.version;
-    if (!version || isDownloading) {
-      return;
-    }
+  const isHistoricalVersion = Boolean(
+    requestedVersionId && requestedVersionId !== node.current_version?.id,
+  );
+  const download = useFileDownload({
+    download: preview
+      ? async ({ onProgress, signal }) =>
+          isHistoricalVersion
+            ? downloadArtifactPreview({
+                client,
+                onProgress,
+                preview,
+                signal,
+              })
+            : (
+                await client.downloadLatestDocument(documentId, {
+                  onProgress,
+                  signal,
+                })
+              ).blob
+      : undefined,
+    filename: preview?.version.filename ?? displayName,
+    resetKey: `${documentId}:${versionId ?? ""}`,
+    sizeBytes: isHistoricalVersion ? preview?.version.size_bytes : undefined,
+  });
 
-    const controller = new AbortController();
-    activeTransferRef.current = controller;
-    setError(null);
-    setIsDownloading(true);
-    try {
-      const isHistoricalVersion =
-        requestedVersionId && requestedVersionId !== node.current_version?.id;
-      const blob = isHistoricalVersion
-        ? await downloadArtifactPreview({
-            client,
-            preview,
-            signal: controller.signal,
-          })
-        : (
-            await client.downloadLatestDocument(documentId, {
-              signal: controller.signal,
-            })
-          ).blob;
-      triggerArtifactDownload(blob, version.filename);
-    } catch (downloadError) {
-      if (!controller.signal.aborted) {
-        setError(
-          downloadError instanceof Error
-            ? downloadError.message
-            : translate(m.downloadFailed),
-        );
-      }
-    } finally {
-      setIsDownloading(false);
-      if (activeTransferRef.current === controller) {
-        activeTransferRef.current = null;
-      }
-    }
-  }
+  const downloadError =
+    download.state.status === "error"
+      ? (download.state.errorMessage ?? t(m.downloadFailed))
+      : null;
 
   function close() {
     activeTransferRef.current?.abort();
+    download.cancel?.();
     onClose?.();
   }
 
   return (
     <section className="group/artifact relative flex h-full w-full flex-col overflow-hidden bg-app-surface">
       {variant === "sidebar" ? (
-        <ArtifactPreviewSidebarActions
-          displayName={displayName}
-          isDownloading={isDownloading}
-          onDownload={() => void download()}
-          openDocumentHref={openDocumentHref}
-          preview={preview}
-        />
+        <>
+          <ArtifactPreviewSidebarActions
+            displayName={displayName}
+            downloadState={download.state}
+            onCancelDownload={download.cancel}
+            onDownload={download.start}
+            openDocumentHref={openDocumentHref}
+            preview={preview}
+          />
+          <div className="pointer-events-none absolute inset-x-0 top-0 z-10">
+            <FileDownloadProgressBar
+              filename={displayName}
+              state={download.state}
+            />
+          </div>
+        </>
       ) : (
         <ArtifactPreviewHeader
           documentActions={documentActions}
           displayName={displayName}
+          downloadState={download.state}
           fullScreen={fullScreen}
-          isDownloading={isDownloading}
+          onCancelDownload={download.cancel}
           onClose={onClose ? close : undefined}
-          onDownload={() => void download()}
+          onDownload={download.start}
           openDocumentHref={openDocumentHref}
           onToggleFullScreen={onToggleFullScreen}
           preview={preview}
         />
       )}
+
+      {!error &&
+      preview &&
+      downloadError &&
+      preview.decision.kind !== "download" ? (
+        <div
+          className="flex items-center justify-between gap-2 border-b border-[var(--app-danger-border)] bg-[var(--app-status-danger-surface)] px-3 py-1.5 text-xs text-destructive sm:px-4"
+          role="alert"
+        >
+          <span className="truncate">{downloadError}</span>
+          {download.start ? (
+            <Button onClick={download.start} size="compact" tone="ghost">
+              <Icon icon={RefreshIcon} size={14} />
+              {t(m.retryDownload)}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
 
       {!error && preview ? (
         <PreviewSessionExpiryNotice
@@ -216,9 +238,11 @@ export function ArtifactPreviewSurface({
         {error ? (
           <PreviewFallback
             description={error}
-            downloadPending={isDownloading}
+            downloadError={downloadError}
+            downloadState={download.state}
             filename={displayName}
-            onDownload={preview ? () => void download() : undefined}
+            onCancelDownload={download.cancel}
+            onDownload={preview ? download.start : undefined}
             onRetry={
               versionId
                 ? () => setLoadAttempt((attempt) => attempt + 1)
@@ -236,9 +260,11 @@ export function ArtifactPreviewSurface({
         ) : preview.decision.kind === "download" ? (
           <PreviewFallback
             description={preview.decision.reason ?? t(m.previewUnavailable)}
-            downloadPending={isDownloading}
+            downloadError={downloadError}
+            downloadState={download.state}
             filename={preview.version.filename}
-            onDownload={() => void download()}
+            onCancelDownload={download.cancel}
+            onDownload={download.start}
           />
         ) : (
           <ArtifactContentRendererLoader
@@ -264,20 +290,29 @@ export function ArtifactPreviewSurface({
 
 function ArtifactPreviewSidebarActions({
   displayName,
-  isDownloading,
+  downloadState,
+  onCancelDownload,
   onDownload,
   openDocumentHref,
   preview,
 }: {
   displayName: string;
-  isDownloading: boolean;
-  onDownload: () => void;
+  downloadState: FileDownloadState;
+  onCancelDownload?: () => void;
+  onDownload?: () => void;
   openDocumentHref?: string;
   preview: LoadedArtifactPreview | null;
 }) {
   const t = useT();
+  const keepVisible = downloadState.status !== "idle";
   return (
-    <div className="absolute right-2 top-2 z-10 flex items-center gap-0.5 rounded-md bg-popover p-0.5 opacity-0 shadow-md transition-opacity group-hover/artifact:opacity-100 focus-within:opacity-100">
+    <div
+      className={
+        keepVisible
+          ? "absolute right-2 top-2 z-10 flex items-center gap-0.5 rounded-md bg-popover p-0.5 opacity-100 shadow-md transition-opacity"
+          : "absolute right-2 top-2 z-10 flex items-center gap-0.5 rounded-md bg-popover p-0.5 opacity-0 shadow-md transition-opacity group-hover/artifact:opacity-100 focus-within:opacity-100"
+      }
+    >
       {openDocumentHref ? (
         <a
           aria-label={t(m.openDocument)}
@@ -288,16 +323,14 @@ function ArtifactPreviewSidebarActions({
           <Icon icon={LinkSquare02Icon} size={14} />
         </a>
       ) : null}
-      <button
-        aria-label={t(m.downloadFile, { name: displayName })}
-        className="flex size-7 items-center justify-center rounded-sm text-app-muted transition-colors hover:bg-accent hover:text-app-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
-        disabled={!preview || isDownloading}
-        onClick={onDownload}
-        title={t(m.download)}
-        type="button"
-      >
-        <Icon icon={Download04Icon} size={14} />
-      </button>
+      <FileDownloadActionButton
+        compact
+        disabled={!preview || !onDownload}
+        filename={displayName}
+        onCancel={onCancelDownload}
+        onDownload={() => onDownload?.()}
+        state={downloadState}
+      />
     </div>
   );
 }
@@ -305,8 +338,9 @@ function ArtifactPreviewSidebarActions({
 function ArtifactPreviewHeader({
   documentActions,
   displayName,
+  downloadState,
   fullScreen,
-  isDownloading,
+  onCancelDownload,
   onClose,
   onDownload,
   openDocumentHref,
@@ -315,17 +349,18 @@ function ArtifactPreviewHeader({
 }: {
   documentActions?: RoomDocumentMenuActions;
   displayName: string;
+  downloadState: FileDownloadState;
   fullScreen?: boolean;
-  isDownloading: boolean;
+  onCancelDownload?: () => void;
   onClose?: () => void;
-  onDownload: () => void;
+  onDownload?: () => void;
   openDocumentHref?: string;
   onToggleFullScreen?: () => void;
   preview: LoadedArtifactPreview | null;
 }) {
   const t = useT();
   return (
-    <header className="flex h-[58px] shrink-0 items-center justify-between gap-3 px-3 sm:px-4">
+    <header className="relative flex h-[58px] shrink-0 items-center justify-between gap-3 px-3 sm:px-4">
       <div className="min-w-0">
         <h2 className="truncate text-sm font-semibold">{displayName}</h2>
         {preview ? (
@@ -352,16 +387,13 @@ function ArtifactPreviewHeader({
         {documentActions ? (
           <DocumentActionsMenu actions={documentActions} />
         ) : null}
-        <Button
-          aria-label={t(m.downloadFile, { name: displayName })}
-          disabled={!preview || isDownloading}
-          onClick={onDownload}
-          size="icon"
-          title={t(m.download)}
-          tone="ghost"
-        >
-          <Icon icon={Download04Icon} />
-        </Button>
+        <FileDownloadActionButton
+          disabled={!preview || !onDownload}
+          filename={displayName}
+          onCancel={onCancelDownload}
+          onDownload={() => onDownload?.()}
+          state={downloadState}
+        />
         {onToggleFullScreen ? (
           <span className="hidden sm:block">
             <Button
@@ -392,24 +424,54 @@ function ArtifactPreviewHeader({
           </Button>
         ) : null}
       </div>
+      <div className="pointer-events-none absolute inset-x-0 bottom-0">
+        <FileDownloadProgressBar filename={displayName} state={downloadState} />
+      </div>
     </header>
   );
 }
 
 function PreviewFallback({
   description,
-  downloadPending = false,
+  downloadError,
+  downloadState,
   filename,
+  onCancelDownload,
   onDownload,
   onRetry,
 }: {
   description: string;
-  downloadPending?: boolean;
+  downloadError?: string | null;
+  downloadState: FileDownloadState;
   filename: string;
+  onCancelDownload?: () => void;
   onDownload?: () => void;
   onRetry?: () => void;
 }) {
   const t = useT();
+  const isActive =
+    downloadState.status === "preparing" ||
+    downloadState.status === "downloading";
+  const isDone = downloadState.status === "done";
+  const progressText =
+    downloadState.status === "preparing"
+      ? t(m.preparingDownload)
+      : downloadState.status === "downloading" &&
+          downloadState.loadedBytes > 0 &&
+          downloadState.totalBytes &&
+          downloadState.percent !== undefined
+        ? t(m.downloadingProgress, {
+            loaded: formatBytes(downloadState.loadedBytes),
+            percent: downloadState.percent,
+            total: formatBytes(downloadState.totalBytes),
+          })
+        : downloadState.status === "downloading" &&
+            downloadState.loadedBytes > 0
+          ? t(m.downloadingLoaded, {
+              loaded: formatBytes(downloadState.loadedBytes),
+            })
+          : t(m.downloading);
+
   return (
     <div className="flex h-full items-center justify-center p-6 text-center">
       <div className="max-w-sm">
@@ -418,6 +480,27 @@ function PreviewFallback({
         </span>
         <h3 className="mt-4 truncate text-sm font-semibold">{filename}</h3>
         <p className="mt-2 text-sm leading-6 text-app-muted">{description}</p>
+        {downloadError ? (
+          <p className="mt-2 text-xs font-medium text-destructive" role="alert">
+            {downloadError}
+          </p>
+        ) : isActive ? (
+          <p
+            className="mt-2 flex items-center justify-center gap-1.5 text-xs text-app-muted tabular-nums"
+            role="status"
+          >
+            <Spinner size={12} />
+            {progressText}
+          </p>
+        ) : isDone ? (
+          <p
+            className="mt-2 inline-flex items-center justify-center gap-1 text-xs font-medium text-app-success"
+            role="status"
+          >
+            <Icon icon={Tick02Icon} size={14} />
+            {t(m.downloaded)}
+          </p>
+        ) : null}
         <div className="mt-5 flex items-center justify-center gap-2">
           {onRetry ? (
             <Button
@@ -431,10 +514,21 @@ function PreviewFallback({
             </Button>
           ) : null}
           {onDownload ? (
-            <Button disabled={downloadPending} onClick={onDownload}>
-              <Icon icon={Download04Icon} />
-              {t(downloadPending ? m.downloading : m.download)}
-            </Button>
+            isActive ? (
+              <Button
+                aria-label={t(m.cancelDownloadFile, { name: filename })}
+                onClick={onCancelDownload}
+                tone="secondary"
+              >
+                <Icon icon={Cancel01Icon} />
+                {t(m.cancelDownload)}
+              </Button>
+            ) : (
+              <Button onClick={onDownload}>
+                <Icon icon={Download04Icon} />
+                {t(isDone ? m.downloadAgain : m.download)}
+              </Button>
+            )
           ) : null}
         </div>
       </div>

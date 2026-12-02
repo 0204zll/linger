@@ -228,9 +228,13 @@ describe("ArtifactPreviewSurface trust boundary", () => {
 
       expect(download).toHaveBeenCalledOnce();
       await waitFor(() => expect(click).toHaveBeenCalledOnce());
-      expect(downloadLatest).toHaveBeenCalledWith(node.id, {
-        signal: expect.any(AbortSignal),
-      });
+      expect(downloadLatest).toHaveBeenCalledWith(
+        node.id,
+        expect.objectContaining({
+          onProgress: expect.any(Function),
+          signal: expect.any(AbortSignal),
+        }),
+      );
       expect(URL.createObjectURL).toHaveBeenLastCalledWith(latestBlob);
     },
   );
@@ -290,6 +294,24 @@ describe("ArtifactPreviewSurface trust boundary", () => {
     expect(
       await screen.findByText("This format is available as a download only."),
     ).toBeVisible();
+  });
+
+  it("keeps readable preview content visible when download fails", async () => {
+    const { node, runtime } = await previewFixture("markdown");
+    vi.spyOn(runtime.client, "downloadLatestDocument").mockRejectedValueOnce(
+      new Error("Download interrupted."),
+    );
+
+    renderPreview(runtime, node);
+    expect(await screen.findByText("Product V0")).toBeVisible();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: `Download ${node.title}` }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Download interrupted.",
+    );
+    expect(screen.getByText("Product V0")).toBeVisible();
   });
 });
 

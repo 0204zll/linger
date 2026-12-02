@@ -56,7 +56,10 @@ describe("Room Files tab in the language on screen", () => {
     ).toBeVisible();
     expect(
       screen.getByRole("button", {
-        name: words.downloadFile.replace("{name}", documentFileName(document)),
+        name: zhCN.filePreview.downloadFile.replace(
+          "{name}",
+          documentFileName(document),
+        ),
       }),
     ).toBeVisible();
     expect(

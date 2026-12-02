@@ -91,7 +91,7 @@ describe("MessageFileAttachment", () => {
     expect(f.revokeUrl).toHaveBeenCalledExactlyOnceWith("blob:photo");
   });
 
-  it("downloads a file under its stored name", async () => {
+  it("downloads a file under its stored name and shows completed status", async () => {
     const f = await fixture();
     const blob = new Blob(["report"]);
     const download = vi
@@ -105,13 +105,292 @@ describe("MessageFileAttachment", () => {
         downloadFilename: "Q3: report.pdf",
         filename: "Q3 report",
         mediaType: "application/pdf",
+        sizeBytes: 1024,
       }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Download Q3 report" }));
     await waitFor(() =>
       expect(save).toHaveBeenCalledExactlyOnceWith(blob, "Q3- report.pdf"),
     );
-    expect(download).toHaveBeenCalledExactlyOnceWith(f.document.id);
+    expect(download).toHaveBeenCalledExactlyOnceWith(
+      f.document.id,
+      expect.objectContaining({
+        onProgress: expect.any(Function),
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    expect(screen.getByText("Downloaded")).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Download Q3 report again" }),
+    ).toBeVisible();
+  });
+
+  it("shows preparing and determinate progress, and cancels cleanly", async () => {
+    const f = await fixture();
+    let capturedOnProgress:
+      | ((progress: {
+          loadedBytes: number;
+          phase: "preparing" | "downloading";
+          progress?: number;
+          totalBytes?: number;
+        }) => void)
+      | undefined;
+    let capturedSignal: AbortSignal | undefined;
+    vi.spyOn(f.runtime.client, "downloadLatestDocument").mockImplementation(
+      (_documentId, options) => {
+        capturedOnProgress = options?.onProgress;
+        capturedSignal = options?.signal;
+        return new Promise((_resolve, reject) => {
+          options?.signal?.addEventListener("abort", () => {
+            reject(
+              new DOMException("File download was cancelled.", "AbortError"),
+            );
+          });
+        });
+      },
+    );
+
+    render(
+      f.element({
+        filename: "source.m4a",
+        mediaType: "audio/mp4",
+        sizeBytes: 100 * 1024,
+      }),
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Download source.m4a" }),
+    );
+    expect(screen.getByText("Downloading...")).toBeVisible();
+
+    act(() => {
+      capturedOnProgress?.({
+        loadedBytes: 0,
+        phase: "preparing",
+        totalBytes: 100 * 1024,
+      });
+    });
+    expect(screen.getByText("Preparing download...")).toBeVisible();
+
+    act(() => {
+      capturedOnProgress?.({
+        loadedBytes: 42 * 1024,
+        phase: "downloading",
+        progress: 0.42,
+        totalBytes: 100 * 1024,
+      });
+    });
+    expect(screen.getByText("42% · 42 KB / 100 KB")).toBeVisible();
+    expect(
+      screen.getByRole("progressbar", {
+        name: "Download progress for source.m4a",
+      }),
+    ).toHaveAttribute("aria-valuenow", "42");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Cancel downloading source.m4a" }),
+    );
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(screen.getByText("Audio · 100 KB")).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Download source.m4a" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("shows inline failure status and recovers on retry", async () => {
+    const f = await fixture();
+    const blob = new Blob(["audio bytes"]);
+    vi.spyOn(f.runtime.client, "downloadLatestDocument")
+      .mockRejectedValueOnce(new Error("Network offline"))
+      .mockResolvedValueOnce({ blob, mediaType: "audio/mp4" });
+    const save = vi
+      .spyOn(loader, "triggerArtifactDownload")
+      .mockImplementation(() => {});
+
+    render(
+      f.element({
+        filename: "source.m4a",
+        mediaType: "audio/mp4",
+        sizeBytes: 107 * 1024,
+      }),
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Download source.m4a" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Download failed",
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Retry downloading source.m4a" }),
+    );
+    await waitFor(() =>
+      expect(save).toHaveBeenCalledExactlyOnceWith(blob, "source.m4a"),
+    );
+    expect(screen.getByText("Downloaded")).toBeVisible();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("keeps keyboard focus on the download button across state transitions and handles save errors", async () => {
+    const f = await fixture();
+    let finish!: (value: { blob: Blob; mediaType: string }) => void;
+    vi.spyOn(f.runtime.client, "downloadLatestDocument")
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        blob: new Blob([]),
+        mediaType: "audio/mp4",
+      });
+    const save = vi
+      .spyOn(loader, "triggerArtifactDownload")
+      .mockImplementationOnce(() => {
+        throw new Error("Disk full");
+      })
+      .mockImplementationOnce(() => {});
+
+    const view = render(
+      f.element({
+        filename: "source.m4a",
+        mediaType: "audio/mp4",
+        sizeBytes: 12,
+      }),
+    );
+
+    const downloadButton = screen.getByRole("button", {
+      name: "Download source.m4a",
+    });
+    downloadButton.focus();
+    fireEvent.click(downloadButton);
+    const cancelButton = screen.getByRole("button", {
+      name: "Cancel downloading source.m4a",
+    });
+    expect(cancelButton).toBe(downloadButton);
+    expect(document.activeElement).toBe(downloadButton);
+
+    await act(async () => {
+      finish({ blob: new Blob(["ok"]), mediaType: "audio/mp4" });
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Download failed",
+    );
+    expect(document.activeElement).toBe(downloadButton);
+
+    // Retry with an empty 0-byte export: completed status must not inherit stale 12 B.
+    fireEvent.click(downloadButton);
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+    expect(screen.getByText("Downloaded")).toBeVisible();
+    expect(screen.queryByText(/12 B/)).not.toBeInTheDocument();
+
+    // Switching to another document resets to idle immediately on first render.
+    view.rerender(
+      f.element({
+        documentId: "other-doc",
+        filename: "other.m4a",
+        mediaType: "audio/mp4",
+        sizeBytes: 512,
+      }),
+    );
+    expect(screen.queryByText("Downloaded")).not.toBeInTheDocument();
+    expect(screen.getByText("Audio · 512 B")).toBeVisible();
+  });
+
+  it("aborts and resets cleanly when download availability toggles off and back on", async () => {
+    const f = await fixture();
+    let capturedSignal: AbortSignal | undefined;
+    vi.spyOn(f.runtime.client, "downloadLatestDocument").mockImplementation(
+      (_documentId, options) => {
+        capturedSignal = options?.signal;
+        return new Promise(() => {});
+      },
+    );
+
+    const view = render(
+      f.element({
+        filename: "source.m4a",
+        mediaType: "audio/mp4",
+        sizeBytes: 1024,
+      }),
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Download source.m4a" }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Cancel downloading source.m4a" }),
+    ).toBeVisible();
+
+    view.rerender(
+      f.element({
+        disabled: true,
+        filename: "source.m4a",
+        mediaType: "audio/mp4",
+        sizeBytes: 1024,
+      }),
+    );
+    expect(capturedSignal?.aborted).toBe(true);
+
+    view.rerender(
+      f.element({
+        disabled: false,
+        filename: "source.m4a",
+        mediaType: "audio/mp4",
+        sizeBytes: 1024,
+      }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Download source.m4a" }),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Cancel downloading source.m4a" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("flushes throttled unknown-length byte progress after the window elapses", async () => {
+    vi.useFakeTimers();
+    try {
+      const f = await fixture();
+      let capturedOnProgress:
+        | ((progress: {
+            loadedBytes: number;
+            phase: "preparing" | "downloading";
+            progress?: number;
+            totalBytes?: number;
+          }) => void)
+        | undefined;
+      vi.spyOn(f.runtime.client, "downloadLatestDocument").mockImplementation(
+        (_documentId, options) => {
+          capturedOnProgress = options?.onProgress;
+          return new Promise(() => {});
+        },
+      );
+
+      render(
+        f.element({
+          filename: "archive.zip",
+          mediaType: "application/zip",
+        }),
+      );
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Download archive.zip" }),
+      );
+      act(() => {
+        capturedOnProgress?.({ loadedBytes: 0, phase: "downloading" });
+        capturedOnProgress?.({ loadedBytes: 64 * 1024, phase: "downloading" });
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60);
+      });
+      expect(screen.getByText("Downloading · 64 KB")).toBeVisible();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("offers no download for an unavailable file", async () => {

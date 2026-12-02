@@ -41,6 +41,11 @@ export function downloadTeamHubArtifactContent({
         signal,
       });
       if (!retryAccepted || response.status !== 202) break;
+      options?.onProgress?.({
+        loadedBytes: 0,
+        phase: "preparing",
+        totalBytes: options?.expectedSizeBytes,
+      });
       await response.body?.cancel();
       await waitForArtifactRetry(response.headers.get("retry-after"), signal);
     }
@@ -55,6 +60,7 @@ export function downloadTeamHubArtifactContent({
 
     const content = await readBoundedArtifactContent(response, {
       expectedSizeBytes: options?.expectedSizeBytes,
+      onProgress: options?.onProgress,
       signal,
     });
     // ETags are cache validators and may be removed by compression proxies.
@@ -141,6 +147,7 @@ export function downloadTeamHubArtifactRange({
     }
     const content = await readBoundedArtifactContent(response, {
       expectedSizeBytes: expectedLength,
+      onProgress: options.onProgress,
       signal,
     });
     return {
@@ -202,11 +209,16 @@ export async function readBoundedArtifactContent(
   response: Response,
   {
     expectedSizeBytes,
+    onProgress,
     signal,
-  }: Pick<TeamHubArtifactDownloadOptions, "expectedSizeBytes"> & {
+  }: Pick<
+    TeamHubArtifactDownloadOptions,
+    "expectedSizeBytes" | "onProgress"
+  > & {
     signal: AbortSignal;
   },
 ): Promise<TeamHubArtifactContent> {
+  let totalBytes = expectedSizeBytes;
   try {
     validateExpectedSize(expectedSizeBytes);
     // Fetch decodes compressed bodies, but Content-Length still describes the
@@ -215,10 +227,18 @@ export async function readBoundedArtifactContent(
       .get("content-encoding")
       ?.trim()
       .toLowerCase();
-    validateContentLength(
+    const uncompressed = !encoding || encoding === "identity";
+    const contentLength = validateContentLength(
       response.headers.get("content-length"),
-      !encoding || encoding === "identity" ? expectedSizeBytes : undefined,
+      uncompressed ? expectedSizeBytes : undefined,
     );
+    if (
+      totalBytes === undefined &&
+      uncompressed &&
+      contentLength !== undefined
+    ) {
+      totalBytes = contentLength;
+    }
     throwIfAborted(signal);
   } catch (error) {
     await response.body?.cancel(error).catch(() => undefined);
@@ -233,12 +253,26 @@ export async function readBoundedArtifactContent(
   const chunks: BlobPart[] = [];
   const digest = sha256.create();
   let receivedBytes = 0;
+  const emitProgress = () => {
+    onProgress?.({
+      loadedBytes: receivedBytes,
+      phase: "downloading",
+      progress:
+        totalBytes === undefined
+          ? undefined
+          : totalBytes === 0
+            ? 1
+            : Math.min(1, receivedBytes / totalBytes),
+      totalBytes,
+    });
+  };
   const cancelReader = () => {
     void reader.cancel(signal.reason).catch(() => undefined);
   };
   signal.addEventListener("abort", cancelReader, { once: true });
 
   try {
+    emitProgress();
     while (true) {
       throwIfAborted(signal);
       const chunk = await reader.read();
@@ -265,8 +299,12 @@ export async function readBoundedArtifactContent(
 
       digest.update(chunk.value);
       chunks.push(chunk.value);
+      emitProgress();
     }
     throwIfAborted(signal);
+  } catch (error) {
+    await reader.cancel(error).catch(() => undefined);
+    throw error;
   } finally {
     signal.removeEventListener("abort", cancelReader);
     reader.releaseLock();
@@ -349,9 +387,9 @@ function parseContentRange(header: string | null) {
 function validateContentLength(
   header: string | null,
   expectedSizeBytes: number | undefined,
-) {
+): number | undefined {
   if (header === null) {
-    return;
+    return undefined;
   }
   if (!/^\d+$/.test(header.trim())) {
     throw new Error(translate(fileTransferMessages.invalidContentLength));
@@ -371,6 +409,7 @@ function validateContentLength(
   if (expectedSizeBytes !== undefined && contentLength !== expectedSizeBytes) {
     throwVersionSizeMismatch();
   }
+  return contentLength;
 }
 
 function throwVersionSizeMismatch(): never {
