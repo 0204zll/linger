@@ -929,8 +929,17 @@ export class ContextExecutor<TRuntimeSettings> {
         this.#host.owns(this) &&
         !this.isBusy() &&
         !this.#activeTransitions.has("activate")
-      )
-        await this.requestSuspend();
+      ) {
+        await this.#features?.flush();
+        if (
+          this.#host.owns(this) &&
+          !this.#stopped &&
+          !this.isBusy() &&
+          !this.#activeTransitions.has("activate")
+        ) {
+          await this.requestSuspend();
+        }
+      }
     });
   }
 
@@ -1093,7 +1102,7 @@ export class ContextExecutor<TRuntimeSettings> {
         this.#host.clearLazyRestore(this.ref);
         this.#status = "suspended";
         this.#contextLogger.log("info", "idle_suspend.lazy_restore_suspended");
-        await this.#commitIdleSuspend();
+        await this.#commitIdleSuspend(false);
         return;
       }
       if (
@@ -1177,7 +1186,7 @@ export class ContextExecutor<TRuntimeSettings> {
         ) {
           return;
         }
-        await this.#commitIdleSuspend();
+        await this.#commitIdleSuspend(wasUnusedPreparation);
         return;
       }
       if (result.retryAfterMs !== undefined) {
@@ -1189,7 +1198,18 @@ export class ContextExecutor<TRuntimeSettings> {
     });
   }
 
-  async #commitIdleSuspend(): Promise<void> {
+  async #commitIdleSuspend(wasUnusedPreparation: boolean): Promise<void> {
+    await this.#features?.flush();
+    if (
+      !this.#host.holds(this) ||
+      this.#stopped ||
+      this.#status !== "suspended" ||
+      this.isBusy() ||
+      this.#activeTransitions.has("activate") ||
+      (wasUnusedPreparation && this.#preparation === null)
+    ) {
+      return;
+    }
     this.#preparation = null;
     this.#targetResidency = "suspended";
     await this.#host.persistTargetResidency(this.ref, "suspended");
@@ -1505,6 +1525,11 @@ export class ContextExecutor<TRuntimeSettings> {
       )
         failures.push(this.#activationCleanupFailure);
       try {
+        await this.#features?.flush();
+      } catch (error) {
+        failures.push(error);
+      }
+      try {
         await this.#state?.close();
       } catch (error) {
         failures.push(error);
@@ -1532,7 +1557,15 @@ export class ContextExecutor<TRuntimeSettings> {
   async #discardStaleRuntimeSession(): Promise<void> {
     const state = this.#requireState();
     if (!state.discardStaleRuntimeSession) return;
-    await state.discardStaleRuntimeSession();
+    if (
+      await state.discardStaleRuntimeSession({
+        onBeforeClear: async () => {
+          await this.#features?.flush();
+        },
+      })
+    ) {
+      this.#features?.onSessionCleared();
+    }
   }
 
   /** Cancels an in-flight or later activation; a permanent stop follows. */
@@ -1843,7 +1876,10 @@ export class ContextExecutor<TRuntimeSettings> {
         !activated.executionResources &&
         savedResources
       ) {
-        await state.clearRuntimeSession();
+        await this.#features?.flush();
+        if (await state.clearRuntimeSession()) {
+          this.#features?.onSessionCleared();
+        }
       }
       activationSettled = true;
       if (signal.aborted || this.#stopped) throw new ActivationCancelledError();
@@ -1962,6 +1998,8 @@ export class ContextExecutor<TRuntimeSettings> {
           }
           this.#sessionRecoveredRunIds.add(runId);
         },
+        onBeforeSessionClear: () =>
+          this.#features?.flush() ?? Promise.resolve(),
         onSessionRecoveryRequested: (runId, reason, hadPriorProgress) =>
           this.#restartRuntimeForSessionRecovery(
             activeRuntime,
@@ -2133,6 +2171,7 @@ export class ContextExecutor<TRuntimeSettings> {
     reason: "session_not_found" | "context_too_long",
     hadPriorProgress: boolean,
   ): void {
+    this.#features?.onSessionCleared();
     if (this.#sessionRecoveredRunIds.size >= 256) {
       this.#sessionRecoveredRunIds.clear();
     }

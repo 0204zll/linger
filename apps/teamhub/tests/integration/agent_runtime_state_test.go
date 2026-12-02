@@ -2341,3 +2341,92 @@ func TestAgentRuntimeStatusOpensQueuedRunAndPeeksNextClaimableRun(t *testing.T) 
 		t.Fatalf("open queued status under stale epoch err = %v, want ErrFenced", err)
 	}
 }
+
+func TestAgentRuntimeCompactionStateSessionFencingAndClear(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	env := newRuntimeStateTestEnv(t)
+	configurationRevision := activeRuntimeConfigurationRevision(t, env.pool)
+
+	session, err := env.service.CheckpointRuntimeSession(t.Context(), agentruntimestate.CheckpointSessionInput{
+		ContextKey: env.contextKey, Epoch: env.epoch,
+		Checkpoint: runtimeSessionCheckpoint(0, configurationRevision, "thread-compaction"),
+	})
+	if err != nil {
+		t.Fatalf("checkpoint initial session: %v", err)
+	}
+	periodStart := int64(1000)
+	lastRun := int64(2000)
+	msgID := "msg-compacted-1"
+	revOne := session.Revision
+	updated, err := env.service.SetContextCompactionState(t.Context(), agentruntimestate.SetContextCompactionStateInput{
+		ContextKey:              env.contextKey,
+		Epoch:                   env.epoch,
+		ExpectedSessionRevision: &revOne,
+		CompactionState: &agentruntimestate.CompactionState{
+			SucceededRuns:     1,
+			PeriodStartedAtMs: &periodStart,
+			LastRunAtMs:       &lastRun,
+			NoticePending:     true,
+			NoticeMessageID:   &msgID,
+		},
+	})
+	if err != nil || !updated {
+		t.Fatalf("SetContextCompactionState updated=%v err=%v", updated, err)
+	}
+
+	got, err := env.service.GetContext(t.Context(), env.contextKey)
+	if err != nil {
+		t.Fatalf("GetContext: %v", err)
+	}
+	if got.CompactionState == nil ||
+		got.CompactionState.SucceededRuns != 1 ||
+		!got.CompactionState.NoticePending ||
+		got.CompactionState.NoticeMessageID == nil ||
+		*got.CompactionState.NoticeMessageID != msgID {
+		t.Fatalf("unexpected persisted CompactionState: %+v", got.CompactionState)
+	}
+
+	staleRev := int64(99)
+	if _, err := env.service.SetContextCompactionState(t.Context(), agentruntimestate.SetContextCompactionStateInput{
+		ContextKey:              env.contextKey,
+		Epoch:                   env.epoch,
+		ExpectedSessionRevision: &staleRev,
+		CompactionState:         &agentruntimestate.CompactionState{SucceededRuns: 2, NoticePending: false},
+	}); !errors.Is(err, agentruntimestate.ErrConflict) {
+		t.Fatalf("stale expected_session_revision err=%v, want ErrConflict", err)
+	}
+
+	cleared, err := env.service.ClearRuntimeSession(t.Context(), agentruntimestate.ClearRuntimeSessionInput{
+		ContextKey:            env.contextKey,
+		Epoch:                 env.epoch,
+		ConfigurationRevision: configurationRevision,
+		RecoveryReason:        "session_not_found",
+	})
+	if err != nil || !cleared.Cleared {
+		t.Fatalf("ClearRuntimeSession cleared=%+v err=%v", cleared, err)
+	}
+
+	afterClear, err := env.service.GetContext(t.Context(), env.contextKey)
+	if err != nil {
+		t.Fatalf("GetContext after clear: %v", err)
+	}
+	if afterClear.CompactionState != nil {
+		t.Fatalf("CompactionState after ClearRuntimeSession = %+v, want nil", afterClear.CompactionState)
+	}
+
+	if _, err := env.service.SetContextCompactionState(t.Context(), agentruntimestate.SetContextCompactionStateInput{
+		ContextKey:              env.contextKey,
+		Epoch:                   env.epoch,
+		ExpectedSessionRevision: &revOne,
+		CompactionState:         &agentruntimestate.CompactionState{SucceededRuns: 3, NoticePending: false},
+	}); !errors.Is(err, agentruntimestate.ErrConflict) {
+		t.Fatalf("post-clear write with old expected_session_revision err=%v, want ErrConflict", err)
+	}
+	afterRejected, err := env.service.GetContext(t.Context(), env.contextKey)
+	if err != nil {
+		t.Fatalf("GetContext after rejected write: %v", err)
+	}
+	if afterRejected.CompactionState != nil {
+		t.Fatalf("CompactionState after rejected post-clear write = %+v, want nil", afterRejected.CompactionState)
+	}
+}

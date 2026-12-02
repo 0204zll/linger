@@ -65,7 +65,10 @@ import {
   createTeamHubContextRuntimeState,
   readRuntimeSessionCheckpoint,
 } from "./context-runtime-state.js";
-import { TeamHubExecutionContextStore } from "./context-store.js";
+import {
+  TeamHubExecutionContextStore,
+  toWireCompactionState,
+} from "./context-store.js";
 import { createTeamHubGhostStore } from "./ghost-store.js";
 import {
   TeamHubRuntimeStateError,
@@ -80,6 +83,53 @@ import type { AgentIdentityResolver } from "./types.js";
 import type { GhostStore } from "./ghost.js";
 import { ExecutorRegistry } from "./registry.js";
 import { restoreRecentlyUsedContexts } from "./restart-restore.js";
+
+/** Per-Context latest Runtime Session revision tracker scoped to Meta Contexts. */
+export interface SessionRevisionTracker {
+  read(ref: Readonly<ExecutionContextRef>): string | undefined;
+  bindOwner(ref: Readonly<ExecutionContextRef>): {
+    readonly update: (revision: string) => void;
+    readonly release: () => void;
+  };
+  clear(): void;
+}
+
+/**
+ * Tracks Runtime Session revisions for Meta Contexts only, ensuring an older
+ * closing state instance cannot evict a newer instance bound to the same key.
+ */
+export function createSessionRevisionTracker(): SessionRevisionTracker {
+  const revisions = new Map<
+    string,
+    { readonly owner: symbol; readonly revision: string }
+  >();
+  return {
+    read: (ref) =>
+      ref.kind === "meta"
+        ? revisions.get(encodeExecutionContextRef(ref))?.revision
+        : undefined,
+    bindOwner: (ref) => {
+      if (ref.kind !== "meta") {
+        return { update: () => {}, release: () => {} };
+      }
+      const key = encodeExecutionContextRef(ref);
+      const owner = Symbol(key);
+      return {
+        update: (revision) => {
+          revisions.set(key, { owner, revision });
+        },
+        release: () => {
+          if (revisions.get(key)?.owner === owner) {
+            revisions.delete(key);
+          }
+        },
+      };
+    },
+    clear: () => {
+      revisions.clear();
+    },
+  };
+}
 
 /**
  * Reads the persisted native History of a Local placement without a live
@@ -440,14 +490,16 @@ export const createAgentManagerApplication = (
           logger: createAgentLogger({ component: "run-wake" }),
         })
       : undefined;
+  const sessionRevisions = createSessionRevisionTracker();
   const runtimeStateFactory: ContextRuntimeStateFactory<LocalRuntimeSettings> =
     stateBackend.kind === "teamhub"
       ? async (
           input: Parameters<
             ContextRuntimeStateFactory<LocalRuntimeSettings>
           >[0],
-        ) =>
-          createTeamHubContextRuntimeState({
+        ) => {
+          const revisionBinding = sessionRevisions.bindOwner(input.ref);
+          return createTeamHubContextRuntimeState({
             client: stateBackend.client,
             ref: input.ref,
             configurationRevision: input.configurationRevision,
@@ -458,7 +510,19 @@ export const createAgentManagerApplication = (
               runtimeStateContextStore!.observeCommittedState(input.ref, state),
             trackOwnRevisionAdvance: () =>
               runtimeStateContextStore!.trackOwnRevisionAdvance(input.ref),
-          })
+            onSessionCleared: () =>
+              runtimeStateContextStore!.observeCompactionState(
+                input.ref,
+                undefined,
+              ),
+            ...(input.ref.kind === "meta"
+              ? {
+                  onSessionRevisionChanged: revisionBinding.update,
+                  onClose: revisionBinding.release,
+                }
+              : {}),
+          });
+        }
       : stateBackend.runtimeStateFactory;
   const memoryClient =
     stateBackend.kind === "teamhub" && options.teamhubFiles
@@ -522,7 +586,38 @@ export const createAgentManagerApplication = (
       // Compaction drops detail from the native context; only a deployment
       // that keeps extracting memory may compact.
       ...(agentMemoryServices && options.agentMemoryMaintenance
-        ? { contextRestart: {} }
+        ? {
+            contextRestart:
+              stateBackend.kind === "teamhub"
+                ? {
+                    readSessionRevision: (ref) => sessionRevisions.read(ref),
+                    persistState: async (
+                      ref,
+                      state,
+                      expectedSessionRevision,
+                    ) => {
+                      const compactionState = toWireCompactionState(state);
+                      await stateBackend.client.setContextCompactionState({
+                        context_key: encodeExecutionContextRef(ref),
+                        epoch: stateBackend.client.epoch,
+                        ...(expectedSessionRevision !== undefined
+                          ? {
+                              expected_session_revision:
+                                expectedSessionRevision,
+                            }
+                          : {}),
+                        ...(compactionState
+                          ? { compaction_state: compactionState }
+                          : {}),
+                      });
+                      runtimeStateContextStore?.observeCompactionState(
+                        ref,
+                        state,
+                      );
+                    },
+                  }
+                : {},
+          }
         : {}),
       userMemories,
       resolveUserMemory: async (agentId) =>
@@ -687,6 +782,7 @@ export const createAgentManagerApplication = (
       await agentMemoryServices?.close();
       unsubscribeLocalComputerReady?.();
       unsubscribeLocalComputerReady = undefined;
+      sessionRevisions.clear();
     },
     refreshRuntimeContext,
     prepareRuntimeContextForPresence: (contextKey) => {

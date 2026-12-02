@@ -193,7 +193,9 @@ export interface ContextRuntimeStatePort {
    * Runtime activation calls this; read-only inspection must not, so Debug
    * History keeps reading the last session until the Context runs again.
    */
-  discardStaleRuntimeSession?(): RuntimeStateAwaitable<boolean>;
+  discardStaleRuntimeSession?(options?: {
+    readonly onBeforeClear?: () => Promise<void>;
+  }): RuntimeStateAwaitable<boolean>;
   close(): RuntimeStateAwaitable<void>;
 }
 
@@ -342,6 +344,12 @@ export interface TeamHubContextRuntimeStateOptions {
    * without returning it; the result runs once that write committed.
    */
   readonly trackOwnRevisionAdvance?: () => () => void;
+  /** Called after a native Runtime Session clear commits on TeamHub. */
+  readonly onSessionCleared?: () => void;
+  /** Called whenever TeamHub Session state initializes, advances, or clears. */
+  readonly onSessionRevisionChanged?: (revision: string) => void;
+  /** Called once when this Runtime state port closes. */
+  readonly onClose?: () => void;
 }
 
 /**
@@ -371,6 +379,9 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
     | ((state: AcceptedContextState) => void)
     | undefined;
   readonly #trackOwnRevisionAdvance: (() => () => void) | undefined;
+  readonly #onSessionCleared: (() => void) | undefined;
+  readonly #onSessionRevisionChanged: ((revision: string) => void) | undefined;
+  readonly #onClose: (() => void) | undefined;
   #session: TeamHubRuntimeSession | null = null;
   #lastClearedSession: PreviousRuntimeSession | null = null;
   // Resources the Runtime loaded for its next turn; they reach TeamHub with
@@ -407,6 +418,14 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
     this.#epoch = options.client.epoch;
     this.#onInputCommitted = options.onInputCommitted;
     this.#trackOwnRevisionAdvance = options.trackOwnRevisionAdvance;
+    this.#onSessionCleared = options.onSessionCleared;
+    this.#onSessionRevisionChanged = options.onSessionRevisionChanged;
+    this.#onClose = options.onClose;
+  }
+
+  #setSession(session: TeamHubRuntimeSession | null): void {
+    this.#session = session;
+    this.#onSessionRevisionChanged?.(session?.revision ?? "0");
   }
 
   async initialize(): Promise<void> {
@@ -415,15 +434,17 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
       this.#refreshWorkState(),
       this.#client.getSession(this.#contextKey),
     ]);
-    this.#session = session.available ? (session.session ?? null) : null;
+    this.#setSession(session.available ? (session.session ?? null) : null);
   }
 
-  async discardStaleRuntimeSession(): Promise<boolean> {
+  async discardStaleRuntimeSession(options?: {
+    readonly onBeforeClear?: () => Promise<void>;
+  }): Promise<boolean> {
     this.#assertOpen();
     // Compatibility is a current server observation, never a cached Session or
     // provider claim. Failed reads leave the last checkpoint intact.
     const current = await this.#client.getSession(this.#contextKey);
-    this.#session = current.available ? (current.session ?? null) : null;
+    this.#setSession(current.available ? (current.session ?? null) : null);
     if (
       !this.#session ||
       this.#session.configuration_revision === this.#configurationRevision ||
@@ -433,6 +454,7 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
     ) {
       return false;
     }
+    await options?.onBeforeClear?.();
     const cleared = await this.#clearRuntimeSession(
       this.#configurationRevision,
     );
@@ -658,7 +680,7 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
           observedAtUnixMs: Date.now(),
         });
         if (result.session) {
-          this.#session = result.session;
+          this.#setSession(result.session);
           this.#pendingResources = undefined;
         }
         this.#acceptedAt.delete(runId);
@@ -880,7 +902,7 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
   async getRuntimeSession(): Promise<ProviderRuntimeSession> {
     this.#assertOpen();
     const result = await this.#client.getSession(this.#contextKey);
-    this.#session = result.available ? (result.session ?? null) : null;
+    this.#setSession(result.available ? (result.session ?? null) : null);
     return this.#session
       ? readRuntimeSessionCheckpoint(this.#session).nativeSession
       : null;
@@ -910,11 +932,13 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
     this.#assertOpen();
     const checkpoint = await this.#toCheckpoint(session, executionResources);
     const revisionAdvanced = this.#trackOwnRevisionAdvance?.();
-    this.#session = await this.#client.checkpointSession({
-      context_key: this.#contextKey,
-      epoch: this.#epoch,
-      checkpoint,
-    });
+    this.#setSession(
+      await this.#client.checkpointSession({
+        context_key: this.#contextKey,
+        epoch: this.#epoch,
+        checkpoint,
+      }),
+    );
     this.#pendingResources = undefined;
     revisionAdvanced?.();
   }
@@ -924,7 +948,7 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
   }): Promise<boolean> {
     if (options?.recoveryReason && !this.#session) {
       const current = await this.#client.getSession(this.#contextKey);
-      this.#session = current.available ? (current.session ?? null) : null;
+      this.#setSession(current.available ? (current.session ?? null) : null);
     }
     return this.#clearRuntimeSession(undefined, options?.recoveryReason);
   }
@@ -960,18 +984,21 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
     });
     if (result.cleared) {
       if (identity) this.#lastClearedSession = identity;
-      this.#session = null;
+      this.#setSession(null);
+      this.#onSessionCleared?.();
     }
     return result.cleared;
   }
 
   async close(): Promise<void> {
+    if (this.#closed) return;
     this.#closed = true;
     this.#acceptedAt.clear();
     this.#locallyQueuedRuns.clear();
     this.#nextQueuedRun = null;
     this.#externalQueuedPending = false;
     this.#terminalRecoveryStop.abort();
+    this.#onClose?.();
   }
 
   #recordAcceptedRun(runId: string): void {
@@ -985,7 +1012,7 @@ class TeamHubContextRuntimeState implements ContextRuntimeStatePort {
   ): Promise<RuntimeSessionCheckpoint> {
     if (!this.#session) {
       const current = await this.#client.getSession(this.#contextKey);
-      this.#session = current.available ? (current.session ?? null) : null;
+      this.#setSession(current.available ? (current.session ?? null) : null);
     }
     return this.#buildCheckpoint(session, executionResources);
   }

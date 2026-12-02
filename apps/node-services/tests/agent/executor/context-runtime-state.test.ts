@@ -768,7 +768,13 @@ describe("TeamHub Context Runtime state", () => {
           : null,
       );
 
-      await expect(state.discardStaleRuntimeSession!()).resolves.toBe(true);
+      const onBeforeClear = vi.fn(async () => {
+        expect(clearSession).not.toHaveBeenCalled();
+      });
+      await expect(
+        state.discardStaleRuntimeSession!({ onBeforeClear }),
+      ).resolves.toBe(true);
+      expect(onBeforeClear).toHaveBeenCalledTimes(1);
       expect(clearSession).toHaveBeenCalledWith({
         context_key: '["meta","agent-reviewer","room","room-1"]',
         epoch: client.epoch,
@@ -777,13 +783,36 @@ describe("TeamHub Context Runtime state", () => {
       });
       await expect(state.getRuntimeSession()).resolves.toBeNull();
       expect(await state.getExecutionResources()).toBeNull();
-      await expect(state.discardStaleRuntimeSession!()).resolves.toBe(false);
+      await expect(
+        state.discardStaleRuntimeSession!({ onBeforeClear }),
+      ).resolves.toBe(false);
+      expect(onBeforeClear).toHaveBeenCalledTimes(1);
       expect(clearSession).toHaveBeenCalledTimes(1);
       expect(state.hasPendingWork()).toBe(true);
       expect(state.hasQueuedRuns()).toBe(true);
       await state.close();
     },
   );
+
+  it("invokes onClose exactly once when TeamHubContextRuntimeState closes", async () => {
+    const onClose = vi.fn();
+    const state = await createTeamHubContextRuntimeState({
+      client: createTeamHubRuntimeStateClientFake({
+        getWorkState: async () => ({
+          has_queued_runs: false,
+          has_pending_work: false,
+        }),
+        getSession: async () => ({ available: false }),
+      }),
+      ref: { kind: "meta", agentId: "agent-reviewer", roomId: "room-1" },
+      configurationRevision: "1",
+      providerKind: "codex",
+      onClose,
+    });
+    await state.close();
+    await state.close();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 
   it.each(["codex", "claude"])(
     "preserves a cold %s Session after proven profile initialization and checkpoints the loaded revision",
@@ -1811,5 +1840,48 @@ describe("earliestInputReceivedAtMs", () => {
   it("is undefined when no input carries created_at", () => {
     expect(earliestInputReceivedAtMs([{}, {}])).toBeUndefined();
     expect(earliestInputReceivedAtMs([])).toBeUndefined();
+  });
+
+  it("notifies onSessionCleared only when clearSession clears a session", async () => {
+    const stored: RuntimeSession = {
+      expected_revision: "0",
+      provider_kind: "codex",
+      schema_version: "1",
+      session: { threadId: "thread-1" },
+      thread_id: "thread-1",
+      configuration_revision: "2",
+      revision: "1",
+      updated_at: "2026-10-14T00:00:00.000Z",
+    };
+    const onSessionCleared = vi.fn();
+    let clearedResult = false;
+    const clearSession = vi.fn(async () => ({ cleared: clearedResult }));
+    const client = createTeamHubRuntimeStateClientFake({
+      getContext: async () => context("active"),
+      getWorkState: async () => ({
+        has_pending_work: false,
+        has_queued_runs: false,
+      }),
+      getSession: async () => ({
+        available: true,
+        session: structuredClone(stored),
+      }),
+      clearSession,
+    });
+    const state = await createTeamHubContextRuntimeState({
+      client,
+      ref: { kind: "meta", agentId: "agent-reviewer", roomId: "room-1" },
+      configurationRevision: "2",
+      providerKind: "codex",
+      onSessionCleared,
+    });
+
+    await expect(state.clearRuntimeSession()).resolves.toBe(false);
+    expect(onSessionCleared).not.toHaveBeenCalled();
+
+    clearedResult = true;
+    await expect(state.clearRuntimeSession()).resolves.toBe(true);
+    expect(onSessionCleared).toHaveBeenCalledOnce();
+    await state.close();
   });
 });

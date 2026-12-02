@@ -8,6 +8,7 @@ import type {
 } from "../executor/types.js";
 import type { RuntimeViewMapping } from "../executor/workspace.js";
 import type {
+  ContextCompactionState,
   ExecutionContextRef,
   MetaRoomKind,
 } from "../executor/context-ref.js";
@@ -76,6 +77,8 @@ export interface FeatureContextView {
   readonly roomKind?: MetaRoomKind;
   /** Deployment capabilities from the Agent Runtime configuration. */
   readonly capabilities: readonly AgentCapability[];
+  /** Durable periodic compaction cycle progress hydrated from TeamHub Context state. */
+  readonly compactionState?: ContextCompactionState;
 }
 
 /**
@@ -147,6 +150,8 @@ export interface FeatureContext extends BoundFeatureContext {
 /** A Context-authorized source handle returned by onContextBound. */
 export interface ContextBoundSource {
   stop(): Promise<void>;
+  /** Wait for any already-scheduled durable state writes before Context suspension. */
+  flush?(): Promise<void>;
 }
 
 /** How this Context instance was materialized. */
@@ -351,6 +356,8 @@ export interface ContextFeatureHandlers {
   ): MaintenanceAction | null;
   /** Observation of one maintenance action; errors isolated per feature. */
   onMaintenance?(context: BoundFeatureContext, event: MaintenanceEvent): void;
+  /** Observation that the native Runtime Session was cleared; errors isolated per feature. */
+  onSessionCleared?(context: BoundFeatureContext): void;
 }
 
 /** Facts available during one Runtime activation. */

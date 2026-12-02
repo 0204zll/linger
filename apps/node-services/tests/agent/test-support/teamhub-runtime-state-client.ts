@@ -132,6 +132,23 @@ export const createInMemoryTeamHubRuntimeState = (
       contexts.set(body.context_key, updated);
       return structuredClone(updated);
     },
+    async setContextCompactionState(body) {
+      const current = requireContext(contexts, body.context_key);
+      if (body.expected_session_revision !== undefined) {
+        const sessionRevision = sessions.get(body.context_key)?.revision ?? "0";
+        if (sessionRevision !== body.expected_session_revision) {
+          throw conflict("Runtime session revision conflict");
+        }
+      }
+      const updated: RuntimeContext = { ...current };
+      if (body.compaction_state) {
+        updated.compaction_state = structuredClone(body.compaction_state);
+      } else {
+        delete updated.compaction_state;
+      }
+      contexts.set(body.context_key, updated);
+      return { success: true };
+    },
     async deleteContext(body) {
       const current = requireContext(contexts, body.context_key);
       requireRevision(current, body.expected_revision);

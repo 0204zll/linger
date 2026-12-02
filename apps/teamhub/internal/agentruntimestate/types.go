@@ -52,6 +52,17 @@ type Context struct {
 	// SharedTaskScope names the shared Task directory this Context reads
 	// (Room Meta) or writes (alter_ego of a Meta-coordinated Task).
 	SharedTaskScope *SharedTaskScope `json:"shared_task_scope,omitempty"`
+	// CompactionState holds durable periodic compaction progress when persisted.
+	CompactionState *CompactionState `json:"compaction_state,omitempty"`
+}
+
+// CompactionState records durable periodic compaction cycle progress for an Execution Context.
+type CompactionState struct {
+	SucceededRuns     int     `json:"succeeded_runs"`
+	PeriodStartedAtMs *int64  `json:"period_started_at_ms,omitempty"`
+	LastRunAtMs       *int64  `json:"last_run_at_ms,omitempty"`
+	NoticePending     bool    `json:"notice_pending"`
+	NoticeMessageID   *string `json:"notice_message_id,omitempty"`
 }
 
 type SharedTaskScope struct {
@@ -90,6 +101,14 @@ type SetContextResidencyInput struct {
 	ContextKey       string `json:"context_key"`
 	ExpectedRevision int64  `json:"expected_revision"`
 	TargetResidency  string `json:"target_residency"`
+}
+
+// SetContextCompactionStateInput replaces or clears periodic compaction state for an Execution Context.
+type SetContextCompactionStateInput struct {
+	ContextKey              string           `json:"context_key"`
+	Epoch                   string           `json:"epoch"`
+	CompactionState         *CompactionState `json:"compaction_state,omitempty"`
+	ExpectedSessionRevision *int64           `json:"expected_session_revision,omitempty"`
 }
 
 type DeleteContextInput struct {

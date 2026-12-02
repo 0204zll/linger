@@ -72,7 +72,16 @@ class InMemoryExecutionContextStore implements ExecutionContextStore {
         ...(existing.roomKind === undefined
           ? {}
           : { roomKind: existing.roomKind }),
+        ...(existing.sharedTaskScope === undefined
+          ? {}
+          : { sharedTaskScope: existing.sharedTaskScope }),
         targetResidency,
+        ...(existing.terminalReason === undefined
+          ? {}
+          : { terminalReason: existing.terminalReason }),
+        ...(existing.compactionState === undefined
+          ? {}
+          : { compactionState: existing.compactionState }),
       }),
     );
     return "updated";
@@ -113,7 +122,16 @@ const cloneRecord = (
 ): ExecutionContextRecord => ({
   ref: Object.freeze({ ...record.ref }),
   ...(record.roomKind === undefined ? {} : { roomKind: record.roomKind }),
+  ...(record.sharedTaskScope === undefined
+    ? {}
+    : { sharedTaskScope: record.sharedTaskScope }),
   targetResidency: record.targetResidency,
+  ...(record.terminalReason === undefined
+    ? {}
+    : { terminalReason: record.terminalReason }),
+  ...(record.compactionState === undefined
+    ? {}
+    : { compactionState: Object.freeze({ ...record.compactionState }) }),
 });
 
 const assertResidency = (value: ContextTargetResidency): void => {

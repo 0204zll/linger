@@ -356,6 +356,19 @@ take precedence.
   (`FIRST_ANTIGRAVITY_SESSION_COMPACTION_COMPUTER_VERSION`), because Computers
   on 0.65.0 and earlier reject `"antigravity"` in `SessionCompact.runtime_type`
   and close the connection.
+- `context-restart` durable compaction lifecycle: `succeeded_runs`,
+  `period_started_at_ms`, `last_run_at_ms`, `notice_pending`, and
+  `notice_message_id` persist on TeamHub `agent_execution_contexts.compaction_state`
+  without bumping `state_revision`, hydrating synchronously from the already-loaded
+  Context record so `user message -> provider_ready` adds zero network round
+  trips. State survives 20-minute `idle_suspend` and Agent Service restarts
+  (`IDLE_TIMER` restores remaining future delay on Context bind), retries a
+  failed write on `flush()` before maintenance suspend, idle teardown (which
+  rechecks ownership and pending activations after `flush()`), shutdown close
+  (`ContextExecutor.stop()` before Runtime state closes), or stale-session clears
+  (`onBeforeClear` / `onBeforeSessionClear`, only when clearing), fences compaction
+  writes with `epoch` and Meta `expected_session_revision`, and resets atomically
+  when the native Runtime Session is cleared.
 - `antigravity_history` in `runner.welcome`'s `service_features` is advertised
   to every Computer (a Daemon ignores an unknown feature); only a Daemon that
   sees it returns `antigravity_transcript` history inspection results. Agent

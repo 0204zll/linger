@@ -307,6 +307,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/agent-runtime/contexts/compaction": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Persist durable periodic compaction cycle state for an Execution Context. */
+    post: operations["setAgentExecutionContextCompactionState"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/agent-runtime/contexts/delete": {
     parameters: {
       query?: never;
@@ -2028,6 +2045,15 @@ export interface components {
       role: "meta" | "alter_ego";
       task_id?: components["schemas"]["Id"];
     };
+    AgentRuntimeCompactionState: {
+      succeeded_runs: number;
+      /** Format: int64 */
+      period_started_at_ms?: number;
+      /** Format: int64 */
+      last_run_at_ms?: number;
+      notice_pending: boolean;
+      notice_message_id?: string;
+    };
     AgentExecutionContext: {
       ref: components["schemas"]["AgentRuntimeContextRef"];
       context_key: components["schemas"]["AgentRuntimeContextKey"];
@@ -2049,6 +2075,7 @@ export interface components {
       /** @description The Room membership a Room-bound Meta Context is bound to. A new membership rebinds the Context; the Agent Service restarts what it prepared under the previous one. */
       membership_epoch_id?: string;
       shared_task_scope?: components["schemas"]["AgentRuntimeSharedTaskScope"];
+      compaction_state?: components["schemas"]["AgentRuntimeCompactionState"];
     };
     AgentRuntimeDeletionSnapshot: {
       agent_id: components["schemas"]["Id"];
@@ -2093,6 +2120,17 @@ export interface components {
       /** @enum {string} */
       target_residency: "active" | "suspended";
     };
+    /** @description The epoch a starting Agent Service process opened. Every Runtime write names it; a write naming an earlier epoch is rejected with CONTEXT_FENCED. */
+    AgentServiceEpoch: string;
+    SetAgentExecutionContextCompactionStateRequest: {
+      context_key: components["schemas"]["AgentRuntimeContextKey"];
+      epoch: components["schemas"]["AgentServiceEpoch"];
+      expected_session_revision?: components["schemas"]["AgentRuntimeInt64"];
+      compaction_state?: components["schemas"]["AgentRuntimeCompactionState"];
+    };
+    AgentRuntimeSuccessResult: {
+      success: boolean;
+    };
     DeleteAgentExecutionContextRequest: {
       context_key: components["schemas"]["AgentRuntimeContextKey"];
       expected_revision: components["schemas"]["AgentRuntimePositiveInt64"];
@@ -2100,8 +2138,6 @@ export interface components {
     AgentRuntimeDeletedResult: {
       deleted: boolean;
     };
-    /** @description The epoch a starting Agent Service process opened. Every Runtime write names it; a write naming an earlier epoch is rejected with CONTEXT_FENCED. */
-    AgentServiceEpoch: string;
     StartAgentServiceEpochRequest: {
       epoch: components["schemas"]["AgentServiceEpoch"];
     };
@@ -2241,9 +2277,6 @@ export interface components {
       context_key: components["schemas"]["AgentRuntimeContextKey"];
       epoch: components["schemas"]["AgentServiceEpoch"];
       run_id: string;
-    };
-    AgentRuntimeSuccessResult: {
-      success: boolean;
     };
     /** @description Public classified failure; contains no credentials, raw secrets, or task input. Each code is set where the failure is observed, from structured signals only. detail is an optional redacted, single-line diagnostic summary for Activity display. model_unavailable means the model service refused the selected model for the Runtime's account, so the Agent needs another model or another sign-in. model_not_offered means the Agent's Computer does not offer the selected model for its Runtime, or the model does not support the selected reasoning effort, so the Runtime could not start; the Agent needs a model and reasoning effort that Computer offers. local_model_unavailable means the Agent's Computer could not load the Agent's local model (not enough free memory, not fully downloaded, or loading took too long), so the Runtime did not start; the person can manage it on the Computer's Models page or choose another model. model_gateway_unavailable means the Agent's Computer could not start or reach its local model gateway (such as Bifrost for BYOK), so the Runtime did not start; the person can check the Computer's Models page or Local Computer diagnostics before retrying. context_too_long means the conversation no longer fits the model's context window. model_service_error means the model service reported a server-side error. timeout means the Runtime hit its local execution deadline. execution_outcome_unknown means a command was dispatched but no validated exit was observed before unexpected transport or Runtime failure. Intentional cancellation, authorization loss or unavailability, and normal retirement do not create this classification. Authorization loss or unavailability includes explicit revocation, authorization checks that fail or time out, and authorization expiry. This code does not currently cover unknown effects caused by control-plane disconnection. It remains a failed Run and must not be automatically replayed; verify its effects before starting another Run. reply_undelivered means a Room Run finished while a Human who mentioned the Agent waited for its reply, every message write the Agent tried to post failed, and no reply reached the Room. reply_not_sent means a Room Run finished while a Human who mentioned the Agent waited for its reply and no reply reached the Room without any failed message write attempt (for instance, the Runtime ended the turn in text nobody sees, which is not posted for it). interrupted means the Run stopped before it finished for a reason other than a user cancellation, such as a restart or a Runner stopped on its Computer; part of its work may have taken effect and it is not replayed. computer_unavailable means the Agent's Computer could not run it: the Computer is unreachable, the Agent's Runner is stopped there, or the Runtime is not enabled. cleanup_unconfirmed means the Runtime process could not be confirmed stopped. response_too_large means the reply exceeded the Room's size limit. unclassified means no structured signal identified the cause. runtime_type is present when the failure belongs to a selected Runtime; it is absent for failures the Agent Service or TeamHub observes without one. */
     AgentRuntimeExecutionFailure: {
@@ -4480,6 +4513,35 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["AgentExecutionContext"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      404: components["responses"]["NotFound"];
+      409: components["responses"]["Conflict"];
+      500: components["responses"]["InternalError"];
+    };
+  };
+  setAgentExecutionContextCompactionState: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["SetAgentExecutionContextCompactionStateRequest"];
+      };
+    };
+    responses: {
+      /** @description Compaction state persisted. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AgentRuntimeSuccessResult"];
         };
       };
       400: components["responses"]["BadRequest"];

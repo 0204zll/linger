@@ -20,6 +20,7 @@ func (a *App) agentServiceRoutes() []contractRoute {
 		route(http.MethodGet, "/v0/agent-runtime/context", teamhubinternal.GetAgentExecutionContextParams{}, agentService, a.getAgentExecutionContext),
 		route(http.MethodGet, "/v0/agent-runtime/contexts", teamhubinternal.ListAgentExecutionContextsParams{}, agentService, a.listAgentExecutionContexts),
 		route(http.MethodPost, "/v0/agent-runtime/contexts", nil, agentService, a.ensureAgentExecutionContext),
+		route(http.MethodPost, "/v0/agent-runtime/contexts/compaction", nil, agentService, a.setAgentExecutionContextCompactionState),
 		route(http.MethodPost, "/v0/agent-runtime/contexts/delete", nil, agentService, a.deleteAgentExecutionContext),
 		route(http.MethodPost, "/v0/agent-runtime/contexts/recently-used", nil, agentService, a.listRecentlyUsedAgentRuntimeContexts),
 		route(http.MethodPost, "/v0/agent-runtime/contexts/reconcile", nil, agentService, a.reconcileAgentExecutionContexts),

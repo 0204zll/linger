@@ -93,6 +93,10 @@ export interface TeamHubRuntimeStateClient {
     body: RuntimeStateSchemas["SetAgentExecutionContextResidencyRequest"],
     signal?: AbortSignal,
   ): Promise<RuntimeContext>;
+  setContextCompactionState(
+    body: RuntimeStateSchemas["SetAgentExecutionContextCompactionStateRequest"],
+    signal?: AbortSignal,
+  ): Promise<RuntimeStateSchemas["AgentRuntimeSuccessResult"]>;
   deleteContext(
     body: RuntimeStateSchemas["DeleteAgentExecutionContextRequest"],
     signal?: AbortSignal,
@@ -355,6 +359,11 @@ export const createTeamHubRuntimeStateClient = (
       ),
     setContextResidency: (body, signal) =>
       request<RuntimeContext>(raw.setContextResidency(body, signal), signal),
+    setContextCompactionState: (body, signal) =>
+      request<RuntimeStateSchemas["AgentRuntimeSuccessResult"]>(
+        raw.setContextCompactionState(body, signal),
+        signal,
+      ),
     deleteContext: (body, signal) =>
       request<RuntimeStateSchemas["AgentRuntimeDeletedResult"]>(
         raw.deleteContext(body, signal),
@@ -527,6 +536,7 @@ const REPEATABLE_POST_PATHS = [
   "/v0/agent-runtime/contexts",
   "/v0/agent-runtime/contexts/reconcile",
   "/v0/agent-runtime/contexts/residency",
+  "/v0/agent-runtime/contexts/compaction",
   "/v0/agent-runtime/contexts/delete",
   "/v0/agent-runtime/computer-daemon-identity/bind",
   "/v0/agent-runtime/local-runtime-registrations/observe",

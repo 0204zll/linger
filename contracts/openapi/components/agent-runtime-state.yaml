@@ -371,6 +371,32 @@ components:
             prepared under the previous one.
         shared_task_scope:
           $ref: "#/components/schemas/AgentRuntimeSharedTaskScope"
+        compaction_state:
+          $ref: "#/components/schemas/AgentRuntimeCompactionState"
+    AgentRuntimeCompactionState:
+      type: object
+      additionalProperties: false
+      required:
+        - succeeded_runs
+        - notice_pending
+      properties:
+        succeeded_runs:
+          type: integer
+          minimum: 0
+        period_started_at_ms:
+          type: integer
+          format: int64
+          minimum: 0
+        last_run_at_ms:
+          type: integer
+          format: int64
+          minimum: 0
+        notice_pending:
+          type: boolean
+        notice_message_id:
+          type: string
+          minLength: 1
+          maxLength: 1000
     AgentRuntimeSharedTaskScope:
       type: object
       additionalProperties: false
@@ -476,6 +502,19 @@ components:
         target_residency:
           type: string
           enum: [active, suspended]
+    SetAgentExecutionContextCompactionStateRequest:
+      type: object
+      additionalProperties: false
+      required: [context_key, epoch]
+      properties:
+        context_key:
+          $ref: "#/components/schemas/AgentRuntimeContextKey"
+        epoch:
+          $ref: "#/components/schemas/AgentServiceEpoch"
+        expected_session_revision:
+          $ref: "#/components/schemas/AgentRuntimeInt64"
+        compaction_state:
+          $ref: "#/components/schemas/AgentRuntimeCompactionState"
     DeleteAgentExecutionContextRequest:
       type: object
       additionalProperties: false

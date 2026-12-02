@@ -204,12 +204,21 @@ export type SharedTaskScope =
       readonly taskId: string;
     };
 
+export interface ContextCompactionState {
+  readonly succeededRuns: number;
+  readonly periodStartedAtMs?: number;
+  readonly lastRunAtMs?: number;
+  readonly noticePending: boolean;
+  readonly noticeMessageId?: string;
+}
+
 export interface ExecutionContextRecord {
   readonly ref: ExecutionContextRef;
   readonly roomKind?: MetaRoomKind;
   readonly sharedTaskScope?: SharedTaskScope;
   readonly targetResidency: ContextTargetResidency;
   readonly terminalReason?: "room_deleted" | "context_deleted";
+  readonly compactionState?: ContextCompactionState;
 }
 
 export interface EnsureExecutionContextResult {

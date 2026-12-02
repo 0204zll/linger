@@ -86,7 +86,9 @@ export async function createStandaloneExecutor<TRuntimeSettings>(input: {
     evaluateRunBeforeStop: async () => ({ decision: { action: "allow" } }),
     decideMaintenance: () => null,
     onMaintenance: () => undefined,
+    onSessionCleared: () => undefined,
     onTimer: () => undefined,
+    flush: async () => undefined,
     release: async () => undefined,
   };
   const executor = new ContextExecutor<TRuntimeSettings>({

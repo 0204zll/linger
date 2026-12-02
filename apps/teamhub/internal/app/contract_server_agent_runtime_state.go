@@ -115,6 +115,80 @@ func (a *App) setAgentExecutionContextResidency(c *gin.Context) {
 	c.JSON(http.StatusOK, response)
 }
 
+func (a *App) setAgentExecutionContextCompactionState(c *gin.Context) {
+	if a.agentRuntimeState == nil {
+		a.writeAgentRuntimeStateInternalError(c, "Agent Runtime State service is unavailable")
+		return
+	}
+	rawBody, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, agentRuntimeStateRequestMaxBytes))
+	if err != nil {
+		a.writeAgentRuntimeStateError(c, "decode Agent Runtime State request", agentruntimestate.ErrInvalid)
+		return
+	}
+	var request teamhubinternal.SetAgentExecutionContextCompactionStateRequest
+	if !a.decodeAgentRuntimeStateReader(c, bytes.NewReader(rawBody), &request) {
+		return
+	}
+	var expectedSessionRevision *int64
+	if request.ExpectedSessionRevision != nil {
+		parsed, ok := a.parseAgentRuntimeInt64(c, *request.ExpectedSessionRevision, false)
+		if !ok {
+			return
+		}
+		expectedSessionRevision = &parsed
+	}
+	var state *agentruntimestate.CompactionState
+	if request.CompactionState != nil {
+		if !hasRequiredCompactionStateFields(rawBody) {
+			a.writeAgentRuntimeStateError(c, "set Execution Context compaction state", agentruntimestate.ErrInvalid)
+			return
+		}
+		converted := agentruntimestate.CompactionState{
+			SucceededRuns: request.CompactionState.SucceededRuns,
+			NoticePending: request.CompactionState.NoticePending,
+		}
+		if request.CompactionState.PeriodStartedAtMs != nil {
+			periodStartedAtMs := *request.CompactionState.PeriodStartedAtMs
+			converted.PeriodStartedAtMs = &periodStartedAtMs
+		}
+		if request.CompactionState.LastRunAtMs != nil {
+			lastRunAtMs := *request.CompactionState.LastRunAtMs
+			converted.LastRunAtMs = &lastRunAtMs
+		}
+		if request.CompactionState.NoticeMessageId != nil {
+			noticeMessageID := *request.CompactionState.NoticeMessageId
+			converted.NoticeMessageID = &noticeMessageID
+		}
+		state = &converted
+	}
+	updated, err := a.agentRuntimeState.SetContextCompactionState(c.Request.Context(), agentruntimestate.SetContextCompactionStateInput{
+		ContextKey:              request.ContextKey,
+		Epoch:                   request.Epoch,
+		CompactionState:         state,
+		ExpectedSessionRevision: expectedSessionRevision,
+	})
+	if a.writeAgentRuntimeStateError(c, "set Execution Context compaction state", err) {
+		return
+	}
+	c.JSON(http.StatusOK, teamhubinternal.AgentRuntimeSuccessResult{Success: updated})
+}
+
+func hasRequiredCompactionStateFields(rawBody []byte) bool {
+	var envelope struct {
+		CompactionState map[string]json.RawMessage `json:"compaction_state"`
+	}
+	if err := json.Unmarshal(rawBody, &envelope); err != nil || envelope.CompactionState == nil {
+		return false
+	}
+	for _, key := range []string{"succeeded_runs", "notice_pending"} {
+		value, ok := envelope.CompactionState[key]
+		if !ok || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *App) deleteAgentExecutionContext(c *gin.Context) {
 	var request teamhubinternal.DeleteAgentExecutionContextRequest
 	if !a.decodeAgentRuntimeStateBody(c, &request) {
@@ -541,7 +615,11 @@ func (a *App) decodeAgentRuntimeStateBody(c *gin.Context, target any) bool {
 		return false
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, agentRuntimeStateRequestMaxBytes)
-	decoder := json.NewDecoder(c.Request.Body)
+	return a.decodeAgentRuntimeStateReader(c, c.Request.Body, target)
+}
+
+func (a *App) decodeAgentRuntimeStateReader(c *gin.Context, reader io.Reader, target any) bool {
+	decoder := json.NewDecoder(reader)
 	decoder.DisallowUnknownFields()
 	decoder.UseNumber()
 	if err := decoder.Decode(target); err != nil {
@@ -775,6 +853,25 @@ func agentExecutionContextToContract(value agentruntimestate.Context) (teamhubin
 		reason := teamhubinternal.AgentExecutionContextTerminalReason(value.TerminalReason)
 		result.TerminalReason = &reason
 		result.TerminatedAt = value.TerminatedAt
+	}
+	if state := value.CompactionState; state != nil {
+		compactionState := &teamhubinternal.AgentRuntimeCompactionState{
+			SucceededRuns: state.SucceededRuns,
+			NoticePending: state.NoticePending,
+		}
+		if state.PeriodStartedAtMs != nil {
+			periodStartedAtMs := *state.PeriodStartedAtMs
+			compactionState.PeriodStartedAtMs = &periodStartedAtMs
+		}
+		if state.LastRunAtMs != nil {
+			lastRunAtMs := *state.LastRunAtMs
+			compactionState.LastRunAtMs = &lastRunAtMs
+		}
+		if state.NoticeMessageID != nil {
+			noticeMessageID := *state.NoticeMessageID
+			compactionState.NoticeMessageId = &noticeMessageID
+		}
+		result.CompactionState = compactionState
 	}
 	return result, nil
 }

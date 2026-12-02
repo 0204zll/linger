@@ -256,6 +256,35 @@ setContextResidency:
       "500":
         $ref: "../components/common.yaml#/components/responses/InternalError"
 
+setContextCompactionState:
+  post:
+    tags: [Agent Runtime State]
+    operationId: setAgentExecutionContextCompactionState
+    summary: Persist durable periodic compaction cycle state for an Execution Context.
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "../components/agent-runtime-state.yaml#/components/schemas/SetAgentExecutionContextCompactionStateRequest"
+    responses:
+      "200":
+        description: Compaction state persisted.
+        content:
+          application/json:
+            schema:
+              $ref: "../components/agent-runtime-state.yaml#/components/schemas/AgentRuntimeSuccessResult"
+      "400":
+        $ref: "../components/common.yaml#/components/responses/BadRequest"
+      "401":
+        $ref: "../components/common.yaml#/components/responses/Unauthenticated"
+      "404":
+        $ref: "../components/common.yaml#/components/responses/NotFound"
+      "409":
+        $ref: "../components/common.yaml#/components/responses/Conflict"
+      "500":
+        $ref: "../components/common.yaml#/components/responses/InternalError"
+
 deleteContext:
   post:
     tags: [Agent Runtime State]

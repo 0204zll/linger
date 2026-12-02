@@ -30,9 +30,18 @@ import {
   type ContextRuntimeActivator,
   type ContextRuntimePreflightRequest,
 } from "../../../src/agent/executor/activation.js";
-import type { ExecutionContextRef } from "../../../src/agent/executor/context-ref.js";
+import type {
+  ContextCompactionState,
+  ExecutionContextRef,
+} from "../../../src/agent/executor/context-ref.js";
+import { createSessionRevisionTracker } from "../../../src/agent/executor/application.js";
 import { createInMemoryExecutionContextStore } from "../test-support/in-memory-execution-context-store.js";
-import { TeamHubRuntimeStateError } from "../../../src/agent/executor/teamhub-runtime-state-client.js";
+import {
+  TeamHubRuntimeStateError,
+  type RuntimeSession as TeamHubRuntimeSession,
+  type RuntimeSessionCheckpoint,
+  type TeamHubRuntimeStateClient,
+} from "../../../src/agent/executor/teamhub-runtime-state-client.js";
 import {
   createBuiltinAgentFeatures,
   type BuiltinAgentFeatures,
@@ -1309,6 +1318,514 @@ describe("ContextExecutor Runtime", () => {
       }
     },
   );
+
+  it("does not overwrite active residency when input arrives while flush awaits during idle suspend", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const provider = new RecordingProvider();
+    const harness = await createSeededHarness(provider);
+    const ghostStore = createInMemoryGhostStore<TestRuntime>();
+    const contextStore = createInMemoryExecutionContextStore();
+    const ref = {
+      kind: "meta",
+      agentId: "agent-1",
+      roomId: "room-flush-race",
+    } as const;
+    await ghostStore.insert({
+      agentId: "agent-1",
+      actorId: "actor-agent-1",
+      tenantId: "tenant-test",
+      revision: "1",
+      agent: harness.createOptions.agent,
+      runtime: harness.createOptions.runtime,
+      resources: harness.createOptions.resources,
+    });
+    await contextStore.ensure(ref, "suspended");
+    const flushEntered = deferred<void>();
+    const releaseFlush = deferred<void>();
+    let blockedFirstFlush = false;
+    const persistSpy = vi.spyOn(contextStore, "setTargetResidency");
+    const targets: RunWakeTarget[] = [];
+    const terminals: string[] = [];
+    const flushFeature = defineFeature({
+      id: "test-blocking-flush",
+      context: {
+        ports: { onContextBound: {} },
+        create: () => ({
+          onContextBound: () => ({
+            stop: async () => {},
+            flush: async () => {
+              if (blockedFirstFlush) return;
+              blockedFirstFlush = true;
+              flushEntered.resolve(undefined);
+              await releaseFlush.promise;
+            },
+          }),
+        }),
+      },
+    });
+    const baseFeatures = createBuiltinAgentFeatures({
+      services: {
+        logger: testFeatureLogger(),
+        runWakes: {
+          registerTarget(target) {
+            targets.push(target);
+            return { stop() {} };
+          },
+        },
+      },
+    });
+    const terminalRecorder = defineFeature({
+      id: "test-terminal-recorder",
+      context: {
+        ports: { onRunTerminal: {} },
+        create: () => ({
+          onRunTerminal: (_context, { terminal }) =>
+            terminals.push(terminal.type),
+        }),
+      },
+    });
+    const manager = new ExecutorRegistry<TestRuntime>({
+      ghostStore,
+      contextStore,
+      identityResolver: {
+        resolveIdentity: async () => ({
+          actorId: "actor-agent-1",
+          agentType: "general",
+          sponsor: { actorId: "human-1", displayName: "Test Owner" },
+        }),
+      },
+      executorServices: harness.services,
+      features: {
+        composeContext: (input) =>
+          composeContextFeatures({
+            context: input.context,
+            features: [
+              ...baseFeatures.contextDeclarations(input.host),
+              terminalRecorder,
+              flushFeature,
+            ],
+            mergeInputContribution: mergePromptInputContribution,
+          }),
+      },
+    });
+    try {
+      await manager.startContext(ref);
+      persistSpy.mockClear();
+
+      await vi.advanceTimersByTimeAsync(20 * 60_000);
+      await flushEntered.promise;
+
+      harness.state().queueInboxRun([
+        {
+          messageId: "flush-race-input",
+          rawMessage: "wake during flush",
+          segments: [{ type: "text", content: "wake during flush" }],
+        },
+      ]);
+      targets[0]!.wake("queued");
+      releaseFlush.resolve(undefined);
+
+      await eventually(() => expect(terminals).toEqual(["succeeded"]));
+      expect(persistSpy).not.toHaveBeenCalledWith(ref, "suspended");
+      expect(await manager.getContextStatus(ref)).toBe("active");
+      await expect(contextStore.get(ref)).resolves.toMatchObject({
+        targetResidency: "active",
+      });
+    } finally {
+      releaseFlush.resolve(undefined);
+      await manager.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("flushes features only when discardStaleRuntimeSession actually clears a stale session", async () => {
+    const provider = new RecordingProvider();
+    const harness = await createSeededHarness(provider);
+    const ghostStore = createInMemoryGhostStore<TestRuntime>();
+    const contextStore = createInMemoryExecutionContextStore();
+    const ref = {
+      kind: "meta",
+      agentId: "agent-1",
+      roomId: "room-stale-flush",
+    } as const;
+    await ghostStore.insert({
+      agentId: "agent-1",
+      actorId: "actor-agent-1",
+      tenantId: "tenant-test",
+      revision: "1",
+      agent: harness.createOptions.agent,
+      runtime: harness.createOptions.runtime,
+      resources: harness.createOptions.resources,
+    });
+    await contextStore.ensure(ref, "suspended");
+
+    let stale = false;
+    const events: string[] = [];
+    const flushSpy = vi.fn(async () => {
+      events.push("features.flush");
+    });
+    const sessionClearedSpy = vi.fn(() => {
+      events.push("features.onSessionCleared");
+    });
+    const discardCalls = vi.fn(async () => undefined);
+
+    const flushFeature = defineFeature({
+      id: "test-stale-flush-probe",
+      context: {
+        ports: { onContextBound: {}, onSessionCleared: {} },
+        create: () => ({
+          onContextBound: () => ({
+            stop: async () => {},
+            flush: flushSpy,
+          }),
+          onSessionCleared: sessionClearedSpy,
+        }),
+      },
+    });
+    const baseFeatures = createBuiltinAgentFeatures({
+      services: { logger: testFeatureLogger() },
+    });
+
+    const manager = new ExecutorRegistry<TestRuntime>({
+      ghostStore,
+      contextStore,
+      identityResolver: {
+        resolveIdentity: async () => ({
+          actorId: "actor-agent-1",
+          agentType: "general",
+          sponsor: { actorId: "human-1", displayName: "Test Owner" },
+        }),
+      },
+      executorServices: {
+        ...harness.services,
+        stateFactory: async (input) => {
+          const baseState = await harness.services.stateFactory(input);
+          Object.assign(baseState, {
+            discardStaleRuntimeSession: async (options?: {
+              readonly onBeforeClear?: () => Promise<void>;
+            }) => {
+              await discardCalls();
+              if (!stale) return false;
+              await options?.onBeforeClear?.();
+              events.push("state.clearSession");
+              return true;
+            },
+          });
+          return baseState;
+        },
+      },
+      features: {
+        composeContext: (input) =>
+          composeContextFeatures({
+            context: input.context,
+            features: [
+              ...baseFeatures.contextDeclarations(input.host),
+              flushFeature,
+            ],
+            mergeInputContribution: mergePromptInputContribution,
+          }),
+      },
+    });
+
+    try {
+      await manager.startContext(ref);
+      expect(discardCalls).toHaveBeenCalledTimes(1);
+      expect(flushSpy).not.toHaveBeenCalled();
+
+      await manager.suspendContext(ref);
+      stale = true;
+      await manager.startContext(ref);
+      expect(discardCalls).toHaveBeenCalledTimes(2);
+      expect(flushSpy).toHaveBeenCalledTimes(1);
+      expect(events).toEqual([
+        "features.flush",
+        "state.clearSession",
+        "features.onSessionCleared",
+      ]);
+    } finally {
+      await manager.close();
+    }
+  });
+
+  it("flushes conflicted compaction persists with the latest session revision before state close on shutdown", async () => {
+    const provider = new RecordingProvider();
+    let runCount = 0;
+    const run2Started = deferred<void>();
+    const releaseRun2 = deferred<void>();
+    vi.spyOn(provider, "startRun").mockImplementation(
+      async (_session, input, spec) => {
+        provider.inputs.push(input);
+        provider.startSpecs.push(spec);
+        runCount += 1;
+        const isSecondRun = runCount === 2;
+        if (isSecondRun) {
+          run2Started.resolve();
+        }
+        return {
+          events: emptyEvents(),
+          async wait() {
+            if (isSecondRun) {
+              await releaseRun2.promise;
+              throw new Error("run 2 failed");
+            }
+            return { finalResponse: "internal result only" };
+          },
+          cancel() {},
+        };
+      },
+    );
+
+    const harness = await createHarness(provider);
+    const ghostStore = createInMemoryGhostStore<TestRuntime>();
+    const contextStore = createInMemoryExecutionContextStore();
+    await ghostStore.insert({
+      agentId: "agent-1",
+      actorId: "actor-agent-1",
+      tenantId: "tenant-test",
+      revision: "1",
+      agent: harness.createOptions.agent,
+      runtime: harness.createOptions.runtime,
+      resources: harness.createOptions.resources,
+    });
+    await contextStore.ensure(metaRef, "active");
+
+    const sessionRevisions = createSessionRevisionTracker();
+    let nextSessionRevision = 0;
+    let storedSession: TeamHubRuntimeSession | undefined;
+    let nextRunSequence = 0;
+    let nextInputSequence = 0;
+    const queuedRuns: Array<{
+      readonly runId: string;
+      readonly inputs: Array<
+        Parameters<
+          TeamHubRuntimeStateClient["submitTrustedTurn"]
+        >[0]["inputs"][number] & {
+          readonly sequence: string;
+          readonly status: "handled";
+        }
+      >;
+    }> = [];
+    const finishedRunIds: string[] = [];
+    const runStatuses = new Map<
+      string,
+      "queued" | "running" | "succeeded" | "failed" | "canceled"
+    >();
+    const saveSession = (
+      checkpoint: RuntimeSessionCheckpoint,
+    ): TeamHubRuntimeSession => {
+      nextSessionRevision += 1;
+      storedSession = {
+        ...structuredClone(checkpoint),
+        revision: String(nextSessionRevision),
+        updated_at: "2026-10-14T00:00:00.000Z",
+      };
+      return structuredClone(storedSession);
+    };
+    const metaContextKey = JSON.stringify([
+      "meta",
+      metaRef.agentId,
+      "room",
+      "room-1",
+    ]);
+    const client = createTeamHubRuntimeStateClientFake({
+      getWorkState: async () => ({
+        has_queued_runs: queuedRuns.length > 0,
+        has_pending_work: queuedRuns.length > 0,
+      }),
+      getSession: async () =>
+        storedSession
+          ? { available: true, session: structuredClone(storedSession) }
+          : { available: false },
+      checkpointSession: async ({ checkpoint }) => saveSession(checkpoint),
+      submitTrustedTurn: async ({ inputs }) => {
+        const runId = `run-${++nextRunSequence}`;
+        queuedRuns.push({
+          runId,
+          inputs: inputs.map((input) => ({
+            ...structuredClone(input),
+            sequence: String(++nextInputSequence),
+            status: "handled" as const,
+          })),
+        });
+        runStatuses.set(runId, "queued");
+        return { run_id: runId, created: true };
+      },
+      getRun: async (_contextKey, runId) => ({
+        run_id: runId,
+        context_key: metaContextKey,
+        status: runStatuses.get(runId) ?? "running",
+        attempt_count: 1,
+        initial_input_ids: ["input-1"],
+        steer_input_ids: [],
+      }),
+      claimRun: async () => {
+        const next = queuedRuns.shift();
+        if (next) runStatuses.set(next.runId, "running");
+        return next
+          ? {
+              claimed: true,
+              run: {
+                run_id: next.runId,
+                attempt_count: 1,
+                inputs: next.inputs,
+                continues_context: storedSession !== undefined,
+              },
+            }
+          : { claimed: false };
+      },
+      finishRun: async ({ run_id, terminal, session }) => {
+        runStatuses.set(run_id, terminal.type);
+        finishedRunIds.push(run_id);
+        return {
+          run: {
+            run_id,
+            context_key: metaContextKey,
+            status: terminal.type,
+            attempt_count: 1,
+            initial_input_ids: ["input-1"],
+            steer_input_ids: [],
+          },
+          ...(session ? { session: saveSession(session) } : {}),
+        };
+      },
+    });
+
+    const persistAttempts: Array<{
+      readonly state: ContextCompactionState | undefined;
+      readonly expectedSessionRevision: string | undefined;
+      readonly trackedRevisionAtCall: string | undefined;
+    }> = [];
+    const persist1Failed = deferred<void>();
+    const earlyReleaseFlushChecked = deferred<void>();
+    const readRevisionCalls: Array<string | undefined> = [];
+    const baseLogger = testFeatureLogger();
+    const featureLogger = {
+      log(
+        level: Parameters<typeof baseLogger.log>[0],
+        event: string,
+        fields?: Parameters<typeof baseLogger.log>[2],
+      ) {
+        baseLogger.log(level, event, fields);
+        if (event === "context_restart.persist_failed") {
+          persist1Failed.resolve();
+        }
+      },
+      child() {
+        return featureLogger;
+      },
+    };
+    const features = createBuiltinAgentFeatures({
+      services: {
+        logger: featureLogger,
+        contextRestart: {
+          periodMs: 12 * 60 * 60 * 1000,
+          readSessionRevision: (ref) => {
+            const revision = sessionRevisions.read(ref);
+            readRevisionCalls.push(revision);
+            if (readRevisionCalls.length === 2) {
+              earlyReleaseFlushChecked.resolve();
+            }
+            return revision;
+          },
+          persistState: async (ref, state, expectedSessionRevision) => {
+            persistAttempts.push({
+              state,
+              expectedSessionRevision,
+              trackedRevisionAtCall: sessionRevisions.read(ref),
+            });
+            if (persistAttempts.length === 1) {
+              throw new TeamHubRuntimeStateError(
+                409,
+                "stale session revision",
+                "AGENT_RUNTIME_CONFLICT",
+                false,
+              );
+            }
+          },
+        },
+      },
+    });
+
+    const manager = new ExecutorRegistry<TestRuntime>({
+      ghostStore,
+      contextStore,
+      identityResolver: {
+        resolveIdentity: async () => ({
+          actorId: "actor-agent-1",
+          agentType: "general",
+          sponsor: { actorId: "human-1", displayName: "Test Owner" },
+        }),
+      },
+      executorServices: {
+        activator: harness.services.activator,
+        stateFactory: (input) => {
+          const sessionOwner = sessionRevisions.bindOwner(input.ref);
+          return createTeamHubContextRuntimeState({
+            client,
+            ref: input.ref,
+            configurationRevision: input.configurationRevision,
+            providerKind: "test",
+            onSessionRevisionChanged: (revision) =>
+              sessionOwner.update(revision),
+            onClose: () => sessionOwner.release(),
+          });
+        },
+      },
+      features,
+    });
+
+    let closed = false;
+    try {
+      await manager.restore();
+      const first = await manager.submitTrustedTurn({
+        target: metaRef,
+        messages: [message("compaction-run-1", "first succeeded run")],
+      });
+      await eventually(() => {
+        expect(finishedRunIds).toContain(first.agentRunRef);
+        expect(persistAttempts).toHaveLength(1);
+      });
+      await persist1Failed.promise;
+      expect(persistAttempts[0]).toMatchObject({
+        state: expect.objectContaining({ succeededRuns: 1 }),
+        expectedSessionRevision: "2",
+        trackedRevisionAtCall: "2",
+      });
+
+      const second = await manager.submitTrustedTurn({
+        target: metaRef,
+        messages: [message("compaction-run-2", "second failed run")],
+      });
+      await run2Started.promise;
+      expect(sessionRevisions.read(metaRef)).toBe("2");
+
+      // Start shutdown while Run 2 is still draining at revision "2" so
+      // features.release()'s early flush skips the 409 retry and only
+      // ContextExecutor.stop()'s pre-state.close() flush can retry at "3".
+      const closePromise = manager.close({ runGracePeriodMs: 5_000 });
+      await earlyReleaseFlushChecked.promise;
+      expect(sessionRevisions.read(metaRef)).toBe("2");
+      expect(persistAttempts).toHaveLength(1);
+
+      releaseRun2.resolve();
+      await closePromise;
+      closed = true;
+
+      expect(finishedRunIds).toContain(second.agentRunRef);
+      expect(sessionRevisions.read(metaRef)).toBeUndefined();
+      expect(persistAttempts).toHaveLength(2);
+      expect(persistAttempts[1]).toMatchObject({
+        state: expect.objectContaining({ succeededRuns: 1 }),
+        expectedSessionRevision: "3",
+        trackedRevisionAtCall: "3",
+      });
+    } finally {
+      releaseRun2.resolve();
+      if (!closed) {
+        await manager.close();
+      }
+    }
+  });
 
   it("hands a queued Message steer to the running Run that reads its Inbox, and runs the others next", async () => {
     const provider = new SteerRecordingProvider();

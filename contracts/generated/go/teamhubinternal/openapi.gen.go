@@ -2682,8 +2682,9 @@ type AgentEffectiveSkillSource string
 // AgentExecutionContext defines model for AgentExecutionContext.
 type AgentExecutionContext struct {
 	// AgentActorId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	AgentActorId Id                     `json:"agent_actor_id"`
-	ContextKey   AgentRuntimeContextKey `json:"context_key"`
+	AgentActorId    Id                           `json:"agent_actor_id"`
+	CompactionState *AgentRuntimeCompactionState `json:"compaction_state,omitempty"`
+	ContextKey      AgentRuntimeContextKey       `json:"context_key"`
 
 	// MembershipEpochId The Room membership a Room-bound Meta Context is bound to. A new membership rebinds the Context; the Agent Service restarts what it prepared under the previous one.
 	MembershipEpochId *string                `json:"membership_epoch_id,omitempty"`
@@ -2907,6 +2908,15 @@ type AgentRuntimeActivityUpdatedEvent struct {
 
 // AgentRuntimeCommandId defines model for AgentRuntimeCommandId.
 type AgentRuntimeCommandId = string
+
+// AgentRuntimeCompactionState defines model for AgentRuntimeCompactionState.
+type AgentRuntimeCompactionState struct {
+	LastRunAtMs       *int64  `json:"last_run_at_ms,omitempty"`
+	NoticeMessageId   *string `json:"notice_message_id,omitempty"`
+	NoticePending     bool    `json:"notice_pending"`
+	PeriodStartedAtMs *int64  `json:"period_started_at_ms,omitempty"`
+	SucceededRuns     int     `json:"succeeded_runs"`
+}
 
 // AgentRuntimeComputerDaemonId defines model for AgentRuntimeComputerDaemonId.
 type AgentRuntimeComputerDaemonId = string
@@ -4742,6 +4752,16 @@ type RuntimePermissionTranscriptEntry struct {
 // RuntimePermissionTranscriptEntryKind defines model for RuntimePermissionTranscriptEntry.Kind.
 type RuntimePermissionTranscriptEntryKind string
 
+// SetAgentExecutionContextCompactionStateRequest defines model for SetAgentExecutionContextCompactionStateRequest.
+type SetAgentExecutionContextCompactionStateRequest struct {
+	CompactionState *AgentRuntimeCompactionState `json:"compaction_state,omitempty"`
+	ContextKey      AgentRuntimeContextKey       `json:"context_key"`
+
+	// Epoch The epoch a starting Agent Service process opened. Every Runtime write names it; a write naming an earlier epoch is rejected with CONTEXT_FENCED.
+	Epoch                   AgentServiceEpoch  `json:"epoch"`
+	ExpectedSessionRevision *AgentRuntimeInt64 `json:"expected_session_revision,omitempty"`
+}
+
 // SetAgentExecutionContextResidencyRequest defines model for SetAgentExecutionContextResidencyRequest.
 type SetAgentExecutionContextResidencyRequest struct {
 	ContextKey       AgentRuntimeContextKey                                  `json:"context_key"`
@@ -5702,6 +5722,9 @@ type RecordAnotherMeBackgroundCallJSONRequestBody = RecordAnotherMeBackgroundCal
 
 // EnsureAgentExecutionContextJSONRequestBody defines body for EnsureAgentExecutionContext for application/json ContentType.
 type EnsureAgentExecutionContextJSONRequestBody = EnsureAgentExecutionContextRequest
+
+// SetAgentExecutionContextCompactionStateJSONRequestBody defines body for SetAgentExecutionContextCompactionState for application/json ContentType.
+type SetAgentExecutionContextCompactionStateJSONRequestBody = SetAgentExecutionContextCompactionStateRequest
 
 // DeleteAgentExecutionContextJSONRequestBody defines body for DeleteAgentExecutionContext for application/json ContentType.
 type DeleteAgentExecutionContextJSONRequestBody = DeleteAgentExecutionContextRequest

@@ -374,6 +374,126 @@ describe("TeamHub Execution Context store", () => {
       await store.close();
     }
   });
+
+  it("hydrates and updates compactionState without emitting rebind listeners", async () => {
+    const context = {
+      ...runtimeContext("active"),
+      compaction_state: {
+        succeeded_runs: 2,
+        period_started_at_ms: 1000,
+        last_run_at_ms: 2000,
+        notice_pending: true,
+      },
+    };
+    const store = await startedStore({
+      ensureContext: async () => ({ created: false, context }),
+    });
+    try {
+      const listener = vi.fn();
+      const unsubscribe = store.subscribe(listener);
+      const { record: loaded } = await store.ensure(roomRef, "active");
+      expect(loaded.compactionState).toEqual({
+        succeededRuns: 2,
+        periodStartedAtMs: 1000,
+        lastRunAtMs: 2000,
+        noticePending: true,
+      });
+
+      listener.mockClear();
+      store.observeCompactionState(roomRef, {
+        succeededRuns: 3,
+        periodStartedAtMs: 1000,
+        lastRunAtMs: 5000,
+        noticePending: false,
+      });
+      expect(listener).not.toHaveBeenCalled();
+      expect(store.cached(roomRef)?.compactionState).toEqual({
+        succeededRuns: 3,
+        periodStartedAtMs: 1000,
+        lastRunAtMs: 5000,
+        noticePending: false,
+      });
+      expect((await store.list())[0]?.compactionState).toEqual({
+        succeededRuns: 3,
+        periodStartedAtMs: 1000,
+        lastRunAtMs: 5000,
+        noticePending: false,
+      });
+
+      store.observeCompactionState(roomRef, undefined);
+      expect(listener).not.toHaveBeenCalled();
+      expect((await store.list())[0]?.compactionState).toBeUndefined();
+      unsubscribe();
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("preserves newer compactionState across stale in-flight get, ensure, and list reads", async () => {
+    let releaseGet!: (value: RuntimeContext) => void;
+    let releaseEnsure!: (value: {
+      created: boolean;
+      context: RuntimeContext;
+    }) => void;
+    let releaseList!: (value: RuntimeContext[]) => void;
+
+    const initialContext: RuntimeContext = {
+      ...runtimeContext("active"),
+      compaction_state: {
+        succeeded_runs: 1,
+        period_started_at_ms: 1000,
+        last_run_at_ms: 2000,
+        notice_pending: false,
+      },
+    };
+    const newerState = {
+      succeededRuns: 2,
+      periodStartedAtMs: 1000,
+      lastRunAtMs: 5000,
+      noticePending: true,
+      noticeMessageId: "msg-notice",
+    };
+
+    const store = await startedStore({
+      ensureContext: () =>
+        new Promise((resolve) => {
+          releaseEnsure = resolve;
+        }),
+      getContext: () =>
+        new Promise((resolve) => {
+          releaseGet = resolve;
+        }),
+      listContexts: () =>
+        new Promise((resolve) => {
+          releaseList = resolve;
+        }),
+    });
+
+    try {
+      const pendingEnsure = store.ensure(roomRef, "active");
+      const pendingGet = store.get(roomRef);
+      const pendingList = store.listByAgent("agent-reviewer");
+
+      store.observeCompactionState(roomRef, newerState);
+
+      releaseEnsure({
+        created: false,
+        context: structuredClone(initialContext),
+      });
+      releaseGet(structuredClone(initialContext));
+      releaseList([structuredClone(initialContext)]);
+
+      expect((await pendingEnsure).record.compactionState).toEqual(newerState);
+      expect((await pendingGet)?.compactionState).toEqual(newerState);
+      expect((await pendingList)[0]?.compactionState).toEqual(newerState);
+      expect(store.cached(roomRef)?.compactionState).toEqual(newerState);
+    } finally {
+      await store.close();
+      expect(() =>
+        store.observeCompactionState(roomRef, undefined),
+      ).not.toThrow();
+    }
+  });
 });
 
 const startedStore = async (

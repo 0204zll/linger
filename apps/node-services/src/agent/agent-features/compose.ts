@@ -86,6 +86,7 @@ export const assertValidFeatureCatalog = (
       "onRunBeforeStop",
       "decideMaintenance",
       "onMaintenance",
+      "onSessionCleared",
       "onTimer",
     ],
     activation: ["prepareRuntime"],
@@ -426,7 +427,10 @@ export interface ComposedContextFeatures {
    */
   decideMaintenance(trigger: MaintenanceTrigger): MaintenanceAction | null;
   onMaintenance(event: MaintenanceEvent): void;
+  onSessionCleared(): void;
   onTimer(name: string): void;
+  /** Wait for bound sources to settle pending durable state writes before suspend. */
+  flush(): Promise<void>;
   /**
    * Stop bound sources in reverse order. FeatureContext invalidation is owned
    * by the Manager; release only cleans up the resources this composition
@@ -481,6 +485,12 @@ export const composeContextFeatures = (input: {
   const boundSources: {
     feature: FeatureDeclaration;
     source: ContextBoundSource;
+  }[] = [];
+  // Retained past release() so shutdown flush() still drains persistence
+  // after stopBoundSources() stops wake sources.
+  const flushSources: {
+    feature: FeatureDeclaration;
+    flush: () => Promise<void>;
   }[] = [];
   let bindStarted = false;
   let releasePromise: Promise<void> | null = null;
@@ -595,8 +605,15 @@ export const composeContextFeatures = (input: {
               "Context feature binding lost the release race",
             );
           }
-          if (source) boundSources.push({ feature, source });
+          if (source) {
+            boundSources.push({ feature, source });
+            if (source.flush) {
+              const flushSource = source.flush.bind(source);
+              flushSources.push({ feature, flush: flushSource });
+            }
+          }
         } catch (error) {
+          flushSources.length = 0;
           const cleanupErrors = await stopBoundSources();
           throwAggregated(
             [error, ...cleanupErrors],
@@ -698,6 +715,27 @@ export const composeContextFeatures = (input: {
           handler(input.context, name);
         } catch (error) {
           isolated("feature.timer_failed")(feature, error);
+        }
+      }
+    },
+    onSessionCleared() {
+      for (const { feature, handler } of orderedHandlers(
+        bound,
+        "onSessionCleared",
+      )) {
+        try {
+          handler(boundContext);
+        } catch (error) {
+          isolated("feature.session_cleared_failed")(feature, error);
+        }
+      }
+    },
+    async flush() {
+      for (const { feature, flush } of flushSources) {
+        try {
+          await flush();
+        } catch (error) {
+          isolated("feature.flush_failed")(feature, error);
         }
       }
     },

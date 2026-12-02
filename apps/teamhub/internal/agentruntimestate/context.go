@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
 
@@ -528,6 +529,81 @@ func (s *Service) SetContextResidency(ctx context.Context, input SetContextResid
 	})
 }
 
+// SetContextCompactionState persists or clears periodic compaction cycle state for an Execution Context.
+func (s *Service) SetContextCompactionState(ctx context.Context, input SetContextCompactionStateInput) (bool, error) {
+	if err := validateSetContextCompactionStateInput(input); err != nil {
+		return false, err
+	}
+	var encoded []byte
+	if input.CompactionState != nil {
+		raw, err := json.Marshal(input.CompactionState)
+		if err != nil {
+			return false, err
+		}
+		encoded = raw
+	}
+	var expectedSessionRevision pgtype.Int8
+	if input.ExpectedSessionRevision != nil {
+		expectedSessionRevision = pgtype.Int8{Int64: *input.ExpectedSessionRevision, Valid: true}
+	}
+	return executeEpochTx(ctx, s, input.Epoch, func(ctx context.Context, _ pgx.Tx, queries *store.Queries) (bool, error) {
+		row, err := lockContext(ctx, queries, input.ContextKey)
+		if err != nil {
+			return false, err
+		}
+		if row.TerminalReason.Valid {
+			return false, ErrConflict
+		}
+		changed, err := queries.SetAgentExecutionContextCompactionState(ctx, store.SetAgentExecutionContextCompactionStateParams{
+			ContextKey:              input.ContextKey,
+			CompactionState:         encoded,
+			ExpectedSessionRevision: expectedSessionRevision,
+		})
+		if err != nil {
+			return false, err
+		}
+		if changed != 1 {
+			return false, ErrConflict
+		}
+		return true, nil
+	})
+}
+
+func validateSetContextCompactionStateInput(input SetContextCompactionStateInput) error {
+	if _, err := DecodeContextKey(input.ContextKey); err != nil || !validCompactionState(input.CompactionState) {
+		return ErrInvalid
+	}
+	if input.ExpectedSessionRevision != nil && *input.ExpectedSessionRevision < 0 {
+		return ErrInvalid
+	}
+	return nil
+}
+
+func validCompactionState(state *CompactionState) bool {
+	if state == nil {
+		return true
+	}
+	if state.SucceededRuns < 0 {
+		return false
+	}
+	if state.PeriodStartedAtMs != nil && *state.PeriodStartedAtMs < 0 {
+		return false
+	}
+	if state.LastRunAtMs != nil && *state.LastRunAtMs < 0 {
+		return false
+	}
+	if state.NoticeMessageID != nil {
+		if !state.NoticePending {
+			return false
+		}
+		trimmed := strings.TrimSpace(*state.NoticeMessageID)
+		if trimmed == "" || utf8.RuneCountInString(*state.NoticeMessageID) > 1000 {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Service) DeleteContext(ctx context.Context, input DeleteContextInput) (bool, error) {
 	if _, err := DecodeContextKey(input.ContextKey); err != nil || input.ExpectedRevision < 1 {
 		return false, ErrInvalid
@@ -692,6 +768,13 @@ func contextFromRowWithCoordinators(row contextRecord, coordinators map[taskCoor
 	}
 	if row.MembershipEpochID.Valid {
 		result.MembershipEpochID = row.MembershipEpochID.String
+	}
+	if len(row.CompactionState) > 0 {
+		var state CompactionState
+		if err := json.Unmarshal(row.CompactionState, &state); err != nil || !validCompactionState(&state) {
+			return Context{}, errors.New("stored Agent Execution Context compaction state is invalid")
+		}
+		result.CompactionState = &state
 	}
 	return result, nil
 }

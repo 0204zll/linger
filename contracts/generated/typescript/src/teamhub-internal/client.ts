@@ -21,6 +21,8 @@ export type EnsureAgentExecutionContextResult =
   components["schemas"]["EnsureAgentExecutionContextResult"];
 export type SetAgentExecutionContextResidencyRequest =
   components["schemas"]["SetAgentExecutionContextResidencyRequest"];
+export type SetAgentExecutionContextCompactionStateRequest =
+  components["schemas"]["SetAgentExecutionContextCompactionStateRequest"];
 export type DeleteAgentExecutionContextRequest =
   components["schemas"]["DeleteAgentExecutionContextRequest"];
 export type StartAgentServiceEpochRequest =
@@ -326,6 +328,10 @@ export function createTeamHubAgentRuntimeStateClient(options: {
       body: SetAgentExecutionContextResidencyRequest,
       signal?: AbortSignal,
     ) => post("contexts/residency", body, signal),
+    setContextCompactionState: (
+      body: SetAgentExecutionContextCompactionStateRequest,
+      signal?: AbortSignal,
+    ) => post("contexts/compaction", body, signal),
     deleteContext: (
       body: DeleteAgentExecutionContextRequest,
       signal?: AbortSignal,
