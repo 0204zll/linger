@@ -4579,6 +4579,14 @@ type RecordAgentLocalRunOperationRequest struct {
 	Usage *[]map[string]interface{} `json:"usage,omitempty"`
 }
 
+// RecordAgentRuntimeUsageTotalsRequest defines model for RecordAgentRuntimeUsageTotalsRequest.
+type RecordAgentRuntimeUsageTotalsRequest struct {
+	RuntimeType LocalRuntimeType `json:"runtime_type"`
+
+	// Usage Token and compaction usage entries to add to agent_usage_totals.
+	Usage []map[string]interface{} `json:"usage"`
+}
+
 // RecordAnotherMeBackgroundCallRequest defines model for RecordAnotherMeBackgroundCallRequest.
 type RecordAnotherMeBackgroundCallRequest struct {
 	// AgentActorId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
@@ -5769,6 +5777,9 @@ type EnqueueAgentRuntimeSteerJSONRequestBody = EnqueueAgentSteerRequest
 
 // SubmitAgentRuntimeTrustedTurnJSONRequestBody defines body for SubmitAgentRuntimeTrustedTurn for application/json ContentType.
 type SubmitAgentRuntimeTrustedTurnJSONRequestBody = SubmitAgentTrustedTurnRequest
+
+// RecordAgentRuntimeUsageTotalsJSONRequestBody defines body for RecordAgentRuntimeUsageTotals for application/json ContentType.
+type RecordAgentRuntimeUsageTotalsJSONRequestBody = RecordAgentRuntimeUsageTotalsRequest
 
 // CreateAgentWorkItemJSONRequestBody defines body for CreateAgentWorkItem for application/json ContentType.
 type CreateAgentWorkItemJSONRequestBody = AgentWorkItemCreateRequest

@@ -86,9 +86,13 @@ type CodexModelCall struct {
 // CodexModelAnswer is the final message of a session call and the token
 // usage of its one request.
 type CodexModelAnswer struct {
-	Text                       string
-	Model                      string
-	Input, CachedInput, Output int64
+	Text        string
+	Model       string
+	Input       int64
+	CachedInput int64
+	CacheWrite  int64
+	Output      int64
+	Reasoning   int64
 }
 
 // CodexModelSessions runs the model calls that name a session on one Codex
@@ -276,6 +280,8 @@ type codexModelServer struct {
 	transport *codexTransport
 	stderr    *errorTail
 	exited    chan struct{}
+	// onTurnStarted is an optional test hook invoked after turn/start returns.
+	onTurnStarted func()
 
 	mu    sync.Mutex
 	turns map[string]*codexModelTurn
@@ -421,7 +427,9 @@ func (s *codexModelServer) runTurn(ctx context.Context, threadID string, call Co
 	}
 	result, _, err := s.transport.call(ctx, "turn/start", params, 0, nil)
 	if err != nil {
-		return CodexModelAnswer{}, s.failure("codex turn/start failed", err)
+		answer := turn.usageSnapshot()
+		answer.Text = turn.partial()
+		return answer, s.failure("codex turn/start failed", err)
 	}
 	var started struct {
 		Turn struct {
@@ -429,6 +437,9 @@ func (s *codexModelServer) runTurn(ctx context.Context, threadID string, call Co
 		} `json:"turn"`
 	}
 	_ = json.Unmarshal(result, &started)
+	if s.onTurnStarted != nil {
+		s.onTurnStarted()
+	}
 	interrupt := func() {
 		if started.Turn.ID != "" {
 			interruptCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), codexModelSessionStopGrace)
@@ -442,7 +453,9 @@ func (s *codexModelServer) runTurn(ctx context.Context, threadID string, call Co
 		slog.Warn("runner.model.session", "phase", "output_limited", "thread_id", threadID,
 			"max_output_chars", call.MaxOutputChars, "blank_run", turn.blankRunReached())
 		interrupt()
-		return CodexModelAnswer{Text: turn.partial()}, ErrCodexModelOutputLimit
+		answer := turn.usageSnapshot()
+		answer.Text = turn.partial()
+		return answer, ErrCodexModelOutputLimit
 	case <-ctx.Done():
 		// The log keeps what the turn last did, to tell a stalled stream from
 		// a slow one; the answer carries what it streamed.
@@ -450,9 +463,13 @@ func (s *codexModelServer) runTurn(ctx context.Context, threadID string, call Co
 		slog.Warn("runner.model.session", "phase", "turn_unfinished", "thread_id", threadID,
 			"last_event", method, "quiet_ms", quiet.Milliseconds(), "cause", context.Cause(ctx))
 		interrupt()
-		return CodexModelAnswer{Text: turn.partial()}, context.Cause(ctx)
+		answer := turn.usageSnapshot()
+		answer.Text = turn.partial()
+		return answer, context.Cause(ctx)
 	case <-s.transport.dead:
-		return CodexModelAnswer{}, s.failure("codex turn failed", s.transport.err())
+		answer := turn.usageSnapshot()
+		answer.Text = turn.partial()
+		return answer, s.failure("codex turn failed", s.transport.err())
 	}
 	return turn.result()
 }
@@ -601,6 +618,11 @@ func (t *codexModelTurn) observe(method string, n *codexNotification) {
 				"message", firstRunes(sanitizeDiagnostic(n.Error.Message), 300))
 		}
 	case "turn/completed":
+		if t.usage.zero() {
+			if usage, ok := codexLiveUsage(n.Turn.Usage); ok {
+				t.usage = usage
+			}
+		}
 		if n.Turn.Status != "completed" {
 			if n.Turn.Error != nil {
 				if diag := codexErrorDiagnostics(n.Turn.Error.CodexErrorInfo); !diag.empty() {
@@ -621,19 +643,45 @@ func (t *codexModelTurn) observe(method string, n *codexNotification) {
 	}
 }
 
+func (t *codexModelTurn) usageLocked() CodexModelAnswer {
+	out := max(t.usage.Output, 0)
+	var write, reasoning int64
+	if t.usage.HasWrite {
+		write = max(t.usage.CacheWrite, 0)
+	}
+	if t.usage.HasReasoning {
+		reasoning = min(max(t.usage.Reasoning, 0), out)
+	}
+	return CodexModelAnswer{
+		Input:       max(t.usage.Input, 0),
+		CachedInput: max(t.usage.cached(), 0),
+		CacheWrite:  write,
+		Output:      out,
+		Reasoning:   reasoning,
+	}
+}
+
+func (t *codexModelTurn) usageSnapshot() CodexModelAnswer {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.usageLocked()
+}
+
 func (t *codexModelTurn) result() (CodexModelAnswer, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	answer := t.usageLocked()
 	if t.failure != "" {
 		if !t.diagnostics.empty() {
-			return CodexModelAnswer{}, &CodexModelFailureError{Message: t.failure, Diagnostics: t.diagnostics}
+			return answer, &CodexModelFailureError{Message: t.failure, Diagnostics: t.diagnostics}
 		}
-		return CodexModelAnswer{}, errors.New(t.failure)
+		return answer, errors.New(t.failure)
 	}
 	if strings.TrimSpace(t.text) == "" {
-		return CodexModelAnswer{}, errors.New("Runtime exited without a reply")
+		return answer, errors.New("Runtime exited without a reply")
 	}
-	return CodexModelAnswer{Text: t.text, Input: t.usage.Input, CachedInput: t.usage.Cached, Output: t.usage.Output}, nil
+	answer.Text = t.text
+	return answer, nil
 }
 
 func firstRunes(text string, limit int) string {

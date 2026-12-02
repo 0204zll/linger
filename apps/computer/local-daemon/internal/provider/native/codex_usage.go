@@ -2,6 +2,7 @@ package native
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"io/fs"
 	"os"
@@ -141,7 +142,13 @@ type codexRollout struct {
 // codexFindRollout returns the newest rollout whose session_meta names
 // threadID. File names grant nothing; symlinks are ignored.
 func codexFindRollout(home, threadID string) string {
-	if home == "" || threadID == "" {
+	return codexFindRolloutContext(context.Background(), home, threadID)
+}
+
+// codexFindRolloutContext cancels the directory walk when ctx finishes so
+// interrupted compactions cannot stall subsequent turns behind large homes.
+func codexFindRolloutContext(ctx context.Context, home, threadID string) string {
+	if home == "" || threadID == "" || (ctx != nil && ctx.Err() != nil) {
 		return ""
 	}
 	type candidate struct {
@@ -151,11 +158,17 @@ func codexFindRollout(home, threadID string) string {
 	var found []candidate
 	var walk func(dir string, depth int)
 	walk = func(dir string, depth int) {
+		if ctx != nil && ctx.Err() != nil {
+			return
+		}
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			return
 		}
 		for _, entry := range entries {
+			if ctx != nil && ctx.Err() != nil {
+				return
+			}
 			path := filepath.Join(dir, entry.Name())
 			switch {
 			case entry.Type()&fs.ModeSymlink != 0:
@@ -165,14 +178,14 @@ func codexFindRollout(home, threadID string) string {
 				}
 			case entry.Type().IsRegular() && strings.HasSuffix(entry.Name(), ".jsonl"):
 				info, err := entry.Info()
-				if err == nil && codexRolloutOwner(path) == threadID {
+				if err == nil && codexRolloutOwnerContext(ctx, path) == threadID {
 					found = append(found, candidate{path, info.ModTime()})
 				}
 			}
 		}
 	}
 	walk(filepath.Join(home, "sessions"), 0)
-	if len(found) == 0 {
+	if (ctx != nil && ctx.Err() != nil) || len(found) == 0 {
 		return ""
 	}
 	sort.Slice(found, func(i, j int) bool {
@@ -184,8 +197,11 @@ func codexFindRollout(home, threadID string) string {
 	return found[0].path
 }
 
-// codexRolloutOwner reads the first session_meta within the first lines.
-func codexRolloutOwner(path string) string {
+// codexRolloutOwnerContext reads the first session_meta within the first lines.
+func codexRolloutOwnerContext(ctx context.Context, path string) string {
+	if ctx != nil && ctx.Err() != nil {
+		return ""
+	}
 	file, err := os.Open(path)
 	if err != nil {
 		return ""
@@ -194,6 +210,9 @@ func codexRolloutOwner(path string) string {
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 0, 64<<10), codexRolloutProbeLine)
 	for line := 0; line < codexRolloutProbeLines && scanner.Scan(); line++ {
+		if ctx != nil && ctx.Err() != nil {
+			return ""
+		}
 		var record struct {
 			Type    string `json:"type"`
 			Payload struct {
@@ -210,8 +229,15 @@ func codexRolloutOwner(path string) string {
 // codexScanRollout reads the usage that belongs to an Operation started at
 // start. Before the boundary, totals only seed the previous value.
 func codexScanRollout(home, threadID string, start time.Time, resumed bool) (codexRollout, bool) {
-	path := codexFindRollout(home, threadID)
-	if path == "" {
+	return codexScanRolloutContext(context.Background(), home, threadID, start, resumed)
+}
+
+func codexScanRolloutContext(ctx context.Context, home, threadID string, start time.Time, resumed bool) (codexRollout, bool) {
+	if ctx != nil && ctx.Err() != nil {
+		return codexRollout{}, false
+	}
+	path := codexFindRolloutContext(ctx, home, threadID)
+	if path == "" || (ctx != nil && ctx.Err() != nil) {
 		return codexRollout{}, false
 	}
 	file, err := os.Open(path)
@@ -228,6 +254,9 @@ func codexScanRollout(home, threadID string, start time.Time, resumed bool) (cod
 	belongingSeen := false
 	scanner := newFrameScanner(file)
 	for scanner.Scan() {
+		if ctx != nil && ctx.Err() != nil {
+			return codexRollout{}, false
+		}
 		var record struct {
 			Timestamp string          `json:"timestamp"`
 			Type      string          `json:"type"`
@@ -360,6 +389,10 @@ func (op *codexOperation) observeTokenUsage(thread string, raw json.RawMessage) 
 
 // collectUsage fills the Outcome's usage from live data, else the rollout.
 func (op *codexOperation) collectUsage(out *Outcome) {
+	op.collectUsageContext(context.Background(), out)
+}
+
+func (op *codexOperation) collectUsageContext(ctx context.Context, out *Outcome) {
 	op.mu.Lock()
 	live, last, compactions := op.liveUsage, op.lastUsage, op.compactions
 	op.mu.Unlock()
@@ -369,11 +402,13 @@ func (op *codexOperation) collectUsage(out *Outcome) {
 	if live != nil && !live.zero() {
 		usage = live
 	}
-	if rollout, ok := codexScanRollout(op.proc.home, thread, op.startedAt, op.resumed); ok {
-		if usage == nil && rollout.hasUsage && !rollout.usage.zero() {
-			usage, last, compactions = &rollout.usage, rollout.last, rollout.compactions
-			if model == "" {
-				model = rollout.model
+	if usage == nil {
+		if rollout, ok := codexScanRolloutContext(ctx, op.proc.home, thread, op.startedAt, op.resumed); ok {
+			if rollout.hasUsage && !rollout.usage.zero() {
+				usage, last, compactions = &rollout.usage, rollout.last, rollout.compactions
+				if model == "" {
+					model = rollout.model
+				}
 			}
 		}
 	}

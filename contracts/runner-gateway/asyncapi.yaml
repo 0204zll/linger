@@ -112,8 +112,15 @@ info:
     accept the connection.
     Antigravity RunUsage entries report provider "antigravity" (instead of
     "unknown") only after a runner.welcome whose service_features names
-    antigravity_usage_provider, so older Agent Services that do not accept
-    "antigravity" in RunUsage.provider never close the connection.
+    antigravity_usage_provider, and Pi RunUsage entries report provider "pi"
+    (instead of "unknown") only after a runner.welcome whose service_features
+    names pi_usage_provider, so older Agent Services that do not accept those
+    provider values never close the connection.
+    ModelInvoked.usage carries optional input_includes_cached,
+    cache_write_input_tokens, and reasoning_tokens only after a runner.welcome
+    whose service_features names model_invoke_usage_details. SessionCompacted
+    carries optional model, usage, and usage_entries only after a runner.welcome
+    whose service_features names session_compact_usage.
     execute with kind local_speech_action and local_asr_transcribe plus
     runner.local_speech snapshots travel only after a runner.welcome whose
     service_features names local_voice_asr, advertised to Computer 0.68.0 and

@@ -567,8 +567,25 @@ func TestClaudeInvokeOutputReadsStructuredResultAndUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 	if string(output.StructuredOutput) != `{"answer":"ok"}` || output.model() != "claude-fixture" ||
-		*output.usage() != (ModelInvokeUsage{InputTokens: 30, CachedInputTokens: 5, OutputTokens: 4}) {
+		*output.usage() != (ModelInvokeUsage{InputTokens: 35, CachedInputTokens: 5, OutputTokens: 4}) {
 		t.Fatalf("output = %+v", output)
+	}
+	var detailed claudeInvokeOutput
+	detailedJSON := `{"type":"result","is_error":true,"result":"context exhausted","terminal_reason":"prompt_too_long",` +
+		`"usage":{"input_tokens":100,"cache_read_input_tokens":400,"cache_creation_input_tokens":50,"output_tokens":30,"reasoning_tokens":12},` +
+		`"modelUsage":{"claude-sonnet-4-6":{}}}`
+	if err := json.Unmarshal([]byte(detailedJSON), &detailed); err != nil {
+		t.Fatal(err)
+	}
+	wantDetailed := ModelInvokeUsage{
+		InputTokens:           550,
+		CachedInputTokens:     400,
+		CacheWriteInputTokens: 50,
+		OutputTokens:          30,
+		ReasoningTokens:       12,
+	}
+	if detailed.model() != "claude-sonnet-4-6" || detailed.usage() == nil || *detailed.usage() != wantDetailed {
+		t.Fatalf("detailed usage = %+v, want %+v", detailed.usage(), wantDetailed)
 	}
 	failed := classifyModelInvokeFailure(context.Background(), context.Background(), errors.New("exit status 1"), "", "Not logged in · Please run /login")
 	if failed.Outcome != ModelInvokeAuthRequired {
@@ -587,6 +604,71 @@ func TestCodexInvokeEventsSkipOversizedLines(t *testing.T) {
 	if usage := events.usage(); usage == nil || usage.InputTokens != 1 || usage.OutputTokens != 2 {
 		t.Fatalf("usage = %+v", usage)
 	}
+}
+
+func TestModelInvokerPreservesUsageAndModelOnFailures(t *testing.T) {
+	t.Run("codex_failed_after_turn_completed", func(t *testing.T) {
+		fixture := newCodexInvokeFixture(t, func(_ context.Context, command *exec.Cmd) error {
+			_, _ = io.WriteString(command.Stdout, `{"type":"turn.completed","usage":{"input_tokens":500,"cached_input_tokens":300,"output_tokens":40,"reasoning_output_tokens":15}}`+"\n")
+			return errors.New("exit status 1")
+		})
+		res := fixture.invoker.Invoke(context.Background(), structuredRequest())
+		want := ModelInvokeUsage{
+			InputTokens:       500,
+			CachedInputTokens: 300,
+			OutputTokens:      40,
+			ReasoningTokens:   15,
+		}
+		if res.Outcome != ModelInvokeFailed || res.Model != "fixture-model" || res.Usage == nil || *res.Usage != want {
+			t.Fatalf("codex failed res = %+v (usage=%+v), want usage=%+v", res, res.Usage, want)
+		}
+	})
+
+	t.Run("claude_error_result_preserves_usage", func(t *testing.T) {
+		home := t.TempDir()
+		claudeDir := filepath.Join(home, ".claude")
+		if err := os.MkdirAll(claudeDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(claudeDir, ".credentials.json"), []byte(`{}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		invoker := ModelInvoker{
+			TempBase: filepath.Join(t.TempDir(), "operation-tmp"),
+			Lookup: func(_ context.Context, runtimeType string) (ModelInvokeRuntime, bool, error) {
+				if runtimeType != "claude" {
+					return ModelInvokeRuntime{}, false, nil
+				}
+				return ModelInvokeRuntime{
+					ExecutablePath: "/fixture/claude",
+					Version:        "2.1.309",
+					Environment:    map[string]string{"HOME": home, "CLAUDE_CONFIG_DIR": claudeDir, "PATH": "/usr/bin"},
+				}, true, nil
+			},
+			Run: func(_ context.Context, command *exec.Cmd) error {
+				_, _ = io.WriteString(command.Stdout, `{"type":"result","is_error":true,"result":"prompt is too long","terminal_reason":"prompt_too_long",`+
+					`"usage":{"input_tokens":80,"cache_read_input_tokens":200,"cache_creation_input_tokens":20,"output_tokens":10,"thinking_tokens":4},`+
+					`"modelUsage":{"claude-sonnet-4-6":{}}}`)
+				return nil
+			},
+		}
+		res := invoker.Invoke(context.Background(), ModelInvokeRequest{
+			RuntimeType: "claude",
+			Mode:        ModelInvokeText,
+			Input:       "hello",
+			Timeout:     time.Minute,
+		})
+		want := ModelInvokeUsage{
+			InputTokens:           300,
+			CachedInputTokens:     200,
+			CacheWriteInputTokens: 20,
+			OutputTokens:          10,
+			ReasoningTokens:       4,
+		}
+		if res.Outcome != ModelInvokeContextTooLong || res.Model != "claude-sonnet-4-6" || res.Usage == nil || *res.Usage != want {
+			t.Fatalf("claude error res = %+v (usage=%+v), want usage=%+v", res, res.Usage, want)
+		}
+	})
 }
 
 func TestCodexInvokeSandboxConfigKeepsWindowsUnelevated(t *testing.T) {

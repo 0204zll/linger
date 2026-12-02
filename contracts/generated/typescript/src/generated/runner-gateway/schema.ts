@@ -240,6 +240,9 @@ export const runnerGatewayEnvelopeSchema = {
         "dynamic_reasoning_efforts",
         "antigravity_history",
         "antigravity_usage_provider",
+        "pi_usage_provider",
+        "model_invoke_usage_details",
+        "session_compact_usage",
         "local_voice_asr",
         "local_models_storage",
         "local_models_admission_v2",
@@ -6002,6 +6005,8 @@ export const runnerGatewayEnvelopeSchema = {
         },
         usage: {
           type: "object",
+          description:
+            "Token counts reported for the call across any outcome that produced usage. When input_includes_cached is true (or on codex/antigravity), input_tokens includes cached_input_tokens and cache_write_input_tokens; when input_includes_cached is absent on claude/pi, input_tokens comes from an older Daemon where cached tokens were excluded. output_tokens includes reasoning_tokens when present. Optional fields input_includes_cached, cache_write_input_tokens, and reasoning_tokens are sent only after a runner.welcome whose service_features names model_invoke_usage_details.",
           additionalProperties: false,
           required: ["input_tokens", "cached_input_tokens", "output_tokens"],
           properties: {
@@ -6011,7 +6016,16 @@ export const runnerGatewayEnvelopeSchema = {
             cached_input_tokens: {
               $ref: "#/$defs/NonNegativeInteger",
             },
+            cache_write_input_tokens: {
+              $ref: "#/$defs/NonNegativeInteger",
+            },
+            input_includes_cached: {
+              type: "boolean",
+            },
             output_tokens: {
+              $ref: "#/$defs/NonNegativeInteger",
+            },
+            reasoning_tokens: {
               $ref: "#/$defs/NonNegativeInteger",
             },
           },
@@ -6069,6 +6083,28 @@ export const runnerGatewayEnvelopeSchema = {
         },
         pre_tokens: {
           $ref: "#/$defs/NonNegativeInteger",
+        },
+        model: {
+          description:
+            "Primary session model identifier reported during compaction. Sent only after a runner.welcome whose service_features names session_compact_usage.",
+          type: "string",
+          minLength: 1,
+          maxLength: 128,
+        },
+        usage: {
+          $ref: "#/$defs/RunTokenCounts",
+          description:
+            "Token counts consumed during compaction, where input excludes cache_read and cache_write. Sent only after a runner.welcome whose service_features names session_compact_usage.",
+        },
+        usage_entries: {
+          type: "array",
+          minItems: 1,
+          maxItems: 32,
+          items: {
+            $ref: "#/$defs/SessionCompactedUsageEntry",
+          },
+          description:
+            "Per-model token counts consumed during compaction, where input excludes cache_read and cache_write. Sent only after a runner.welcome whose service_features names session_compact_usage.",
         },
         reason: {
           type: "string",
@@ -6757,6 +6793,33 @@ export const runnerGatewayEnvelopeSchema = {
         },
       },
     },
+    SessionCompactedUsageEntry: {
+      type: "object",
+      additionalProperties: false,
+      required: ["model", "input", "cache_read", "cache_write", "output"],
+      properties: {
+        model: {
+          type: "string",
+          minLength: 1,
+          maxLength: 128,
+        },
+        input: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        cache_read: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        cache_write: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        output: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+        reasoning: {
+          $ref: "#/$defs/NonNegativeInteger",
+        },
+      },
+    },
     NativeResumeMeasurement: {
       type: "object",
       additionalProperties: false,
@@ -6807,7 +6870,7 @@ export const runnerGatewayEnvelopeSchema = {
             maxLength: 128,
           },
           provider: {
-            enum: ["openai", "anthropic", "antigravity", "unknown"],
+            enum: ["openai", "anthropic", "antigravity", "pi", "unknown"],
           },
           last: {
             $ref: "#/$defs/RunTokenCounts",

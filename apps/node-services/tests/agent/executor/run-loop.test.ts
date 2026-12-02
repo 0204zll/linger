@@ -4252,6 +4252,37 @@ describe("RunLoop session compaction", () => {
     ).rejects.toThrow("Runtime compaction failed");
     harness.state.close();
   });
+
+  it("aborts compaction for new work and runs the input without failing or deferring", async () => {
+    const harness = createHarness();
+    harness.state.setRuntimeSession({ threadId: "thread-1" });
+    const run = new FakeRun();
+    harness.provider.runs.push(run);
+    let compactStarted!: () => void;
+    const compactStartedPromise = new Promise<void>((resolve) => {
+      compactStarted = resolve;
+    });
+    harness.provider.compactSession = async (_session, options) => {
+      compactStarted();
+      return await new Promise((_, reject) =>
+        options.signal.addEventListener(
+          "abort",
+          () => reject(new ProviderRunInterruptedError("aborted")),
+          { once: true },
+        ),
+      );
+    };
+    const compacting = harness.execution.compactSession({
+      signal: new AbortController().signal,
+    });
+    await compactStartedPromise;
+    enqueue(harness.state, message("arrived-mid-compact"));
+    harness.execution.notifyWorkAvailable();
+    await expect(compacting).resolves.toEqual({ status: "input_arrived" });
+    run.complete("done");
+    await harness.execution.drain({ cancelActive: false });
+    harness.state.close();
+  });
 });
 
 describe("RunLoop injected feature ports", () => {

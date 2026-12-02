@@ -730,10 +730,18 @@ for a browser sign-in when signed out.
   completed `CHECKPOINT` entries in the session's
   `<appDataDir>/brain/<sessionID>/.system_generated/logs/transcript.jsonl`
   (opened via `os.OpenRoot` without following symlinks). Terminal Run usage
-  reports `reasoning` tokens and uses `provider: "antigravity"` when
-  `runner.welcome`'s `service_features` names `antigravity_usage_provider`
-  (downgrading to `"unknown"`, including on ledger replay, for older Agent
-  Services).
+  stores canonical providers in the local ledger, reports `reasoning` tokens,
+  and uses `provider: "antigravity"` when `runner.welcome`'s `service_features`
+  names `antigravity_usage_provider` (downgrading to `"unknown"` on outgoing
+  delivery and replay for older Agent Services). Pi terminal Run usage likewise
+  reports `provider: "pi"` when `pi_usage_provider` is welcomed, and both Pi
+  and Claude report `reasoning` tokens on Run usage. `model_invoke` reports
+  unified total `input_tokens` (including cached reads and cache writes) across
+  all Runtimes, preserves `usage` on failed/timed-out/limited and
+  oversized-frame outcomes, and gates optional `input_includes_cached`,
+  `cache_write_input_tokens`, and `reasoning_tokens` behind
+  `model_invoke_usage_details`; `session_compact` gates optional `model`,
+  `usage`, and per-model `usage_entries` behind `session_compact_usage`.
 - Residency-capable `agy acp` servers (those advertising both `session/list`
   and `session/resume` during `initialize`) park in `antigravityResidents`,
   keyed by Context. Room-presence `provider.prepare` runs `initialize` followed

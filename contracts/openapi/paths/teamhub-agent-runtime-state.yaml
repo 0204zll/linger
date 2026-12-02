@@ -899,6 +899,36 @@ recordRunOperation:
       "500":
         $ref: "../components/common.yaml#/components/responses/InternalError"
 
+recordUsageTotals:
+  post:
+    tags: [Agent Runtime State]
+    operationId: recordAgentRuntimeUsageTotals
+    summary: Add standalone Runtime token and compaction usage to usage totals.
+    description: >-
+      Adds usage entries reported outside a Run Operation — such as background
+      model calls, failed calls with provider usage, and idle session
+      compactions — into agent_usage_totals. Invalid entries are logged and
+      skipped without failing valid sibling entries.
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: "../components/agent-runtime-state.yaml#/components/schemas/RecordAgentRuntimeUsageTotalsRequest"
+    responses:
+      "200":
+        description: Recorded.
+        content:
+          application/json:
+            schema:
+              $ref: "../components/agent-runtime-state.yaml#/components/schemas/AgentRuntimeSuccessResult"
+      "400":
+        $ref: "../components/common.yaml#/components/responses/BadRequest"
+      "401":
+        $ref: "../components/common.yaml#/components/responses/Unauthenticated"
+      "500":
+        $ref: "../components/common.yaml#/components/responses/InternalError"
+
 touchLocalComputer:
   post:
     tags: [Agent Runtime State]

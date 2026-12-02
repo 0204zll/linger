@@ -191,6 +191,15 @@ type Daemon struct {
 	// antigravityUsageProvider holds whether the current Agent Service declared
 	// serviceFeatureAntigravityUsageProvider in its welcome.
 	antigravityUsageProvider atomic.Bool
+	// piUsageProvider holds whether the current Agent Service declared
+	// serviceFeaturePiUsageProvider in its welcome.
+	piUsageProvider atomic.Bool
+	// modelInvokeUsageDetails holds whether the current Agent Service declared
+	// serviceFeatureModelInvokeUsageDetails in its welcome.
+	modelInvokeUsageDetails atomic.Bool
+	// sessionCompactUsage holds whether the current Agent Service declared
+	// serviceFeatureSessionCompactUsage in its welcome.
+	sessionCompactUsage atomic.Bool
 	// browserPairing holds whether the current Agent Service declared
 	// serviceFeatureBrowserPairing in its welcome.
 	browserPairing atomic.Bool

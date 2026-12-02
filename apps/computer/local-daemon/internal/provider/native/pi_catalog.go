@@ -244,8 +244,8 @@ func piCatalogReplyFrame(frame []byte) (piReplyFrame, bool) {
 
 func piCatalogList(state piCatalogState, entries []json.RawMessage) (ModelList, error) {
 	defaultKey := ""
-	if provider, id := strings.TrimSpace(state.Model.Provider), strings.TrimSpace(state.Model.ID); provider != "" && id != "" {
-		defaultKey = provider + "/" + id
+	if strings.TrimSpace(state.Model.Provider) != "" && strings.TrimSpace(state.Model.ID) != "" {
+		defaultKey = piQualifiedModel(state.Model.Provider, state.Model.ID)
 	}
 	var models catalogModels
 	// How many listed models carry each name label.
@@ -259,7 +259,7 @@ func piCatalogList(state piCatalogState, entries []json.RawMessage) (ModelList, 
 		if provider == "" || id == "" {
 			continue
 		}
-		key := provider + "/" + id
+		key := piQualifiedModel(provider, id)
 		option := ModelOption{ID: key, Label: key, Provider: provider, Default: key == defaultKey}
 		// A model ID can be a routing alias or a long library path; the label
 		// is the name Pi gives it, while the ID keeps selecting the same entry.

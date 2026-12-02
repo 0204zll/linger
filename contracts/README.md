@@ -119,23 +119,29 @@ Progress and outcomes travel back only as snapshots:
    features); otherwise the Daemon strips it. `[]` means localmodels found no
    closeable app, while an absent field means not reported.
    `service_features` also declares `local_model_unavailable`,
-   `model_gateway_unavailable`, `dynamic_reasoning_efforts`, and
-   `antigravity_usage_provider` to every Computer that receives the field: a
-   Daemon ignores a feature it does not know, one that knows
-   `local_model_unavailable` reports a Pi Run whose local model it could not
-   load with that Run failure code instead of `model_unavailable`, one that
-   knows `model_gateway_unavailable` reports a Run whose local model gateway it
-   could not start or reach with `model_gateway_unavailable` instead of
-   `execution_failed`, one that knows `dynamic_reasoning_efforts` publishes
+   `model_gateway_unavailable`, `dynamic_reasoning_efforts`,
+   `antigravity_usage_provider`, `pi_usage_provider`,
+   `model_invoke_usage_details`, and `session_compact_usage` to every Computer
+   that receives the field: a Daemon ignores a feature it does not know, one
+   that knows `local_model_unavailable` reports a Pi Run whose local model it
+   could not load with that Run failure code instead of `model_unavailable`,
+   one that knows `model_gateway_unavailable` reports a Run whose local model
+   gateway it could not start or reach with `model_gateway_unavailable` instead
+   of `execution_failed`, one that knows `dynamic_reasoning_efforts` publishes
    model-advertised reasoning efforts beyond the legacy 7-value set in
    `runner.runtime_diagnostics` (and `ModelSourceStatus`) after filtering
-   `runner.hello` to legacy values for older Agent Services, and one that knows
-   `antigravity_usage_provider` reports Antigravity `RunUsage` entries with
-   `provider: "antigravity"` (downgrading new and retained/replayed entries to
-   `"unknown"` when connected to an older Agent Service that does not advertise
-   it). During rolling deploys, roll out TeamHub accepting `"antigravity"`
-   before the Agent Service advertises `antigravity_usage_provider`, so older
-   TeamHub instances do not skip `"antigravity"` usage entries.
+   `runner.hello` to legacy values for older Agent Services, one that knows
+   `antigravity_usage_provider` / `pi_usage_provider` reports Antigravity / Pi
+   `RunUsage` entries with `provider: "antigravity"` / `"pi"` (downgrading new
+   and retained/replayed entries to `"unknown"` when connected to an older Agent
+   Service that does not advertise it), one that knows
+   `model_invoke_usage_details` preserves optional `input_includes_cached`,
+   `cache_write_input_tokens`, and `reasoning_tokens` on `ModelInvoked.usage`,
+   and one that knows `session_compact_usage` sends optional `model`, `usage`,
+   and `usage_entries` on `SessionCompacted`. During rolling deploys, roll out
+   TeamHub accepting a new
+   provider before the Agent Service advertises its usage provider feature, so
+   older TeamHub instances do not skip those entries.
    Elastic admission metadata (`minimum_memory_bytes`, `degraded`,
    `requested_posture`, `effective_posture`, `degradation_reason`,
    `memory_pressure_warning`, `oom_retries`, `forced`, and `shortfall_bytes` /

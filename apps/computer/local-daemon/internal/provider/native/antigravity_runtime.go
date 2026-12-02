@@ -1375,15 +1375,16 @@ func (u antigravityTokens) nonzero() bool {
 	return u.InputTokens > 0 || u.OutputTokens > 0 || u.ThoughtTokens > 0 || u.CachedReadTokens > 0 || u.CachedWriteTokens > 0
 }
 
-// count maps ACP usage onto TokenCount, where Input excludes cache reads and
-// writes and Reasoning is part of Output.
+// count maps ACP usage onto TokenCount. Antigravity ACP inputTokens already
+// excludes cachedReadTokens and cachedWriteTokens, while thoughtTokens are
+// reported separately from outputTokens and merged into Output.
 func (u antigravityTokens) count() TokenCount {
 	return TokenCount{
-		Input:      max(u.InputTokens-u.CachedReadTokens-u.CachedWriteTokens, 0),
-		Output:     u.OutputTokens + u.ThoughtTokens,
-		CacheRead:  u.CachedReadTokens,
-		CacheWrite: u.CachedWriteTokens,
-		Reasoning:  u.ThoughtTokens,
+		Input:      max(u.InputTokens, 0),
+		Output:     max(u.OutputTokens, 0) + max(u.ThoughtTokens, 0),
+		CacheRead:  max(u.CachedReadTokens, 0),
+		CacheWrite: max(u.CachedWriteTokens, 0),
+		Reasoning:  max(u.ThoughtTokens, 0),
 	}
 }
 

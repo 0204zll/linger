@@ -1,15 +1,23 @@
-import type { RunnerHello } from "@linger/wire-contracts/runner-gateway/types";
+import type {
+  RunnerHello,
+  SessionCompacted,
+} from "@linger/wire-contracts/runner-gateway/types";
 import { describe, expect, it, vi } from "vitest";
 import { LocalComputerOfflineError } from "../../../src/agent/runner-gateway/local-computer-management.js";
+import { RemoteCodexProvider } from "../../../src/agent/runner-gateway/remote-codex-provider.js";
 import type {
+  AgentRunnerPlacement,
   RunnerGateway,
   RunnerGatewayConnection,
+  RunnerGatewayOptions,
+  RunnerSessionCompactUsageEvent,
 } from "../../../src/agent/runner-gateway/runner-gateway.js";
 import { CURRENT_RUNNER_CAPABILITIES } from "../test-support/runner-capabilities.js";
 import { createTestRunnerGateway } from "../test-support/runner-gateway.js";
 import { runtimeDiagnostics } from "./runtime-diagnostics-fixture.js";
 import {
   acceptReadyConnection,
+  defaultAgentPlacement,
   hello,
   RecordingPeer,
   sequenceIds,
@@ -45,7 +53,10 @@ const sentCompaction = async (peer: RecordingPeer, sentBefore = 0) => {
 const compacted = (
   connection: RunnerGatewayConnection,
   command: { readonly command_id: string; readonly compact_id: string },
-  outcome: "compacted" | "canceled" = "compacted",
+  outcome: SessionCompacted["outcome"] = "compacted",
+  extra: Partial<
+    Pick<SessionCompacted, "model" | "usage" | "usage_entries" | "reason">
+  > = {},
 ) =>
   connection.receive({
     type: "executed",
@@ -57,10 +68,13 @@ const compacted = (
     outcome,
     pre_tokens: 120_000,
     duration_ms: 900,
+    ...extra,
   });
 
 const connect = async (
   value: RunnerHello = compactingHello(),
+  gatewayOptions: Omit<Partial<RunnerGatewayOptions>, "computerRegistry"> = {},
+  placement: AgentRunnerPlacement = defaultAgentPlacement(),
 ): Promise<{
   gateway: RunnerGateway;
   peer: RecordingPeer;
@@ -68,9 +82,15 @@ const connect = async (
 }> => {
   const gateway = createTestRunnerGateway({
     createId: sequenceIds(),
+    ...gatewayOptions,
   });
   const peer = new RecordingPeer();
-  const connection = await acceptReadyConnection(gateway, peer, value);
+  const connection = await acceptReadyConnection(
+    gateway,
+    peer,
+    value,
+    placement,
+  );
   return { gateway, peer, connection };
 };
 
@@ -398,12 +418,16 @@ describe("RunnerGateway session compaction", () => {
     await expect(pending).rejects.toBeInstanceOf(LocalComputerOfflineError);
   });
 
-  it("stops waiting on abort without a cancel frame and ignores the late outcome", async () => {
-    const { gateway, peer, connection } = await connect();
+  it("stops waiting on abort without a cancel frame and accounts late receipt usage once before cleanup", async () => {
+    const usageEvents: RunnerSessionCompactUsageEvent[] = [];
+    const { gateway, peer, connection } = await connect(compactingHello(), {
+      onSessionCompactUsage: (event) => usageEvents.push(event),
+    });
     try {
       const controller = new AbortController();
       const pending = gateway.compactParkedSession(target, {
         runtimeType: "codex",
+        fallbackModel: "gpt-5",
         signal: controller.signal,
       });
       const command = await sentCompaction(peer);
@@ -411,10 +435,259 @@ describe("RunnerGateway session compaction", () => {
       controller.abort(new Error("new input arrived"));
       await expect(pending).rejects.toThrow("new input arrived");
       expect(peer.sent).toHaveLength(sentBeforeAbort);
-      await compacted(connection, command, "canceled");
+
+      // Late canceled receipt carrying spent tokens still reaches onSessionCompactUsage.
+      await compacted(connection, command, "canceled", {
+        usage: { input: 45, cache_read: 120, cache_write: 0, output: 14 },
+      });
+      // Duplicate receipt is ignored.
+      await compacted(connection, command, "canceled", {
+        usage: { input: 999, cache_read: 0, cache_write: 0, output: 1 },
+      });
+      expect(usageEvents).toEqual([
+        {
+          runtimeType: "codex",
+          outcome: "canceled",
+          model: "gpt-5",
+          usage: { input: 45, cache_read: 120, cache_write: 0, output: 14 },
+        },
+      ]);
       expect(peer.closed).toEqual([]);
     } finally {
       connection.disconnect();
+    }
+  });
+
+  it("releases ModelQueue lease immediately on abort while still accounting late receipt usage", async () => {
+    const usageEvents: RunnerSessionCompactUsageEvent[] = [];
+    const { gateway, peer, connection } = await connect(compactingHello(), {
+      onSessionCompactUsage: (event) => usageEvents.push(event),
+    });
+    try {
+      const controller = new AbortController();
+      const compacting = gateway.compactParkedSession(target, {
+        runtimeType: "codex",
+        fallbackModel: "gpt-5",
+        signal: controller.signal,
+      });
+      const command = await sentCompaction(peer);
+
+      let admitted = false;
+      const queuedCall = gateway
+        .acquireModelCall(
+          { computerId: "runner-local", runtimeType: "codex" },
+          { priority: 10, kind: "wiki", key: "wiki:waiting" },
+          new AbortController().signal,
+        )
+        .then((lease) => {
+          admitted = true;
+          return lease;
+        });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(admitted).toBe(false);
+
+      controller.abort(new Error("interactive work arrived"));
+      await expect(compacting).rejects.toThrow("interactive work arrived");
+
+      const lease = await queuedCall;
+      expect(admitted).toBe(true);
+      lease.release({ outcome: "completed" });
+
+      // The 1-slot queue opened immediately, yet the late receipt still accounts tokens.
+      await compacted(connection, command, "canceled", {
+        usage: { input: 60, cache_read: 140, cache_write: 0, output: 20 },
+      });
+      expect(usageEvents).toEqual([
+        {
+          runtimeType: "codex",
+          outcome: "canceled",
+          model: "gpt-5",
+          usage: { input: 60, cache_read: 140, cache_write: 0, output: 20 },
+        },
+      ]);
+    } finally {
+      connection.disconnect();
+    }
+  });
+
+  it("accounts usage for compacted, failed, nothing_to_compact, and aborted RemoteRuntimeProvider sessions", async () => {
+    const usageEvents: RunnerSessionCompactUsageEvent[] = [];
+    const { gateway, peer, connection } = await connect(
+      {
+        ...compactingHello(),
+        runtimes: ["claude"],
+        runtime_diagnostics: runtimeDiagnostics({
+          ready: ["claude"],
+          link: "api",
+        }),
+      },
+      { onSessionCompactUsage: (event) => usageEvents.push(event) },
+      defaultAgentPlacement({
+        runtime: { type: "claude" },
+      }),
+    );
+    try {
+      const provider = new RemoteCodexProvider({
+        dispatcher: gateway,
+        target: {
+          tenantId: "tenant-acme",
+          runnerId: "runner-local",
+          agentId: "agent-reviewer",
+          executionContextKey: "context-1",
+          runtimeInstanceId: "runtime-1",
+          workspaceGrantId: "grant-repo",
+          contextViewRef: { view_digest: "a".repeat(64) },
+        },
+        runtime: { type: "claude", model: "claude-opus-4-6" },
+        contextRunResources: {
+          async resolve() {
+            return { mcp_servers: [] };
+          },
+          currentContextViewRef: () => ({ view_digest: "a".repeat(64) }),
+        },
+      });
+      const session = {
+        provider: "claude" as const,
+        sessionId: "sess-1",
+        lingerMaterialized: true,
+      };
+
+      // 1. Completed compaction with multi-model entries.
+      const firstPromise = provider.compactSession!(session, {
+        signal: new AbortController().signal,
+      });
+      const cmd1 = await sentCompaction(peer, 0);
+      await compacted(connection, cmd1, "compacted", {
+        model: "claude-opus-4-6",
+        usage: { input: 100, cache_read: 300, cache_write: 20, output: 40 },
+        usage_entries: [
+          {
+            model: "claude-haiku-4-5",
+            input: 20,
+            cache_read: 50,
+            cache_write: 0,
+            output: 10,
+          },
+          {
+            model: "claude-opus-4-6",
+            input: 80,
+            cache_read: 250,
+            cache_write: 20,
+            output: 30,
+          },
+        ],
+      });
+      await expect(firstPromise).resolves.toEqual({
+        status: "compacted",
+        preTokens: 120_000,
+      });
+
+      // 2. nothing_to_compact with no usage does not emit; with usage emits once.
+      const secondPromise = provider.compactSession!(session, {
+        signal: new AbortController().signal,
+      });
+      const cmd2 = await sentCompaction(peer, peer.sent.length);
+      await compacted(connection, cmd2, "nothing_to_compact");
+      await expect(secondPromise).resolves.toEqual({
+        status: "nothing_to_compact",
+      });
+
+      const thirdPromise = provider.compactSession!(session, {
+        signal: new AbortController().signal,
+      });
+      const cmd3 = await sentCompaction(peer, peer.sent.length);
+      await compacted(connection, cmd3, "nothing_to_compact", {
+        usage: { input: 15, cache_read: 40, cache_write: 0, output: 5 },
+      });
+      await expect(thirdPromise).resolves.toEqual({
+        status: "nothing_to_compact",
+      });
+
+      // 3. Aborted wait followed by late failed receipt uses fallbackModel from runtime config.
+      const abortController = new AbortController();
+      const fourthPromise = provider.compactSession!(session, {
+        signal: abortController.signal,
+      });
+      const cmd4 = await sentCompaction(peer, peer.sent.length);
+      abortController.abort(new Error("input arrived"));
+      await expect(fourthPromise).rejects.toThrow("input arrived");
+      await compacted(connection, cmd4, "failed", {
+        reason: "compaction failed mid-flight",
+        usage: { input: 25, cache_read: 60, cache_write: 0, output: 8 },
+      });
+
+      expect(usageEvents).toEqual([
+        {
+          runtimeType: "claude",
+          outcome: "compacted",
+          model: "claude-opus-4-6",
+          usage: { input: 100, cache_read: 300, cache_write: 20, output: 40 },
+          usageEntries: [
+            {
+              model: "claude-haiku-4-5",
+              input: 20,
+              cache_read: 50,
+              cache_write: 0,
+              output: 10,
+            },
+            {
+              model: "claude-opus-4-6",
+              input: 80,
+              cache_read: 250,
+              cache_write: 20,
+              output: 30,
+            },
+          ],
+        },
+        {
+          runtimeType: "claude",
+          outcome: "nothing_to_compact",
+          model: "claude-opus-4-6",
+          usage: { input: 15, cache_read: 40, cache_write: 0, output: 5 },
+        },
+        {
+          runtimeType: "claude",
+          outcome: "failed",
+          model: "claude-opus-4-6",
+          usage: { input: 25, cache_read: 60, cache_write: 0, output: 8 },
+        },
+      ]);
+    } finally {
+      connection.disconnect();
+    }
+  });
+
+  it("cleans up aborted compaction entries when reply grace expires without a receipt", async () => {
+    vi.useFakeTimers();
+    try {
+      const usageEvents: RunnerSessionCompactUsageEvent[] = [];
+      const { gateway, peer, connection } = await connect(compactingHello(), {
+        onSessionCompactUsage: (event) => usageEvents.push(event),
+        heartbeatIntervalMs: 120_000,
+      });
+      try {
+        const controller = new AbortController();
+        const pending = gateway.compactParkedSession(target, {
+          runtimeType: "codex",
+          fallbackModel: "gpt-5",
+          signal: controller.signal,
+        });
+        const command = await sentCompaction(peer);
+        controller.abort(new Error("aborted"));
+        await expect(pending).rejects.toThrow("aborted");
+
+        await vi.advanceTimersByTimeAsync(30_001);
+
+        // Receipt arriving after the bounded reply-grace window is ignored.
+        await compacted(connection, command, "canceled", {
+          usage: { input: 10, cache_read: 0, cache_write: 0, output: 5 },
+        });
+        expect(usageEvents).toEqual([]);
+      } finally {
+        connection.disconnect();
+      }
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

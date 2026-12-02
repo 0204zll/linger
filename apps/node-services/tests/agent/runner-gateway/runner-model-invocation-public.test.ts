@@ -12,10 +12,15 @@ import { LocalComputerOfflineError } from "../../../src/agent/runner-gateway/loc
 import type {
   RunnerGateway,
   RunnerGatewayConnection,
+  RunnerGatewayOptions,
   RunnerModelInvokeRequest,
+  RunnerModelInvokeUsageEvent,
 } from "../../../src/agent/runner-gateway/runner-gateway.js";
 import { RunnerModelInvokeUnavailableError } from "../../../src/agent/runner-gateway/runner-gateway.js";
-import { RunnerModelInvokeYieldedError } from "../../../src/agent/runner-gateway/runner-model-invocation.js";
+import {
+  modelSignal,
+  RunnerModelInvokeYieldedError,
+} from "../../../src/agent/runner-gateway/runner-model-invocation.js";
 import {
   modelCallPolicies,
   RunPriority,
@@ -103,6 +108,7 @@ const invoked = (
 const connect = async (
   value: RunnerHello = invokingHello(),
   placement = defaultAgentPlacement(),
+  gatewayOptions: Omit<Partial<RunnerGatewayOptions>, "computerRegistry"> = {},
 ): Promise<{
   gateway: RunnerGateway;
   peer: RecordingPeer;
@@ -110,6 +116,7 @@ const connect = async (
 }> => {
   const gateway = createTestRunnerGateway({
     createId: sequenceIds(),
+    ...gatewayOptions,
   });
   const peer = new RecordingPeer();
   const connection = await acceptReadyConnection(
@@ -1290,6 +1297,199 @@ describe("RunnerGateway model invocation", () => {
         ),
       ).rejects.toThrow("Model invocation prompt exceeds 3 MiB");
       expect(sentInvocations(peer)).toEqual([]);
+    } finally {
+      connection.disconnect();
+    }
+  });
+
+  it("accounts for cache writes while distinguishing legacy uncached Claude/Pi payloads in modelSignal", () => {
+    expect(
+      modelSignal(
+        {
+          outcome: "completed",
+          duration_ms: 420,
+          usage: {
+            input_tokens: 10_800,
+            cached_input_tokens: 10_000,
+            cache_write_input_tokens: 300,
+            input_includes_cached: true,
+            output_tokens: 20,
+            reasoning_tokens: 5,
+          },
+        },
+        "claude",
+      ),
+    ).toEqual({
+      type: "latency",
+      source: "call",
+      latencyMs: 420,
+      endedMsAgo: 0,
+      // 10_800 - 10_000 = 800 (500 uncached + 300 cache write), plus 10 * 20 output = 1000.
+      workTokens: 1_000,
+    });
+
+    // Legacy Daemon on Claude/Pi without input_includes_cached reports uncached input_tokens.
+    expect(
+      modelSignal(
+        {
+          outcome: "completed",
+          duration_ms: 210,
+          usage: {
+            input_tokens: 500,
+            cached_input_tokens: 10_000,
+            output_tokens: 10,
+          },
+        },
+        "claude",
+      ),
+    ).toEqual({
+      type: "latency",
+      source: "call",
+      latencyMs: 210,
+      endedMsAgo: 0,
+      workTokens: 600,
+    });
+  });
+
+  it("records model_invoke receipt usage once for completed, yielded, and caller-aborted calls", async () => {
+    const usageEvents: RunnerModelInvokeUsageEvent[] = [];
+    const { gateway, peer, connection } = await connect(
+      {
+        ...invokingHello(),
+        runtimes: ["claude"],
+        runtime_diagnostics: runtimeDiagnostics({
+          ready: ["claude"],
+          link: "api",
+        }),
+      },
+      defaultAgentPlacement({
+        agentId: "agent-another-me",
+        runtime: { type: "claude" },
+      }),
+      { onModelInvokeUsage: (entry) => usageEvents.push(entry) },
+    );
+    try {
+      // 1. Completed call with usage.
+      const firstPromise = gateway.invokeModel(
+        "runner-local",
+        request({
+          runtimeType: "claude",
+          model: "claude-sonnet-4-6",
+          queue: queued("memory"),
+        }),
+      );
+      await vi.waitFor(() => expect(sentInvocations(peer)).toHaveLength(1));
+      const firstCmd = sentInvocations(peer)[0]!;
+      await invoked(connection, firstCmd, "completed", {
+        input_tokens: 550,
+        cached_input_tokens: 400,
+        cache_write_input_tokens: 50,
+        input_includes_cached: true,
+        output_tokens: 30,
+        reasoning_tokens: 10,
+      });
+      await expect(firstPromise).resolves.toMatchObject({
+        outcome: "completed",
+      });
+      // Duplicate receipt for same invoke_id is ignored.
+      await invoked(connection, firstCmd, "completed", {
+        input_tokens: 999,
+        cached_input_tokens: 0,
+        output_tokens: 1,
+      });
+
+      // 2. Caller aborts before receipt arrives; receipt must still account usage once.
+      const abortController = new AbortController();
+      const abortedPromise = gateway.invokeModel(
+        "runner-local",
+        request({
+          runtimeType: "claude",
+          model: "claude-haiku-4-5",
+          signal: abortController.signal,
+          queue: queued("agent_memory"),
+        }),
+      );
+      await vi.waitFor(() => expect(sentInvocations(peer)).toHaveLength(2));
+      const abortedCmd = sentInvocations(peer)[1]!;
+      abortController.abort(new Error("caller gave up"));
+      await expect(abortedPromise).rejects.toThrow("caller gave up");
+      await invoked(connection, abortedCmd, "completed", {
+        input_tokens: 120,
+        cached_input_tokens: 20,
+        input_includes_cached: true,
+        output_tokens: 15,
+      });
+
+      // 3. Yielded background call canceled with usage records before rejecting with YieldedError.
+      const yieldPromise = gateway.invokeModel(
+        "runner-local",
+        request({
+          runtimeType: "claude",
+          queue: queued("wiki"),
+        }),
+      );
+      await vi.waitFor(() => expect(sentInvocations(peer)).toHaveLength(3));
+      const yieldCmd = sentInvocations(peer)[2]!;
+      const blocking = gateway.invokeModel(
+        "runner-local",
+        request({
+          runtimeType: "claude",
+          queue: queued("approval", "op-yield"),
+        }),
+      );
+      await vi.waitFor(() => expect(sentCancels(peer)).toHaveLength(1));
+      await invoked(connection, yieldCmd, "canceled", {
+        input_tokens: 300,
+        cached_input_tokens: 100,
+        input_includes_cached: true,
+        output_tokens: 8,
+      });
+      await expect(yieldPromise).rejects.toBeInstanceOf(
+        RunnerModelInvokeYieldedError,
+      );
+      await vi.waitFor(() => expect(sentInvocations(peer)).toHaveLength(4));
+      await invoked(connection, sentInvocations(peer)[3]!, "completed");
+      await expect(blocking).resolves.toMatchObject({ outcome: "completed" });
+
+      expect(usageEvents).toEqual([
+        {
+          kind: "memory",
+          runtimeType: "claude",
+          model: "claude-sonnet-4-6",
+          outcome: "completed",
+          usage: {
+            input_tokens: 550,
+            cached_input_tokens: 400,
+            cache_write_input_tokens: 50,
+            input_includes_cached: true,
+            output_tokens: 30,
+            reasoning_tokens: 10,
+          },
+        },
+        {
+          kind: "agent_memory",
+          runtimeType: "claude",
+          model: "claude-haiku-4-5",
+          outcome: "completed",
+          usage: {
+            input_tokens: 120,
+            cached_input_tokens: 20,
+            input_includes_cached: true,
+            output_tokens: 15,
+          },
+        },
+        {
+          kind: "wiki",
+          runtimeType: "claude",
+          outcome: "canceled",
+          usage: {
+            input_tokens: 300,
+            cached_input_tokens: 100,
+            input_includes_cached: true,
+            output_tokens: 8,
+          },
+        },
+      ]);
     } finally {
       connection.disconnect();
     }

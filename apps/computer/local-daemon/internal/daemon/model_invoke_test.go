@@ -352,6 +352,7 @@ func (w *workspaceModelInvoker) Invoke(_ context.Context, request provider.Model
 func TestModelInvokeDegradesAReplyLargerThanAFrame(t *testing.T) {
 	invoker := &oversizedModelInvoker{}
 	d, stream := modelInvokeFixture(t, invoker)
+	d.modelInvokeUsageDetails.Store(true)
 	if err := d.handleModelInvoke(context.Background(), stream, modelInvokeCommand("invoke-big", map[string]any{"mode": "text", "output_schema": nil})); err != nil {
 		t.Fatal(err)
 	}
@@ -359,6 +360,15 @@ func TestModelInvokeDegradesAReplyLargerThanAFrame(t *testing.T) {
 	if payload["outcome"] != "failed" || payload["text"] != nil || payload["workspace_files"] != nil ||
 		!strings.Contains(fmt.Sprint(payload["reason"]), "frame limit") {
 		t.Fatalf("payload outcome = %v reason = %v", payload["outcome"], payload["reason"])
+	}
+	if payload["model"] != "claude-sonnet-4-6" {
+		t.Fatalf("model lost on oversized fallback: %v", payload["model"])
+	}
+	usage, ok := payload["usage"].(map[string]any)
+	if !ok || usage["input_tokens"] != float64(500) || usage["cached_input_tokens"] != float64(300) ||
+		usage["cache_write_input_tokens"] != float64(50) || usage["output_tokens"] != float64(40) ||
+		usage["input_includes_cached"] != true {
+		t.Fatalf("usage lost on oversized fallback: %v", payload["usage"])
 	}
 	for _, event := range stream.snapshotEvents() {
 		if len(event.Payload) > transport.MaxFrameBytes {
@@ -375,7 +385,19 @@ func (oversizedModelInvoker) Invoke(context.Context, provider.ModelInvokeRequest
 	// Control characters escape to six bytes each in JSON.
 	text := strings.Repeat("\x01", provider.ModelInvokeMaxTextBytes)
 	files := []provider.ModelInvokeFile{{Path: "pages/a.json", Content: make([]byte, provider.ModelInvokeMaxWorkspaceBytes)}}
-	return provider.ModelInvokeResult{Outcome: provider.ModelInvokeCompleted, Text: text, WorkspaceFiles: files}
+	return provider.ModelInvokeResult{
+		Outcome: provider.ModelInvokeCompleted,
+		Model:   "claude-sonnet-4-6",
+		Usage: &provider.ModelInvokeUsage{
+			InputTokens:           500,
+			CachedInputTokens:     300,
+			CacheWriteInputTokens: 50,
+			OutputTokens:          40,
+			ReasoningTokens:       10,
+		},
+		Text:           text,
+		WorkspaceFiles: files,
+	}
 }
 
 // stoppedModelInvoker answers every call as a session call that stopped early.
@@ -938,5 +960,53 @@ func TestModelInvokeWakeLocalModelFalseSkipsStandbyWithoutWaking(t *testing.T) {
 	}
 	if len(library.ensured) != 0 {
 		t.Fatalf("wake_local_model=false called EnsureLoaded: %v", library.ensured)
+	}
+}
+
+func TestSendModelInvokedUsageOutcomesAndFeatureGate(t *testing.T) {
+	d, stream := modelInvokeFixture(t, newFakeModelInvoker())
+	command := modelInvokeCommand("invoke-usage", nil)
+	res := provider.ModelInvokeResult{
+		Outcome:        provider.ModelInvokeFailed,
+		Model:          "claude-sonnet-4-6",
+		RuntimeVersion: "2.1.309",
+		Reason:         "prompt exceeded limit",
+		Usage: &provider.ModelInvokeUsage{
+			InputTokens:           350,
+			CachedInputTokens:     200,
+			CacheWriteInputTokens: 50,
+			OutputTokens:          20,
+			ReasoningTokens:       8,
+		},
+	}
+
+	d.modelInvokeUsageDetails.Store(false)
+	if err := d.sendModelInvoked(context.Background(), stream, command, "invoke-usage-legacy", res, 12*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	legacy := waitForModelInvoked(t, stream, "invoke-usage-legacy")
+	legacyUsage, ok := legacy["usage"].(map[string]any)
+	if !ok || legacyUsage["input_tokens"] != float64(350) || legacyUsage["cached_input_tokens"] != float64(200) || legacyUsage["output_tokens"] != float64(20) {
+		t.Fatalf("legacy failed usage = %v", legacy["usage"])
+	}
+	if _, exists := legacyUsage["cache_write_input_tokens"]; exists {
+		t.Fatalf("cache_write_input_tokens sent without feature gate: %v", legacyUsage)
+	}
+	if _, exists := legacyUsage["reasoning_tokens"]; exists {
+		t.Fatalf("reasoning_tokens sent without feature gate: %v", legacyUsage)
+	}
+	if _, exists := legacyUsage["input_includes_cached"]; exists {
+		t.Fatalf("input_includes_cached sent without feature gate: %v", legacyUsage)
+	}
+
+	d.modelInvokeUsageDetails.Store(true)
+	if err := d.sendModelInvoked(context.Background(), stream, command, "invoke-usage-detailed", res, 12*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	detailed := waitForModelInvoked(t, stream, "invoke-usage-detailed")
+	detailedUsage, ok := detailed["usage"].(map[string]any)
+	if !ok || detailedUsage["cache_write_input_tokens"] != float64(50) || detailedUsage["reasoning_tokens"] != float64(8) ||
+		detailedUsage["input_includes_cached"] != true {
+		t.Fatalf("detailed failed usage = %v", detailed["usage"])
 	}
 }

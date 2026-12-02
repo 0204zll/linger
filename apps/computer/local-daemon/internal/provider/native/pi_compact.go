@@ -133,9 +133,12 @@ func (s *ParkedSession) compactPi(ctx context.Context, instructions string, prep
 	}
 
 	var data struct {
-		Summary          string `json:"summary"`
-		FirstKeptEntryID string `json:"firstKeptEntryId"`
-		TokensBefore     *int64 `json:"tokensBefore"`
+		Summary          string       `json:"summary"`
+		FirstKeptEntryID string       `json:"firstKeptEntryId"`
+		TokensBefore     *int64       `json:"tokensBefore"`
+		Provider         string       `json:"provider"`
+		Model            string       `json:"model"`
+		Usage            *piWireUsage `json:"usage"`
 	}
 	if len(reply.Data) > 0 {
 		if err := json.Unmarshal(reply.Data, &data); err != nil {
@@ -143,6 +146,21 @@ func (s *ParkedSession) compactPi(ctx context.Context, instructions string, prep
 			return CompactResult{Outcome: "failed", Reason: "Pi compact response invalid: " + err.Error()}
 		}
 	}
+	model := piQualifiedModel(data.Provider, data.Model)
+	currentModel := strings.TrimSpace(p.modelID())
+	if model == "" {
+		model = currentModel
+	} else if strings.TrimSpace(data.Provider) == "" && !strings.Contains(model, "/") && strings.HasSuffix(currentModel, "/"+model) {
+		model = currentModel
+	}
+	var usage *TokenCount
+	if data.Usage != nil {
+		count := data.Usage.count()
+		if count != (TokenCount{}) {
+			usage = &count
+		}
+	}
+	usageByModel := compactUsageByModel(model, usage)
 
 	postCtx, postCancel := context.WithTimeout(ctx, piProbeBudget)
 	err = p.probeIdle(postCtx)
@@ -150,12 +168,16 @@ func (s *ParkedSession) compactPi(ctx context.Context, instructions string, prep
 	if err != nil {
 		s.retirePi()
 		if ctx.Err() != nil {
-			return compactContextResult(ctx)
+			res := compactContextResult(ctx)
+			res.Model = model
+			res.Usage = usage
+			res.UsageByModel = usageByModel
+			return res
 		}
-		return CompactResult{Outcome: "failed", Reason: err.Error()}
+		return CompactResult{Outcome: "failed", Reason: err.Error(), Model: model, Usage: usage, UsageByModel: usageByModel}
 	}
 	s.parkPiOrRetire()
-	return CompactResult{Outcome: "compacted", PreTokens: data.TokensBefore}
+	return CompactResult{Outcome: "compacted", PreTokens: data.TokensBefore, Model: model, Usage: usage, UsageByModel: usageByModel}
 }
 
 func (p *piProcess) compactionSettingsStale(modelID string) bool {

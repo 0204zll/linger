@@ -651,3 +651,82 @@ func TestClaudeSubmittedOKWaitsForInFlightSubmission(t *testing.T) {
 		t.Fatal("a failed submission was reported as clean")
 	}
 }
+
+func TestClaudeCapturesAndClampsReasoningTokens(t *testing.T) {
+	frames := []string{
+		`{"type":"assistant","message":{"id":"m1","model":"claude-sonnet-4-6","content":[{"type":"text","text":"hi"}],"usage":{"input_tokens":20,"output_tokens":40,"cache_read_input_tokens":5,"cache_creation_input_tokens":3,"reasoning_tokens":15}}}`,
+		`{"type":"result","result":"hi","terminal_reason":"completed","modelUsage":{"claude-sonnet-4-6":{"inputTokens":20,"outputTokens":40,"cacheReadInputTokens":5,"cacheCreationInputTokens":3,"reasoningTokens":99}}}`,
+	}
+	run := claudeStart(t, claudeFramesProfile(t, "frames", frames, nil), "hello", RunSpec{})
+	_, out := claudeFinish(t, run, 10*time.Second)
+	want := TokenCount{Input: 20, Output: 40, CacheRead: 5, CacheWrite: 3, Reasoning: 40}
+	if out.Usage["claude-sonnet-4-6"] != want {
+		t.Fatalf("usage = %+v, want %+v", out.Usage["claude-sonnet-4-6"], want)
+	}
+	wantLast := TokenCount{Input: 20, Output: 40, CacheRead: 5, CacheWrite: 3, Reasoning: 15}
+	if out.LastUsage["claude-sonnet-4-6"] != wantLast {
+		t.Fatalf("last usage = %+v, want %+v", out.LastUsage["claude-sonnet-4-6"], wantLast)
+	}
+
+	thinkingVal := int64(12)
+	thinking := claudeTokenTally{InputTokens: 10, OutputTokens: 30, ThinkingTokens: &thinkingVal}.count()
+	if thinking != (TokenCount{Input: 10, Output: 30, Reasoning: 12}) {
+		t.Fatalf("thinking count = %+v", thinking)
+	}
+}
+
+func TestClaudeRetainsStreamedReasoningOnlyWhenTerminalOmitsIt(t *testing.T) {
+	t.Run("omitted terminal reasoning preserves streamed reasoning clamped to output", func(t *testing.T) {
+		frames := []string{
+			`{"type":"assistant","message":{"id":"m1","model":"claude-sonnet-4-6","content":[{"type":"text","text":"hi"}],"usage":{"input_tokens":20,"output_tokens":40,"cache_read_input_tokens":5,"cache_creation_input_tokens":3,"reasoning_tokens":18}}}`,
+			`{"type":"result","result":"hi","terminal_reason":"completed","modelUsage":{"claude-sonnet-4-6":{"inputTokens":20,"outputTokens":12,"cacheReadInputTokens":5,"cacheCreationInputTokens":3}}}`,
+		}
+		run := claudeStart(t, claudeFramesProfile(t, "frames", frames, nil), "hello", RunSpec{})
+		_, out := claudeFinish(t, run, 10*time.Second)
+		want := TokenCount{Input: 20, Output: 12, CacheRead: 5, CacheWrite: 3, Reasoning: 12}
+		if out.Usage["claude-sonnet-4-6"] != want {
+			t.Fatalf("usage = %+v, want %+v", out.Usage["claude-sonnet-4-6"], want)
+		}
+	})
+
+	t.Run("explicit terminal zero reasoning overrides streamed count", func(t *testing.T) {
+		frames := []string{
+			`{"type":"assistant","message":{"id":"m1","model":"claude-sonnet-4-6","content":[{"type":"text","text":"hi"}],"usage":{"input_tokens":20,"output_tokens":40,"reasoning_tokens":18}}}`,
+			`{"type":"result","result":"hi","terminal_reason":"completed","modelUsage":{"claude-sonnet-4-6":{"inputTokens":20,"outputTokens":40,"reasoningTokens":0}}}`,
+		}
+		run := claudeStart(t, claudeFramesProfile(t, "frames", frames, nil), "hello", RunSpec{})
+		_, out := claudeFinish(t, run, 10*time.Second)
+		if out.Usage["claude-sonnet-4-6"].Reasoning != 0 {
+			t.Fatalf("reasoning = %d, want explicit 0", out.Usage["claude-sonnet-4-6"].Reasoning)
+		}
+	})
+}
+
+func TestClaudePrimaryModelAndMultiModelCompactSummaryPreserveSessionModel(t *testing.T) {
+	mainModel := "claude-sonnet-4-6"
+	auxModel := "claude-haiku-4-5"
+	lastUsage := map[string]TokenCount{mainModel: {Input: 200, Output: 50}}
+	totalUsage := map[string]TokenCount{
+		auxModel:  {Input: 40, Output: 10, Reasoning: 2},
+		mainModel: {Input: 200, Output: 50, CacheRead: 80},
+	}
+	if got := claudeTurnPrimaryModel("", nil, lastUsage, totalUsage, nil); got != mainModel {
+		t.Fatalf("primary model = %q, want %q", got, mainModel)
+	}
+	model, sum, byModel := summarizeCompactUsage(totalUsage, mainModel)
+	if model != mainModel {
+		t.Fatalf("compact model = %q, want %q", model, mainModel)
+	}
+	if sum == nil || sum.Input != 240 || sum.Output != 60 || sum.CacheRead != 80 || sum.Reasoning != 2 {
+		t.Fatalf("sum = %+v", sum)
+	}
+	if byModel[auxModel] != totalUsage[auxModel] || byModel[mainModel] != totalUsage[mainModel] {
+		t.Fatalf("byModel = %+v", byModel)
+	}
+
+	haikuOnly := map[string]TokenCount{auxModel: {Input: 90, Output: 15}}
+	modelOnlyAux, _, byModelAux := summarizeCompactUsage(haikuOnly, mainModel)
+	if modelOnlyAux != mainModel || byModelAux[auxModel] != haikuOnly[auxModel] {
+		t.Fatalf("aux-only summary = (%q, %+v), want model %q", modelOnlyAux, byModelAux, mainModel)
+	}
+}

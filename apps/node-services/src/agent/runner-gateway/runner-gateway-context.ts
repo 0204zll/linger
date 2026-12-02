@@ -12,8 +12,14 @@ import type {
   DebugHistoryInspectionResult,
   LocalModelsSnapshot,
   LocalSpeechSnapshot,
+  ModelInvoke,
+  ModelInvoked,
+  RunTokenCounts,
   RunnerCapability,
   RunnerHello,
+  SessionCompact,
+  SessionCompacted,
+  SessionCompactedUsageEntry,
 } from "@linger/wire-contracts/runner-gateway/types";
 import { randomUUID } from "node:crypto";
 import type {
@@ -163,6 +169,22 @@ export interface RunnerRunOperationRecord {
   readonly usage?: readonly Record<string, unknown>[];
 }
 
+export interface RunnerModelInvokeUsageEvent {
+  readonly kind: string;
+  readonly runtimeType: ModelInvoke["runtime_type"];
+  readonly model?: string;
+  readonly outcome: ModelInvoked["outcome"];
+  readonly usage: NonNullable<ModelInvoked["usage"]>;
+}
+
+export interface RunnerSessionCompactUsageEvent {
+  readonly runtimeType: SessionCompact["runtime_type"];
+  readonly outcome: SessionCompacted["outcome"];
+  readonly model?: string;
+  readonly usage?: RunTokenCounts;
+  readonly usageEntries?: readonly SessionCompactedUsageEntry[];
+}
+
 export interface RunnerGatewayOptions {
   /**
    * Refuses Computers until openConnections: a new process opens its epoch
@@ -206,6 +228,19 @@ export interface RunnerGatewayOptions {
    * a Computer reports no speech status and refuses every speech command.
    */
   readonly localSpeech?: boolean;
+  /**
+   * Hears every matched `model_invoke` receipt carrying token usage before the
+   * call resolves, yields, or drops an aborted caller. Must not throw or block.
+   */
+  readonly onModelInvokeUsage?: (event: RunnerModelInvokeUsageEvent) => void;
+  /**
+   * Hears every matched `session_compact` receipt when `outcome === "compacted"`
+   * or token usage was reported, including late receipts after caller abort.
+   * Must not throw or block.
+   */
+  readonly onSessionCompactUsage?: (
+    event: RunnerSessionCompactUsageEvent,
+  ) => void;
 }
 
 export interface LocalAgentRunnerOptions {

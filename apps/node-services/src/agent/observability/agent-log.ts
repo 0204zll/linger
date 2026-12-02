@@ -91,7 +91,10 @@ const NON_SECRET_FIELDS = new Set([
   "changetoken",
   "inputtokens",
   "cachedinputtokens",
+  "cachewriteinputtokens",
   "outputtokens",
+  "reasoningtokens",
+  "pretokens",
 ]);
 
 const SENSITIVE_FIELD_NAMES = new Set([

@@ -378,6 +378,9 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.dynamicReasoningEfforts.Store(slices.Contains(command.ServiceFeatures, serviceFeatureDynamicReasoningEfforts))
 	d.antigravityHistory.Store(slices.Contains(command.ServiceFeatures, serviceFeatureAntigravityHistory))
 	d.antigravityUsageProvider.Store(slices.Contains(command.ServiceFeatures, serviceFeatureAntigravityUsageProvider))
+	d.piUsageProvider.Store(slices.Contains(command.ServiceFeatures, serviceFeaturePiUsageProvider))
+	d.modelInvokeUsageDetails.Store(slices.Contains(command.ServiceFeatures, serviceFeatureModelInvokeUsageDetails))
+	d.sessionCompactUsage.Store(slices.Contains(command.ServiceFeatures, serviceFeatureSessionCompactUsage))
 	d.browserPairing.Store(slices.Contains(command.ServiceFeatures, serviceFeatureBrowserPairing))
 	localModels := slices.Contains(command.ServiceFeatures, serviceFeatureLocalModels)
 	localVoiceAsr := slices.Contains(command.ServiceFeatures, serviceFeatureLocalVoiceAsr)
@@ -564,6 +567,9 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 		d.dynamicReasoningEfforts.Store(false)
 		d.antigravityHistory.Store(false)
 		d.antigravityUsageProvider.Store(false)
+		d.piUsageProvider.Store(false)
+		d.modelInvokeUsageDetails.Store(false)
+		d.sessionCompactUsage.Store(false)
 		d.localModelLoadingStatus.Store(false)
 		d.browserPairing.Store(false)
 	}
@@ -681,11 +687,9 @@ func (d *Daemon) replayRetainedEvents(ctx context.Context, stream transport.Stre
 	if err != nil {
 		return err
 	}
-	allowAntigravityProvider := d.antigravityUsageProvider.Load()
+	usageFeatures := d.usageProviderFeatures()
 	for _, event := range events {
-		if !allowAntigravityProvider {
-			event = downgradeAntigravityUsageProvider(event)
-		}
+		event = downgradeUnsupportedUsageProviders(event, usageFeatures)
 		if err := stream.Send(ctx, event); err != nil {
 			return err
 		}
@@ -814,9 +818,7 @@ func (d *Daemon) deliverRecordedOperationEvent(ctx context.Context, event protoc
 	if d.operationStream == nil {
 		return connectionLockWait, 0
 	}
-	if !d.antigravityUsageProvider.Load() {
-		event = downgradeAntigravityUsageProvider(event)
-	}
+	event = downgradeUnsupportedUsageProviders(event, d.usageProviderFeatures())
 	sendStartedAt := time.Now()
 	_ = d.operationStream.Send(ctx, event)
 	return connectionLockWait, time.Since(sendStartedAt)

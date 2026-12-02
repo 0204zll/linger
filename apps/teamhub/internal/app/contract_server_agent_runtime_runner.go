@@ -172,6 +172,30 @@ func (a *App) recordAgentLocalRunOperation(c *gin.Context) {
 	c.JSON(http.StatusOK, teamhubinternal.AgentRuntimeSuccessResult{Success: true})
 }
 
+func (a *App) recordAgentRuntimeUsageTotals(c *gin.Context) {
+	var request teamhubinternal.RecordAgentRuntimeUsageTotalsRequest
+	if !a.decodeAgentRuntimeStateBody(c, &request) {
+		return
+	}
+	if len(request.Usage) == 0 {
+		a.writeAgentRuntimeStateError(c, "record Runtime usage totals", agentruntimestate.ErrInvalid)
+		return
+	}
+	usage, err := json.Marshal(request.Usage)
+	if err != nil {
+		a.writeAgentRuntimeStateError(c, "decode Runtime usage totals", agentruntimestate.ErrInvalid)
+		return
+	}
+	err = a.agentRuntimeState.RecordUsageTotals(c.Request.Context(), agentruntimestate.RecordUsageTotalsInput{
+		RuntimeType: string(request.RuntimeType),
+		Usage:       usage,
+	})
+	if a.writeAgentRuntimeStateError(c, "record Runtime usage totals", err) {
+		return
+	}
+	c.JSON(http.StatusOK, teamhubinternal.AgentRuntimeSuccessResult{Success: true})
+}
+
 func localComputerOwnerFromContract(value teamhubinternal.AgentRuntimeLocalComputerOwner) agentruntimestate.LocalComputerOwner {
 	return agentruntimestate.LocalComputerOwner{TenantID: value.TenantId, OwnerActorID: value.OwnerActorId}
 }

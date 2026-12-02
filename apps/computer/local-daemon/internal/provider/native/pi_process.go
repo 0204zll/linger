@@ -218,8 +218,8 @@ func (p *piProcess) setModel(model string) {
 // observeStateModel updates the last known model identifier from Pi's get_state response.
 func (p *piProcess) observeStateModel(model piCatalogModel) {
 	provider := strings.TrimSpace(model.Provider)
-	id := strings.TrimSpace(model.ID)
-	if id == "" {
+	qualified := piQualifiedModel(provider, model.ID)
+	if qualified == "" {
 		return
 	}
 	window := piModelPositiveInt(model.ContextWindow)
@@ -227,9 +227,9 @@ func (p *piProcess) observeStateModel(model piCatalogModel) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if provider != "" {
-		p.lastModel = provider + "/" + id
+		p.lastModel = qualified
 	} else if p.lastModel == "" {
-		p.lastModel = id
+		p.lastModel = qualified
 	}
 	p.lastContextWindow = window
 	p.lastMaxTokens = maxTokens

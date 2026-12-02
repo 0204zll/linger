@@ -114,6 +114,8 @@ export type {
   RunnerGatewayOptions,
   RunnerGatewayPeer,
   RunnerGatewayWriteGuard,
+  RunnerModelInvokeUsageEvent,
+  RunnerSessionCompactUsageEvent,
 } from "./runner-gateway-context.js";
 export type { RunnerGatewayPrincipal } from "./runner-gateway-principal.js";
 export {

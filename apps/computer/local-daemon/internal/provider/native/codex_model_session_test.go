@@ -18,6 +18,7 @@ import (
 // and answers each turn with the scripted reply.
 type modelSessionFake struct {
 	mu       sync.Mutex
+	writeMu  sync.Mutex
 	out      io.Writer
 	requests []map[string]any
 	replies  map[string]any
@@ -25,9 +26,10 @@ type modelSessionFake struct {
 	// next scripts the coming turns; an empty script answers "ok".
 	next []modelSessionTurn
 	// gate holds a gated turn open until it is closed.
-	gate    chan struct{}
-	started chan struct{}
-	exited  chan struct{}
+	gate        chan struct{}
+	started     chan struct{}
+	turnStarted chan struct{}
+	exited      chan struct{}
 }
 
 type modelSessionTurn struct {
@@ -41,10 +43,29 @@ type modelSessionTurn struct {
 	retry string
 	// deltas stream the reply before the gate.
 	deltas []string
+	// tokenUsageBeforeGate overrides the camelCase last token usage and emits
+	// thread/tokenUsage/updated before deltas so interrupted or killed turns
+	// preserve observed usage deterministically.
+	tokenUsageBeforeGate map[string]any
+	// skipTokenUpdate omits thread/tokenUsage/updated so turn/completed usage
+	// fallback can be tested directly.
+	skipTokenUpdate bool
+	// turnUsage attaches usage to turn/completed.
+	turnUsage map[string]any
+	// dropTransport closes the fake stdout pipe right after deltas and live
+	// token usage are emitted, before turn/completed.
+	dropTransport bool
+	// turnStartGate delays the turn/start RPC result until closed.
+	turnStartGate chan struct{}
 }
 
 func newModelSessionFake() *modelSessionFake {
-	return &modelSessionFake{replies: map[string]any{}, gate: make(chan struct{}), started: make(chan struct{}, 8)}
+	return &modelSessionFake{
+		replies:     map[string]any{},
+		gate:        make(chan struct{}),
+		started:     make(chan struct{}, 8),
+		turnStarted: make(chan struct{}, 8),
+	}
 }
 
 // start is a CodexModelSessions start function that runs a fresh fake
@@ -71,6 +92,7 @@ func (f *modelSessionFake) start(ctx context.Context, _ CodexModelRuntime) (*cod
 		}
 	}()
 	server := newCodexModelServer(newCodexTransport(stdinW), func() { _ = stdinR.Close() }, newErrorTail(nil, defaultStderrTail))
+	server.onTurnStarted = func() { f.turnStarted <- struct{}{} }
 	go server.serve(func() error { <-exited; return nil }, stdoutR)
 	if err := server.initialize(ctx); err != nil {
 		server.stop()
@@ -82,7 +104,9 @@ func (f *modelSessionFake) start(ctx context.Context, _ CodexModelRuntime) (*cod
 func (f *modelSessionFake) send(out io.Writer, message map[string]any) {
 	message["jsonrpc"] = "2.0"
 	line, _ := json.Marshal(message)
+	f.writeMu.Lock()
 	_, _ = out.Write(append(line, '\n'))
+	f.writeMu.Unlock()
 }
 
 func (f *modelSessionFake) handle(out io.Writer, message map[string]any) {
@@ -112,7 +136,19 @@ func (f *modelSessionFake) handle(out io.Writer, message map[string]any) {
 		if len(f.next) > 0 {
 			turn, f.next = f.next[0], f.next[1:]
 		}
+		exited := f.exited
 		f.mu.Unlock()
+		if turn.turnStartGate != nil {
+			go f.finish(out, thread, turn)
+			go func() {
+				select {
+				case <-turn.turnStartGate:
+					f.send(out, map[string]any{"id": id, "result": map[string]any{"turn": map[string]any{"id": "turn-1"}}})
+				case <-exited:
+				}
+			}()
+			break
+		}
 		f.send(out, map[string]any{"id": id, "result": map[string]any{"turn": map[string]any{"id": "turn-1"}}})
 		go f.finish(out, thread, turn)
 	case "turn/interrupt":
@@ -126,8 +162,28 @@ func (f *modelSessionFake) finish(out io.Writer, thread string, turn modelSessio
 	if turn.retry != "" {
 		f.send(out, map[string]any{"method": "error", "params": map[string]any{"threadId": thread, "willRetry": true, "error": map[string]any{"message": turn.retry}}})
 	}
+	sendLastUsage := func() {
+		last := turn.tokenUsageBeforeGate
+		if last == nil {
+			last = map[string]any{"inputTokens": turn.input, "cachedInputTokens": turn.input - 100, "outputTokens": 10}
+		}
+		f.send(out, map[string]any{"method": "thread/tokenUsage/updated", "params": map[string]any{"threadId": thread, "tokenUsage": map[string]any{
+			"total": map[string]any{"inputTokens": turn.input, "cachedInputTokens": 0, "outputTokens": 10},
+			"last":  last,
+		}}})
+	}
+	if turn.tokenUsageBeforeGate != nil && !turn.skipTokenUpdate {
+		sendLastUsage()
+	}
 	for _, delta := range turn.deltas {
 		f.send(out, map[string]any{"method": "item/agentMessage/delta", "params": map[string]any{"threadId": thread, "itemId": "item-1", "delta": delta}})
+	}
+	if turn.dropTransport {
+		f.started <- struct{}{}
+		if closer, ok := out.(io.Closer); ok {
+			_ = closer.Close()
+		}
+		return
 	}
 	f.started <- struct{}{}
 	if turn.gated {
@@ -140,11 +196,14 @@ func (f *modelSessionFake) finish(out io.Writer, thread string, turn modelSessio
 		turn.status = "completed"
 	}
 	f.send(out, map[string]any{"method": "item/completed", "params": map[string]any{"threadId": thread, "item": map[string]any{"type": "agentMessage", "text": turn.text, "phase": "final_answer"}}})
-	f.send(out, map[string]any{"method": "thread/tokenUsage/updated", "params": map[string]any{"threadId": thread, "tokenUsage": map[string]any{
-		"total": map[string]any{"inputTokens": turn.input, "cachedInputTokens": 0, "outputTokens": 10},
-		"last":  map[string]any{"inputTokens": turn.input, "cachedInputTokens": turn.input - 100, "outputTokens": 10},
-	}}})
-	f.send(out, map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": thread, "turn": map[string]any{"id": "turn-1", "status": turn.status}}})
+	if turn.tokenUsageBeforeGate == nil && !turn.skipTokenUpdate {
+		sendLastUsage()
+	}
+	completedTurn := map[string]any{"id": "turn-1", "status": turn.status}
+	if turn.turnUsage != nil {
+		completedTurn["usage"] = turn.turnUsage
+	}
+	f.send(out, map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": thread, "turn": completedTurn}})
 }
 
 func (f *modelSessionFake) methods(method string) []map[string]any {
@@ -483,4 +542,187 @@ func TestTruncateBytesKeepsWholeRunes(t *testing.T) {
 	if got := truncateBytes("abあい", 5); got != "abあ" {
 		t.Fatalf("truncateBytes %q", got)
 	}
+}
+
+func TestCodexModelSessionsPreserveUsageAcrossFailuresAndFallbacks(t *testing.T) {
+	liveCamelUsage := map[string]any{
+		"inputTokens":           int64(1200),
+		"cachedInputTokens":     int64(800),
+		"cacheWriteInputTokens": int64(50),
+		"outputTokens":          int64(40),
+		"reasoningOutputTokens": int64(12),
+	}
+	wantLive := CodexModelAnswer{
+		Model:       "gpt-fake",
+		Input:       1200,
+		CachedInput: 800,
+		CacheWrite:  50,
+		Output:      40,
+		Reasoning:   12,
+	}
+	assertUsage := func(t *testing.T, got, want CodexModelAnswer) {
+		t.Helper()
+		if got.Model != want.Model ||
+			got.Input != want.Input ||
+			got.CachedInput != want.CachedInput ||
+			got.CacheWrite != want.CacheWrite ||
+			got.Output != want.Output ||
+			got.Reasoning != want.Reasoning {
+			t.Fatalf("usage = %+v, want %+v", got, want)
+		}
+	}
+
+	t.Run("output_limited preserves live usage", func(t *testing.T) {
+		fake := newModelSessionFake()
+		sessions := newTestModelSessions(fake)
+		defer sessions.Close()
+		defer close(fake.gate)
+		fake.script(modelSessionTurn{
+			text:                 "abcdef",
+			gated:                true,
+			deltas:               []string{"abcdef"},
+			tokenUsageBeforeGate: liveCamelUsage,
+		})
+		call := modelSessionCall("context-limit")
+		call.MaxOutputChars = 4
+		answer, err := sessions.Run(context.Background(), CodexModelRuntime{}, call)
+		if !errors.Is(err, ErrCodexModelOutputLimit) {
+			t.Fatalf("err = %v, want ErrCodexModelOutputLimit", err)
+		}
+		assertUsage(t, answer, wantLive)
+	})
+
+	t.Run("canceled turn preserves live usage", func(t *testing.T) {
+		fake := newModelSessionFake()
+		sessions := newTestModelSessions(fake)
+		defer sessions.Close()
+		defer close(fake.gate)
+		fake.script(modelSessionTurn{
+			text:                 "partial",
+			gated:                true,
+			deltas:               []string{"partial"},
+			tokenUsageBeforeGate: liveCamelUsage,
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		type runOut struct {
+			answer CodexModelAnswer
+			err    error
+		}
+		done := make(chan runOut, 1)
+		go func() {
+			answer, err := sessions.Run(ctx, CodexModelRuntime{}, modelSessionCall("context-cancel"))
+			done <- runOut{answer: answer, err: err}
+		}()
+		<-fake.started
+		<-fake.turnStarted
+		cancel()
+		res := <-done
+		if !errors.Is(res.err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", res.err)
+		}
+		if got := fake.methods("turn/interrupt"); len(got) != 1 {
+			t.Fatalf("turn/interrupt = %v, want 1", got)
+		}
+		assertUsage(t, res.answer, wantLive)
+	})
+
+	t.Run("canceled during turn/start preserves live usage", func(t *testing.T) {
+		fake := newModelSessionFake()
+		sessions := newTestModelSessions(fake)
+		turnStartGate := make(chan struct{})
+		defer sessions.Close()
+		defer close(fake.gate)
+		defer close(turnStartGate)
+		fake.script(modelSessionTurn{
+			text:                 "partial",
+			gated:                true,
+			deltas:               []string{"partial"},
+			tokenUsageBeforeGate: liveCamelUsage,
+			turnStartGate:        turnStartGate,
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		type runOut struct {
+			answer CodexModelAnswer
+			err    error
+		}
+		done := make(chan runOut, 1)
+		go func() {
+			answer, err := sessions.Run(ctx, CodexModelRuntime{}, modelSessionCall("context-cancel-turn-start"))
+			done <- runOut{answer: answer, err: err}
+		}()
+		<-fake.started
+		cancel()
+		res := <-done
+		if !errors.Is(res.err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", res.err)
+		}
+		if got := fake.methods("turn/interrupt"); len(got) != 0 {
+			t.Fatalf("turn/interrupt = %v, want 0", got)
+		}
+		assertUsage(t, res.answer, wantLive)
+	})
+
+	t.Run("transport death preserves live usage", func(t *testing.T) {
+		fake := newModelSessionFake()
+		sessions := newTestModelSessions(fake)
+		defer sessions.Close()
+		fake.script(modelSessionTurn{
+			text:                 "partial",
+			deltas:               []string{"partial"},
+			tokenUsageBeforeGate: liveCamelUsage,
+			dropTransport:        true,
+		})
+		answer, err := sessions.Run(context.Background(), CodexModelRuntime{}, modelSessionCall("context-dead"))
+		if err == nil {
+			t.Fatal("expected transport failure error")
+		}
+		assertUsage(t, answer, wantLive)
+	})
+
+	t.Run("failed turn preserves live usage", func(t *testing.T) {
+		fake := newModelSessionFake()
+		sessions := newTestModelSessions(fake)
+		defer sessions.Close()
+		fake.script(modelSessionTurn{
+			status:               "failed",
+			tokenUsageBeforeGate: liveCamelUsage,
+		})
+		answer, err := sessions.Run(context.Background(), CodexModelRuntime{}, modelSessionCall("context-failed"))
+		if err == nil {
+			t.Fatal("expected failed turn error")
+		}
+		assertUsage(t, answer, wantLive)
+	})
+
+	t.Run("turn/completed usage fallback populates answer when token update is absent", func(t *testing.T) {
+		fake := newModelSessionFake()
+		sessions := newTestModelSessions(fake)
+		defer sessions.Close()
+		fake.script(modelSessionTurn{
+			text:            `{"ok":true}`,
+			skipTokenUpdate: true,
+			turnUsage: map[string]any{
+				"input_tokens":            int64(900),
+				"cached_input_tokens":     int64(300),
+				"cache_write_tokens":      int64(25),
+				"output_tokens":           int64(70),
+				"reasoning_output_tokens": int64(18),
+			},
+		})
+		answer, err := sessions.Run(context.Background(), CodexModelRuntime{}, modelSessionCall("context-fallback"))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if answer.Text != `{"ok":true}` {
+			t.Fatalf("Text = %q, want %q", answer.Text, `{"ok":true}`)
+		}
+		assertUsage(t, answer, CodexModelAnswer{
+			Model:       "gpt-fake",
+			Input:       900,
+			CachedInput: 300,
+			CacheWrite:  25,
+			Output:      70,
+			Reasoning:   18,
+		})
+	})
 }

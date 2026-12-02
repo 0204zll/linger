@@ -640,6 +640,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/agent-runtime/usage-totals": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Add standalone Runtime token and compaction usage to usage totals.
+     * @description Adds usage entries reported outside a Run Operation — such as background model calls, failed calls with provider usage, and idle session compactions — into agent_usage_totals. Invalid entries are logged and skipped without failing valid sibling entries.
+     */
+    post: operations["recordAgentRuntimeUsageTotals"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/agent-runtime/work-state": {
     parameters: {
       query?: never;
@@ -2370,6 +2390,13 @@ export interface components {
     };
     ClearAgentRuntimeSessionResult: {
       cleared: boolean;
+    };
+    RecordAgentRuntimeUsageTotalsRequest: {
+      runtime_type: components["schemas"]["LocalRuntimeType"];
+      /** @description Token and compaction usage entries to add to agent_usage_totals. */
+      usage: {
+        [key: string]: unknown;
+      }[];
     };
     AgentRuntimeQueuedRunPreview: {
       run_id: string;
@@ -4986,6 +5013,33 @@ export interface operations {
       401: components["responses"]["Unauthenticated"];
       404: components["responses"]["NotFound"];
       409: components["responses"]["Conflict"];
+      500: components["responses"]["InternalError"];
+    };
+  };
+  recordAgentRuntimeUsageTotals: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["RecordAgentRuntimeUsageTotalsRequest"];
+      };
+    };
+    responses: {
+      /** @description Recorded. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AgentRuntimeSuccessResult"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
       500: components["responses"]["InternalError"];
     };
   };

@@ -264,12 +264,25 @@ take precedence.
   seven-value set so older Agent Services accept it, and publishes the full
   model-advertised efforts in `runner.runtime_diagnostics` once welcome names
   `dynamic_reasoning_efforts`.
-- `antigravity_usage_provider` in `runner.welcome`'s `service_features` is
-  advertised to every Computer (a Daemon ignores an unknown feature); a Daemon
-  that sees it reports `provider: "antigravity"` on Antigravity terminal
-  `RunUsage` entries, and downgrades to `"unknown"` (including on retained
-  event replay) when talking to an older Agent Service. TeamHub accepts both
-  `"antigravity"` and `"unknown"` for `antigravity` runs.
+- `antigravity_usage_provider` and `pi_usage_provider` in `runner.welcome`'s
+  `service_features` are advertised to every Computer (a Daemon ignores an
+  unknown feature); a Daemon that sees them reports `provider: "antigravity"`
+  / `"pi"` on Antigravity / Pi terminal `RunUsage` entries, and downgrades to
+  `"unknown"` (including on retained event replay) when talking to an older
+  Agent Service. TeamHub accepts both `"antigravity"` and `"unknown"` for
+  `antigravity` runs, and both `"pi"` and `"unknown"` for `pi` runs.
+- `model_invoke_usage_details` and `session_compact_usage` in
+  `runner.welcome`'s `service_features` are advertised to every Computer:
+  `model_invoke_usage_details` unlocks optional `input_includes_cached`,
+  `cache_write_input_tokens`, and `reasoning_tokens` on `ModelInvoked.usage`
+  (with `input_tokens` as total input including cached reads and cache writes,
+  falling back cleanly to uncached `input_tokens` for older Daemons without
+  `input_includes_cached` on Claude and Pi), and `session_compact_usage` unlocks
+  optional `model`, `usage`, and per-model `usage_entries` on `SessionCompacted`.
+  Matched `model_invoke` and `session.compact` receipts (including yielded and
+  caller-aborted calls that spent tokens or compacted) report usage to
+  TeamHub's standalone `POST /v0/agent-runtime/usage-totals` route
+  (`agent_usage_totals`).
 - Explicit model selection on `execute` `model_invoke` (`model`) is sent only
   to Computer 0.62.0 or later (`FIRST_MODEL_INVOKE_MODEL_COMPUTER_VERSION`),
   because an older Computer rejects unknown envelope fields and closes the

@@ -102,7 +102,7 @@ func TestAntigravityRunsOneTurnOverACP(t *testing.T) {
 	if outcome.Status != statusCompleted || outcome.SessionID != "fake-session" || outcome.Output != "Found a.txt" || !outcome.ExitConfirmed {
 		t.Fatalf("outcome=%+v", outcome)
 	}
-	if usage := outcome.Usage["gemini-flash"]; usage != (TokenCount{Input: 7, Output: 6, CacheRead: 3, Reasoning: 2}) {
+	if usage := outcome.Usage["gemini-flash"]; usage != (TokenCount{Input: 10, Output: 6, CacheRead: 3, Reasoning: 2}) {
 		t.Fatalf("usage=%+v", outcome.Usage)
 	}
 	var kinds []EventKind
@@ -2029,4 +2029,24 @@ type agyCancelOnWrite struct {
 func (w agyCancelOnWrite) Write(_ []byte) (int, error) {
 	w.cancel()
 	return 0, w.err
+}
+
+func TestAntigravityTokensCountPreservesUncachedWhenCacheDominates(t *testing.T) {
+	got := (antigravityTokens{
+		InputTokens:       500,
+		OutputTokens:      80,
+		ThoughtTokens:     20,
+		CachedReadTokens:  100000,
+		CachedWriteTokens: 2500,
+	}).count()
+	want := TokenCount{
+		Input:      500,
+		Output:     100,
+		CacheRead:  100000,
+		CacheWrite: 2500,
+		Reasoning:  20,
+	}
+	if got != want {
+		t.Fatalf("count() = %+v, want %+v", got, want)
+	}
 }

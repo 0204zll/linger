@@ -1690,6 +1690,24 @@ describe("RemoteCodexProvider session compaction", () => {
       { outcome: "compacted", pre_tokens: 90_000 },
       { status: "compacted", preTokens: 90_000 },
     ],
+    [
+      {
+        outcome: "compacted",
+        pre_tokens: 80_000,
+        model: "claude-sonnet-4-6",
+        usage: {
+          input: 150,
+          cache_read: 500,
+          cache_write: 20,
+          output: 40,
+          reasoning: 10,
+        },
+      },
+      {
+        status: "compacted",
+        preTokens: 80_000,
+      },
+    ],
     [{ outcome: "nothing_to_compact" }, { status: "nothing_to_compact" }],
     [
       { outcome: "no_process", reason: "no_process" },
@@ -1719,6 +1737,7 @@ describe("RemoteCodexProvider session compaction", () => {
         },
         options: {
           runtimeType: "claude",
+          fallbackModel: "gpt-local",
           instructions: "Keep task ids",
           signal: expect.any(AbortSignal),
         },
@@ -1819,6 +1838,7 @@ describe("RemoteCodexProvider session compaction", () => {
         },
         options: {
           runtimeType: "pi",
+          fallbackModel: "gpt-local",
           instructions: "Keep decisions",
           signal: expect.any(AbortSignal),
         },
@@ -1831,6 +1851,7 @@ describe("RemoteCodexProvider session compaction", () => {
         },
         options: {
           runtimeType: "antigravity",
+          fallbackModel: "gpt-local",
           instructions: "Keep task ids",
           signal: expect.any(AbortSignal),
         },

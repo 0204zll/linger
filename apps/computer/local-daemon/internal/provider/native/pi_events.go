@@ -42,19 +42,34 @@ type piWireDiagnostic struct {
 	Details map[string]json.RawMessage `json:"details"`
 }
 
+type piWireUsage struct {
+	Input      float64 `json:"input"`
+	Output     float64 `json:"output"`
+	CacheRead  float64 `json:"cacheRead"`
+	CacheWrite float64 `json:"cacheWrite"`
+	Reasoning  float64 `json:"reasoning"`
+}
+
+func (u piWireUsage) count() TokenCount {
+	output := max(int64(u.Output), 0)
+	return TokenCount{
+		Input:      max(int64(u.Input), 0),
+		Output:     output,
+		CacheRead:  max(int64(u.CacheRead), 0),
+		CacheWrite: max(int64(u.CacheWrite), 0),
+		Reasoning:  min(max(int64(u.Reasoning), 0), output),
+	}
+}
+
 type piWireMessage struct {
 	Role         string             `json:"role"`
+	Provider     string             `json:"provider"`
 	Model        string             `json:"model"`
 	StopReason   string             `json:"stopReason"`
 	ErrorMessage string             `json:"errorMessage"`
 	Diagnostics  []piWireDiagnostic `json:"diagnostics"`
-	Usage        *struct {
-		Input      float64 `json:"input"`
-		Output     float64 `json:"output"`
-		CacheRead  float64 `json:"cacheRead"`
-		CacheWrite float64 `json:"cacheWrite"`
-	} `json:"usage"`
-	Content json.RawMessage `json:"content"`
+	Usage        *piWireUsage       `json:"usage"`
+	Content      json.RawMessage    `json:"content"`
 }
 
 var piDiagnosticCodeKeys = []string{"errorCode", "error_code", "code"}
@@ -356,17 +371,19 @@ func (t *piTurn) applyMessageEnd(message piWireMessage, observed time.Time) {
 			}
 		}
 	}
-	response := ModelResponse{Model: message.Model}
+	model := piQualifiedModel(message.Provider, message.Model)
+	response := ModelResponse{Model: model}
 	if usage := message.Usage; usage != nil {
-		count := TokenCount{Input: int64(usage.Input), Output: int64(usage.Output), CacheRead: int64(usage.CacheRead), CacheWrite: int64(usage.CacheWrite)}
+		count := usage.count()
 		response.Usage = count
-		t.lastUsage = map[string]TokenCount{message.Model: count}
-		total := t.usage[message.Model]
+		t.lastUsage = map[string]TokenCount{model: count}
+		total := t.usage[model]
 		total.Input += count.Input
 		total.Output += count.Output
 		total.CacheRead += count.CacheRead
 		total.CacheWrite += count.CacheWrite
-		t.usage[message.Model] = total
+		total.Reasoning += count.Reasoning
+		t.usage[model] = total
 	}
 	t.mu.Unlock()
 	if rest != "" {
@@ -440,6 +457,20 @@ var piToolActivities = map[string]string{
 func piInvocationID(native string) string {
 	sum := sha256.Sum256([]byte(native))
 	return "pi-call-" + hex.EncodeToString(sum[:])
+}
+
+// piQualifiedModel formats Pi's provider and model identifiers into the
+// canonical provider/id key without double-prefixing or emitting a bare slash.
+func piQualifiedModel(provider, model string) string {
+	provider = strings.TrimSpace(provider)
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return ""
+	}
+	if provider == "" || strings.HasPrefix(model, provider+"/") {
+		return model
+	}
+	return provider + "/" + model
 }
 
 // piUserText is a user message's text, given as a string or as text parts.

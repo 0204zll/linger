@@ -1,4 +1,5 @@
 import { isBackgroundModelCall, type ModelLease } from "../../model-tasks.js";
+import { modelInvokeInputIncludesCached } from "../../usage-totals.js";
 import type {
   ModelInvoke,
   ModelInvoked,
@@ -98,6 +99,8 @@ interface InFlightCall {
   readonly runnerId: string;
   readonly connectionEpoch: number;
   readonly runtimeType: ModelInvoke["runtime_type"];
+  readonly kind: string;
+  readonly requestedModel?: string;
   readonly priority: number;
   /** Background work nobody waits on, which may be swapped out. */
   readonly yieldable: boolean;
@@ -195,6 +198,20 @@ export class RunnerModelInvocation {
       invoke_id: _invokeId,
       ...outcome
     } = envelope;
+    if (envelope.usage) {
+      try {
+        const model = envelope.model?.trim() || call.requestedModel?.trim();
+        this.context.options.onModelInvokeUsage?.({
+          kind: call.kind,
+          runtimeType: call.runtimeType,
+          ...(model ? { model } : {}),
+          outcome: envelope.outcome,
+          usage: envelope.usage,
+        });
+      } catch {
+        // Usage reporting is fire-and-forget and never alters invocation outcomes.
+      }
+    }
     this.#finish(envelope.invoke_id, { outcome });
   }
 
@@ -392,10 +409,13 @@ export class RunnerModelInvocation {
         reject(signal.reason ?? new Error("Model invocation was abandoned"));
       };
       const { kind, priority } = request.queue;
+      const requestedModel = command.model ?? request.model;
       this.#inFlight.set(command.invoke_id, {
         runnerId: command.runner_id,
         connectionEpoch: command.connection_epoch,
         runtimeType: command.runtime_type,
+        kind,
+        ...(requestedModel !== undefined ? { requestedModel } : {}),
         priority,
         yieldable: isBackgroundModelCall(kind),
         lease,
@@ -425,7 +445,9 @@ export class RunnerModelInvocation {
     clearTimeout(call.timer);
     // Each Runtime reply supplies a latency sample, including a borrowed approval.
     const signal =
-      "outcome" in result ? modelSignal(result.outcome) : undefined;
+      "outcome" in result
+        ? modelSignal(result.outcome, call.runtimeType)
+        : undefined;
     if (signal)
       this.owners
         .queue()
@@ -460,8 +482,9 @@ export class RunnerModelInvocation {
  * this many times less. */
 const OUTPUT_TOKEN_WEIGHT = 10;
 
-function modelSignal(
+export function modelSignal(
   outcome: RunnerModelInvokeOutcome,
+  runtimeType?: ModelInvoke["runtime_type"],
 ): ModelSignal | undefined {
   // A call out of time waited on a busy endpoint; other failures say
   // nothing about its load.
@@ -472,13 +495,19 @@ function modelSignal(
   )
     return undefined;
   const { input_tokens, cached_input_tokens, output_tokens } = outcome.usage;
+  // Total-input payloads include cached reads/writes, while legacy Claude and Pi
+  // payloads without input_includes_cached already report uncached input_tokens.
+  const includesCached = runtimeType
+    ? modelInvokeInputIncludesCached(runtimeType, outcome.usage)
+    : outcome.usage.input_includes_cached !== false;
+  const uncachedPrompt = includesCached
+    ? Math.max(input_tokens - cached_input_tokens, 0)
+    : Math.max(input_tokens, 0);
   return {
     type: "latency",
     source: "call",
     latencyMs: outcome.duration_ms,
     endedMsAgo: 0,
-    workTokens:
-      Math.max(input_tokens - cached_input_tokens, 0) +
-      OUTPUT_TOKEN_WEIGHT * output_tokens,
+    workTokens: uncachedPrompt + OUTPUT_TOKEN_WEIGHT * output_tokens,
   };
 }

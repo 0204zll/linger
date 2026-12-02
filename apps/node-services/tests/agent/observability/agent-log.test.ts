@@ -563,12 +563,24 @@ describe("logAgentEvent", () => {
     const output = vi.spyOn(console, "log").mockImplementation(() => undefined);
 
     logAgentEvent("info", "model_queue.finished", {
-      usage: { input_tokens: 120, cached_input_tokens: 80, output_tokens: 9 },
+      usage: {
+        input_tokens: 120,
+        cached_input_tokens: 80,
+        cache_write_input_tokens: 15,
+        output_tokens: 9,
+        reasoning_tokens: 4,
+      },
       refresh_tokens: "secret-refresh",
     });
 
     expect(parseOutput(output)).toMatchObject({
-      usage: { input_tokens: 120, cached_input_tokens: 80, output_tokens: 9 },
+      usage: {
+        input_tokens: 120,
+        cached_input_tokens: 80,
+        cache_write_input_tokens: 15,
+        output_tokens: 9,
+        reasoning_tokens: 4,
+      },
       refresh_tokens: "[Redacted]",
     });
   });

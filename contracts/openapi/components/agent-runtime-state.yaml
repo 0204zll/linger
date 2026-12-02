@@ -1759,6 +1759,21 @@ components:
           items:
             type: object
             additionalProperties: true
+    RecordAgentRuntimeUsageTotalsRequest:
+      type: object
+      additionalProperties: false
+      required: [runtime_type, usage]
+      properties:
+        runtime_type:
+          $ref: "./domain.yaml#/components/schemas/LocalRuntimeType"
+        usage:
+          type: array
+          minItems: 1
+          maxItems: 32
+          description: Token and compaction usage entries to add to agent_usage_totals.
+          items:
+            type: object
+            additionalProperties: true
     RemoveAgentRuntimeLocalComputerRequest:
       $ref: "#/components/schemas/AgentRuntimeLocalComputerCredentialRequest"
     AgentRuntimeLocalComputerRemovalResult:

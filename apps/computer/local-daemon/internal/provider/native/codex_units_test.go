@@ -715,3 +715,31 @@ func TestCodexDetachedStopRetrySeesCompletion(t *testing.T) {
 		t.Fatal("cleanup did not see the completion")
 	}
 }
+
+func TestCodexCollectUsageContextSkipsRolloutWithLiveUsageAndStopsOnCancel(t *testing.T) {
+	home := t.TempDir()
+	// Write a rollout file claiming thread-a; collectUsageContext must ignore it when
+	// live usage already arrived, and abort scanning when ctx is already canceled.
+	codexWriteRollout(t, home, "2026/10/29", "rollout.jsonl",
+		`{"type":"session_meta","payload":{"id":"thread-a"}}`,
+		`{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":999,"cached_input_tokens":0,"output_tokens":99}}}}`,
+	)
+	proc := &codexProcess{home: home, threadID: "thread-a", model: "gpt-5"}
+	op := newCodexOperation(proc, Profile{}, RunSpec{Model: "gpt-5"}, "", 0, false, true, nil)
+	op.liveUsage = &codexUsage{Input: 40, Cached: 10, Output: 5}
+	var out Outcome
+	op.collectUsageContext(context.Background(), &out)
+	if out.Usage["gpt-5"] != (TokenCount{Input: 30, CacheRead: 10, Output: 5}) {
+		t.Fatalf("live usage = %+v", out.Usage)
+	}
+
+	// Without live usage, a canceled context aborts the rollout scan immediately.
+	opNoLive := newCodexOperation(proc, Profile{}, RunSpec{Model: "gpt-5"}, "", 0, false, true, nil)
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var canceledOut Outcome
+	opNoLive.collectUsageContext(canceledCtx, &canceledOut)
+	if len(canceledOut.Usage) != 0 {
+		t.Fatalf("canceled collectUsageContext scanned rollout: %+v", canceledOut.Usage)
+	}
+}

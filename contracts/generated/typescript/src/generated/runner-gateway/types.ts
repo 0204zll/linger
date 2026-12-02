@@ -49,6 +49,9 @@ export type ServiceFeature =
   | "dynamic_reasoning_efforts"
   | "antigravity_history"
   | "antigravity_usage_provider"
+  | "pi_usage_provider"
+  | "model_invoke_usage_details"
+  | "session_compact_usage"
   | "local_voice_asr"
   | "local_models_storage"
   | "local_models_admission_v2"
@@ -917,7 +920,7 @@ export type RunEvent =
       granularity: "item" | "block" | "delta";
       model?: string;
       message_id?: Id;
-      usage: RunTokenCounts;
+      usage: RunTokenCounts1;
       /**
        * Present for a sub-agent's request; absent for the Run's own agent.
        */
@@ -1002,8 +1005,8 @@ export type RunUsage = [
     output: NonNegativeInteger;
     reasoning?: NonNegativeInteger;
     model: string;
-    provider: "openai" | "anthropic" | "antigravity" | "unknown";
-    last?: RunTokenCounts;
+    provider: "openai" | "anthropic" | "antigravity" | "pi" | "unknown";
+    last?: RunTokenCounts1;
     compaction_count?: NonNegativeInteger;
   },
   ...{
@@ -1013,8 +1016,8 @@ export type RunUsage = [
     output: NonNegativeInteger;
     reasoning?: NonNegativeInteger;
     model: string;
-    provider: "openai" | "anthropic" | "antigravity" | "unknown";
-    last?: RunTokenCounts;
+    provider: "openai" | "anthropic" | "antigravity" | "pi" | "unknown";
+    last?: RunTokenCounts1;
     compaction_count?: NonNegativeInteger;
   }[],
 ];
@@ -2650,9 +2653,39 @@ export interface SessionCompacted {
     | "canceled"
     | "failed";
   pre_tokens?: NonNegativeInteger;
+  /**
+   * Primary session model identifier reported during compaction. Sent only after a runner.welcome whose service_features names session_compact_usage.
+   */
+  model?: string;
+  usage?: RunTokenCounts;
+  /**
+   * Per-model token counts consumed during compaction, where input excludes cache_read and cache_write. Sent only after a runner.welcome whose service_features names session_compact_usage.
+   *
+   * @minItems 1
+   * @maxItems 32
+   */
+  usage_entries?: [SessionCompactedUsageEntry, ...SessionCompactedUsageEntry[]];
   reason?: string;
   duration_ms: NonNegativeInteger;
   kind: "session_compact";
+}
+/**
+ * Token counts consumed during compaction, where input excludes cache_read and cache_write. Sent only after a runner.welcome whose service_features names session_compact_usage.
+ */
+export interface RunTokenCounts {
+  input: NonNegativeInteger;
+  cache_read: NonNegativeInteger;
+  cache_write: NonNegativeInteger;
+  output: NonNegativeInteger;
+  reasoning?: NonNegativeInteger;
+}
+export interface SessionCompactedUsageEntry {
+  model: string;
+  input: NonNegativeInteger;
+  cache_read: NonNegativeInteger;
+  cache_write: NonNegativeInteger;
+  output: NonNegativeInteger;
+  reasoning?: NonNegativeInteger;
 }
 /**
  * Advisory outcome of one model.invoke. An outcome nobody waits for is ignored.
@@ -2687,10 +2720,16 @@ export interface ModelInvoked {
   workspace_files?: ModelInvokeFile[];
   model?: string;
   runtime_version?: string;
+  /**
+   * Token counts reported for the call across any outcome that produced usage. When input_includes_cached is true (or on codex/antigravity), input_tokens includes cached_input_tokens and cache_write_input_tokens; when input_includes_cached is absent on claude/pi, input_tokens comes from an older Daemon where cached tokens were excluded. output_tokens includes reasoning_tokens when present. Optional fields input_includes_cached, cache_write_input_tokens, and reasoning_tokens are sent only after a runner.welcome whose service_features names model_invoke_usage_details.
+   */
   usage?: {
     input_tokens: NonNegativeInteger;
     cached_input_tokens: NonNegativeInteger;
+    cache_write_input_tokens?: NonNegativeInteger;
+    input_includes_cached?: boolean;
     output_tokens: NonNegativeInteger;
+    reasoning_tokens?: NonNegativeInteger;
   };
   reason?: string;
   duration_ms: NonNegativeInteger;
@@ -2705,7 +2744,7 @@ export interface RunActivityContentBlock {
   label?: string;
   content: string;
 }
-export interface RunTokenCounts {
+export interface RunTokenCounts1 {
   input: NonNegativeInteger;
   cache_read: NonNegativeInteger;
   cache_write: NonNegativeInteger;

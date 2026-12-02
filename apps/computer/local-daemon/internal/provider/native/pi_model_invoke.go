@@ -57,10 +57,7 @@ func InvokePiModel(ctx context.Context, profile Profile, dir, instructionsFile, 
 		}
 	}
 	cancelProbe()
-	reportedModel := ""
-	if catalog.Model.ID != "" {
-		reportedModel = catalog.Model.Provider + "/" + catalog.Model.ID
-	}
+	reportedModel := piQualifiedModel(catalog.Model.Provider, catalog.Model.ID)
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	turn := newPiTurn(runCtx, cancel, proc, false, releaseFence{}, profile.Logger)

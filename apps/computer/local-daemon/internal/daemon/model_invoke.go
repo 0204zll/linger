@@ -396,9 +396,9 @@ func (d *Daemon) sendModelInvoked(ctx context.Context, stream transport.Stream, 
 		if result.WorkspaceFiles != nil {
 			payload["workspace_files"] = result.WorkspaceFiles
 		}
-		if result.Usage != nil {
-			payload["usage"] = result.Usage
-		}
+	}
+	if result.Usage != nil {
+		payload["usage"] = modelInvokedUsagePayload(result.Usage, d.modelInvokeUsageDetails.Load())
 	}
 	if result.Model != "" && len(result.Model) <= 200 {
 		payload["model"] = result.Model
@@ -415,7 +415,7 @@ func (d *Daemon) sendModelInvoked(ctx context.Context, stream transport.Stream, 
 		// and tree bounds past the frame limit, and an oversized frame would
 		// close the connection for every other Operation on it.
 		slog.Warn("runner.model.invoke", "phase", "reply_oversized", "invoke_id", invokeID, "frame_bytes", len(encoded))
-		for _, field := range []string{"text", "workspace_files", "usage"} {
+		for _, field := range []string{"text", "workspace_files"} {
 			delete(payload, field)
 		}
 		outcome = provider.ModelInvokeFailed
@@ -437,4 +437,24 @@ func (d *Daemon) sendModelInvoked(ctx context.Context, stream transport.Stream, 
 		Type: protocol.EventModelInvoked, ProtocolVersion: command.ProtocolVersion, CommandID: command.CommandID,
 		SentAt: time.Now().UTC(), Payload: encoded,
 	})
+}
+
+func modelInvokedUsagePayload(usage *provider.ModelInvokeUsage, includeDetails bool) map[string]any {
+	outTokens := max(usage.OutputTokens, 0)
+	payload := map[string]any{
+		"input_tokens":        max(usage.InputTokens, 0),
+		"cached_input_tokens": max(usage.CachedInputTokens, 0),
+		"output_tokens":       outTokens,
+	}
+	if !includeDetails {
+		return payload
+	}
+	payload["input_includes_cached"] = true
+	if usage.CacheWriteInputTokens > 0 {
+		payload["cache_write_input_tokens"] = usage.CacheWriteInputTokens
+	}
+	if usage.ReasoningTokens > 0 && usage.ReasoningTokens <= outTokens {
+		payload["reasoning_tokens"] = usage.ReasoningTokens
+	}
+	return payload
 }

@@ -45,24 +45,18 @@ func invokePiModel(ctx context.Context, request ModelInvokeRequest, installed Mo
 		invokeCtx, native.Profile{Program: installed.ExecutablePath, Env: environment},
 		work, instructionsFile, request.Model, request.Input, request.ReasoningEffort,
 	)
+	var result ModelInvokeResult
 	switch {
 	case invokeCtx.Err() != nil:
-		return classifyModelInvokeFailure(ctx, invokeCtx, err, "", "")
+		result = classifyModelInvokeFailure(ctx, invokeCtx, err, "", "")
 	case err != nil || answer.Status != "completed" || !answer.ExitConfirmed:
-		return classifyPiModelInvokeFailure(err, answer)
+		result = classifyPiModelInvokeFailure(err, answer)
 	case len(answer.Output) > ModelInvokeMaxTextBytes:
-		return ModelInvokeResult{Outcome: ModelInvokeOutputLimited, Reason: "Pi background reply exceeds 1 MiB"}
+		result = ModelInvokeResult{Outcome: ModelInvokeOutputLimited, Reason: "Pi background reply exceeds 1 MiB"}
+	default:
+		result = ModelInvokeResult{Outcome: ModelInvokeCompleted, Text: answer.Output}
 	}
-	result := ModelInvokeResult{Outcome: ModelInvokeCompleted, Text: answer.Output, Model: model}
-	for _, count := range answer.Usage {
-		if result.Usage == nil {
-			result.Usage = &ModelInvokeUsage{}
-		}
-		result.Usage.InputTokens += count.Input
-		result.Usage.OutputTokens += count.Output
-		result.Usage.CachedInputTokens += count.CacheRead
-	}
-	return result
+	return attachNativeModelInvokeOutcome(result, model, answer.Usage)
 }
 
 // classifyPiModelInvokeFailure maps Pi background call errors to sanitized

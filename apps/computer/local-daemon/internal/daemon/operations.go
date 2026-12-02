@@ -107,10 +107,9 @@ func (d *Daemon) finishOperation(ctx context.Context, command protocol.Command, 
 		"scheduler_yield_requested", yieldRequested, "failure_code", result.FailureCode,
 		"error", receiptReason(redact.Text(result.Error)))
 	includeDetail := d.runtimeFailureDetail.Load()
-	antigravityProvider := d.antigravityUsageProvider.Load()
-	payload := terminalPayloadFor(spec, result, includeDetail, antigravityProvider)
+	payload := terminalPayloadFor(spec, result, includeDetail, canonicalUsageProviderFeatures)
 	if terminalType == protocol.EventOperationCancelled {
-		payload = terminalWithUsage(map[string]any{"reason": reason}, spec, result, antigravityProvider)
+		payload = terminalWithUsage(map[string]any{"reason": reason}, spec, result, canonicalUsageProviderFeatures)
 	}
 	terminal := withOperationIdentity(protocol.Event{
 		Type:    terminalType,
@@ -123,7 +122,7 @@ func (d *Daemon) finishOperation(ctx context.Context, command protocol.Command, 
 	}
 	terminal, err := d.ledger.Complete(context.WithoutCancel(ctx), operationIdentity(command), terminal)
 	if errors.Is(err, ErrLedgerCapacity) {
-		terminal = withOperationIdentity(protocol.Event{Type: protocol.EventOperationFailed, SentAt: time.Now().UTC(), Payload: terminalPayloadFor(spec, provider.Result{Status: "failed", Error: "Operation terminal result exceeds its reserved capacity"}, includeDetail, antigravityProvider)}, command)
+		terminal = withOperationIdentity(protocol.Event{Type: protocol.EventOperationFailed, SentAt: time.Now().UTC(), Payload: terminalPayloadFor(spec, provider.Result{Status: "failed", Error: "Operation terminal result exceeds its reserved capacity"}, includeDetail, canonicalUsageProviderFeatures)}, command)
 		terminal, err = d.ledger.Complete(context.WithoutCancel(ctx), operationIdentity(command), terminal)
 	}
 	if err != nil {
@@ -302,9 +301,9 @@ func operationIdentity(command protocol.Command) OperationIdentity {
 	return identity
 }
 
-func terminalPayloadFor(spec provider.OperationSpec, result provider.Result, includeDetail, antigravityProvider bool) json.RawMessage {
+func terminalPayloadFor(spec provider.OperationSpec, result provider.Result, includeDetail bool, features usageProviderFeatures) json.RawMessage {
 	if result.CleanupUnconfirmed {
-		return terminalWithUsage(map[string]any{"code": cleanupUnconfirmedCode, "message": cleanupUnconfirmedMessage, "retryable": false}, spec, result, antigravityProvider)
+		return terminalWithUsage(map[string]any{"code": cleanupUnconfirmedCode, "message": cleanupUnconfirmedMessage, "retryable": false}, spec, result, features)
 	}
 	if result.Status != "completed" {
 		failure := provider.ClassifyExecutionFailure(spec.Provider, spec.CodexVersion, result.Status, result.FailureCode, result.Diagnostics)
@@ -318,7 +317,7 @@ func terminalPayloadFor(spec provider.OperationSpec, result provider.Result, inc
 				payload["message"] = "codex process exited"
 			}
 		}
-		return terminalWithUsage(payload, spec, result, antigravityProvider)
+		return terminalWithUsage(payload, spec, result, features)
 	}
 	sessionID := result.SessionID
 	if sessionID == "" {
@@ -333,5 +332,5 @@ func terminalPayloadFor(spec provider.OperationSpec, result provider.Result, inc
 	default:
 		session = map[string]any{"thread_id": sessionID}
 	}
-	return terminalWithUsage(map[string]any{"type": "run", "final_response": result.Output, "session": session}, spec, result, antigravityProvider)
+	return terminalWithUsage(map[string]any{"type": "run", "final_response": result.Output, "session": session}, spec, result, features)
 }

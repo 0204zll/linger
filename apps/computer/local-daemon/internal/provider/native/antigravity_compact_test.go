@@ -618,3 +618,118 @@ func TestScanAntigravityTranscriptRejectsSymlinks(t *testing.T) {
 		t.Fatalf("symlinked direct path = (%d, %v), want (0, false)", count, ok)
 	}
 }
+
+func TestAntigravityCompactionUsageAccounting(t *testing.T) {
+	const rawUsage = `{"inputTokens":500,"cachedReadTokens":1200,"cachedWriteTokens":80,"outputTokens":40,"thoughtTokens":15}`
+	wantUsage := TokenCount{
+		Input:      500,
+		CacheRead:  1200,
+		CacheWrite: 80,
+		Output:     55,
+		Reasoning:  15,
+	}
+
+	for _, tc := range []struct {
+		name        string
+		compactMode string
+		specModel   string
+		wantOut     string
+		wantModel   string
+		wantHasUse  bool
+	}{
+		{
+			name:       "compacted attaches selected model usage and per-model breakdown",
+			specModel:  "gemini-flash",
+			wantOut:    "compacted",
+			wantModel:  "gemini-flash",
+			wantHasUse: true,
+		},
+		{
+			name:        "nothing_to_compact attaches usage and model when tokens were spent",
+			compactMode: "empty",
+			wantOut:     "nothing_to_compact",
+			wantModel:   "gemini-pro",
+			wantHasUse:  true,
+		},
+		{
+			name:        "failed non-end_turn stopReason retains usage and model",
+			compactMode: "max_tokens",
+			wantOut:     "failed",
+			wantModel:   "gemini-pro",
+			wantHasUse:  true,
+		},
+		{
+			name:        "failed missing transcript after end_turn retains usage and model",
+			compactMode: "no-transcript",
+			wantOut:     "failed",
+			wantModel:   "gemini-pro",
+			wantHasUse:  true,
+		},
+		{
+			name:        "canceled while hung clears usage",
+			compactMode: "hang",
+			wantOut:     "canceled",
+			wantHasUse:  false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			extra := map[string]string{agyFakeCompactUsageEnv: rawUsage}
+			if tc.compactMode != "" {
+				extra[agyFakeCompactModeEnv] = tc.compactMode
+			}
+			var gate string
+			if tc.compactMode == "hang" {
+				gate = filepath.Join(t.TempDir(), "compact-gate")
+				extra[agyFakeCompactGateEnv] = gate
+			}
+			h, _ := newAgyCompactHarness(t, extra)
+
+			run1, err := h.runtime().Start(t.Context(), "turn one", RunSpec{Dir: h.dir, Model: tc.specModel})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, out1 := drainAgy(t, run1); out1.Status != statusCompleted {
+				t.Fatalf("turn1=%+v", out1)
+			}
+
+			session := takeParkedAntigravity(t, h.profile.ContextKey)
+			if tc.compactMode == "hang" {
+				ctx, cancel := context.WithCancel(t.Context())
+				done := make(chan CompactResult, 1)
+				go func() { done <- session.CompactWithPrepare(ctx, "hang", nil) }()
+				awaitTrue(t, "compaction reached fake", 10*time.Second, func() bool {
+					_, statErr := os.Stat(gate + ".started")
+					return statErr == nil
+				})
+				cancel()
+				result := <-done
+				if result.Outcome != tc.wantOut {
+					t.Fatalf("outcome = %q (%q), want %q", result.Outcome, result.Reason, tc.wantOut)
+				}
+				if result.Usage != nil || result.UsageByModel != nil {
+					t.Fatalf("canceled hung compaction unexpectedly carried usage: %+v", result)
+				}
+				return
+			}
+
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			result := session.CompactWithPrepare(ctx, "keep ids", nil)
+			if result.Outcome != tc.wantOut {
+				t.Fatalf("outcome = %q (%q), want %q", result.Outcome, result.Reason, tc.wantOut)
+			}
+			if !tc.wantHasUse {
+				return
+			}
+			if result.Model != tc.wantModel {
+				t.Fatalf("model = %q, want %q", result.Model, tc.wantModel)
+			}
+			if result.Usage == nil || *result.Usage != wantUsage {
+				t.Fatalf("usage = %+v, want %+v", result.Usage, wantUsage)
+			}
+			if len(result.UsageByModel) != 1 || result.UsageByModel[tc.wantModel] != wantUsage {
+				t.Fatalf("usageByModel = %+v, want map[%s:%+v]", result.UsageByModel, tc.wantModel, wantUsage)
+			}
+		})
+	}
+}

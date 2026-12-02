@@ -65,7 +65,7 @@ func TestInvokeAntigravityModelIsolatedAndClampsEffort(t *testing.T) {
 	if outcome.Status != statusCompleted || !outcome.ExitConfirmed || reportedModel != "gemini-flash" || outcome.Output != "Antigravity answer: hello world" {
 		t.Fatalf("outcome=%+v model=%q", outcome, reportedModel)
 	}
-	if usage := outcome.Usage["gemini-flash"]; usage != (TokenCount{Input: 12, Output: 8, CacheRead: 5, CacheWrite: 3}) {
+	if usage := outcome.Usage["gemini-flash"]; usage != (TokenCount{Input: 20, Output: 8, CacheRead: 5, CacheWrite: 3}) {
 		t.Fatalf("usage=%+v", outcome.Usage)
 	}
 

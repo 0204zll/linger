@@ -59,6 +59,8 @@ export type RemoveAgentRuntimeLocalComputerRequest =
   components["schemas"]["AgentRuntimeLocalComputerCredentialRequest"];
 export type RecordAgentLocalRunOperationRequest =
   components["schemas"]["RecordAgentLocalRunOperationRequest"];
+export type RecordAgentRuntimeUsageTotalsRequest =
+  components["schemas"]["RecordAgentRuntimeUsageTotalsRequest"];
 
 export type TeamHubAgentCallbackFetch = (
   input: string | URL | Request,
@@ -418,6 +420,10 @@ export function createTeamHubAgentRuntimeStateClient(options: {
       body: RecordAgentLocalRunOperationRequest,
       signal?: AbortSignal,
     ) => post("runs/operations", body, signal),
+    recordUsageTotals: (
+      body: RecordAgentRuntimeUsageTotalsRequest,
+      signal?: AbortSignal,
+    ) => post("usage-totals", body, signal),
   });
 }
 

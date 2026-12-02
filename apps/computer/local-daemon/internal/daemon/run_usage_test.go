@@ -17,7 +17,7 @@ func TestTerminalRunUsageBuckets(t *testing.T) {
 	{
 		var payload map[string]any
 		spec := provider.OperationSpec{Provider: "codex", OperationKind: "run.start"}
-		if err := json.Unmarshal(terminalPayloadFor(spec, result, false, false), &payload); err != nil {
+		if err := json.Unmarshal(terminalPayloadFor(spec, result, false, usageProviderFeatures{}), &payload); err != nil {
 			t.Fatal(err)
 		}
 		usage := payload["usage"].([]any)
@@ -35,8 +35,8 @@ func TestTerminalRunUsageBuckets(t *testing.T) {
 			t.Fatal("missing last request")
 		}
 		result.Status = "failed"
-		if err := json.Unmarshal(terminalPayloadFor(spec, result, false, false), &payload); err != nil || payload["usage"] == nil {
-			t.Fatalf("failed usage lost: %s", terminalPayloadFor(spec, result, false, false))
+		if err := json.Unmarshal(terminalPayloadFor(spec, result, false, usageProviderFeatures{}), &payload); err != nil || payload["usage"] == nil {
+			t.Fatalf("failed usage lost: %s", terminalPayloadFor(spec, result, false, usageProviderFeatures{}))
 		}
 	}
 }
@@ -49,8 +49,8 @@ func TestReportedRunUsageSkipsUnusableEntries(t *testing.T) {
 		"model-zero":  {},
 		"model-a":     {Input: 3, Output: 4},
 		"model-b":     {Output: 2, Reasoning: 3},
-	}, LastUsage: map[string]native.TokenCount{"model-b": {Output: 1, Reasoning: 1}}, CompactionCount: &count}
-	usage := reportedRunUsage(spec, result, false)
+	}, LastUsage: map[string]native.TokenCount{"model-b": {Output: 1, Reasoning: 2}}, CompactionCount: &count}
+	usage := reportedRunUsage(spec, result, usageProviderFeatures{})
 	if len(usage) != 2 {
 		t.Fatalf("usage=%v", usage)
 	}
@@ -64,7 +64,7 @@ func TestReportedRunUsageSkipsUnusableEntries(t *testing.T) {
 	if _, ok := second["last"].(map[string]any)["reasoning"]; ok {
 		t.Fatalf("last reasoning above output reported: %v", second["last"])
 	}
-	if reportedRunUsage(spec, provider.Result{Usage: map[string]native.TokenCount{"<synthetic>": {}}}, false) != nil {
+	if reportedRunUsage(spec, provider.Result{Usage: map[string]native.TokenCount{"<synthetic>": {}}}, usageProviderFeatures{}) != nil {
 		t.Fatal("unusable-only usage reported")
 	}
 }
@@ -75,13 +75,13 @@ func TestNativeResumeMeasurementOnTerminalOutcomes(t *testing.T) {
 			spec := provider.OperationSpec{Provider: "codex", OperationKind: "run.start"}
 			result := provider.Result{Status: outcome, NativeResume: &native.NativeResumeMeasurement{DurationMs: 123, Result: "error"}}
 			var payload map[string]any
-			if err := json.Unmarshal(terminalWithUsage(map[string]any{"reason": "cancel"}, spec, result, false), &payload); err != nil {
+			if err := json.Unmarshal(terminalWithUsage(map[string]any{"reason": "cancel"}, spec, result, usageProviderFeatures{}), &payload); err != nil {
 				t.Fatal(err)
 			}
 			if payload["native_resume"] == nil {
 				t.Fatalf("measurement lost: %v", payload)
 			}
-			if err := json.Unmarshal(terminalPayloadFor(spec, result, false, false), &payload); err != nil {
+			if err := json.Unmarshal(terminalPayloadFor(spec, result, false, usageProviderFeatures{}), &payload); err != nil {
 				t.Fatal(err)
 			}
 			if payload["native_resume"] == nil {
@@ -106,7 +106,7 @@ func TestAntigravityRunUsageProviderFeatureGateAndReasoning(t *testing.T) {
 		CompactionCount: &compactions,
 	}
 
-	withFeature := reportedRunUsage(spec, result, true)
+	withFeature := reportedRunUsage(spec, result, usageProviderFeatures{antigravity: true})
 	if len(withFeature) != 1 {
 		t.Fatalf("withFeature=%v", withFeature)
 	}
@@ -119,7 +119,7 @@ func TestAntigravityRunUsageProviderFeatureGateAndReasoning(t *testing.T) {
 		t.Fatalf("last=%+v", entry["last"])
 	}
 
-	withoutFeature := reportedRunUsage(spec, result, false)
+	withoutFeature := reportedRunUsage(spec, result, usageProviderFeatures{})
 	if len(withoutFeature) != 1 || withoutFeature[0]["provider"] != "unknown" || withoutFeature[0]["reasoning"] != int64(10) || withoutFeature[0]["compaction_count"] != int64(3) {
 		t.Fatalf("withoutFeature=%+v", withoutFeature)
 	}
@@ -157,9 +157,9 @@ func TestAntigravityUsageProviderDowngradesOnReplayWithoutFeature(t *testing.T) 
 		eventType string
 		payload   json.RawMessage
 	}{
-		{"completed", protocol.EventOperationCompleted, terminalPayloadFor(spec, completedResult, false, true)},
-		{"failed", protocol.EventOperationFailed, terminalPayloadFor(spec, failedResult, false, true)},
-		{"cancelled", protocol.EventOperationCancelled, terminalWithUsage(map[string]any{"reason": "cancelled"}, spec, cancelledResult, true)},
+		{"completed", protocol.EventOperationCompleted, terminalPayloadFor(spec, completedResult, false, usageProviderFeatures{antigravity: true})},
+		{"failed", protocol.EventOperationFailed, terminalPayloadFor(spec, failedResult, false, usageProviderFeatures{antigravity: true})},
+		{"cancelled", protocol.EventOperationCancelled, terminalWithUsage(map[string]any{"reason": "cancelled"}, spec, cancelledResult, usageProviderFeatures{antigravity: true})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stream := &fakeStream{}
@@ -226,5 +226,163 @@ func TestAntigravityUsageProviderDowngradesOnReplayWithoutFeature(t *testing.T) 
 				t.Fatalf("newer replay provider=%v, want antigravity (ledger must not be mutated)", got)
 			}
 		})
+	}
+}
+
+func TestPiAndClaudeReasoningAndPiUsageProviderFeatureGate(t *testing.T) {
+	for _, tc := range []struct {
+		runtimeType  string
+		wantWith     string
+		wantWithout  string
+		withFeatures usageProviderFeatures
+	}{
+		{"pi", "pi", "unknown", usageProviderFeatures{pi: true}},
+		{"claude", "anthropic", "anthropic", usageProviderFeatures{}},
+	} {
+		t.Run(tc.runtimeType, func(t *testing.T) {
+			spec := provider.OperationSpec{Provider: tc.runtimeType, OperationKind: "run.start"}
+			result := provider.Result{
+				Status: "completed",
+				Usage: map[string]native.TokenCount{
+					"model-x": {Input: 100, CacheRead: 40, CacheWrite: 10, Output: 50, Reasoning: 20},
+				},
+				LastUsage: map[string]native.TokenCount{
+					"model-x": {Input: 25, Output: 12, Reasoning: 5},
+				},
+			}
+			with := reportedRunUsage(spec, result, tc.withFeatures)
+			if len(with) != 1 || with[0]["provider"] != tc.wantWith || with[0]["reasoning"] != int64(20) {
+				t.Fatalf("with=%+v, want provider=%s reasoning=20", with, tc.wantWith)
+			}
+			if last, ok := with[0]["last"].(map[string]any); !ok || last["reasoning"] != int64(5) {
+				t.Fatalf("last=%+v, want reasoning=5", with[0]["last"])
+			}
+			without := reportedRunUsage(spec, result, usageProviderFeatures{})
+			if len(without) != 1 || without[0]["provider"] != tc.wantWithout || without[0]["reasoning"] != int64(20) {
+				t.Fatalf("without=%+v, want provider=%s reasoning=20", without, tc.wantWithout)
+			}
+		})
+	}
+
+	// Retained Pi events downgrade "pi" -> "unknown" when replaying to an older Agent Service.
+	spec := provider.OperationSpec{Provider: "pi", OperationKind: "run.start"}
+	piResult := provider.Result{
+		Status: "completed",
+		Output: "done",
+		Usage: map[string]native.TokenCount{
+			"qwen3-4b": {Input: 50, Output: 10, Reasoning: 4},
+		},
+	}
+	stream := &fakeStream{}
+	d, err := newTestDaemon(t, Options{
+		ComputerID: "computer-1", ControlPlane: fakeControlPlane{stream: stream}, IdentityStore: fakeStore{},
+		OperationResolver: fakeOperationResolver{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := OperationIdentity{
+		ProtocolVersion: protocol.Version, HostAccess: "trusted", TenantID: "tenant-1",
+		RunnerID: "computer-1", RegistrationID: "reg-1", AssignmentRevision: 1,
+		AgentID: "agent-1", OperationID: "op-pi-replay", ConnectionEpoch: 1, RunnerRevision: 1,
+		Generation: 1, ExecutionLeaseID: "lease-1", WorkspaceGrantID: "grant-1",
+		RuntimeType: "pi", OperationKind: "run.start",
+		ExecutionContextKey: "room:pi", RuntimeInstanceID: "inst-pi",
+	}
+	if _, err := d.ledger.Begin(context.Background(), identity); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ledger.Complete(context.Background(), identity, protocol.Event{
+		Type: protocol.EventOperationCompleted, OperationID: "op-pi-replay", RuntimeType: "pi",
+		SentAt: time.Now().UTC(), Payload: terminalPayloadFor(spec, piResult, false, usageProviderFeatures{pi: true}),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	d.piUsageProvider.Store(false)
+	if err := d.replayRetainedEvents(context.Background(), stream, []string{"op-pi-replay"}); err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(stream.snapshotEvents()[0].Payload, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if got := decoded["usage"].([]any)[0].(map[string]any)["provider"]; got != "unknown" {
+		t.Fatalf("downgraded Pi replay provider=%v, want unknown", got)
+	}
+
+	newerStream := &fakeStream{}
+	d.piUsageProvider.Store(true)
+	if err := d.replayRetainedEvents(context.Background(), newerStream, []string{"op-pi-replay"}); err != nil {
+		t.Fatal(err)
+	}
+	var decodedNewer map[string]any
+	if err := json.Unmarshal(newerStream.snapshotEvents()[0].Payload, &decodedNewer); err != nil {
+		t.Fatal(err)
+	}
+	if got := decodedNewer["usage"].([]any)[0].(map[string]any)["provider"]; got != "pi" {
+		t.Fatalf("newer Pi replay provider=%v, want pi", got)
+	}
+}
+
+func TestFinishOperationStoresCanonicalProviderAndDowngradesOnlyOnDelivery(t *testing.T) {
+	stream := &fakeStream{}
+	d, err := newTestDaemon(t, Options{
+		ComputerID: "computer-1", ControlPlane: fakeControlPlane{stream: stream}, IdentityStore: fakeStore{},
+		OperationResolver: fakeOperationResolver{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.operationStream = stream
+	d.piUsageProvider.Store(false)
+
+	start := daemonOperationStart("op-canonical-pi", "agent-1")
+	start.RuntimeType = "pi"
+	if _, err := d.ledger.Begin(t.Context(), operationIdentity(start)); err != nil {
+		t.Fatal(err)
+	}
+	_, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	d.activeOperations[start.OperationID] = &activeOperation{identity: operationIdentity(start), cancel: cancel}
+
+	d.finishOperation(t.Context(), start, provider.OperationSpec{
+		OperationKind: "run.start",
+		Provider:      "pi",
+	}, provider.Result{
+		Status: "completed",
+		Output: "done",
+		Usage: map[string]native.TokenCount{
+			"openai/gpt-5": {Input: 30, Output: 10},
+		},
+	})
+
+	liveEvents := stream.snapshotEvents()
+	if len(liveEvents) != 1 {
+		t.Fatalf("live events=%d, want 1", len(liveEvents))
+	}
+	var liveDecoded map[string]any
+	if err := json.Unmarshal(liveEvents[0].Payload, &liveDecoded); err != nil {
+		t.Fatal(err)
+	}
+	if got := liveDecoded["usage"].([]any)[0].(map[string]any)["provider"]; got != "unknown" {
+		t.Fatalf("live downgraded provider=%v, want unknown", got)
+	}
+
+	// Reconnect to a newer Agent Service welcoming pi_usage_provider and replay from the ledger.
+	newerStream := &fakeStream{}
+	d.piUsageProvider.Store(true)
+	if err := d.replayRetainedEvents(context.Background(), newerStream, []string{start.OperationID}); err != nil {
+		t.Fatal(err)
+	}
+	replayed := newerStream.snapshotEvents()
+	if len(replayed) != 1 {
+		t.Fatalf("replayed events=%d, want 1", len(replayed))
+	}
+	var replayDecoded map[string]any
+	if err := json.Unmarshal(replayed[0].Payload, &replayDecoded); err != nil {
+		t.Fatal(err)
+	}
+	if got := replayDecoded["usage"].([]any)[0].(map[string]any)["provider"]; got != "pi" {
+		t.Fatalf("replayed ledger provider=%v, want canonical pi", got)
 	}
 }

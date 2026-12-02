@@ -3053,9 +3053,12 @@ func (ModelInvoke) RequiredFields() []string {
 
 // ModelInvokedUsage mirrors the ModelInvokedUsage schema shape.
 type ModelInvokedUsage struct {
-	InputTokens       uint64 `json:"input_tokens"`
-	CachedInputTokens uint64 `json:"cached_input_tokens"`
-	OutputTokens      uint64 `json:"output_tokens"`
+	InputTokens           uint64  `json:"input_tokens"`
+	CachedInputTokens     uint64  `json:"cached_input_tokens"`
+	CacheWriteInputTokens *uint64 `json:"cache_write_input_tokens,omitempty"`
+	InputIncludesCached   *bool   `json:"input_includes_cached,omitempty"`
+	OutputTokens          uint64  `json:"output_tokens"`
+	ReasoningTokens       *uint64 `json:"reasoning_tokens,omitempty"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a ModelInvokedUsage.
@@ -3093,18 +3096,56 @@ func (ModelInvoked) RequiredFields() []string {
 	return []string{"type", "command_id", "runner_id", "invoke_id", "outcome", "duration_ms", "kind"}
 }
 
+// RunTokenCounts mirrors the RunTokenCounts schema shape.
+type RunTokenCounts struct {
+	Input      uint64  `json:"input"`
+	CacheRead  uint64  `json:"cache_read"`
+	CacheWrite uint64  `json:"cache_write"`
+	Output     uint64  `json:"output"`
+	Reasoning  *uint64 `json:"reasoning,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a RunTokenCounts.
+func (RunTokenCounts) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a RunTokenCounts must carry.
+func (RunTokenCounts) RequiredFields() []string {
+	return []string{"input", "cache_read", "cache_write", "output"}
+}
+
+// SessionCompactedUsageEntry mirrors the SessionCompactedUsageEntry schema shape.
+type SessionCompactedUsageEntry struct {
+	Model      string  `json:"model"`
+	Input      uint64  `json:"input"`
+	CacheRead  uint64  `json:"cache_read"`
+	CacheWrite uint64  `json:"cache_write"`
+	Output     uint64  `json:"output"`
+	Reasoning  *uint64 `json:"reasoning,omitempty"`
+}
+
+// FixedFields lists the keys whose value the schema fixes for a SessionCompactedUsageEntry.
+func (SessionCompactedUsageEntry) FixedFields() map[string]string { return nil }
+
+// RequiredFields lists the keys a SessionCompactedUsageEntry must carry.
+func (SessionCompactedUsageEntry) RequiredFields() []string {
+	return []string{"model", "input", "cache_read", "cache_write", "output"}
+}
+
 // SessionCompacted mirrors the SessionCompacted schema shape.
 type SessionCompacted struct {
-	Type                string  `json:"type"`
-	CommandID           string  `json:"command_id"`
-	RunnerID            string  `json:"runner_id"`
-	CompactID           string  `json:"compact_id"`
-	ExecutionContextKey string  `json:"execution_context_key"`
-	Outcome             string  `json:"outcome"`
-	PreTokens           *uint64 `json:"pre_tokens,omitempty"`
-	Reason              string  `json:"reason,omitempty"`
-	DurationMs          uint64  `json:"duration_ms"`
-	Kind                string  `json:"kind"`
+	Type                string                       `json:"type"`
+	CommandID           string                       `json:"command_id"`
+	RunnerID            string                       `json:"runner_id"`
+	CompactID           string                       `json:"compact_id"`
+	ExecutionContextKey string                       `json:"execution_context_key"`
+	Outcome             string                       `json:"outcome"`
+	PreTokens           *uint64                      `json:"pre_tokens,omitempty"`
+	Model               string                       `json:"model,omitempty"`
+	Usage               *RunTokenCounts              `json:"usage,omitempty"`
+	UsageEntries        []SessionCompactedUsageEntry `json:"usage_entries,omitempty"`
+	Reason              string                       `json:"reason,omitempty"`
+	DurationMs          uint64                       `json:"duration_ms"`
+	Kind                string                       `json:"kind"`
 }
 
 // FixedFields lists the keys whose value the schema fixes for a SessionCompacted.
@@ -3309,23 +3350,6 @@ func (OperationInputRejected) FixedFields() map[string]string {
 // RequiredFields lists the keys a OperationInputRejected must carry.
 func (OperationInputRejected) RequiredFields() []string {
 	return []string{"protocol_version", "host_access", "execution_context_key", "runtime_instance_id", "context_view_ref", "tenant_id", "registration_id", "assignment_revision", "runner_id", "agent_id", "operation_id", "connection_epoch", "runner_revision", "generation", "execution_lease_id", "workspace_grant_id", "runtime_type", "type", "seq", "command_id", "expected_turn_id", "effect", "reason", "message", "outcome"}
-}
-
-// RunTokenCounts mirrors the RunTokenCounts schema shape.
-type RunTokenCounts struct {
-	Input      uint64  `json:"input"`
-	CacheRead  uint64  `json:"cache_read"`
-	CacheWrite uint64  `json:"cache_write"`
-	Output     uint64  `json:"output"`
-	Reasoning  *uint64 `json:"reasoning,omitempty"`
-}
-
-// FixedFields lists the keys whose value the schema fixes for a RunTokenCounts.
-func (RunTokenCounts) FixedFields() map[string]string { return nil }
-
-// RequiredFields lists the keys a RunTokenCounts must carry.
-func (RunTokenCounts) RequiredFields() []string {
-	return []string{"input", "cache_read", "cache_write", "output"}
 }
 
 // RunUsageItem mirrors the RunUsageItem schema shape.

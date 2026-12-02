@@ -216,6 +216,8 @@ paths:
     $ref: ../paths/teamhub-agent-runtime-state.yaml#/checkpointSession
   /v0/agent-runtime/sessions/clear:
     $ref: ../paths/teamhub-agent-runtime-state.yaml#/clearSession
+  /v0/agent-runtime/usage-totals:
+    $ref: ../paths/teamhub-agent-runtime-state.yaml#/recordUsageTotals
   /v0/agent-runtime/work-state:
     $ref: ../paths/teamhub-agent-runtime-state.yaml#/workState
   /v0/agent-runtime/statuses/open:

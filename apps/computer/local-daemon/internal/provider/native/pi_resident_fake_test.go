@@ -25,6 +25,7 @@ const (
 	piResidentThinkingEnv            = "PI_RESIDENT_THINKING_MODEL"
 	piResidentCompactModeEnv         = "PI_RESIDENT_COMPACT_MODE"
 	piResidentCompactInstructionsEnv = "PI_RESIDENT_COMPACT_INSTRUCTIONS"
+	piResidentCompactResponseEnv     = "PI_RESIDENT_COMPACT_RESPONSE"
 	piResidentMessageCountEnv        = "PI_RESIDENT_MESSAGE_COUNT"
 	piResidentStateModelEnv          = "PI_RESIDENT_STATE_MODEL"
 	piResidentStreamingFileEnv       = "PI_RESIDENT_STREAMING_FILE"
@@ -361,7 +362,19 @@ func (f *piResidentFakeState) handle(id, kind, message, level, customInstruction
 			}()
 		default:
 			firstKept := f.appendCompaction()
-			f.reply(id, kind, map[string]any{"summary": "fixture summary", "firstKeptEntryId": firstKept, "tokensBefore": 32100})
+			payload := map[string]any{"summary": "fixture summary", "firstKeptEntryId": firstKept, "tokensBefore": 32100}
+			if raw := strings.TrimSpace(os.Getenv(piResidentCompactResponseEnv)); raw != "" {
+				var extra map[string]any
+				if json.Unmarshal([]byte(raw), &extra) == nil {
+					for k, v := range extra {
+						payload[k] = v
+					}
+				}
+			}
+			f.reply(id, kind, payload)
+			if mode == "exit_after_compact" {
+				return 1
+			}
 		}
 	case "prompt":
 		if message == "/"+piMCPSyncCommand && os.Getenv(piResidentSyncMCPEnv) != "" {

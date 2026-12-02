@@ -52,6 +52,7 @@ func (a *App) agentServiceRoutes() []contractRoute {
 		route(http.MethodPost, "/v0/agent-runtime/steers/complete", nil, agentService, a.completeAgentRuntimeSteer),
 		route(http.MethodPost, "/v0/agent-runtime/steers/enqueue", nil, agentService, a.enqueueAgentRuntimeSteer),
 		route(http.MethodPost, "/v0/agent-runtime/trusted-turns", nil, agentService, a.submitAgentRuntimeTrustedTurn),
+		route(http.MethodPost, "/v0/agent-runtime/usage-totals", nil, agentService, a.recordAgentRuntimeUsageTotals),
 		route(http.MethodGet, "/v0/agent-runtime/wakes", nil, agentService, a.streamAgentWakes),
 		route(http.MethodGet, "/v0/agent-runtime/work-state", teamhubinternal.GetAgentRuntimeWorkStateParams{}, agentService, a.getAgentRuntimeWorkState),
 		route(http.MethodGet, "/v0/agents/:agentId/effective-resources", nil, agentService, a.getAgentEffectiveResources),

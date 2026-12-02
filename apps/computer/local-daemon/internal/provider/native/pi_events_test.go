@@ -1151,3 +1151,79 @@ func TestPiCompactionFailureStatusHandoff(t *testing.T) {
 		}
 	})
 }
+
+func TestPiTurnCapturesAndClampsReasoningTokens(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	turn := newTestPiTurn(t)
+
+	for _, usage := range []map[string]any{
+		{"input": 100, "output": 50, "cacheRead": 20, "cacheWrite": 10, "reasoning": 18},
+		// Reasoning above Output clamps to Output; negative clamps to 0.
+		{"input": 40, "output": 30, "cacheRead": 0, "cacheWrite": 0, "reasoning": 99},
+		{"input": 10, "output": 10, "cacheRead": 0, "cacheWrite": 0, "reasoning": -5},
+	} {
+		raw, err := json.Marshal(map[string]any{
+			"role":       "assistant",
+			"model":      "openai/gpt-5",
+			"stopReason": "stop",
+			"usage":      usage,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var msg piWireMessage
+		if err := json.Unmarshal(raw, &msg); err != nil {
+			t.Fatal(err)
+		}
+		turn.applyMessageEnd(msg, now)
+	}
+
+	outcome := turn.outcomeFor(now, statusCompleted, "")
+	wantTotal := TokenCount{Input: 150, Output: 90, CacheRead: 20, CacheWrite: 10, Reasoning: 48}
+	if outcome.Usage["openai/gpt-5"] != wantTotal {
+		t.Fatalf("total usage = %+v, want %+v", outcome.Usage["openai/gpt-5"], wantTotal)
+	}
+	wantLast := TokenCount{Input: 10, Output: 10, Reasoning: 0}
+	if outcome.LastUsage["openai/gpt-5"] != wantLast {
+		t.Fatalf("last usage = %+v, want %+v", outcome.LastUsage["openai/gpt-5"], wantLast)
+	}
+}
+
+func TestPiTurnQualifiesModelKeysConsistently(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	for _, tc := range []struct {
+		name     string
+		provider string
+		model    string
+		wantKey  string
+	}{
+		{name: "separate provider and id", provider: "openai", model: "gpt-5", wantKey: "openai/gpt-5"},
+		{name: "already prefixed avoids double prefix", provider: "openai", model: "openai/gpt-5", wantKey: "openai/gpt-5"},
+		{name: "nested slash preserves router prefix", provider: "openrouter", model: "anthropic/claude-sonnet", wantKey: "openrouter/anthropic/claude-sonnet"},
+		{name: "missing provider avoids bare slash", provider: "", model: "gpt-5", wantKey: "gpt-5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			turn := newTestPiTurn(t)
+			raw, err := json.Marshal(map[string]any{
+				"role":       "assistant",
+				"provider":   tc.provider,
+				"model":      tc.model,
+				"stopReason": "stop",
+				"usage":      map[string]any{"input": 10, "output": 5, "cacheRead": 2, "cacheWrite": 1},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var msg piWireMessage
+			if err := json.Unmarshal(raw, &msg); err != nil {
+				t.Fatal(err)
+			}
+			turn.applyMessageEnd(msg, now)
+			outcome := turn.outcomeFor(now, statusCompleted, "")
+			want := TokenCount{Input: 10, Output: 5, CacheRead: 2, CacheWrite: 1}
+			if outcome.Usage[tc.wantKey] != want || outcome.LastUsage[tc.wantKey] != want {
+				t.Fatalf("usage=%+v last=%+v, want key %q", outcome.Usage, outcome.LastUsage, tc.wantKey)
+			}
+		})
+	}
+}
