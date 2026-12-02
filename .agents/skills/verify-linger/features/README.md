@@ -195,9 +195,9 @@ Use this scenario matrix whenever changing voice session ownership, Capture stop
 **Reuse (automated HTTP/PostgreSQL + Web benchmark floor):**
 
 ```bash
-# TeamHub real-HTTP + real-PostgreSQL 5-scenario drain benchmark (B1–B5)
+# TeamHub real-HTTP + real-PostgreSQL drain benchmark and TTL/yield suite (B1–B5)
 cd apps/teamhub && ./scripts/with-test-database.sh go test ./tests/integration \
-  -count=1 -v -run '^TestVoiceDrainLifecycleBenchmark$'
+  -count=1 -v -run '^(TestVoiceDrainLifecycleBenchmark|TestVoiceUniversalTTLsSettleIdleClosingStartingAndSilentFinalizing|TestLocalArchiveRecoveryYieldsToForegroundLocalRecording)$'
 
 # Web provider & focus-surface rapid-restart / transient-DELETE-500 resilience (B6)
 pnpm --filter @linger/web test \
