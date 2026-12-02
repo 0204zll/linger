@@ -100,12 +100,16 @@ Gateway and runs Agents. The daemon exits with the app.
   naming them, with Try Again (reads it again), Show File and Quit; the file
   is never written over.
 - `src/main/local-server.ts`: LocalServer, the setup page's install
-  path. On Windows, install preflight checks both the install home and the
+  path. Install preflight rejects a previously refused location, checks
+  location writability, and on Windows checks both the install home and the
   Computer daemon directory (`<userData>/computer`) non-destructively via
-  `windowsPrivateLocation` before fetching Node or unpacking, so private-path
-  validation failures (such as symlink/junction ancestors or foreign target
-  ownership) fail immediately with the offending ancestor path or SID instead
-  of after enrollment. It reuses the pinned Node.js binary shipped with Computer
+  `windowsPrivateLocation` before migrating settings, pruning unused source
+  folders, fetching Node or unpacking, so private-path validation failures
+  (such as symlink/junction ancestors or foreign target ownership) fail
+  immediately with the offending ancestor path or SID instead of after
+  enrollment. A rejected selection blocks install until the user chooses a
+  valid folder or resets to the default. Setup reuses the pinned Node.js
+  binary shipped with Computer
   tools (`resources/runtime/bin/node(.exe)` via `bundledNodePath`, copied and
   SHA-256 verified into `<home>/desktop/node/v<version>/`, falling back to
   legacy bundled manifests or downloading in the download region's order,
