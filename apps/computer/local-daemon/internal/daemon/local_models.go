@@ -292,13 +292,93 @@ func (d *Daemon) applyLocalModelPiProfile(spec *provider.OperationSpec) {
 	spec.Environment = env
 }
 
-// refreshLocalModels reports the library on a newly welcomed connection.
-func (d *Daemon) refreshLocalModels(ctx context.Context) {
-	if d.localModels == nil {
+// defaultWelcomeRefreshStagger spaces out sequential cold Python catalog
+// refreshes on Gateway welcome so library, speech, and TTS never compete on
+// CPU and disk simultaneously.
+const defaultWelcomeRefreshStagger = 250 * time.Millisecond
+
+type localModelsWelcomeBootstrapper interface {
+	BootstrapDiskFastPath(ctx context.Context)
+	PublishCachedIfFresh(ctx context.Context) bool
+}
+
+type localSpeechWelcomeBootstrapper interface {
+	PublishCachedIfFresh(ctx context.Context) bool
+}
+
+type localTtsWelcomeBootstrapper interface {
+	PublishCachedIfFresh(ctx context.Context) bool
+}
+
+// bootstrapLocalCapabilities publishes fresh cached snapshots immediately
+// without spawning Python, ensures already-loaded local models are synced to
+// Pi from on-disk records, and runs any remaining full catalog refreshes
+// sequentially and staggered in one background goroutine instead of a 3-way
+// parallel Python startup burst.
+func (d *Daemon) bootstrapLocalCapabilities(ctx context.Context, localModels, localVoiceAsr, localVoiceTts bool) {
+	if (!localModels || d.localModels == nil) &&
+		(!localVoiceAsr || d.localSpeech == nil) &&
+		(!localVoiceTts || d.localTts == nil) {
 		return
 	}
-	// Reading the library runs the tool; the connection must not wait.
-	go d.localModels.Refresh(ctx)
+	d.welcomeBootstrapMu.Lock()
+	if d.welcomeBootstrapCancel != nil {
+		d.welcomeBootstrapCancel()
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	d.welcomeBootstrapCancel = cancel
+	stagger := d.welcomeRefreshStagger
+	d.welcomeBootstrapMu.Unlock()
+
+	go func() {
+		defer cancel()
+		var pending []func(context.Context)
+
+		if localModels && d.localModels != nil {
+			if fast, ok := d.localModels.(localModelsWelcomeBootstrapper); ok {
+				if !fast.PublishCachedIfFresh(runCtx) {
+					fast.BootstrapDiskFastPath(runCtx)
+					pending = append(pending, func(c context.Context) { d.localModels.Refresh(c) })
+				}
+			} else {
+				pending = append(pending, func(c context.Context) { d.localModels.Refresh(c) })
+			}
+		}
+		if localVoiceAsr && d.localSpeech != nil {
+			if fast, ok := d.localSpeech.(localSpeechWelcomeBootstrapper); ok {
+				if !fast.PublishCachedIfFresh(runCtx) {
+					pending = append(pending, func(c context.Context) { d.localSpeech.Refresh(c) })
+				}
+			} else {
+				pending = append(pending, func(c context.Context) { d.localSpeech.Refresh(c) })
+			}
+		}
+		if localVoiceTts && d.localTts != nil {
+			if fast, ok := d.localTts.(localTtsWelcomeBootstrapper); ok {
+				if !fast.PublishCachedIfFresh(runCtx) {
+					pending = append(pending, func(c context.Context) { d.localTts.Refresh(c) })
+				}
+			} else {
+				pending = append(pending, func(c context.Context) { d.localTts.Refresh(c) })
+			}
+		}
+
+		for i, refresh := range pending {
+			if i > 0 && stagger > 0 {
+				timer := time.NewTimer(stagger)
+				select {
+				case <-runCtx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
+			}
+			if runCtx.Err() != nil {
+				return
+			}
+			refresh(runCtx)
+		}
+	}()
 }
 
 // PublishLocalModels sends one runner.local_models snapshot on the live

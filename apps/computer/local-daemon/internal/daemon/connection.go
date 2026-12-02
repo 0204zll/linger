@@ -422,15 +422,7 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.setLocalSpeechStream(stream, localVoiceAsr)
 	d.setLocalTtsStream(stream, localVoiceTts)
 	go d.heartbeatLoop(connectionCtx, stream, command.HeartbeatIntervalMs)
-	if localModels {
-		d.refreshLocalModels(connectionCtx)
-	}
-	if localVoiceAsr {
-		d.refreshLocalSpeech(connectionCtx)
-	}
-	if localVoiceTts {
-		d.refreshLocalTts(connectionCtx)
-	}
+	d.bootstrapLocalCapabilities(connectionCtx, localModels, localVoiceAsr, localVoiceTts)
 	return nil
 }
 

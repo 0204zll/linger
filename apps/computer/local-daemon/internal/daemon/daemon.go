@@ -239,10 +239,15 @@ type Daemon struct {
 	localSpeechMu       sync.Mutex
 	localSpeechRevision uint64
 	// localTtsMu orders runner.local_tts sends with their revision.
-	localTtsMu              sync.Mutex
-	localTtsRevision        uint64
-	ttsStreamsMu            sync.Mutex
-	ttsStreams              map[string]context.CancelFunc
+	localTtsMu       sync.Mutex
+	localTtsRevision uint64
+	ttsStreamsMu     sync.Mutex
+	ttsStreams       map[string]context.CancelFunc
+	// welcomeBootstrapMu serializes and cancels overlapping welcome capability
+	// refreshes so reconnects never launch a 3-way parallel Python startup burst.
+	welcomeBootstrapMu      sync.Mutex
+	welcomeBootstrapCancel  context.CancelFunc
+	welcomeRefreshStagger   time.Duration
 	operationWG             sync.WaitGroup
 	inputWG                 sync.WaitGroup
 	preparationWG           sync.WaitGroup
@@ -329,56 +334,57 @@ func New(options Options) (*Daemon, error) {
 		return nil, errors.New("daemon requires Operation, Registration and Assignment stores")
 	}
 	return &Daemon{
-		controlPlane:         options.ControlPlane,
-		identityStore:        options.IdentityStore,
-		executor:             options.Executor,
-		protocolVersion:      protocol.Version,
-		computerID:           options.ComputerID,
-		operationResolver:    options.OperationResolver,
-		enabledRuntimes:      append([]string(nil), options.EnabledRuntimes...),
-		activeOperations:     make(map[string]*activeOperation),
-		preparedOperations:   make(map[string]*preparedOperation),
-		providerPrepares:     make(map[string]*providerPrepare),
-		sessionCompacts:      make(map[string]*sessionCompact),
-		takeParkedSession:    takeNativeParkedSession,
-		modelInvoker:         options.ModelInvoker,
-		modelInvokes:         make(map[string]*modelInvoke),
-		localModels:          options.LocalModels,
-		localSpeech:          options.LocalSpeech,
-		localTts:             options.LocalTts,
-		ttsStreams:           make(map[string]context.CancelFunc),
-		modelSource:          options.ModelSource,
-		contextDispatchLimit: defaultContextDispatchLimit,
-		retryDelay:           defaultRetryDelay(options.RetryDelay),
-		stableConnection:     stableGatewayConnection,
-		now:                  time.Now,
-		displayName:          options.DisplayName,
-		runtimes:             append([]string(nil), options.Runtimes...),
-		runtimeDiagnostics:   append(json.RawMessage(nil), options.RuntimeDiagnostics...),
-		workspaceGrants:      append(json.RawMessage(nil), options.WorkspaceGrants...),
-		stateDirectory:       options.StateDirectory,
-		runtimeHomeRoot:      options.RuntimeHomeRoot,
-		antigravityHome:      options.AntigravityHome,
-		runtimeObservations:  append([]transport.RegistrationObservation(nil), options.RuntimeObservations...),
-		diagnosticsRevision:  nextRevisionAbove(1, options.RuntimeObservations),
-		gatewayState:         "connecting",
-		locallyStopped:       make(map[string]bool),
-		welcomedEpochs:       make(map[uint64]bool),
-		ledger:               options.Ledger,
-		registrations:        options.Registrations,
-		assignments:          options.Assignments,
-		contextViews:         options.ContextViews,
-		localSkills:          options.LocalSkills,
-		localTools:           options.LocalTools,
-		feishuMail:           localtools.NewFeishuMail(),
-		browserConnections:   options.BrowserConnections,
-		computerPermissions:  options.ComputerPermissions,
-		owners:               options.Owners,
-		cliCredentials:       options.CLICredentials,
-		teamhubCLIBin:        options.TeamHubCLIBin,
-		openMCPProxies:       mcpproxy.Open,
-		onModelUnavailable:   options.OnModelUnavailable,
-		modelInvokeUnready:   options.ModelInvokeUnready,
+		controlPlane:          options.ControlPlane,
+		identityStore:         options.IdentityStore,
+		executor:              options.Executor,
+		protocolVersion:       protocol.Version,
+		computerID:            options.ComputerID,
+		operationResolver:     options.OperationResolver,
+		enabledRuntimes:       append([]string(nil), options.EnabledRuntimes...),
+		activeOperations:      make(map[string]*activeOperation),
+		preparedOperations:    make(map[string]*preparedOperation),
+		providerPrepares:      make(map[string]*providerPrepare),
+		sessionCompacts:       make(map[string]*sessionCompact),
+		takeParkedSession:     takeNativeParkedSession,
+		modelInvoker:          options.ModelInvoker,
+		modelInvokes:          make(map[string]*modelInvoke),
+		localModels:           options.LocalModels,
+		localSpeech:           options.LocalSpeech,
+		localTts:              options.LocalTts,
+		ttsStreams:            make(map[string]context.CancelFunc),
+		modelSource:           options.ModelSource,
+		welcomeRefreshStagger: defaultWelcomeRefreshStagger,
+		contextDispatchLimit:  defaultContextDispatchLimit,
+		retryDelay:            defaultRetryDelay(options.RetryDelay),
+		stableConnection:      stableGatewayConnection,
+		now:                   time.Now,
+		displayName:           options.DisplayName,
+		runtimes:              append([]string(nil), options.Runtimes...),
+		runtimeDiagnostics:    append(json.RawMessage(nil), options.RuntimeDiagnostics...),
+		workspaceGrants:       append(json.RawMessage(nil), options.WorkspaceGrants...),
+		stateDirectory:        options.StateDirectory,
+		runtimeHomeRoot:       options.RuntimeHomeRoot,
+		antigravityHome:       options.AntigravityHome,
+		runtimeObservations:   append([]transport.RegistrationObservation(nil), options.RuntimeObservations...),
+		diagnosticsRevision:   nextRevisionAbove(1, options.RuntimeObservations),
+		gatewayState:          "connecting",
+		locallyStopped:        make(map[string]bool),
+		welcomedEpochs:        make(map[uint64]bool),
+		ledger:                options.Ledger,
+		registrations:         options.Registrations,
+		assignments:           options.Assignments,
+		contextViews:          options.ContextViews,
+		localSkills:           options.LocalSkills,
+		localTools:            options.LocalTools,
+		feishuMail:            localtools.NewFeishuMail(),
+		browserConnections:    options.BrowserConnections,
+		computerPermissions:   options.ComputerPermissions,
+		owners:                options.Owners,
+		cliCredentials:        options.CLICredentials,
+		teamhubCLIBin:         options.TeamHubCLIBin,
+		openMCPProxies:        mcpproxy.Open,
+		onModelUnavailable:    options.OnModelUnavailable,
+		modelInvokeUnready:    options.ModelInvokeUnready,
 	}, nil
 }
 

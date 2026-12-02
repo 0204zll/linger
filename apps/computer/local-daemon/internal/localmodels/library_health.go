@@ -36,6 +36,17 @@ func parseLoopbackHTTPURL(raw string, requirePort bool) (*url.URL, bool) {
 	return parsed, true
 }
 
+// validatedLoopbackURL validates rawURL as a direct loopback HTTP URL with an
+// explicit port and returns it normalized without a trailing slash, or "" when
+// empty, invalid, or not on loopback.
+func validatedLoopbackURL(rawURL string) string {
+	parsed, ok := parseLoopbackHTTPURL(rawURL, true)
+	if !ok {
+		return ""
+	}
+	return parsed.Scheme + "://" + parsed.Host + parsed.Path
+}
+
 // loopbackHealthURL parses rawURL as a loopback HTTP endpoint with an explicit
 // port and returns its /health URL, or an empty string when rawURL is empty,
 // invalid, or not on loopback. When stripV1 is true, a trailing /v1 segment is
@@ -52,18 +63,52 @@ func loopbackHealthURL(rawURL string, stripV1 bool) string {
 	return parsed.Scheme + "://" + parsed.Host + path + "/health"
 }
 
+// probeHealth checks a validated loopback /health URL with a 300ms timeout and
+// no proxy, respecting Library.healthCheck when injected by tests.
+func (l *Library) probeHealth(ctx context.Context, healthURL string) bool {
+	if healthURL == "" {
+		return false
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, fastPathHealthTimeout)
+	defer cancel()
+	if l != nil && l.healthCheck != nil {
+		return l.healthCheck(probeCtx, healthURL)
+	}
+	return gatewayAnswers(probeCtx, healthURL)
+}
+
+// resolvedCachedHealthURL returns the validated loopback health probe URL for
+// a cached loaded row, preferring an explicit loopback health_url recorded from
+// runtime-index.json when its base URL matches row.Endpoint.BaseURL.
+func (l *Library) resolvedCachedHealthURL(row wire.LocalModel) string {
+	if row.Endpoint == nil || row.Endpoint.BaseURL == "" {
+		return ""
+	}
+	fallback := loopbackHealthURL(row.Endpoint.BaseURL, true)
+	if fallback == "" {
+		return ""
+	}
+	if l != nil && row.ID != "" {
+		base := normalizeEndpointURL(row.Endpoint.BaseURL)
+		l.mu.Lock()
+		entry, ok := l.healthURLs[row.ID]
+		l.mu.Unlock()
+		if ok && entry.baseURL == base && entry.healthURL != "" {
+			return entry.healthURL
+		}
+	}
+	return fallback
+}
+
 // cachedLoadedHealthy probes a cached loaded model's loopback engine endpoint.
 // Used only on the cached fast path to decide whether to run library status;
 // the tool's own status decides whether the engine itself failed.
 func (l *Library) cachedLoadedHealthy(ctx context.Context, row wire.LocalModel) bool {
-	if row.Endpoint == nil || row.Endpoint.BaseURL == "" {
-		return false
-	}
-	healthURL := loopbackHealthURL(row.Endpoint.BaseURL, true)
+	healthURL := l.resolvedCachedHealthURL(row)
 	if healthURL == "" {
 		return false
 	}
-	return l.healthCheck(ctx, healthURL)
+	return l.probeHealth(ctx, healthURL)
 }
 
 // needsUnloadBeforeLoad reports whether modelID holds a stale failed record

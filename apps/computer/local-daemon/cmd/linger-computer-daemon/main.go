@@ -504,7 +504,7 @@ func run(args []string) (resultErr error) {
 		)
 	}
 	onModelSourceApplied = func(applyCtx context.Context) map[string][]localmodels.RuntimeModelOption {
-		localModels.Refresh(applyCtx)
+		localModels.RefreshAsync()
 		var catalogs map[string][]localmodels.RuntimeModelOption
 		if next, discoverErr := discover(applyCtx, currentDiscoveryOptions()); discoverErr == nil {
 			if pubErr := applyDiscovered(applyCtx, next); pubErr != nil {

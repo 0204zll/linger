@@ -26,13 +26,6 @@ type LocalSpeechLibrary interface {
 	Transcribe(ctx context.Context, req localmodels.SpeechTranscribeRequest) (localmodels.SpeechTranscribeResult, error)
 }
 
-func (d *Daemon) refreshLocalSpeech(ctx context.Context) {
-	if d.localSpeech == nil {
-		return
-	}
-	go d.localSpeech.Refresh(ctx)
-}
-
 // PublishLocalSpeech sends one runner.local_speech snapshot on the live
 // connection when its Agent Service announced local_voice_asr.
 func (d *Daemon) PublishLocalSpeech(snapshot wire.LocalSpeechSnapshot) {

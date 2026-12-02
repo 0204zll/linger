@@ -181,6 +181,7 @@ type SpeechLibrary struct {
 	polling           bool
 	jobs              map[string]int
 	current           *wire.LocalSpeechSnapshot
+	lastRefreshAt     time.Time
 	speechSupport     speechSupportState
 	probedToolVersion string
 	sidecarBaseURL    string
@@ -305,7 +306,62 @@ func speechUnavailable(code, detail string, now time.Time) wire.LocalSpeechSnaps
 }
 
 func (s *SpeechLibrary) commitAndPublish(snapshot wire.LocalSpeechSnapshot) {
-	s.publisher.commitAndPublish(&s.mu, &s.closed, &s.current, s.publish, snapshot)
+	s.publisher.commitAndPublish(&s.mu, &s.closed, &s.current, s.publish, snapshot, func() {
+		if snapshot.Available {
+			s.lastRefreshAt = s.now()
+		}
+	})
+}
+
+// PublishCachedIfFresh republishes the cached speech snapshot on Gateway
+// reconnect when it is recent and still consistent with the local speech
+// sidecar health, or immediately reports SPEECH_UNSUPPORTED from tool.json
+// without spawning Python.
+func (s *SpeechLibrary) PublishCachedIfFresh(ctx context.Context) bool {
+	if s == nil {
+		return false
+	}
+	if s.tool == nil {
+		s.Refresh(ctx)
+		return true
+	}
+	if detail, unsupported := s.cachedSpeechUnsupported(); unsupported {
+		s.commitAndPublish(speechUnavailable(CodeSpeechUnsupported, detail, s.now()))
+		return true
+	}
+	if detail, unsupported := s.checkSpeechUnsupportedFromDisk(); unsupported {
+		s.commitAndPublish(speechUnavailable(CodeSpeechUnsupported, detail, s.now()))
+		return true
+	}
+	s.mu.Lock()
+	if s.closed || s.current == nil || !s.current.Available {
+		s.mu.Unlock()
+		return false
+	}
+	if s.lastRefreshAt.IsZero() || s.now().Sub(s.lastRefreshAt) > welcomeSnapshotCacheTTL {
+		s.mu.Unlock()
+		return false
+	}
+	if len(s.jobs) > 0 || s.activeLoad != nil || s.hasAdoptedJobLocked(*s.current) {
+		s.mu.Unlock()
+		return false
+	}
+	cached := cloneJSON(*s.current)
+	cachedCommits := s.publisher.commits
+	baseURL := s.sidecarBaseURL
+	runtimeRunning := cached.Runtime != nil && cached.Runtime.Running
+	s.mu.Unlock()
+
+	if runtimeRunning {
+		healthURL := resolveSidecarHealthURL(s.tool.StateDirectory, "speech", baseURL)
+		if healthURL == "" || !probeFastLoopbackHealth(ctx, healthURL) {
+			return false
+		}
+	} else if healthURL, ok := readSidecarRuntimeHealthURL(s.tool.StateDirectory, "speech"); ok && probeFastLoopbackHealth(ctx, healthURL) {
+		return false
+	}
+
+	return s.publisher.publishIfUnchanged(&s.mu, &s.closed, s.publish, cached, cachedCommits)
 }
 
 // Refresh probes `localmodels speech status --base-dir <dir> --json` and
@@ -320,6 +376,11 @@ func (s *SpeechLibrary) Refresh(ctx context.Context) wire.LocalSpeechSnapshot {
 		return snap
 	}
 	if detail, unsupported := s.cachedSpeechUnsupported(); unsupported {
+		snap := speechUnavailable(CodeSpeechUnsupported, detail, s.now())
+		s.commitAndPublish(snap)
+		return snap
+	}
+	if detail, unsupported := s.checkSpeechUnsupportedFromDisk(); unsupported {
 		snap := speechUnavailable(CodeSpeechUnsupported, detail, s.now())
 		s.commitAndPublish(snap)
 		return snap
@@ -365,6 +426,7 @@ func (s *SpeechLibrary) Refresh(ctx context.Context) wire.LocalSpeechSnapshot {
 		s.commitAndPublish(snap)
 		return snap
 	}
+	s.tool.CacheVersion(snap.ToolVersion)
 	s.setSpeechSupport(speechSupportYes, snap.ToolVersion)
 	s.mu.Lock()
 	if baseURL != "" && keyFile != "" {
@@ -1675,9 +1737,47 @@ func (s *SpeechLibrary) cachedSpeechUnsupported() (string, bool) {
 	return "", false
 }
 
+// checkSpeechUnsupportedFromDisk checks cached in-memory or on-disk tool.json
+// metadata before spawning Python.
+func (s *SpeechLibrary) checkSpeechUnsupportedFromDisk() (string, bool) {
+	if s.tool == nil {
+		return "", false
+	}
+	s.mu.Lock()
+	state, version := s.speechSupport, s.probedToolVersion
+	s.mu.Unlock()
+	switch state {
+	case speechSupportYes:
+		return "", false
+	case speechSupportNo:
+		return s.speechUnsupportedDetail(version), true
+	}
+	toolVersion := s.tool.CachedOrDiskVersion()
+	if toolVersion != "" {
+		if atLeast, ok := localmodelsVersionAtLeast(toolVersion, firstLocalmodelsSpeechVersion); ok {
+			if !atLeast {
+				s.setSpeechSupport(speechSupportNo, toolVersion)
+				return s.speechUnsupportedDetail(toolVersion), true
+			}
+			s.setSpeechSupport(speechSupportYes, toolVersion)
+			return "", false
+		}
+	}
+	if supported, known := s.tool.HasSubcommandFromDisk("speech"); known {
+		if !supported {
+			s.setSpeechSupport(speechSupportNo, toolVersion)
+			return s.speechUnsupportedDetail(toolVersion), true
+		}
+		s.setSpeechSupport(speechSupportYes, toolVersion)
+		return "", false
+	}
+	return "", false
+}
+
 // checkSpeechUnsupported determines structurally whether the installed
-// localmodels kit predates firstLocalmodelsSpeechVersion by reading the
-// structured tool_version from `localmodels library status --json`.
+// localmodels kit predates firstLocalmodelsSpeechVersion by reading cached
+// tool.json metadata first and falling back to `localmodels library status
+// --json` only when no on-disk version is available.
 func (s *SpeechLibrary) checkSpeechUnsupported(ctx context.Context) (string, bool) {
 	s.mu.Lock()
 	state, version := s.speechSupport, s.probedToolVersion
@@ -1702,21 +1802,22 @@ func (s *SpeechLibrary) checkSpeechUnsupported(ctx context.Context) (string, boo
 		return "", false
 	}
 
+	if detail, unsupported := s.checkSpeechUnsupportedFromDisk(); unsupported {
+		return detail, true
+	}
+	s.mu.Lock()
+	state = s.speechSupport
+	s.mu.Unlock()
+	if state == speechSupportYes {
+		return "", false
+	}
+
 	probeCtx, cancel := context.WithTimeout(ctx, s.statusTimeout)
 	defer cancel()
-	args := []string{"-P", "-s", "-m", "localmodels", "library", "status", "--base-dir", s.tool.BaseDirectory, "--json"}
-	stdout, _, err := s.runTool(probeCtx, args)
-	if err != nil {
+	toolVersion, ok := s.tool.Version(probeCtx, s.environment, s.jobDirectory)
+	if !ok {
 		return "", false
 	}
-	var doc struct {
-		Schema      string `json:"schema"`
-		ToolVersion string `json:"tool_version"`
-	}
-	if err := json.Unmarshal([]byte(stdout), &doc); err != nil || doc.Schema != statusSchema {
-		return "", false
-	}
-	toolVersion := strings.TrimSpace(doc.ToolVersion)
 	atLeast, ok := localmodelsVersionAtLeast(toolVersion, firstLocalmodelsSpeechVersion)
 	if !ok {
 		return "", false

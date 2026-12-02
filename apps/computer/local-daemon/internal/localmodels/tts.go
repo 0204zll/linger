@@ -33,6 +33,10 @@ const (
 	ttsEventSchema   = "localmodels.tts-event/v1"
 	ttsVoicesSchema  = "localmodels.tts-voices/v1"
 
+	// firstLocalmodelsTtsVersion is the first localmodels kit release that
+	// ships the `localmodels tts` subcommand.
+	firstLocalmodelsTtsVersion = "0.1.0.dev102"
+
 	// CodeTtsUnsupported reports that the installed localmodels kit does
 	// not yet implement the `localmodels tts` subcommand.
 	CodeTtsUnsupported = "TTS_UNSUPPORTED"
@@ -200,6 +204,7 @@ type TtsLibrary struct {
 	polling            bool
 	jobs               map[string]int
 	current            *wire.LocalTtsSnapshot
+	lastRefreshAt      time.Time
 	ttsSupport         speechSupportState
 	probedToolVersion  string
 	sidecarBaseURL     string
@@ -302,7 +307,62 @@ func ttsUnavailable(code, detail string, now time.Time) wire.LocalTtsSnapshot {
 }
 
 func (t *TtsLibrary) commitAndPublish(snapshot wire.LocalTtsSnapshot) {
-	t.publisher.commitAndPublish(&t.mu, &t.closed, &t.current, t.publish, snapshot)
+	t.publisher.commitAndPublish(&t.mu, &t.closed, &t.current, t.publish, snapshot, func() {
+		if snapshot.Available {
+			t.lastRefreshAt = t.now()
+		}
+	})
+}
+
+// PublishCachedIfFresh republishes the cached TTS snapshot on Gateway
+// reconnect when it is recent and still consistent with the local TTS sidecar
+// health, or immediately reports TTS_UNSUPPORTED from tool.json without
+// spawning Python.
+func (t *TtsLibrary) PublishCachedIfFresh(ctx context.Context) bool {
+	if t == nil {
+		return false
+	}
+	if t.tool == nil {
+		t.Refresh(ctx)
+		return true
+	}
+	if detail, unsupported := t.cachedTtsUnsupported(); unsupported {
+		t.commitAndPublish(ttsUnavailable(CodeTtsUnsupported, detail, t.now()))
+		return true
+	}
+	if detail, unsupported := t.checkTtsUnsupportedFromDisk(); unsupported {
+		t.commitAndPublish(ttsUnavailable(CodeTtsUnsupported, detail, t.now()))
+		return true
+	}
+	t.mu.Lock()
+	if t.closed || t.current == nil || !t.current.Available {
+		t.mu.Unlock()
+		return false
+	}
+	if t.lastRefreshAt.IsZero() || t.now().Sub(t.lastRefreshAt) > welcomeSnapshotCacheTTL {
+		t.mu.Unlock()
+		return false
+	}
+	if len(t.jobs) > 0 || t.activeLoad != nil || t.hasAdoptedJobLocked(*t.current) {
+		t.mu.Unlock()
+		return false
+	}
+	cached := cloneJSON(*t.current)
+	cachedCommits := t.publisher.commits
+	baseURL := t.sidecarBaseURL
+	runtimeRunning := cached.Runtime != nil && cached.Runtime.Running
+	t.mu.Unlock()
+
+	if runtimeRunning {
+		healthURL := resolveSidecarHealthURL(t.tool.StateDirectory, "tts", baseURL)
+		if healthURL == "" || !probeFastLoopbackHealth(ctx, healthURL) {
+			return false
+		}
+	} else if healthURL, ok := readSidecarRuntimeHealthURL(t.tool.StateDirectory, "tts"); ok && probeFastLoopbackHealth(ctx, healthURL) {
+		return false
+	}
+
+	return t.publisher.publishIfUnchanged(&t.mu, &t.closed, t.publish, cached, cachedCommits)
 }
 
 // Refresh probes `localmodels tts status --base-dir <dir> --json` and publishes
@@ -317,6 +377,11 @@ func (t *TtsLibrary) Refresh(ctx context.Context) wire.LocalTtsSnapshot {
 		return snap
 	}
 	if detail, unsupported := t.cachedTtsUnsupported(); unsupported {
+		snap := ttsUnavailable(CodeTtsUnsupported, detail, t.now())
+		t.commitAndPublish(snap)
+		return snap
+	}
+	if detail, unsupported := t.checkTtsUnsupportedFromDisk(); unsupported {
 		snap := ttsUnavailable(CodeTtsUnsupported, detail, t.now())
 		t.commitAndPublish(snap)
 		return snap
@@ -360,6 +425,7 @@ func (t *TtsLibrary) Refresh(ctx context.Context) wire.LocalTtsSnapshot {
 		t.commitAndPublish(snap)
 		return snap
 	}
+	t.tool.CacheVersion(snap.ToolVersion)
 	t.setTtsSupport(speechSupportYes, snap.ToolVersion)
 	t.mu.Lock()
 	if baseURL != "" && keyFile != "" {
@@ -2164,9 +2230,47 @@ func (t *TtsLibrary) cachedTtsUnsupported() (string, bool) {
 	return "", false
 }
 
-// checkTtsUnsupported probes `localmodels library status --json` and
-// `localmodels tts --help` to distinguish an older localmodels kit that lacks
-// the `tts` subcommand from a broken tool installation.
+// checkTtsUnsupportedFromDisk checks cached in-memory or on-disk tool.json
+// metadata and version floors before spawning Python.
+func (t *TtsLibrary) checkTtsUnsupportedFromDisk() (string, bool) {
+	if t.tool == nil {
+		return "", false
+	}
+	t.mu.Lock()
+	state, version := t.ttsSupport, t.probedToolVersion
+	t.mu.Unlock()
+	switch state {
+	case speechSupportYes:
+		return "", false
+	case speechSupportNo:
+		return t.ttsUnsupportedDetail(version), true
+	}
+	toolVersion := t.tool.CachedOrDiskVersion()
+	if toolVersion != "" {
+		if atLeast, ok := localmodelsVersionAtLeast(toolVersion, firstLocalmodelsTtsVersion); ok && atLeast {
+			t.setTtsSupport(speechSupportYes, toolVersion)
+			return "", false
+		}
+		if atLeast, ok := localmodelsVersionAtLeast(toolVersion, firstLocalmodelsSpeechVersion); ok && !atLeast {
+			t.setTtsSupport(speechSupportNo, toolVersion)
+			return t.ttsUnsupportedDetail(toolVersion), true
+		}
+	}
+	if supported, known := t.tool.HasSubcommandFromDisk("tts"); known {
+		if !supported {
+			t.setTtsSupport(speechSupportNo, toolVersion)
+			return t.ttsUnsupportedDetail(toolVersion), true
+		}
+		t.setTtsSupport(speechSupportYes, toolVersion)
+		return "", false
+	}
+	return "", false
+}
+
+// checkTtsUnsupported determines whether the installed localmodels kit lacks
+// the `tts` subcommand using cached tool.json metadata and version floors
+// first, falling back to `Tool.Version` and `localmodels tts --help` only when
+// on-disk metadata cannot decide.
 func (t *TtsLibrary) checkTtsUnsupported(ctx context.Context) (string, bool) {
 	t.mu.Lock()
 	state, version := t.ttsSupport, t.probedToolVersion
@@ -2191,21 +2295,26 @@ func (t *TtsLibrary) checkTtsUnsupported(ctx context.Context) (string, bool) {
 		return "", false
 	}
 
+	if detail, unsupported := t.checkTtsUnsupportedFromDisk(); unsupported {
+		return detail, true
+	}
+	t.mu.Lock()
+	state = t.ttsSupport
+	t.mu.Unlock()
+	if state == speechSupportYes {
+		return "", false
+	}
+
 	probeCtx, cancel := context.WithTimeout(ctx, t.statusTimeout)
 	defer cancel()
-	args := []string{"-P", "-s", "-m", "localmodels", "library", "status", "--base-dir", t.tool.BaseDirectory, "--json"}
-	stdout, _, err := t.runTool(probeCtx, args)
-	if err != nil {
+	toolVersion, ok := t.tool.Version(probeCtx, t.environment, t.jobDirectory)
+	if !ok {
 		return "", false
 	}
-	var doc struct {
-		Schema      string `json:"schema"`
-		ToolVersion string `json:"tool_version"`
-	}
-	if err := json.Unmarshal([]byte(stdout), &doc); err != nil || doc.Schema != statusSchema {
+	if atLeast, parsed := localmodelsVersionAtLeast(toolVersion, firstLocalmodelsTtsVersion); parsed && atLeast {
+		t.setTtsSupport(speechSupportYes, toolVersion)
 		return "", false
 	}
-	toolVersion := strings.TrimSpace(doc.ToolVersion)
 	_, _, helpErr := t.runTool(probeCtx, []string{"-P", "-s", "-m", "localmodels", "tts", "--help"})
 	if helpErr != nil {
 		t.setTtsSupport(speechSupportNo, toolVersion)

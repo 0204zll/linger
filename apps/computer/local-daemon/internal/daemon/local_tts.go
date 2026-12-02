@@ -38,13 +38,6 @@ type LocalTtsStreamer interface {
 	) (localmodels.TtsStreamResult, error)
 }
 
-func (d *Daemon) refreshLocalTts(ctx context.Context) {
-	if d.localTts == nil {
-		return
-	}
-	go d.localTts.Refresh(ctx)
-}
-
 // PublishLocalTts sends one runner.local_tts snapshot on the live connection
 // when its Agent Service announced local_voice_tts.
 func (d *Daemon) PublishLocalTts(snapshot wire.LocalTtsSnapshot) {

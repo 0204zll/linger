@@ -1058,7 +1058,7 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 	if explicitLocalTarget {
 		if status.Mode != "local" || !isLocalRuntimeModel(returnedModel) || snapshotMismatch ||
 			resolvedModel == "" || resolvedModel != returnedModel ||
-			(expectedPiModel != "" && resolvedModel != expectedPiModel) {
+			(expectedPiModel != "" && !sameLocalPiModel(resolvedModel, expectedPiModel)) {
 			slog.Warn("model_source.target_mismatch",
 				"mode", apply.Mode,
 				"runtime", status.Runtime,
@@ -1100,12 +1100,12 @@ func (m *ModelSource) verifyLocalModelTarget(requestedID, returnedModel string) 
 			expectedPiModel = piModel
 			continue
 		}
-		if returnedModel != "" && piModel != "" && piModel == returnedModel {
+		if returnedModel != "" && piModel != "" && sameLocalPiModel(piModel, returnedModel) {
 			otherClaimsReturned = true
 		}
 	}
 	if foundRequested {
-		if expectedPiModel == "" || returnedModel != expectedPiModel {
+		if expectedPiModel == "" || !sameLocalPiModel(returnedModel, expectedPiModel) {
 			return expectedPiModel, true
 		}
 		return expectedPiModel, false
@@ -1274,20 +1274,27 @@ func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string,
 
 	var snapshot wire.LocalModelsSnapshot
 	var specs []DirectPiModelSpec
+	preferredPiModel := ""
 	if m.library != nil {
 		if localModelID != "" {
 			if err := m.library.EnsureLoadedByID(ctx, localModelID); err != nil {
 				return wire.ModelSourceStatus{}, mapLocalLoadError(err)
 			}
 		}
-		snapshot = m.library.Refresh(ctx)
-		if !snapshot.Available {
-			return wire.ModelSourceStatus{}, unavailableSnapshotError(snapshot)
+		var fastOK bool
+		specs, preferredPiModel, fastOK = m.library.FastLoadedSpecsForApply(ctx, localModelID)
+		if !fastOK {
+			snapshot = m.library.Refresh(ctx)
+			if !snapshot.Available {
+				return wire.ModelSourceStatus{}, unavailableSnapshotError(snapshot)
+			}
+			// Clear any missed-sync marker set by our own Refresh above before
+			// snapshotting Specs() so unlock does not rewrite models.json twice.
+			m.settingsSyncMissed.Store(false)
+			specs = m.library.Specs()
+		} else {
+			m.settingsSyncMissed.Store(false)
 		}
-		// Clear any missed-sync marker set by our own Refresh above before
-		// snapshotting Specs() so unlock does not rewrite models.json twice.
-		m.settingsSyncMissed.Store(false)
-		specs = m.library.Specs()
 	} else {
 		var readErr error
 		snapshot, specs, readErr = m.readOneShotLocalStatusLocked(ctx)
@@ -1305,8 +1312,7 @@ func (m *ModelSource) applyLocalLocked(ctx context.Context, localModelID string,
 		}
 	}
 
-	preferredPiModel := ""
-	if localModelID != "" {
+	if localModelID != "" && preferredPiModel == "" {
 		for _, row := range snapshot.Models {
 			if row.ID == localModelID && row.PiModel != "" {
 				preferredPiModel = row.PiModel

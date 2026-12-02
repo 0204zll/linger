@@ -268,11 +268,30 @@ before a Run, the downloaded model that Run's Agent names.
   `local_model_loading_status`, the Daemon emits a pre-`run.started`
   `status.changed` event (`status: "queued", stage: "loading_local_model"`)
   before blocking in `EnsureLoaded`. A model no row of the last readable snapshot
-  names (a BYOK or non-library model) costs no tool call and no wait; once
-  the installer lock wait below has ended, neither does a model that
-  snapshot shows loaded while its loopback engine `/health` still answers.
-  Otherwise the Daemon reads the status once and trusts a refreshed `loaded`
-  row. A downloaded model that is `idle` or `failed` is loaded with
+  names (a BYOK or non-library model) costs no tool call and no wait; before the
+  first snapshot completes, non-local selectors (`!IsLocalRuntimeModel`) also
+  return immediately with zero Python calls. Once the installer lock wait below
+  has ended, a cached loaded model whose loopback engine `/health` answers 200
+  (300ms timeout, no proxy) returns immediately. On a cold cache
+  (`l.current == nil`), an untrusted post-settle cache (`settleWaited == true`),
+  or a non-loaded cached row, the Daemon reads on-disk runtime metadata directly
+  in Go (`library_disk.go`, skipping symlinks, path traversal, corrupt JSON, and
+  non-loopback endpoints): preferring `$LOCALMODELS_STATE/runtime-index.json`
+  (`schema == "localmodels.runtime-index/v1"`, using its validated loopback
+  `health_url` or deriving `/health` from `base_url`) and falling back seamlessly
+  to scanning `$LOCALMODELS_STATE/library/models/*.json` when absent, malformed,
+  or missing the target model (`<= 0.1.0.dev103`). A `loaded` record whose
+  loopback `/health` answers 200 syncs
+  `pi-home/.pi/agent/models.json` (preferring persisted `pi_spec`, else
+  synthesizing from the record fields + `api_key_file`/`<deploy_dir>/api-key`),
+  returns ready with zero
+  Python forks, and schedules a coalesced async background `Refresh` off the
+  critical path. A clean `idle` or non-`HEALTH_CHECK_FAILED` failed disk record
+  with no active job file proceeds straight to `library load <model> --jsonl`
+  without a pre-load `library status` fork; `loaded`/`starting` records whose
+  300ms `/health` missed and `HEALTH_CHECK_FAILED` records fall through to
+  `Refresh` so `library status` (2s probe) and `needsUnloadBeforeLoad` handle
+  recovery authoritatively. A downloaded model that is `idle` or `failed` is loaded with
   `library load <model>` (resetting a `HEALTH_CHECK_FAILED` row with
   `library unload <model>` first, as `Act` also does for owner-initiated loads)
   and never `--unload`, so the Daemon does not evict
@@ -301,12 +320,22 @@ before a Run, the downloaded model that Run's Agent names.
   library model if not yet finished), the Daemon takes and at once releases
   that lock (`BEGIN EXCLUSIVE` with no busy wait, then `ROLLBACK`), retrying
   every second while it is busy, for at most 3 minutes. Both `EnsureLoaded`
-  and `Act` for `ActionLoad` wait for settling, force a fresh status read after
-  settling when the probe found the lock busy and no post-settle status read has
-  committed yet, and join an already-loaded or in-progress `loading` model
-  started under the lock instead of launching a duplicate load (while
-  `EnsureLoaded` takes the fast path without invoking `library status` when the
-  lock was already idle and the cached loaded model passes health checks). A Run
+  and `Act` for `ActionLoad` wait for settling. When the probe found the lock
+  busy and no post-settle status read has committed yet, they check on-disk
+  `runtime-index.json` (falling back to `library/models/*.json`) + direct
+  loopback `/health` first so an already-healthy
+  engine avoids a 5-6s `library status` fork (and schedules an async background
+  `Refresh`), falling back to a fresh status read otherwise to join an
+  already-loaded or in-progress `loading` model started under the lock instead
+  of launching a duplicate load. On Gateway connect and reconnect,
+  `bootstrapLocalCapabilities` republishes recent cached snapshots for
+  `LocalModels`, `LocalSpeech`, and `LocalTts` after zero-Python on-disk
+  (`runtime-index.json` with `library/models/*.json` and `<subdir>/runtime.json`
+  fallbacks) and
+  loopback `/health` checks (and reads cached `tool.json` metadata before
+  probing `speech`/`tts` support), running any remaining cold catalog refreshes
+  sequentially and staggered rather than launching a 3-way parallel Python
+  startup burst. A Run
   or preflight load that arrives during a restore therefore waits for it and
   joins its load. A missing lock file, or one that is not a regular file of the
   current user, is not waited for. A restore that takes the lock only after the
@@ -453,8 +482,11 @@ before a Run, the downloaded model that Run's Agent names.
   non-blockingly so it never races an incoming JIT `EnsureLoaded`. Regardless of
   idle auto-unload, `provider.prepare` returns `not_eligible`
   immediately for standby Pi local models instead of spawning Pi, and
-  `model_invoke` with `wake_local_model: false` checks `IsLoadedHealthy` and
-  answers `unavailable` without waking a standby model.
+  `model_invoke` with `wake_local_model: false` checks `IsLoadedHealthy` (which
+  uses the same zero-Python `runtime-index.json` / `library/models/*.json` +
+  loopback `/health` fast
+  path when `l.current == nil`) and answers `unavailable` without waking a
+  standby model.
 - Error causes. `library status` keeps only a failed row's `code` and
   `detail`; the `cause` and `path` of a `GATEWAY_REGISTRATION_FAILED` reach
   the Daemon only on the job's error line (`GATEWAY_HOME_NOT_PRIVATE`: the
@@ -465,7 +497,8 @@ before a Run, the downloaded model that Run's Agent names.
   only its code.
 - Pi. Local models connect directly from Linger's bundled Pi runtime to each
   loaded local model server's loopback URL (`http://127.0.0.1:<port>/v1`). On
-  every `library status` refresh, the Daemon materializes
+  every `library status` refresh, and on the zero-Python disk fast path when
+  `models.json` is missing or stale, the Daemon materializes
   `<state>/pi-home/.pi/agent/models.json` (`SyncLocalPiProfile` in
   `pi_profile.go`) with one provider entry (`localmodels-lib-<slug>`) per
   loaded model while preserving any configured `localmodels-byok` provider,
@@ -485,10 +518,16 @@ Commands run on their own goroutine so they never block Operation commands;
 `apply` is serialized, maps timeouts to `MODEL_SOURCE_TIMEOUT`, scrubs
 submitted BYOK API keys and recognizable credentials (`redact.Text`) before
 errors leave the Computer, and logs structured refusal codes. Explicit `local`
-model switches (`local_model_id` set) verify the resolved model against the
-refreshed library snapshot without falling back to another loaded model
-(logging redacted `model_source.target_mismatch` and refusing with
-`MODEL_SOURCE_FAILED` on mismatch).
+model switches (`local_model_id` set) use the zero-Python disk + loopback
+`/health` fast path (`EnsureLoadedByID`, `FastLoadedSpecsForApply`) when the
+target model is already loaded and consistent with any cached snapshot,
+refreshing catalog metadata asynchronously via `RefreshAsync()` (falling back
+to synchronous `library status` when the cached snapshot is stale or
+contradictory), and verify the resolved model without falling back to another
+loaded model (logging redacted `model_source.target_mismatch` and refusing with
+`MODEL_SOURCE_FAILED` on mismatch). `UnloadAllLoaded` similarly avoids
+pre-unload and post-unload synchronous `library status` forks when on-disk
+records cleanly identify loaded models (or prove none are loaded).
 
 - **Subscription mode**: targets external official runtimes (`claude`, `codex`,
   `antigravity`) directly with empty managed profile environment overrides.

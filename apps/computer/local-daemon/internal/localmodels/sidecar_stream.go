@@ -164,6 +164,7 @@ type sidecarProgressPublisher[S any] struct {
 	lastProgress time.Time
 	timer        *time.Timer
 	timerID      uint64
+	commits      uint64
 }
 
 func (p *sidecarProgressPublisher[S]) stopTimerLocked() {
@@ -185,6 +186,7 @@ func (p *sidecarProgressPublisher[S]) commitAndPublish(
 	current **S,
 	publish func(S),
 	snapshot S,
+	onCommit func(),
 ) {
 	p.publishMu.Lock()
 	defer p.publishMu.Unlock()
@@ -196,8 +198,35 @@ func (p *sidecarProgressPublisher[S]) commitAndPublish(
 	p.stopTimerLocked()
 	stored := cloneJSON(snapshot)
 	*current = &stored
+	p.commits++
+	if onCommit != nil {
+		onCommit()
+	}
 	mu.Unlock()
 	publish(cloneJSON(stored))
+}
+
+func (p *sidecarProgressPublisher[S]) publishIfUnchanged(
+	mu *sync.Mutex,
+	closed *bool,
+	publish func(S),
+	snapshot S,
+	expectedCommits uint64,
+) bool {
+	p.publishMu.Lock()
+	defer p.publishMu.Unlock()
+	mu.Lock()
+	if *closed {
+		mu.Unlock()
+		return false
+	}
+	newerCommitted := p.commits != expectedCommits
+	mu.Unlock()
+	if newerCommitted {
+		return true
+	}
+	publish(snapshot)
+	return true
 }
 
 func (p *sidecarProgressPublisher[S]) applyProgress(
@@ -222,6 +251,7 @@ func (p *sidecarProgressPublisher[S]) applyProgress(
 		mu.Unlock()
 		return
 	}
+	p.commits++
 	var toPublish *S
 	wait := interval - now().Sub(p.lastProgress)
 	if immediate || wait <= 0 {
