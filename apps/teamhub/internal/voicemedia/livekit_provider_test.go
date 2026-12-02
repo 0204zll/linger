@@ -155,9 +155,9 @@ func TestInputReadinessRequiresCurrentTrustedAgentAndPublisher(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ready, err := provider.InputReadyGeneration(t.Context(), providerSession{RoomName: "voice-room", ParticipantIdentity: "publisher"}, 2)
-			if err != nil || ready != test.want {
-				t.Fatalf("ready=%d want=%d err=%v", ready, test.want, err)
+			status, err := provider.RuntimeInputStatus(t.Context(), providerSession{RoomName: "voice-room", ParticipantIdentity: "publisher"}, 2)
+			if err != nil || status.InputReadyGeneration != test.want {
+				t.Fatalf("ready=%d want=%d err=%v", status.InputReadyGeneration, test.want, err)
 			}
 		})
 	}
@@ -198,9 +198,170 @@ func TestVoiceReadinessRejectsExpiredAndDisconnectedAgent(t *testing.T) {
 				t.Fatal(err)
 			}
 			provider.now = func() time.Time { return now }
-			ready, err := provider.InputReadyGeneration(t.Context(), providerSession{RoomName: "voice-room", ParticipantIdentity: "publisher"}, 2)
-			if err != nil || ready != test.want {
-				t.Fatalf("ready=%d want=%d err=%v", ready, test.want, err)
+			status, err := provider.RuntimeInputStatus(t.Context(), providerSession{RoomName: "voice-room", ParticipantIdentity: "publisher"}, 2)
+			if err != nil || status.InputReadyGeneration != test.want {
+				t.Fatalf("ready=%d want=%d err=%v", status.InputReadyGeneration, test.want, err)
+			}
+		})
+	}
+}
+
+func TestRuntimeInputStatusReportsAgentAsrFailure(t *testing.T) {
+	now := time.Now()
+	longCode := strings.Repeat("a", 160)
+	for _, test := range []struct {
+		name         string
+		participants []*livekit.ParticipantInfo
+		want         RuntimeInputStatus
+	}{
+		{
+			name: "terminal cloud failure from active agent",
+			participants: []*livekit.ParticipantInfo{
+				{
+					Identity:   "publisher",
+					State:      livekit.ParticipantInfo_ACTIVE,
+					Attributes: map[string]string{"linger.voice_generation": "2"},
+					Tracks:     []*livekit.TrackInfo{{Sid: "mic", Source: livekit.TrackSource_MICROPHONE}},
+				},
+				{
+					Identity: "asr-agent",
+					Kind:     livekit.ParticipantInfo_AGENT,
+					State:    livekit.ParticipantInfo_ACTIVE,
+					Attributes: map[string]string{
+						"linger.voice_asr_failure_code":       "asr_balance_exhausted",
+						"linger.voice_asr_failure_terminal":   "true",
+						"linger.voice_asr_failure_generation": "2",
+					},
+				},
+			},
+			want: RuntimeInputStatus{
+				RuntimeFailureCode:     "asr_balance_exhausted",
+				RuntimeFailureTerminal: true,
+			},
+		},
+		{
+			name: "non-terminal network failure from active agent",
+			participants: []*livekit.ParticipantInfo{
+				{
+					Identity: "asr-agent",
+					Kind:     livekit.ParticipantInfo_AGENT,
+					State:    livekit.ParticipantInfo_ACTIVE,
+					Attributes: map[string]string{
+						"linger.voice_asr_failure_code":       "network_timeout",
+						"linger.voice_asr_failure_terminal":   "false",
+						"linger.voice_asr_failure_generation": "2",
+					},
+				},
+			},
+			want: RuntimeInputStatus{
+				RuntimeFailureCode:     "network_timeout",
+				RuntimeFailureTerminal: false,
+			},
+		},
+		{
+			name: "legacy dictation failure attribute stays terminal",
+			participants: []*livekit.ParticipantInfo{
+				{
+					Identity: "asr-agent",
+					Kind:     livekit.ParticipantInfo_AGENT,
+					State:    livekit.ParticipantInfo_ACTIVE,
+					Attributes: map[string]string{
+						"linger.voice_dictation_failure_code":       "asr_auth_rejected",
+						"linger.voice_dictation_failure_generation": "2",
+					},
+				},
+			},
+			want: RuntimeInputStatus{
+				RuntimeFailureCode:     "asr_auth_rejected",
+				RuntimeFailureTerminal: true,
+			},
+		},
+		{
+			name: "stale generation and non-agent participant are ignored",
+			participants: []*livekit.ParticipantInfo{
+				{
+					Identity: "publisher",
+					Kind:     livekit.ParticipantInfo_STANDARD,
+					State:    livekit.ParticipantInfo_ACTIVE,
+					Attributes: map[string]string{
+						"linger.voice_asr_failure_code":       "asr_balance_exhausted",
+						"linger.voice_asr_failure_terminal":   "true",
+						"linger.voice_asr_failure_generation": "2",
+					},
+				},
+				{
+					Identity: "stale-agent",
+					Kind:     livekit.ParticipantInfo_AGENT,
+					State:    livekit.ParticipantInfo_ACTIVE,
+					Attributes: map[string]string{
+						"linger.voice_asr_failure_code":       "asr_balance_exhausted",
+						"linger.voice_asr_failure_terminal":   "true",
+						"linger.voice_asr_failure_generation": "1",
+					},
+				},
+			},
+			want: RuntimeInputStatus{},
+		},
+		{
+			name: "fresh readiness clears failure status",
+			participants: []*livekit.ParticipantInfo{
+				{
+					Identity:   "publisher",
+					State:      livekit.ParticipantInfo_ACTIVE,
+					Attributes: map[string]string{"linger.voice_generation": "2"},
+					Tracks:     []*livekit.TrackInfo{{Sid: "mic", Source: livekit.TrackSource_MICROPHONE}},
+				},
+				{
+					Identity: "asr-agent",
+					Kind:     livekit.ParticipantInfo_AGENT,
+					State:    livekit.ParticipantInfo_ACTIVE,
+					Attributes: map[string]string{
+						"linger.voice_ready_generation":       "2",
+						"linger.voice_ready_track":            "mic",
+						"linger.voice_ready_at":               strconv.FormatInt(now.Add(-time.Second).UnixMilli(), 10),
+						"linger.voice_asr_failure_code":       "network_timeout",
+						"linger.voice_asr_failure_terminal":   "false",
+						"linger.voice_asr_failure_generation": "2",
+					},
+				},
+			},
+			want: RuntimeInputStatus{InputReadyGeneration: 2},
+		},
+		{
+			name: "clamps overly long failure codes to contract limit",
+			participants: []*livekit.ParticipantInfo{
+				{
+					Identity: "asr-agent",
+					Kind:     livekit.ParticipantInfo_AGENT,
+					State:    livekit.ParticipantInfo_ACTIVE,
+					Attributes: map[string]string{
+						"linger.voice_asr_failure_code":       longCode,
+						"linger.voice_asr_failure_terminal":   "true",
+						"linger.voice_asr_failure_generation": "2",
+					},
+				},
+			},
+			want: RuntimeInputStatus{
+				RuntimeFailureCode:     longCode[:128],
+				RuntimeFailureTerminal: true,
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := proto.Marshal(&livekit.ListParticipantsResponse{Participants: test.participants})
+				w.Header().Set("Content-Type", "application/protobuf")
+				_, _ = w.Write(body)
+			}))
+			defer server.Close()
+			provider, err := NewLiveKitProvider(LiveKitConfig{APIURL: server.URL, PublicURL: server.URL, APIKey: "test", APISecret: "test"}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			provider.now = func() time.Time { return now }
+			got, err := provider.RuntimeInputStatus(t.Context(), providerSession{RoomName: "voice-room", ParticipantIdentity: "publisher"}, 2)
+			if err != nil || got != test.want {
+				t.Fatalf("status=%+v want=%+v err=%v", got, test.want, err)
 			}
 		})
 	}

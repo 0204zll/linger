@@ -18,6 +18,7 @@ import type {
   VoiceModeEvent,
   VoiceModeMicrophone,
 } from "./voice-mode-controller";
+import { describeVoiceAsrFailure } from "@/features/rooms/voice-control/voice-asr-failure";
 import {
   bounded,
   openVoiceMicrophone,
@@ -35,25 +36,6 @@ import { asError } from "@linger/service-kit";
 import { VoiceModeDisconnectedError } from "./voice-mode-errors";
 import { translate } from "@/i18n/language";
 import { voiceSessionMessages as m } from "./voice-session.messages";
-
-/**
- * The person's next step for the Runtime's failure code. A Runtime that
- * predates the code, or a code without a step of its own, keeps the generic
- * message. The Runtime prefixes every on-device speech failure with
- * local_asr_, and a failure of the model or its engine with local_asr_model_.
- */
-function runtimeFailureMessage(code: string | undefined) {
-  if (code === "local_asr_local_computer_offline")
-    return m.localComputerOffline;
-  if (code?.startsWith("local_asr_model_")) return m.localModelFailed;
-  if (code?.startsWith("local_asr_")) return m.localSpeechUnavailable;
-  if (code === "asr_auth_rejected") return m.runtimeKeyRejected;
-  if (code === "asr_permission_denied") return m.runtimeKeyNotPermitted;
-  if (code === "asr_balance_exhausted") return m.runtimeBalanceExhausted;
-  if (code?.startsWith("network_") || code === "asr_connect_timeout")
-    return m.runtimeUnreachable;
-  return m.runtimeStopped;
-}
 
 export async function openVoiceMode(input: {
   client: TeamHubClient;
@@ -197,10 +179,8 @@ export async function openVoiceMode(input: {
             reportSpeechLoading(currentAttributes);
             if (!closed && !stopping && failureForCurrentGeneration) {
               readinessFailure = new Error(
-                translate(
-                  runtimeFailureMessage(
-                    currentAttributes["linger.voice_dictation_failure_code"],
-                  ),
+                describeVoiceAsrFailure(
+                  currentAttributes["linger.voice_dictation_failure_code"],
                 ),
               );
               input.fail(readinessFailure);

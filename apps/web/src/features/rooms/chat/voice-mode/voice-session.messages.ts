@@ -15,22 +15,6 @@ export const voiceSessionMessages = defineMessages("voiceSession", {
   dictationNotConfirmed:
     "The server did not confirm a chat-only voice session.",
   connectionLost: "Voice connection was lost. Your unsent text is kept.",
-  runtimeStopped:
-    "Voice Runtime stopped before readiness. Check the configured ASR provider and try again.",
-  localModelFailed:
-    "The speech model on this computer failed to load. Try again, or choose another speech model or cloud speech in Settings › Voice. If it keeps failing, save diagnostics from Settings.",
-  localSpeechUnavailable:
-    "Speech recognition on this computer is not responding. Try again; if it keeps failing, switch to cloud speech in Settings › Voice.",
-  localComputerOffline:
-    "This computer is offline, so on-device speech recognition is unavailable. Reconnect it, or switch to cloud speech in Settings › Voice.",
-  runtimeKeyRejected:
-    "Soniox rejected the API key. Replace it in Settings › API keys, then try again.",
-  runtimeKeyNotPermitted:
-    "This Soniox API key cannot use real-time transcription. Replace it in Settings › API keys with one that can, then try again.",
-  runtimeBalanceExhausted:
-    "Your Soniox balance or usage limit is used up. Add credits in the Soniox Console, then try again.",
-  runtimeUnreachable:
-    "Cannot reach the voice service. Check your network or proxy, then try again.",
   recognitionDisconnected:
     "Voice recognition disconnected. Your unsent text is kept.",
   microphoneDisconnectedKept:

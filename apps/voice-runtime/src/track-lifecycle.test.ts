@@ -10,6 +10,7 @@ import {
 } from "@linger/wire-contracts/teamhub-internal/client";
 import { VoiceTrackWorker } from "./livekit-worker.js";
 import { ASREventQueue } from "./event-queue.js";
+import { VoiceFailure } from "./voice-failure.js";
 
 // Hands out media epochs the way TeamHub does: every claim takes a new number.
 function claimEpochs() {
@@ -362,6 +363,9 @@ describe("Voice publisher track lifecycle", () => {
           "linger.voice_ready_generation": "7",
           "linger.voice_ready_track": "current-microphone-track",
           "linger.voice_ready_at": expect.any(String),
+          "linger.voice_asr_failure_code": "",
+          "linger.voice_asr_failure_terminal": "",
+          "linger.voice_asr_failure_generation": "",
         });
         expect(
           room.localParticipant.setAttributes.mock.invocationCallOrder[0],
@@ -375,6 +379,7 @@ describe("Voice publisher track lifecycle", () => {
           "linger.voice_ready_generation": "0",
           "linger.voice_ready_track": "",
           "linger.voice_ready_at": "0",
+          "linger.voice_asr_loading": "",
         });
         if (failFinish) {
           expect(await result).toBe(unconfirmed);
@@ -942,6 +947,195 @@ describe("Voice publisher input retention and absence evidence", () => {
     } finally {
       await shutdown();
       for (const track of tracks) audioInputs.delete(track);
+    }
+  });
+
+  it.each(["on_open", "mid_stream"] as const)(
+    "stops retrying hardware_control on terminal cloud ASR failure (%s) and publishes attributes without shutting down the room",
+    async (phase) => {
+      const setAttributes = vi.fn(
+        async (_attrs: Record<string, string>) => undefined,
+      );
+      const ctxShutdown = vi.fn();
+      const room = Object.assign(new EventEmitter(), {
+        remoteParticipants: new Map(),
+        localParticipant: { setAttributes },
+      });
+      const accepted: VoiceObservation[] = [];
+      let queue: ASREventQueue | undefined;
+      const open = vi.fn(async () => {
+        if (phase === "on_open") {
+          throw new VoiceFailure(
+            "asr_balance_exhausted",
+            "Soniox ASR handshake returned HTTP 402",
+          );
+        }
+        queue = new ASREventQueue();
+        return {
+          sendPCM: async () => undefined,
+          events: () => queue!.events(),
+          async finish() {
+            queue?.end();
+          },
+          async close() {
+            queue?.end();
+          },
+        };
+      });
+      const unconfirmed = new Error("unconfirmed");
+      const onUnconfirmedShutdown = vi.fn(() => {
+        throw unconfirmed;
+      });
+      const worker = new VoiceTrackWorker(
+        {
+          claimMediaEpoch: claimEpochs(),
+          reportObservation: async (event: VoiceObservation) => {
+            accepted.push(event);
+            return { event_id: event.event_id, status: "accepted" };
+          },
+        } as TeamHubVoiceRuntimeClient,
+        { open },
+        onUnconfirmedShutdown,
+      );
+      let shutdown!: () => Promise<void>;
+      await worker.run({
+        addShutdownCallback: (callback: () => Promise<void>) => {
+          shutdown = callback;
+        },
+        connect: vi.fn(async () => undefined),
+        shutdown: ctxShutdown,
+        job: {
+          metadata: JSON.stringify({
+            voice_session_created_at: "2026-09-03T12:00:00Z",
+          }),
+          room: { name: "voice-voice_session_terminal" },
+        },
+        room,
+      } as unknown as JobContext);
+      const track = microphoneTrack("mic-terminal");
+      try {
+        room.emit(
+          "trackSubscribed",
+          track,
+          { source: TrackSource.SOURCE_MICROPHONE },
+          publisher("publisher-voice_session_terminal", "7"),
+        );
+        await vi.waitFor(() => expect(audioInputs.has(track)).toBe(true));
+        audioInputs.get(track)!.enqueue(frame(1));
+        if (phase === "mid_stream") {
+          await vi.waitFor(() =>
+            expect(setAttributes).toHaveBeenCalledWith(
+              expect.objectContaining({
+                "linger.voice_ready_generation": "7",
+                "linger.voice_asr_failure_code": "",
+              }),
+            ),
+          );
+          queue!.fail(
+            new VoiceFailure(
+              "asr_balance_exhausted",
+              "Soniox ASR rejected the stream with code 402",
+            ),
+          );
+        }
+        await vi.waitFor(() =>
+          expect(setAttributes).toHaveBeenCalledWith({
+            "linger.voice_asr_loading": "",
+            "linger.voice_asr_failure_code": "asr_balance_exhausted",
+            "linger.voice_asr_failure_terminal": "true",
+            "linger.voice_asr_failure_generation": "7",
+          }),
+        );
+        // No retry and no room shutdown: the recorder keeps the room alive.
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        expect(open).toHaveBeenCalledTimes(1);
+        expect(ctxShutdown).not.toHaveBeenCalled();
+        expect(
+          setAttributes.mock.calls.some(
+            ([attrs]) => "linger.voice_dictation_failure" in attrs,
+          ),
+        ).toBe(false);
+      } finally {
+        await expect(shutdown()).rejects.toBe(unconfirmed);
+        audioInputs.delete(track);
+      }
+    },
+  );
+
+  it("publishes non-terminal network failure on first retry in hardware_control and clears it upon recovery", async () => {
+    const setAttributes = vi.fn(async () => undefined);
+    const room = Object.assign(new EventEmitter(), {
+      remoteParticipants: new Map(),
+      localParticipant: { setAttributes },
+    });
+    const accepted: VoiceObservation[] = [];
+    let attempts = 0;
+    const open = vi.fn(async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw Object.assign(new Error("handshake timed out"), {
+          code: "ETIMEDOUT",
+        });
+      }
+      const queue = new ASREventQueue();
+      return {
+        sendPCM: async () => undefined,
+        events: () => queue.events(),
+        async finish() {
+          queue.end();
+        },
+        async close() {
+          queue.end();
+        },
+      };
+    });
+    const worker = new VoiceTrackWorker(
+      {
+        claimMediaEpoch: claimEpochs(),
+        reportObservation: async (event: VoiceObservation) => {
+          accepted.push(event);
+          return { event_id: event.event_id, status: "accepted" };
+        },
+      } as TeamHubVoiceRuntimeClient,
+      { open },
+    );
+    const { shutdown } = await startWorker(
+      worker,
+      room,
+      "voice_session_transient",
+    );
+    const track = microphoneTrack("mic-transient");
+    try {
+      room.emit(
+        "trackSubscribed",
+        track,
+        { source: TrackSource.SOURCE_MICROPHONE },
+        publisher("publisher-voice_session_transient", "4"),
+      );
+      await vi.waitFor(() => expect(audioInputs.has(track)).toBe(true));
+      audioInputs.get(track)!.enqueue(frame(1));
+      await vi.waitFor(() =>
+        expect(setAttributes).toHaveBeenCalledWith({
+          "linger.voice_asr_loading": "",
+          "linger.voice_asr_failure_code": "network_timeout",
+          "linger.voice_asr_failure_terminal": "false",
+          "linger.voice_asr_failure_generation": "4",
+        }),
+      );
+      await vi.waitFor(() =>
+        expect(setAttributes).toHaveBeenCalledWith(
+          expect.objectContaining({
+            "linger.voice_ready_generation": "4",
+            "linger.voice_asr_failure_code": "",
+            "linger.voice_asr_failure_terminal": "",
+            "linger.voice_asr_failure_generation": "",
+          }),
+        ),
+      );
+      expect(open).toHaveBeenCalledTimes(2);
+    } finally {
+      await shutdown();
+      audioInputs.delete(track);
     }
   });
 });

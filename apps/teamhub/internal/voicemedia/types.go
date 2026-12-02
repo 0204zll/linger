@@ -35,23 +35,25 @@ const (
 )
 
 type VoiceSession struct {
-	ID                   string
-	TenantID             string
-	RoomID               string
-	CreatedByActorID     string
-	Status               string
-	Purpose              string
-	CredentialGeneration int64
-	InputReadyGeneration *int64
-	InputStartedOffsetMs *int64
-	InputEndedOffsetMs   *int64
-	LastFailureCode      string
-	PartialTranscript    string
-	PartialStartOffsetMs *int64
-	PartialEndOffsetMs   *int64
-	CreatedAt            time.Time
-	UpdatedAt            time.Time
-	ClosedAt             *time.Time
+	ID                     string
+	TenantID               string
+	RoomID                 string
+	CreatedByActorID       string
+	Status                 string
+	Purpose                string
+	CredentialGeneration   int64
+	InputReadyGeneration   *int64
+	RuntimeFailureCode     string
+	RuntimeFailureTerminal *bool
+	InputStartedOffsetMs   *int64
+	InputEndedOffsetMs     *int64
+	LastFailureCode        string
+	PartialTranscript      string
+	PartialStartOffsetMs   *int64
+	PartialEndOffsetMs     *int64
+	CreatedAt              time.Time
+	UpdatedAt              time.Time
+	ClosedAt               *time.Time
 }
 
 // SpeechDispatchConfig is embedded in LiveKit job dispatch metadata so
@@ -197,8 +199,16 @@ type provider interface {
 	StopCapture(context.Context, providerCapture) (providerObservation, error)
 }
 
-type inputReadinessProvider interface {
-	InputReadyGeneration(context.Context, providerSession, int64) (int64, error)
+// RuntimeInputStatus reports the live readiness and ASR failure state observed
+// from the Voice Runtime agent participant for one publisher generation.
+type RuntimeInputStatus struct {
+	InputReadyGeneration   int64
+	RuntimeFailureCode     string
+	RuntimeFailureTerminal bool
+}
+
+type runtimeInputStatusProvider interface {
+	RuntimeInputStatus(context.Context, providerSession, int64) (RuntimeInputStatus, error)
 }
 
 type dictationCommitProvider interface {

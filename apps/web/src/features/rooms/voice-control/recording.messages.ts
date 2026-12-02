@@ -71,6 +71,7 @@ export const recordingMessages = defineMessages("recording", {
   subtitleSaving: "Finishing the transcript and audio file.",
   subtitleAllowMicrophone: "Allow microphone access in the browser to begin.",
   subtitleConnecting: "Connecting the microphone…",
+  subtitleStartingRecognition: "Starting speech recognition…",
   subtitleNotStarted: "Check the error below, then start recording again.",
   subtitleReady: "Start recording to capture this meeting.",
 
@@ -81,6 +82,7 @@ export const recordingMessages = defineMessages("recording", {
     "Reconnecting transcript updates; saved text will sync after reconnection",
   statusReconnectingRecording:
     "Reconnecting recording status; waiting for server confirmation",
+  statusLoadingSpeechModel: "Loading speech model…",
   statusAudioNotSaved:
     "Audio is not being saved yet; only the transcript is. Retrying the recording.",
   statusMicrophoneMuted:
@@ -150,8 +152,36 @@ export const recordingMessages = defineMessages("recording", {
     "Stop the recording before disconnecting the microphone",
   accessExpired:
     "Voice session access has expired. Sign in again or check your access to the target Agent.",
-  inputNotReady: "Voice input did not become ready",
+  inputNotReady:
+    "Speech recognition did not become ready in time. Check that the voice service is running, then try again.",
+  connectionTimedOut:
+    "Voice connection timed out. Check your network and try again.",
   requestTimedOut: "Voice request timed out.",
+  asrBalanceExhausted:
+    "Your Soniox balance or usage limit is used up. Add credits in the Soniox Console, then try again.",
+  asrKeyRejected:
+    "Soniox rejected the API key. Replace it in Settings › Voice, then try again.",
+  asrKeyNotPermitted:
+    "This Soniox API key cannot use real-time transcription. Replace it in Settings › Voice with one that can, then try again.",
+  asrUnreachable:
+    "Cannot reach the speech service. Check your network or proxy, then try again.",
+  asrLocalComputerOffline:
+    "This computer is offline, so on-device speech recognition is unavailable. Reconnect it, or switch to cloud speech in Settings › Voice.",
+  asrLocalModelFailed:
+    "The speech model on this computer failed to load. Try again, or choose another speech model or cloud speech in Settings › Voice. If it keeps failing, save diagnostics from Settings.",
+  asrLocalSpeechUnavailable:
+    "Speech recognition on this computer is not responding. Try again; if it keeps failing, switch to cloud speech in Settings › Voice.",
+  asrFailedWithCode:
+    "Live speech recognition failed ({code}). Check your speech provider settings, then try again.",
+  asrStopped:
+    "Live speech recognition stopped. Check your speech provider settings, then try again.",
+  asrFailureRecordingContinues:
+    "Live transcription stopped, but meeting audio is still being recorded.",
+  asrFailureRetryingRecordingContinues:
+    "Retrying live transcription. Meeting audio is still being recorded.",
+  asrFailureRetrying: "Retrying speech recognition…",
+  runtimeUnavailable:
+    "Voice service is unavailable ({code}). Check the voice service and try again.",
   selectTargetAgain:
     "Select the recording target again in the Agent direct chat",
   anotherMeNotReady: "Your AnotherMe is not ready for recording",

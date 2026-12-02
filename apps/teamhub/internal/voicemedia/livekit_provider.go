@@ -249,23 +249,26 @@ func (p *LiveKitProvider) IssuePublisherGrant(
 	}, nil
 }
 
-func (p *LiveKitProvider) InputReadyGeneration(ctx context.Context, session providerSession, generation int64) (int64, error) {
+// RuntimeInputStatus reads live readiness and ASR failure attributes from the
+// active Voice Runtime agent participant for one publisher generation.
+func (p *LiveKitProvider) RuntimeInputStatus(ctx context.Context, session providerSession, generation int64) (RuntimeInputStatus, error) {
 	if generation <= 0 {
-		return 0, nil
+		return RuntimeInputStatus{}, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	participants, err := p.rooms.ListParticipants(ctx, &livekit.ListParticipantsRequest{Room: session.RoomName})
 	if isLiveKitNotFound(err) {
-		return 0, nil
+		return RuntimeInputStatus{}, nil
 	}
 	if err != nil {
-		return 0, err
+		return RuntimeInputStatus{}, err
 	}
+	generationStr := strconv.FormatInt(generation, 10)
 	publisherTracks := make(map[string]bool)
 	for _, participant := range participants.Participants {
 		if participant == nil || participant.State != livekit.ParticipantInfo_ACTIVE || participant.Identity != session.ParticipantIdentity ||
-			participant.Attributes["linger.voice_generation"] != strconv.FormatInt(generation, 10) {
+			participant.Attributes["linger.voice_generation"] != generationStr {
 			continue
 		}
 		for _, track := range participant.Tracks {
@@ -274,24 +277,51 @@ func (p *LiveKitProvider) InputReadyGeneration(ctx context.Context, session prov
 			}
 		}
 	}
-	if len(publisherTracks) == 0 {
-		return 0, nil
-	}
+	var failureCode string
+	var failureTerminal bool
 	for _, participant := range participants.Participants {
 		if participant == nil || participant.State != livekit.ParticipantInfo_ACTIVE || participant.Kind != livekit.ParticipantInfo_AGENT {
 			continue
 		}
-		readyAt, timestampErr := strconv.ParseInt(participant.Attributes["linger.voice_ready_at"], 10, 64)
-		age := p.now().Sub(time.UnixMilli(readyAt))
-		if timestampErr != nil || readyAt <= 0 || age < -time.Second || age >= 5*time.Second {
-			continue
+		if len(publisherTracks) > 0 {
+			readyAt, timestampErr := strconv.ParseInt(participant.Attributes["linger.voice_ready_at"], 10, 64)
+			age := p.now().Sub(time.UnixMilli(readyAt))
+			if timestampErr == nil && readyAt > 0 && age >= -time.Second && age < 5*time.Second {
+				ready, readyErr := strconv.ParseInt(participant.Attributes["linger.voice_ready_generation"], 10, 64)
+				if readyErr == nil && ready == generation && publisherTracks[participant.Attributes["linger.voice_ready_track"]] {
+					return RuntimeInputStatus{InputReadyGeneration: ready}, nil
+				}
+			}
 		}
-		ready, err := strconv.ParseInt(participant.Attributes["linger.voice_ready_generation"], 10, 64)
-		if err == nil && ready == generation && publisherTracks[participant.Attributes["linger.voice_ready_track"]] {
-			return ready, nil
+		if code, terminal := agentAsrFailure(participant.Attributes, generationStr); code != "" {
+			if failureCode == "" || (terminal && !failureTerminal) {
+				failureCode = code
+				failureTerminal = terminal
+			}
 		}
 	}
-	return 0, nil
+	return RuntimeInputStatus{
+		RuntimeFailureCode:     failureCode,
+		RuntimeFailureTerminal: failureTerminal,
+	}, nil
+}
+
+func agentAsrFailure(attributes map[string]string, generationStr string) (string, bool) {
+	if code := strings.TrimSpace(attributes["linger.voice_asr_failure_code"]); code != "" &&
+		attributes["linger.voice_asr_failure_generation"] == generationStr {
+		if len(code) > 128 {
+			code = code[:128]
+		}
+		return code, attributes["linger.voice_asr_failure_terminal"] == "true"
+	}
+	if code := strings.TrimSpace(attributes["linger.voice_dictation_failure_code"]); code != "" &&
+		attributes["linger.voice_dictation_failure_generation"] == generationStr {
+		if len(code) > 128 {
+			code = code[:128]
+		}
+		return code, true
+	}
+	return "", false
 }
 
 func (p *LiveKitProvider) RevokePublisher(ctx context.Context, session providerSession) error {

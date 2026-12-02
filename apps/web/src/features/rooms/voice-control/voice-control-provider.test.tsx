@@ -43,7 +43,15 @@ import {
 } from "@/features/teamhub/teamhub-api";
 
 const media = vi.hoisted(() => ({
-  listeners: new Map<string, () => void>(),
+  listeners: new Map<string, (...args: unknown[]) => void>(),
+  remoteParticipants: new Map<
+    string,
+    {
+      identity: string;
+      isAgent: boolean;
+      attributes: Record<string, string>;
+    }
+  >(),
   publish: vi.fn(async () => undefined),
   stop: vi.fn(),
   mute: vi.fn(async () => undefined),
@@ -63,6 +71,8 @@ vi.mock("livekit-client", () => ({
     Reconnected: "reconnected",
     Disconnected: "disconnected",
     MediaDevicesError: "mediaDevicesError",
+    ParticipantAttributesChanged: "participantAttributesChanged",
+    ParticipantConnected: "participantConnected",
   },
   Track: { Source: { Microphone: "microphone" } },
   createLocalAudioTrack: async (options: { deviceId?: { exact: string } }) => {
@@ -92,7 +102,8 @@ vi.mock("livekit-client", () => ({
       publishTrack: media.publish,
       unpublishTrack: media.unpublish,
     };
-    on(event: string, listener: () => void) {
+    remoteParticipants = media.remoteParticipants;
+    on(event: string, listener: (...args: unknown[]) => void) {
       media.listeners.set(event, listener);
     }
     async connect() {}
@@ -116,6 +127,13 @@ function ListenerState({ autoEnable = true }: { autoEnable?: boolean }) {
         {"capture" in voice.captureState ? voice.captureState.capture?.id : ""}
       </div>
       {voice.listenerError ? <p role="alert">{voice.listenerError}</p> : null}
+      <div aria-label="asr-failure">
+        {voice.asrFailure
+          ? `${voice.asrFailure.code}:${String(voice.asrFailure.terminal)}`
+          : ""}
+      </div>
+      <div aria-label="asr-loading">{voice.asrLoading ? "loading" : ""}</div>
+      <div aria-label="connecting-phase">{voice.connectingPhase ?? ""}</div>
       <button onClick={() => void voice.disable()}>Disable</button>
       <button onClick={() => void voice.enable().catch(() => undefined)}>
         Enable
@@ -151,6 +169,7 @@ function ListenerState({ autoEnable = true }: { autoEnable?: boolean }) {
 beforeEach(() => {
   window.sessionStorage.clear();
   media.listeners.clear();
+  media.remoteParticipants.clear();
   media.tracks.length = 0;
   media.trackOptions.length = 0;
   media.audioTrackFailuresRemaining = 0;
@@ -2500,5 +2519,442 @@ describe("LiveKit voice input lifecycle", () => {
     } finally {
       view.unmount();
     }
+  });
+
+  it("surfaces live agent ASR failures during active recording without disconnecting the microphone or recorder", async () => {
+    const runtime = createTestTeamHubRuntime();
+    acceptVoice(runtime);
+    render(
+      <TeamHubRuntimeProvider runtime={runtime}>
+        <MemoryRouter>
+          <LiveKitVoiceControlProvider tenantId="tenant-northstar">
+            <ListenerState />
+          </LiveKitVoiceControlProvider>
+        </MemoryRouter>
+      </TeamHubRuntimeProvider>,
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent("listening"),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() =>
+      expect(screen.getByLabelText("capture")).toHaveTextContent("recording:"),
+    );
+
+    const onAttributes = media.listeners.get("participantAttributesChanged");
+    expect(onAttributes).toBeTypeOf("function");
+
+    const asrAgent = {
+      identity: "agent-asr",
+      isAgent: true,
+      attributes: {
+        "linger.voice_purpose": "hardware_control",
+        "linger.voice_ready_generation": "1",
+      } as Record<string, string>,
+    };
+    const recorderAgent = {
+      identity: "agent-recorder",
+      isAgent: true,
+      attributes: {} as Record<string, string>,
+    };
+
+    // 1. Transient network failure surfaces non-terminal state, then clears on recovery.
+    const transientAttrs = {
+      "linger.voice_ready_generation": "0",
+      "linger.voice_asr_failure_code": "network_timeout",
+      "linger.voice_asr_failure_terminal": "false",
+      "linger.voice_asr_failure_generation": "1",
+    };
+    asrAgent.attributes = { ...asrAgent.attributes, ...transientAttrs };
+    act(() => {
+      onAttributes?.(transientAttrs, asrAgent);
+    });
+    expect(screen.getByLabelText("asr-failure")).toHaveTextContent(
+      "network_timeout:false",
+    );
+
+    // An unrelated recorder agent attribute update must not clear the ASR failure.
+    act(() => {
+      onAttributes?.({ "linger.voice_asr_failure_code": "" }, recorderAgent);
+    });
+    expect(screen.getByLabelText("asr-failure")).toHaveTextContent(
+      "network_timeout:false",
+    );
+
+    // Recovery clears the transient failure and shows local model loading state when set.
+    const recoveredAttrs = {
+      "linger.voice_ready_generation": "1",
+      "linger.voice_asr_failure_code": "",
+      "linger.voice_asr_failure_terminal": "",
+      "linger.voice_asr_failure_generation": "",
+      "linger.voice_asr_loading": "1",
+    };
+    asrAgent.attributes = { ...asrAgent.attributes, ...recoveredAttrs };
+    act(() => {
+      onAttributes?.(recoveredAttrs, asrAgent);
+    });
+    expect(screen.getByLabelText("asr-failure")).toHaveTextContent("");
+    expect(screen.getByLabelText("asr-loading")).toHaveTextContent("loading");
+
+    // 1b. Recoverable local_asr_model_* with explicit terminal="false" stays non-terminal
+    // and clears asrLoading even if an older runtime left linger.voice_asr_loading="1".
+    const recoverableLocalAttrs = {
+      "linger.voice_ready_generation": "0",
+      "linger.voice_asr_failure_code": "local_asr_model_sidecar_http_500",
+      "linger.voice_asr_failure_terminal": "false",
+      "linger.voice_asr_failure_generation": "1",
+    };
+    asrAgent.attributes = { ...asrAgent.attributes, ...recoverableLocalAttrs };
+    act(() => {
+      onAttributes?.(recoverableLocalAttrs, asrAgent);
+    });
+    expect(screen.getByLabelText("asr-failure")).toHaveTextContent(
+      "local_asr_model_sidecar_http_500:false",
+    );
+    expect(screen.getByLabelText("asr-loading")).toHaveTextContent("");
+
+    // Absent terminal attribute on a local_asr_model_* code falls back to terminal.
+    const legacyLocalAttrs = {
+      "linger.voice_asr_failure_code": "local_asr_model_sidecar_http_500",
+      "linger.voice_asr_failure_terminal": "",
+      "linger.voice_asr_failure_generation": "1",
+    };
+    asrAgent.attributes = { ...asrAgent.attributes, ...legacyLocalAttrs };
+    act(() => {
+      onAttributes?.(legacyLocalAttrs, asrAgent);
+    });
+    expect(screen.getByLabelText("asr-failure")).toHaveTextContent(
+      "local_asr_model_sidecar_http_500:true",
+    );
+
+    // 2. Terminal cloud failure surfaces while keeping the microphone and capture active.
+    const terminalAttrs = {
+      "linger.voice_ready_generation": "0",
+      "linger.voice_asr_failure_code": "asr_balance_exhausted",
+      "linger.voice_asr_failure_terminal": "true",
+      "linger.voice_asr_failure_generation": "1",
+    };
+    asrAgent.attributes = { ...asrAgent.attributes, ...terminalAttrs };
+    act(() => {
+      onAttributes?.(terminalAttrs, asrAgent);
+    });
+    expect(screen.getByLabelText("asr-failure")).toHaveTextContent(
+      "asr_balance_exhausted:true",
+    );
+    expect(screen.getByLabelText("asr-loading")).toHaveTextContent("");
+    expect(screen.getByLabelText("capture")).toHaveTextContent("recording:");
+    expect(screen.getByRole("status")).toHaveTextContent("listening");
+    expect(media.disconnect).not.toHaveBeenCalled();
+    expect(media.stop).not.toHaveBeenCalled();
+
+    // 3. Reconnecting LiveKit during an active recording with terminal ASR failure
+    // keeps the microphone live for the recorder instead of disconnecting.
+    const readSession = acceptVoice(runtime)(
+      "GET",
+      "/v0/voice-sessions/{voiceSessionId}",
+    );
+    runtime.server.on(
+      "GET",
+      "/v0/voice-sessions/{voiceSessionId}",
+      async (request) => {
+        const session = (await readSession(request)) as TeamHubVoiceSession;
+        return {
+          ...session,
+          input_ready_generation: 0,
+          runtime_failure_code: "asr_balance_exhausted",
+          runtime_failure_terminal: true,
+        };
+      },
+    );
+    act(() => {
+      media.listeners.get("reconnecting")?.();
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("enabling");
+    act(() => {
+      media.listeners.get("reconnected")?.();
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent("listening"),
+    );
+    expect(screen.getByLabelText("asr-failure")).toHaveTextContent(
+      "asr_balance_exhausted:true",
+    );
+    expect(media.disconnect).not.toHaveBeenCalled();
+    expect(media.stop).not.toHaveBeenCalled();
+
+    // 4. Disconnecting the microphone clears asrFailure so the UI never contradicts
+    // an interrupted microphone with "audio is still being recorded".
+    act(() => {
+      media.listeners.get("disconnected")?.();
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "device_disconnected",
+      ),
+    );
+    expect(screen.getByLabelText("asr-failure")).toHaveTextContent("");
+  });
+
+  it("fails fast on startup when TeamHub reports a terminal runtime ASR failure and preserves asrFailure", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const accepted = acceptVoice(runtime);
+    const readSession = accepted("GET", "/v0/voice-sessions/{voiceSessionId}");
+    runtime.server.on(
+      "GET",
+      "/v0/voice-sessions/{voiceSessionId}",
+      async (request) => {
+        const session = (await readSession(request)) as TeamHubVoiceSession;
+        return {
+          ...session,
+          input_ready_generation: 0,
+          runtime_failure_code: "asr_balance_exhausted",
+          runtime_failure_terminal: true,
+        };
+      },
+    );
+    render(
+      <TeamHubRuntimeProvider runtime={runtime}>
+        <MemoryRouter>
+          <LiveKitVoiceControlProvider tenantId="tenant-northstar">
+            <ListenerState />
+          </LiveKitVoiceControlProvider>
+        </MemoryRouter>
+      </TeamHubRuntimeProvider>,
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent("error"),
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(/Soniox balance/);
+    expect(screen.getByLabelText("asr-failure")).toHaveTextContent(
+      "asr_balance_exhausted:true",
+    );
+    expect(screen.getByLabelText("connecting-phase")).toHaveTextContent("");
+    expect(media.disconnect).toHaveBeenCalled();
+    expect(media.stop).toHaveBeenCalled();
+  });
+
+  it("preserves the published microphone across joinVoiceSession reload and reconnect during active capture on terminal ASR failure", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const accepted = acceptVoice(runtime);
+    const activeCapture: TeamHubVoiceCapture = {
+      id: "capture_reload_active",
+      room_id: "room-another-me",
+      voice_session_id: "voice_session_reload",
+      status: "recording",
+      requested_start_offset_ms: 0,
+      gap_count: 0,
+      gap_duration_ms: 0,
+      created_at: "2026-09-19T00:00:00Z",
+      updated_at: "2026-09-19T00:00:01Z",
+    };
+    runtime.server.on(
+      "GET",
+      "/v0/rooms/{roomId}/active-voice-capture",
+      () => activeCapture,
+    );
+    const readSession = accepted("GET", "/v0/voice-sessions/{voiceSessionId}");
+    runtime.server.on(
+      "GET",
+      "/v0/voice-sessions/{voiceSessionId}",
+      async (request) => {
+        const session = (await readSession(request)) as TeamHubVoiceSession;
+        return {
+          ...session,
+          input_ready_generation: 0,
+          runtime_failure_code: "asr_balance_exhausted",
+          runtime_failure_terminal: true,
+        };
+      },
+    );
+
+    let latestVoice: VoiceControlContextValue | undefined;
+    function VoiceReader() {
+      const voice = useVoiceControl();
+      useEffect(() => {
+        latestVoice = voice;
+      }, [voice]);
+      return null;
+    }
+
+    const view = render(
+      <TeamHubRuntimeProvider runtime={runtime}>
+        <MemoryRouter>
+          <LiveKitVoiceControlProvider tenantId="tenant-northstar">
+            <ListenerState />
+            <VoiceReader />
+          </LiveKitVoiceControlProvider>
+        </MemoryRouter>
+      </TeamHubRuntimeProvider>,
+    );
+    try {
+      // 1. Page reload restores the active capture, enters joinVoiceSession,
+      // hits terminal VoiceAsrFailureError, and keeps media live for the recorder.
+      await waitFor(() =>
+        expect(screen.getByRole("status")).toHaveTextContent("listening"),
+      );
+      expect(screen.getByLabelText("capture")).toHaveTextContent(
+        "recording:capture_reload_active",
+      );
+      expect(screen.getByLabelText("asr-failure")).toHaveTextContent(
+        "asr_balance_exhausted:true",
+      );
+      expect(screen.getByLabelText("connecting-phase")).toHaveTextContent("");
+      expect(media.disconnect).not.toHaveBeenCalled();
+      expect(media.stop).not.toHaveBeenCalled();
+
+      // 2. After RoomEvent.Disconnected, clicking Reconnect / device switch calls
+      // connectDevice -> joinVoiceSession and again keeps the microphone live.
+      act(() => {
+        media.listeners.get("disconnected")?.();
+      });
+      await waitFor(() =>
+        expect(screen.getByRole("status")).toHaveTextContent(
+          "device_disconnected",
+        ),
+      );
+      const stopsAfterDisconnect = media.stop.mock.calls.length;
+      const disconnectsAfterDisconnect = media.disconnect.mock.calls.length;
+
+      await act(async () => {
+        await latestVoice?.connectDevice(latestVoice.boundDevice!.deviceId);
+      });
+      await waitFor(() =>
+        expect(screen.getByRole("status")).toHaveTextContent("listening"),
+      );
+      expect(screen.getByLabelText("asr-failure")).toHaveTextContent(
+        "asr_balance_exhausted:true",
+      );
+      expect(media.stop).toHaveBeenCalledTimes(stopsAfterDisconnect);
+      expect(media.disconnect).toHaveBeenCalledTimes(
+        disconnectsAfterDisconnect,
+      );
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("tears down media on active-capture reconnect when TeamHub reports a closing or closed VoiceSession", async () => {
+    const runtime = createTestTeamHubRuntime();
+    const accepted = acceptVoice(runtime);
+    const readSession = accepted("GET", "/v0/voice-sessions/{voiceSessionId}");
+    let sessionStatus: TeamHubVoiceSession["status"] = "connected";
+    runtime.server.on(
+      "GET",
+      "/v0/voice-sessions/{voiceSessionId}",
+      async (request) => {
+        const session = (await readSession(request)) as TeamHubVoiceSession;
+        if (sessionStatus === "connected") return session;
+        return {
+          ...session,
+          status: sessionStatus,
+          input_ready_generation: 0,
+          last_failure_code: "membership_revoked",
+        };
+      },
+    );
+
+    const view = render(
+      <TeamHubRuntimeProvider runtime={runtime}>
+        <MemoryRouter>
+          <LiveKitVoiceControlProvider tenantId="tenant-northstar">
+            <ListenerState />
+          </LiveKitVoiceControlProvider>
+        </MemoryRouter>
+      </TeamHubRuntimeProvider>,
+    );
+    try {
+      await waitFor(() =>
+        expect(screen.getByRole("status")).toHaveTextContent("listening"),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Start" }));
+      await waitFor(() =>
+        expect(screen.getByLabelText("capture")).toHaveTextContent(
+          "recording:",
+        ),
+      );
+
+      // 1. RoomEvent.Reconnected sees status="closing" -> tears down media, no asrFailure.
+      sessionStatus = "closing";
+      act(() => {
+        media.listeners.get("reconnecting")?.();
+      });
+      act(() => {
+        media.listeners.get("reconnected")?.();
+      });
+      await waitFor(() =>
+        expect(screen.getByRole("status")).toHaveTextContent("error"),
+      );
+      expect(screen.getByRole("alert")).toHaveTextContent(/membership_revoked/);
+      expect(screen.getByLabelText("asr-failure")).toHaveTextContent("");
+      expect(media.disconnect).toHaveBeenCalledTimes(1);
+      expect(media.stop).toHaveBeenCalledTimes(1);
+
+      // 2. Retrying via joinVoiceSession while status="closed" also tears down media.
+      sessionStatus = "closed";
+      fireEvent.click(screen.getByRole("button", { name: "Enable" }));
+      await waitFor(() => expect(media.disconnect).toHaveBeenCalledTimes(2));
+      await waitFor(() =>
+        expect(screen.getByRole("status")).toHaveTextContent("error"),
+      );
+      expect(screen.getByLabelText("asr-failure")).toHaveTextContent("");
+      expect(media.stop.mock.calls.length).toBeGreaterThan(1);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("clears asrFailure when session access expires during active capture", async () => {
+    const runtime = createTestTeamHubRuntime();
+    acceptVoice(runtime);
+    const subscriptions: VoiceEventSubscription[] = [];
+    runtime.voiceEvents = {
+      subscribe: vi.fn((input: VoiceEventSubscription) => {
+        subscriptions.push(input);
+        return Object.assign(vi.fn(), { catchUp: async () => undefined });
+      }),
+    };
+    render(
+      <TeamHubRuntimeProvider runtime={runtime}>
+        <MemoryRouter>
+          <LiveKitVoiceControlProvider tenantId="tenant-northstar">
+            <ListenerState />
+          </LiveKitVoiceControlProvider>
+        </MemoryRouter>
+      </TeamHubRuntimeProvider>,
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent("listening"),
+    );
+    await waitFor(() => expect(subscriptions).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() =>
+      expect(screen.getByLabelText("capture")).toHaveTextContent("recording:"),
+    );
+
+    const onAttributes = media.listeners.get("participantAttributesChanged");
+    const attrs = {
+      "linger.voice_purpose": "hardware_control",
+      "linger.voice_asr_failure_code": "asr_balance_exhausted",
+      "linger.voice_asr_failure_terminal": "true",
+      "linger.voice_asr_failure_generation": "1",
+    };
+    act(() => {
+      onAttributes?.(attrs, {
+        identity: "agent-asr",
+        isAgent: true,
+        attributes: attrs,
+      });
+    });
+    expect(screen.getByLabelText("asr-failure")).toHaveTextContent(
+      "asr_balance_exhausted:true",
+    );
+
+    act(() => {
+      subscriptions[0]!.onAccessLost();
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent("error"),
+    );
+    expect(screen.getByLabelText("asr-failure")).toHaveTextContent("");
   });
 });

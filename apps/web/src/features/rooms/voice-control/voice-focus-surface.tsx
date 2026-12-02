@@ -43,6 +43,7 @@ import {
   useVoiceArming,
 } from "./voice-focus-state";
 import { recordingMessages as m } from "./recording.messages";
+import { describeVoiceAsrFailure } from "./voice-asr-failure";
 
 export type RecordingView = "transcript" | "ask";
 
@@ -203,7 +204,7 @@ export function VoiceFocusSurface({
       : inputInterrupted
         ? m.subtitleInputInterrupted
         : idle
-          ? armSubtitle(armStatus, microphonePermission)
+          ? armSubtitle(armStatus, microphonePermission, voice.connectingPhase)
           : focusSubtitle(captureStatus);
   const subtitle = subtitleMessage && t(subtitleMessage);
   const statusMessage =
@@ -219,19 +220,43 @@ export function VoiceFocusSurface({
             ? t(m.statusAudioNotSaved)
             : paused && captureActive
               ? t(m.statusMicrophoneMuted)
-              : transcriptIncomplete
-                ? inputInterrupted
-                  ? t(m.statusUnconfirmedAfterStop)
-                  : t(m.statusUnconfirmed)
-                : finalizing
-                  ? t(m.statusGeneratingFiles)
-                  : undefined);
+              : captureActive && voice.asrLoading && !voice.asrFailure
+                ? t(m.statusLoadingSpeechModel)
+                : transcriptIncomplete && !voice.asrFailure
+                  ? inputInterrupted
+                    ? t(m.statusUnconfirmedAfterStop)
+                    : t(m.statusUnconfirmed)
+                  : finalizing
+                    ? t(m.statusGeneratingFiles)
+                    : undefined);
   const surfaceError =
     (stopFailed ? t(m.stopFailed) : undefined) ??
     actionError ??
     armError ??
     captureError ??
     (autoArming || armStatus === "arming" ? undefined : voice.listenerError);
+  const recordingContinues =
+    captureActive && !inputInterrupted && !audioNotSaved;
+  const asrFailureNotice =
+    voice.asrFailure &&
+    !stopFailed &&
+    !captureError &&
+    ((captureActive && !inputInterrupted) ||
+      (armStatus === "arming" && !surfaceError))
+      ? {
+          message: describeVoiceAsrFailure(voice.asrFailure.code, t),
+          detail: recordingContinues
+            ? t(
+                voice.asrFailure.terminal
+                  ? m.asrFailureRecordingContinues
+                  : m.asrFailureRetryingRecordingContinues,
+              )
+            : voice.asrFailure.terminal
+              ? undefined
+              : t(m.asrFailureRetrying),
+          terminal: voice.asrFailure.terminal,
+        }
+      : undefined;
   // "Listening…" claims speech is being transcribed right now; a muted,
   // disconnected or failing microphone or transcript says none is available.
   const listeningForSpeech =
@@ -239,6 +264,8 @@ export function VoiceFocusSurface({
     connected &&
     !paused &&
     !transcriptIncomplete &&
+    !voice.asrFailure &&
+    !voice.asrLoading &&
     !surfaceError;
   const silentMicWarning =
     captureActive &&
@@ -452,6 +479,7 @@ export function VoiceFocusSurface({
         </div>
       ) : null}
       <VoiceFocusNotices
+        asrFailureNotice={asrFailureNotice}
         gapCount={capture?.gap_count ?? 0}
         gapDurationMs={capture?.gap_duration_ms ?? 0}
         finalizing={finalizing}
@@ -682,7 +710,14 @@ export function VoiceFocusSurface({
   );
 }
 
+interface VoiceAsrFailureNotice {
+  detail?: string;
+  message: string;
+  terminal: boolean;
+}
+
 function VoiceFocusNotices({
+  asrFailureNotice,
   finalizing,
   gapCount,
   gapDurationMs,
@@ -698,6 +733,7 @@ function VoiceFocusNotices({
   subtitle,
   surfaceError,
 }: {
+  asrFailureNotice?: VoiceAsrFailureNotice;
   finalizing: boolean;
   gapCount: number;
   gapDurationMs: number;
@@ -718,6 +754,7 @@ function VoiceFocusNotices({
     !notice &&
     !subtitle &&
     !statusMessage &&
+    !asrFailureNotice &&
     !silentMicrophoneMessage &&
     !surfaceError &&
     gapCount === 0 &&
@@ -743,6 +780,39 @@ function VoiceFocusNotices({
           />
           {statusMessage}
         </p>
+      ) : null}
+      {asrFailureNotice ? (
+        <div
+          className="flex flex-col gap-0.5"
+          data-voice-asr-failure={
+            asrFailureNotice.terminal ? "terminal" : "retrying"
+          }
+          role={asrFailureNotice.terminal ? "alert" : "status"}
+        >
+          <p
+            className={cn(
+              "flex items-start gap-1.5",
+              asrFailureNotice.terminal && "text-app-danger",
+            )}
+          >
+            <Icon
+              icon={AlertCircleIcon}
+              className={cn(
+                "mt-[3px] shrink-0",
+                asrFailureNotice.terminal
+                  ? "text-app-danger"
+                  : "text-app-warning",
+              )}
+              size={12}
+            />
+            <span>{asrFailureNotice.message}</span>
+          </p>
+          {asrFailureNotice.detail ? (
+            <p className="pl-[18px] text-app-muted">
+              {asrFailureNotice.detail}
+            </p>
+          ) : null}
+        </div>
       ) : null}
       {silentMicrophoneMessage ? (
         <div

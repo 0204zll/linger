@@ -29,6 +29,7 @@ export function useVoiceSessionLifecycle(
   const {
     refs,
     requests,
+    setAsrFailure,
     setBoundDevice,
     setCapture,
     setListenerError,
@@ -64,6 +65,7 @@ export function useVoiceSessionLifecycle(
     refs.publisherLeaseRef.current = undefined;
     if (refs.mountedRef.current) {
       setVoiceSessionId(undefined);
+      setAsrFailure(undefined);
       setListenerStatus("disabled");
       setPartialTranscript(undefined);
       // Only a session to release sends Stop; without one the recording is
@@ -128,6 +130,7 @@ export function useVoiceSessionLifecycle(
     refs,
     requests,
     runtime.client,
+    setAsrFailure,
     setCapture,
     setListenerStatus,
     setPartialTranscript,
@@ -162,6 +165,7 @@ export function useVoiceSessionLifecycle(
     setCapture(undefined);
     setTranscriptItems([]);
     setPartialTranscript(undefined);
+    setAsrFailure(undefined);
     setListenerError(undefined);
     await disable();
     if (session) {
@@ -179,6 +183,7 @@ export function useVoiceSessionLifecycle(
     disable,
     refs,
     runtime.client,
+    setAsrFailure,
     setBoundDevice,
     setCapture,
     setListenerError,

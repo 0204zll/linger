@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
@@ -70,9 +71,19 @@ func TestCaptureProjectionPreservesRequestedStartBeforeMediaAlignment(t *testing
 
 func TestIssuePublisherGrantRecreatesSessionBeforeMintingCredential(t *testing.T) {
 	provider := &publisherGrantProvider{}
-	service := &Service{provider: provider}
+	var activatedID string
+	service := &Service{
+		provider: provider,
+		activateSession: func(_ context.Context, id string) (store.VoiceSession, error) {
+			activatedID = id
+			provider.calls = append(provider.calls, "activate")
+			return store.VoiceSession{ID: id, Status: "connected"}, nil
+		},
+	}
 	record := store.VoiceSession{
 		ID:                  "voice-session-1",
+		Status:              "reconnecting",
+		LastFailureCode:     pgtype.Text{String: "provider_unavailable", Valid: true},
 		ProviderRoomName:    "voice-voice-session-1",
 		ParticipantIdentity: "publisher-voice-session-1",
 	}
@@ -84,14 +95,77 @@ func TestIssuePublisherGrantRecreatesSessionBeforeMintingCredential(t *testing.T
 	if grant.Generation != 4 {
 		t.Fatalf("grant generation=%d want=4", grant.Generation)
 	}
-	if !reflect.DeepEqual(provider.calls, []string{"ensure", "grant"}) {
-		t.Fatalf("provider calls=%v want=[ensure grant]", provider.calls)
+	if activatedID != record.ID {
+		t.Fatalf("activated session=%q want=%q", activatedID, record.ID)
+	}
+	if !reflect.DeepEqual(provider.calls, []string{"ensure", "activate", "grant"}) {
+		t.Fatalf("provider calls=%v want=[ensure activate grant]", provider.calls)
+	}
+}
+
+func TestIssuePublisherGrantAllowsAlreadyConnectedSessionOnActivateNoRows(t *testing.T) {
+	provider := &publisherGrantProvider{}
+	service := &Service{
+		provider: provider,
+		activateSession: func(context.Context, string) (store.VoiceSession, error) {
+			provider.calls = append(provider.calls, "activate")
+			return store.VoiceSession{}, pgx.ErrNoRows
+		},
+	}
+	record := store.VoiceSession{
+		ID:                  "voice-session-connected",
+		Status:              "connected",
+		ProviderRoomName:    "voice-voice-session-connected",
+		ParticipantIdentity: "publisher-voice-session-connected",
+	}
+
+	grant, err := service.issuePublisherGrant(t.Context(), record, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if grant.Generation != 2 {
+		t.Fatalf("grant generation=%d want=2", grant.Generation)
+	}
+	if !reflect.DeepEqual(provider.calls, []string{"ensure", "activate", "grant"}) {
+		t.Fatalf("provider calls=%v want=[ensure activate grant]", provider.calls)
+	}
+}
+
+func TestIssuePublisherGrantDoesNotMintCredentialWhenActivateFails(t *testing.T) {
+	provider := &publisherGrantProvider{}
+	service := &Service{
+		provider: provider,
+		activateSession: func(context.Context, string) (store.VoiceSession, error) {
+			provider.calls = append(provider.calls, "activate")
+			return store.VoiceSession{}, pgx.ErrNoRows
+		},
+	}
+	record := store.VoiceSession{
+		ID:                  "voice-session-closing",
+		Status:              "reconnecting",
+		LastFailureCode:     pgtype.Text{String: "runtime_dispatch_unavailable", Valid: true},
+		ProviderRoomName:    "voice-voice-session-closing",
+		ParticipantIdentity: "publisher-voice-session-closing",
+	}
+
+	_, err := service.issuePublisherGrant(t.Context(), record, 3)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("issuePublisherGrant() error=%v want pgx.ErrNoRows", err)
+	}
+	if !reflect.DeepEqual(provider.calls, []string{"ensure", "activate"}) {
+		t.Fatalf("provider calls=%v want=[ensure activate]", provider.calls)
 	}
 }
 
 func TestIssuePublisherGrantDoesNotMintCredentialWhenSessionRestoreFails(t *testing.T) {
 	provider := &publisherGrantProvider{ensureErr: errors.New("restore failed")}
-	service := &Service{provider: provider}
+	service := &Service{
+		provider: provider,
+		activateSession: func(context.Context, string) (store.VoiceSession, error) {
+			provider.calls = append(provider.calls, "activate")
+			return store.VoiceSession{}, nil
+		},
+	}
 
 	_, err := service.issuePublisherGrant(t.Context(), store.VoiceSession{}, 1)
 	if !errors.Is(err, ErrProviderUnavailable) {

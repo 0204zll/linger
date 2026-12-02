@@ -8,6 +8,7 @@ import {
   type VoiceControlContextValue,
 } from "./voice-control-context";
 import { VoiceMicrophoneError } from "./microphone-devices";
+import { VoiceAsrFailureError } from "./voice-asr-failure";
 import { RecordingEntry } from "./recording-entry";
 import { VoiceFocusSurface } from "./voice-focus-surface";
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
@@ -321,6 +322,39 @@ describe("VoiceFocusSurface", () => {
     await vi.waitFor(() => expect(startCapture).toHaveBeenCalledTimes(2));
     expect(discoverDevices).toHaveBeenCalledOnce();
     expect(selectDevice).toHaveBeenCalledWith(microphone.deviceId);
+  });
+
+  it("does not re-prompt the microphone or retry twice on non-microphone readiness or connection timeouts", async () => {
+    for (const failure of [
+      new Error(
+        "Voice connection timed out. Check your network and try again.",
+      ),
+      new VoiceAsrFailureError("asr_balance_exhausted", true),
+    ]) {
+      const discoverDevices = vi.fn(async () => [microphone]);
+      const startCapture = vi.fn(async () => {
+        throw failure;
+      });
+      const view = render(
+        <VoiceControlContext.Provider
+          value={voiceValue({
+            captureState: { status: "idle" },
+            discoverDevices,
+            listenerStatus: "disabled",
+            startCapture,
+          })}
+        >
+          <VoiceFocusSurface autoStart onExit={vi.fn()} />
+        </VoiceControlContext.Provider>,
+      );
+      expect(
+        await screen.findByRole("heading", { name: "Recording did not start" }),
+      ).toBeVisible();
+      expect(screen.getByRole("alert")).toHaveTextContent(failure.message);
+      expect(startCapture).toHaveBeenCalledTimes(1);
+      expect(discoverDevices).not.toHaveBeenCalled();
+      view.unmount();
+    }
   });
 
   it("explains an unbound microphone from its code", async () => {
@@ -972,6 +1006,181 @@ describe("VoiceFocusSurface", () => {
       renderArming();
       expect(await screen.findByText(allowAccess)).toBeVisible();
     });
+
+    it("distinguishes microphone connection from speech recognition startup", async () => {
+      stubMicrophonePermission(Promise.resolve(permissionStatus("granted")));
+      const startCapture = vi.fn(() => new Promise<void>(() => undefined));
+      const view = render(
+        <VoiceControlContext.Provider
+          value={voiceValue({
+            captureState: { status: "idle" },
+            connectingPhase: "microphone",
+            listenerStatus: "enabling",
+            startCapture,
+          })}
+        >
+          <VoiceFocusSurface autoStart onExit={vi.fn()} />
+        </VoiceControlContext.Provider>,
+      );
+      expect(
+        await screen.findByText("Connecting the microphone…"),
+      ).toBeVisible();
+      view.rerender(
+        <VoiceControlContext.Provider
+          value={voiceValue({
+            captureState: { status: "idle" },
+            connectingPhase: "speech_recognition",
+            listenerStatus: "enabling",
+            startCapture,
+          })}
+        >
+          <VoiceFocusSurface autoStart onExit={vi.fn()} />
+        </VoiceControlContext.Provider>,
+      );
+      expect(screen.getByText("Starting speech recognition…")).toBeVisible();
+      expect(
+        screen.queryByText("Connecting the microphone…"),
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  describe("live ASR failure surfacing while recording", () => {
+    it.each([
+      [
+        "asr_balance_exhausted",
+        /Your Soniox balance or usage limit is used up/,
+      ],
+      ["asr_auth_rejected", /Soniox rejected the API key/],
+      ["asr_permission_denied", /cannot use real-time transcription/],
+      [
+        "local_asr_model_sidecar_http_500",
+        /speech model on this computer failed to load/,
+      ],
+    ] as const)(
+      "shows terminal %s notice during active recording and reassures that audio continues",
+      (code, expected) => {
+        render(
+          <VoiceControlContext.Provider
+            value={voiceValue({
+              asrFailure: { code, terminal: true },
+            })}
+          >
+            <VoiceFocusSurface onExit={vi.fn()} />
+          </VoiceControlContext.Provider>,
+        );
+        const alert = screen.getByRole("alert");
+        expect(alert).toHaveAttribute("data-voice-asr-failure", "terminal");
+        expect(alert).toHaveTextContent(expected);
+        expect(alert).toHaveTextContent(
+          "Live transcription stopped, but meeting audio is still being recorded.",
+        );
+        expect(screen.queryByText("Listening…")).not.toBeInTheDocument();
+        expect(
+          screen.getByText("No transcript is available yet."),
+        ).toBeVisible();
+      },
+    );
+
+    it("shows transient network failure as a retrying status while recording continues", () => {
+      render(
+        <VoiceControlContext.Provider
+          value={voiceValue({
+            asrFailure: { code: "network_timeout", terminal: false },
+          })}
+        >
+          <VoiceFocusSurface onExit={vi.fn()} />
+        </VoiceControlContext.Provider>,
+      );
+      const notice = screen.getByRole("status");
+      expect(notice).toHaveAttribute("data-voice-asr-failure", "retrying");
+      expect(notice).toHaveTextContent(/Cannot reach the speech service/);
+      expect(notice).toHaveTextContent(
+        "Retrying live transcription. Meeting audio is still being recorded.",
+      );
+      expect(screen.queryByText("Listening…")).not.toBeInTheDocument();
+    });
+
+    it("shows loading speech model status while local speech warms up during recording", () => {
+      render(
+        <VoiceControlContext.Provider
+          value={voiceValue({
+            asrLoading: true,
+          })}
+        >
+          <VoiceFocusSurface onExit={vi.fn()} />
+        </VoiceControlContext.Provider>,
+      );
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Loading speech model…",
+      );
+      expect(screen.queryByText("Listening…")).not.toBeInTheDocument();
+    });
+
+    it("omits asrFailureNotice when microphone input is interrupted during capture", () => {
+      render(
+        <VoiceControlContext.Provider
+          value={voiceValue({
+            asrFailure: { code: "asr_balance_exhausted", terminal: true },
+            listenerStatus: "device_disconnected",
+          })}
+        >
+          <VoiceFocusSurface onExit={vi.fn()} />
+        </VoiceControlContext.Provider>,
+      );
+      expect(
+        screen.getByRole("heading", {
+          name: "Recording input was interrupted",
+        }),
+      ).toBeVisible();
+      expect(
+        screen.queryByText(/meeting audio is still being recorded/i),
+      ).not.toBeInTheDocument();
+      expect(
+        document.querySelector("[data-voice-asr-failure]"),
+      ).not.toBeInTheDocument();
+    });
+
+    it.each([
+      [true, undefined],
+      [false, "Retrying speech recognition…"],
+    ] as const)(
+      "does not claim meeting audio is being recorded when audioNotSaved is true (terminal=%s)",
+      (terminal, expectedDetail) => {
+        render(
+          <VoiceControlContext.Provider
+            value={voiceValue({
+              asrFailure: {
+                code: terminal ? "asr_balance_exhausted" : "network_timeout",
+                terminal,
+              },
+              captureState: {
+                status: "starting",
+                capture: {
+                  ...capture(),
+                  status: "starting",
+                  last_failure_code: "audio_unavailable",
+                },
+              },
+            })}
+          >
+            <VoiceFocusSurface onExit={vi.fn()} />
+          </VoiceControlContext.Provider>,
+        );
+        expect(
+          screen.getByText(
+            "Audio is not being saved yet; only the transcript is. Retrying the recording.",
+          ),
+        ).toBeVisible();
+        const notice = document.querySelector("[data-voice-asr-failure]");
+        expect(notice).toBeInTheDocument();
+        expect(
+          screen.queryByText(/meeting audio is still being recorded/i),
+        ).not.toBeInTheDocument();
+        if (expectedDetail) {
+          expect(notice).toHaveTextContent(expectedDetail);
+        }
+      },
+    );
   });
 
   describe("sustained silent microphone warning", () => {

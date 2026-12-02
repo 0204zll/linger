@@ -25,6 +25,7 @@ export function useVoiceSessionEvents(
 ) {
   const {
     refs,
+    setAsrFailure,
     setCapture,
     setListenerError,
     setListenerStatus,
@@ -84,6 +85,7 @@ export function useVoiceSessionEvents(
             };
             if (event.session.status === "closed") {
               refs.manuallyDisabledRef.current = true;
+              setAsrFailure(undefined);
               setListenerStatus("disabled");
               void cleanupMedia();
               refs.publisherLeaseRef.current?.();
@@ -107,6 +109,7 @@ export function useVoiceSessionEvents(
         refs.eventStreamLiveRef.current = false;
         refs.captureResyncRef.current = undefined;
         refs.voiceAccessLostRef.current = true;
+        setAsrFailure(undefined);
         setTranscriptStatus("idle");
         setListenerError(translate(m.accessExpired));
         setListenerStatus("error");
@@ -126,6 +129,7 @@ export function useVoiceSessionEvents(
     cleanupMedia,
     refs,
     runtime.voiceEvents,
+    setAsrFailure,
     setCapture,
     setListenerError,
     setListenerStatus,

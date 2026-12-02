@@ -418,19 +418,25 @@ describe("Voice Mode transport boundaries", () => {
       input_ready_generation: 0,
     });
     await expect(openVoiceMode(f.options)).rejects.toThrow(
-      "Voice Runtime stopped before readiness",
+      "Live speech recognition stopped.",
     );
     expect(f.routes.closeVoiceSession).toHaveBeenCalledOnce();
   });
   it.each([
-    ["asr_auth_rejected", "Soniox rejected the API key."],
-    ["asr_permission_denied", "cannot use real-time transcription"],
+    [
+      "asr_auth_rejected",
+      "Soniox rejected the API key. Replace it in Settings › Voice, then try again.",
+    ],
+    [
+      "asr_permission_denied",
+      "This Soniox API key cannot use real-time transcription. Replace it in Settings › Voice with one that can, then try again.",
+    ],
     ["asr_balance_exhausted", "Soniox balance or usage limit is used up"],
-    ["network_dns", "Cannot reach the voice service"],
-    ["network_refused", "Cannot reach the voice service"],
-    ["network_tls", "Cannot reach the voice service"],
-    ["asr_connect_timeout", "Cannot reach the voice service"],
-    ["asr_provider_503", "Voice Runtime stopped before readiness"],
+    ["network_dns", "Cannot reach the speech service"],
+    ["network_refused", "Cannot reach the speech service"],
+    ["network_tls", "Cannot reach the speech service"],
+    ["asr_connect_timeout", "Cannot reach the speech service"],
+    ["asr_provider_503", "Live speech recognition failed (asr_provider_503)."],
     [
       "local_asr_model_sidecar_http_500",
       "The speech model on this computer failed to load.",
@@ -442,7 +448,7 @@ describe("Voice Mode transport boundaries", () => {
     ["local_asr_timeout", "is not responding"],
     ["local_asr_http_502", "is not responding"],
     ["local_asr_local_computer_offline", "This computer is offline"],
-    ["", "Voice Runtime stopped before readiness"],
+    ["", "Live speech recognition stopped."],
   ])(
     "explains the Runtime failure code %j to the person",
     async (code, message) => {

@@ -321,6 +321,16 @@ components:
           format: int64
           minimum: 0
           description: Publisher generation whose Runtime has opened its ASR consumer. Zero means not ready.
+        runtime_failure_code:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description:
+            Live ASR failure code reported by the active Voice Runtime participant for the current publisher
+            generation. Absent when the runtime is ready or has not reported a failure.
+        runtime_failure_terminal:
+          type: boolean
+          description: Whether the Voice Runtime stopped retrying live transcription for the current publisher generation.
         input_started_offset_ms:
           type: integer
           format: int64

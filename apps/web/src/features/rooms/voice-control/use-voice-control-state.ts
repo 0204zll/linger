@@ -19,9 +19,14 @@ import type {
   VoiceMicrophoneBinding,
   VoiceMicrophoneDevice,
 } from "./microphone-devices";
+import {
+  isSameVoiceAsrFailure,
+  type VoiceAsrFailure,
+} from "./voice-asr-failure";
 import type {
   VoiceCaptureState,
   VoiceCaptureSyncStatus,
+  VoiceConnectingPhase,
   VoiceListenerStatus,
   VoiceTranscriptItem,
   VoiceTranscriptStatus,
@@ -47,6 +52,7 @@ export interface VoiceControlRefs {
   mountedRef: RefObject<boolean>;
   roomRef: RefObject<Room | undefined>;
   trackRef: RefObject<LocalAudioTrack | undefined>;
+  asrFailureRef: RefObject<VoiceAsrFailure | undefined>;
   silenceCleanupRef: RefObject<(() => void) | undefined>;
   connectionControllerRef: RefObject<AbortController | undefined>;
   voiceSessionRef: RefObject<TeamHubVoiceSession | undefined>;
@@ -92,6 +98,10 @@ export interface VoiceControlState {
   refs: VoiceControlRefs;
   requests: VoiceRequestScope;
   pageActive: boolean;
+  asrFailure: VoiceAsrFailure | undefined;
+  setAsrFailure: (failure: VoiceAsrFailure | undefined) => void;
+  asrLoading: boolean;
+  setAsrLoading: Dispatch<SetStateAction<boolean>>;
   boundDevice: VoiceMicrophoneDevice | undefined;
   setBoundDevice: Dispatch<SetStateAction<VoiceMicrophoneDevice | undefined>>;
   captureState: VoiceCaptureState;
@@ -102,6 +112,10 @@ export interface VoiceControlState {
   setStopFailure: Dispatch<SetStateAction<VoiceStopFailure | undefined>>;
   composerMicrophoneActive: boolean;
   setComposerMicrophoneActive: Dispatch<SetStateAction<boolean>>;
+  connectingPhase: VoiceConnectingPhase | undefined;
+  setConnectingPhase: Dispatch<
+    SetStateAction<VoiceConnectingPhase | undefined>
+  >;
   devices: VoiceMicrophoneDevice[];
   setDevices: Dispatch<SetStateAction<VoiceMicrophoneDevice[]>>;
   listenerError: string | undefined;
@@ -141,6 +155,7 @@ function createVoiceControlRefs(
     mountedRef: { current: true },
     roomRef: { current: undefined },
     trackRef: { current: undefined },
+    asrFailureRef: { current: undefined },
     silenceCleanupRef: { current: undefined },
     connectionControllerRef: { current: undefined },
     voiceSessionRef: { current: undefined },
@@ -184,6 +199,10 @@ export function useVoiceControlState(
   const { refs } = initial;
   const [pageActive, setPageActive] = useState(initial.pageActive);
   const [requests] = useState(() => new VoiceRequestScope());
+  const [asrFailure, setAsrFailureState] = useState<VoiceAsrFailure>();
+  const [asrLoading, setAsrLoading] = useState(false);
+  const [connectingPhase, setConnectingPhase] =
+    useState<VoiceConnectingPhase>();
   const [boundDevice, setBoundDevice] = useState<
     VoiceMicrophoneDevice | undefined
   >(initial.binding);
@@ -213,6 +232,15 @@ export function useVoiceControlState(
   const [partialTranscript, setPartialTranscript] = useState<string>();
   const [transcriptStatus, setTranscriptStatus] =
     useState<VoiceTranscriptStatus>("idle");
+
+  const setAsrFailure = useCallback(
+    (failure: VoiceAsrFailure | undefined) => {
+      if (isSameVoiceAsrFailure(refs.asrFailureRef.current, failure)) return;
+      refs.asrFailureRef.current = failure;
+      setAsrFailureState(failure);
+    },
+    [refs],
+  );
 
   const setCapture = useCallback(
     (capture: TeamHubVoiceCapture | undefined, state?: VoiceCaptureState) => {
@@ -266,6 +294,10 @@ export function useVoiceControlState(
     refs,
     requests,
     pageActive,
+    asrFailure,
+    setAsrFailure,
+    asrLoading,
+    setAsrLoading,
     boundDevice,
     setBoundDevice,
     captureState,
@@ -275,6 +307,8 @@ export function useVoiceControlState(
     setStopFailure,
     composerMicrophoneActive,
     setComposerMicrophoneActive,
+    connectingPhase,
+    setConnectingPhase,
     devices,
     setDevices,
     listenerError,

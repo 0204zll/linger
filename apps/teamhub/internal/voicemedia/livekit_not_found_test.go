@@ -42,8 +42,8 @@ func liveKitErrorServer(t *testing.T, httpStatus int, body map[string]any) *Live
 func assertLiveKitNotFoundBehavior(t *testing.T, provider *LiveKitProvider) {
 	t.Helper()
 	session := providerSession{RoomName: "voice-room", ParticipantIdentity: "human", RequirePublisher: true}
-	if generation, err := provider.InputReadyGeneration(t.Context(), session, 1); generation != 0 || err != nil {
-		t.Fatalf("InputReadyGeneration = %d, %v", generation, err)
+	if status, err := provider.RuntimeInputStatus(t.Context(), session, 1); status.InputReadyGeneration != 0 || status.RuntimeFailureCode != "" || err != nil {
+		t.Fatalf("RuntimeInputStatus = %+v, %v", status, err)
 	}
 	if err := provider.RevokePublisher(t.Context(), session); err != nil {
 		t.Fatalf("RevokePublisher = %v", err)

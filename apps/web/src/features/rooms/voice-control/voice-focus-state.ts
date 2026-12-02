@@ -10,6 +10,7 @@ import { translate } from "@/i18n/language";
 
 import {
   type VoiceCaptureState,
+  type VoiceConnectingPhase,
   type VoiceControlContextValue,
 } from "./voice-control-context";
 import {
@@ -19,6 +20,10 @@ import {
   VoiceMicrophoneError,
 } from "./microphone-devices";
 import { recordingMessages as m } from "./recording.messages";
+import {
+  describeVoiceAsrFailure,
+  VoiceAsrFailureError,
+} from "./voice-asr-failure";
 
 export type ArmStatus = "pending" | "arming" | "armed" | "blocked";
 type VoiceValue = VoiceControlContextValue;
@@ -192,13 +197,17 @@ export function armTitle(status: ArmStatus) {
 export function armSubtitle(
   status: ArmStatus,
   permission: MicrophonePermission = "unknown",
+  connectingPhase?: VoiceConnectingPhase,
 ) {
   // Arming also covers starting the Capture and connecting a remembered
   // device; only ask for access when the browser has not granted it yet.
-  if (status === "arming")
-    return permission === "prompt" || permission === "denied"
-      ? m.subtitleAllowMicrophone
-      : m.subtitleConnecting;
+  if (status === "arming") {
+    if (permission === "prompt" || permission === "denied")
+      return m.subtitleAllowMicrophone;
+    if (connectingPhase === "speech_recognition")
+      return m.subtitleStartingRecognition;
+    return m.subtitleConnecting;
+  }
   if (status === "blocked") return m.subtitleNotStarted;
   return m.subtitleReady;
 }
@@ -208,6 +217,8 @@ function isMicrophoneFailure(error: unknown) {
 }
 
 function describeArmFailure(error: unknown): string {
+  if (error instanceof VoiceAsrFailureError)
+    return describeVoiceAsrFailure(error.code, translate);
   if (error instanceof VoiceMicrophoneError)
     return describeVoiceMediaError(error);
   const name = error instanceof DOMException ? error.name : undefined;

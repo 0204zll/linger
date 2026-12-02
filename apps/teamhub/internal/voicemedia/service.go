@@ -31,6 +31,7 @@ type Service struct {
 	archiveASR           voicetranscription.ArchiveTranscriber
 	localArchiveResolver func(SpeechDispatchConfig) (voicetranscription.ArchiveTranscriber, bool)
 	speechConfigReader   func(context.Context, string) ([]byte, error)
+	activateSession      func(context.Context, string) (store.VoiceSession, error)
 	normalizeTranscript  func(string) string
 	// Concurrent provider calls per archive recovery; values below 1 run serially.
 	archiveRecoveryConcurrency int
@@ -333,12 +334,17 @@ func (s *Service) GetVoiceSession(ctx context.Context, accountID, id string) (Vo
 	if model.Purpose == "chat_dictation" && model.InputStartedOffsetMs != nil && model.InputEndedOffsetMs != nil && *model.InputEndedOffsetMs >= *model.InputStartedOffsetMs {
 		return model, nil
 	}
-	if readiness, ok := s.provider.(inputReadinessProvider); ok {
-		generation, readyErr := readiness.InputReadyGeneration(ctx, providerSessionModel(record), record.CredentialGeneration)
+	if statusProvider, ok := s.provider.(runtimeInputStatusProvider); ok {
+		status, readyErr := statusProvider.RuntimeInputStatus(ctx, providerSessionModel(record), record.CredentialGeneration)
 		if readyErr != nil {
 			return VoiceSession{}, fmt.Errorf("%w: %w", ErrProviderUnavailable, readyErr)
 		}
-		model.InputReadyGeneration = &generation
+		model.InputReadyGeneration = &status.InputReadyGeneration
+		if status.RuntimeFailureCode != "" {
+			model.RuntimeFailureCode = status.RuntimeFailureCode
+			terminal := status.RuntimeFailureTerminal
+			model.RuntimeFailureTerminal = &terminal
+		}
 	}
 	return model, nil
 }
@@ -390,11 +396,30 @@ func (s *Service) issuePublisherGrant(
 	if err := s.provider.EnsureSession(ctx, session); err != nil {
 		return PublisherGrant{}, fmt.Errorf("%w: %w", ErrProviderUnavailable, err)
 	}
+	if err := s.activateVoiceSession(ctx, record); err != nil {
+		return PublisherGrant{}, err
+	}
 	grant, err := s.provider.IssuePublisherGrant(ctx, session, generation)
 	if err != nil {
 		return PublisherGrant{}, fmt.Errorf("%w: %w", ErrProviderUnavailable, err)
 	}
 	return grant, nil
+}
+
+func (s *Service) activateVoiceSession(ctx context.Context, record store.VoiceSession) error {
+	var err error
+	switch {
+	case s.activateSession != nil:
+		_, err = s.activateSession(ctx, record.ID)
+	case s.pool == nil || s.queries == nil:
+		return nil
+	default:
+		_, err = s.queries.ActivateVoiceSession(ctx, record.ID)
+	}
+	if errors.Is(err, pgx.ErrNoRows) && record.Status == "connected" {
+		return nil
+	}
+	return err
 }
 
 func (s *Service) CloseVoiceSession(ctx context.Context, accountID, id string) (VoiceSession, error) {

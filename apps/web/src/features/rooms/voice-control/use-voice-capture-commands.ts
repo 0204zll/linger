@@ -24,6 +24,9 @@ import {
 import { voicePollRetryDelay } from "./voice-poll-retry";
 import type { VoiceControlState, VoiceTarget } from "./use-voice-control-state";
 
+const captureStartMaxRetries = 4;
+const captureStartDeadlineMs = 20_000;
+
 interface VoiceCaptureCommandsInput {
   state: VoiceControlState;
   runtime: TeamHubRuntime;
@@ -49,6 +52,7 @@ export function useVoiceCaptureCommands({
   const {
     refs,
     requests,
+    setAsrFailure,
     setCapture,
     setCaptureSyncStatus,
     setListenerError,
@@ -190,10 +194,12 @@ export function useVoiceCaptureCommands({
     setCapture(undefined);
     setTranscriptItems([]);
     setPartialTranscript(undefined);
+    setAsrFailure(undefined);
     setListenerError(undefined);
     await startCapture();
   }, [
     refs,
+    setAsrFailure,
     setCapture,
     setListenerError,
     setPartialTranscript,
@@ -284,7 +290,16 @@ async function requestVoiceCaptureStart(
 ): Promise<{ capture: TeamHubVoiceCapture | undefined; superseded: boolean }> {
   const { client, previousCaptureId, session, signal, target } = request;
   let failures = 0;
+  const deadline = Date.now() + captureStartDeadlineMs;
   let capture: TeamHubVoiceCapture | undefined;
+  const waitForRetryOrThrow = async (error: unknown) => {
+    const remaining = deadline - Date.now();
+    if (failures >= captureStartMaxRetries || remaining <= 0) {
+      throw error;
+    }
+    const retryDelayMs = Math.min(voicePollRetryDelay(++failures), remaining);
+    await delay(retryDelayMs, signal);
+  };
   while (request.isCurrent()) {
     const currentBeforeRequest = request.currentCapture();
     if (currentBeforeRequest?.id !== previousCaptureId)
@@ -333,7 +348,7 @@ async function requestVoiceCaptureStart(
           !(readError instanceof TeamHubError && readError.status === 404)
         )
           throw readError;
-        await delay(voicePollRetryDelay(++failures), signal);
+        await waitForRetryOrThrow(error);
         continue;
       }
       // The room query also returns older recordings awaiting transcript
@@ -347,7 +362,7 @@ async function requestVoiceCaptureStart(
       ) {
         capture = undefined;
         if (!isRetryableVoiceRequestError(error)) throw error;
-        await delay(voicePollRetryDelay(++failures), signal);
+        await waitForRetryOrThrow(error);
         continue;
       }
     }

@@ -421,6 +421,10 @@ describe("dictation worker boundary", () => {
         );
         await vi.waitFor(() =>
           expect(test.attributes).toHaveBeenCalledWith({
+            "linger.voice_asr_loading": "",
+            "linger.voice_asr_failure_code": failureCode,
+            "linger.voice_asr_failure_terminal": "true",
+            "linger.voice_asr_failure_generation": "1",
             "linger.voice_dictation_failure": "transcript_unconfirmed",
             "linger.voice_dictation_failure_code": failureCode,
             "linger.voice_dictation_failure_generation": "1",

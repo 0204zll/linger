@@ -5,7 +5,7 @@ import type { ASREvent, ASRStream } from "./asr.js";
 import {
   claimVoiceMediaEpochWithRetry,
   eventId,
-  giveUpOnLocalAsrFailure,
+  giveUpOnVoiceAsrFailure,
   localAsrFlushTimeoutMs,
   localRecordingAsrFlushTimeoutMs,
   publisherAbsence,
@@ -177,7 +177,9 @@ describe("VoiceTrackWorker identities", () => {
         if (attempts.length < 3) throw new Error("dependency unavailable");
       },
       isStopped: () => false,
-      onFailure: (error) => failures.push(error),
+      onFailure: (error) => {
+        failures.push(error);
+      },
       retryDelaysMs: [250, 500, 1_000],
       wait: async (delayMs) => {
         waits.push(delayMs);
@@ -189,7 +191,41 @@ describe("VoiceTrackWorker identities", () => {
     expect(waits).toEqual([250, 500]);
   });
 
-  it("stops retrying a local speech model that cannot load within seconds, not minutes", async () => {
+  it("stops retrying terminal cloud account and local model failures while keeping transient retries", async () => {
+    for (const code of [
+      "asr_balance_exhausted",
+      "asr_auth_rejected",
+      "asr_permission_denied",
+    ]) {
+      const terminalCloud = new VoiceFailure(
+        code,
+        `Soniox ASR rejected the stream (${code})`,
+      );
+      let attempts = 0;
+      const waits: number[] = [];
+      const failures: unknown[] = [];
+      await expect(
+        retryVoiceTrackConsumer({
+          consume: async () => {
+            attempts += 1;
+            throw terminalCloud;
+          },
+          giveUp: giveUpOnVoiceAsrFailure,
+          isStopped: () => false,
+          onFailure: (error) => {
+            failures.push(error);
+          },
+          retryDelaysMs: [250, 500, 1_000, 2_000, 4_000, 8_000],
+          wait: async (delayMs) => {
+            waits.push(delayMs);
+          },
+        }),
+      ).rejects.toBe(terminalCloud);
+      expect(attempts).toBe(1);
+      expect(waits).toEqual([]);
+      expect(failures).toEqual([]);
+    }
+
     const loadFailure = new VoiceFailure(
       "local_asr_model_sidecar_http_500",
       "sensevoice-small worker exited with status 3221225477",
@@ -211,7 +247,7 @@ describe("VoiceTrackWorker identities", () => {
             attempts += 1;
             throw failure;
           },
-          giveUp: giveUpOnLocalAsrFailure,
+          giveUp: giveUpOnVoiceAsrFailure,
           isStopped: () => false,
           onFailure: () => undefined,
           retryDelaysMs: [250, 500, 1_000, 2_000, 4_000, 8_000],
@@ -223,36 +259,39 @@ describe("VoiceTrackWorker identities", () => {
       expect(attempts).toBe(expectedAttempts);
       expect(waits.reduce((sum, ms) => sum + ms, 0)).toBeLessThan(1_000);
     }
-    // An offline Computer or a timeout may come back: keep backing off.
-    for (const code of [
-      "local_asr_local_computer_offline",
-      "local_asr_timeout",
-    ]) {
-      const offline = new VoiceFailure(code, "computer offline", {
+
+    // An offline Computer, a timeout, or a transient network/provider error may
+    // come back: keep backing off so brief blips recover cleanly.
+    for (const transient of [
+      new VoiceFailure("local_asr_local_computer_offline", "computer offline", {
         recoverable: true,
-      });
-      expect(giveUpOnLocalAsrFailure(offline, 10)).toBe(false);
+      }),
+      new VoiceFailure("local_asr_timeout", "timed out", {
+        recoverable: true,
+      }),
+      new VoiceFailure("asr_connect_timeout", "timed out"),
+      new VoiceFailure("asr_http_503", "service unavailable"),
+      new VoiceFailure("asr_provider_429", "rate limited"),
+      Object.assign(new Error("connect timeout"), { code: "ETIMEDOUT" }),
+      Object.assign(new Error("proxy refused"), { code: "ERR_PROXY_TUNNEL" }),
+      Object.assign(new Error("dns lookup failed"), { code: "ENOTFOUND" }),
+      Object.assign(new Error("connection reset"), { code: "ECONNRESET" }),
+    ]) {
+      expect(giveUpOnVoiceAsrFailure(transient, 10)).toBe(false);
       let attempts = 0;
       await retryVoiceTrackConsumer({
         consume: async () => {
           attempts += 1;
-          if (attempts < 5) throw offline;
+          if (attempts < 4) throw transient;
         },
-        giveUp: giveUpOnLocalAsrFailure,
+        giveUp: giveUpOnVoiceAsrFailure,
         isStopped: () => false,
         onFailure: () => undefined,
         retryDelaysMs: [250, 500, 1_000, 2_000, 4_000, 8_000],
         wait: async () => undefined,
       });
-      expect(attempts).toBe(5);
+      expect(attempts).toBe(4);
     }
-    // Cloud failures keep the existing outage retries.
-    expect(
-      giveUpOnLocalAsrFailure(
-        new VoiceFailure("asr_connect_timeout", "timed out"),
-        10,
-      ),
-    ).toBe(false);
   });
 
   it.each([false, true])(
@@ -918,5 +957,85 @@ describe("VoiceTrackWorker identities", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("clears linger.voice_asr_loading in releaseConsumer when local ASR warm-up fails", async () => {
+    const attributeHistory: Array<Record<string, string>> = [];
+    const currentAttributes: Record<string, string> = {};
+    const setAttributes = vi.fn(async (patch: Record<string, string>) => {
+      attributeHistory.push(patch);
+      Object.assign(currentAttributes, patch);
+    });
+    const client = {
+      claimMediaEpoch: claimEpochs(),
+      reportObservation: vi.fn(async () => ({
+        status: "accepted",
+      })),
+    };
+    let loading = true;
+    let settleEngine!: () => void;
+    const engineSettledPromise = new Promise<void>((resolve) => {
+      settleEngine = resolve;
+    });
+    const warmupFailure = new VoiceFailure(
+      "local_asr_model_sidecar_http_500",
+      "local speech sidecar warm-up failed",
+    );
+    const provider = {
+      engineLoading: () => loading,
+      engineSettled: () => engineSettledPromise,
+      open: async () => ({
+        sendPCM: async () => undefined,
+        finish: async () => undefined,
+        close: async () => undefined,
+        async *events(): AsyncIterable<ASREvent> {
+          // Simulate LocalASRStream.failWith rejecting eventTask before
+          // engineSettled().then(refreshReadiness) can run.
+          await Promise.resolve();
+          loading = false;
+          settleEngine();
+          throw warmupFailure;
+          yield* [];
+        },
+      }),
+    };
+    const worker = new VoiceTrackWorker(client as never, provider);
+    const input = {
+      waitForFirstFrame: async () => undefined,
+      oldestRetainedAtMs: () => 1_000,
+      firstFrameAtMs: () => 1_000,
+      takeDroppedSamples: () => 0,
+      next: async () =>
+        new Promise<undefined>((resolve) => {
+          setTimeout(() => resolve(undefined), 500);
+        }),
+      stop: () => undefined,
+    };
+    const controller = new AbortController();
+    await expect(
+      (
+        worker as unknown as { consume(...args: unknown[]): Promise<void> }
+      ).consume(
+        { room: { localParticipant: { setAttributes } } },
+        "voice_session_local_warmup_fail",
+        { sid: "mic-track" },
+        input,
+        { attributes: { "linger.voice_generation": "3" } },
+        controller.signal,
+        { input, controller, track: { sid: "mic-track" }, commits: [] },
+      ),
+    ).rejects.toBe(warmupFailure);
+
+    expect(attributeHistory[0]).toMatchObject({
+      "linger.voice_ready_generation": "3",
+      "linger.voice_asr_loading": "1",
+    });
+    expect(attributeHistory.at(-1)).toEqual({
+      "linger.voice_ready_generation": "0",
+      "linger.voice_ready_track": "",
+      "linger.voice_ready_at": "0",
+      "linger.voice_asr_loading": "",
+    });
+    expect(currentAttributes["linger.voice_asr_loading"]).toBe("");
   });
 });

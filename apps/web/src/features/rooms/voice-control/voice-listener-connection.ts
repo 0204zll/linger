@@ -1,5 +1,6 @@
 import type {
   LocalAudioTrack,
+  Participant,
   Room,
   RoomEvent as LiveKitRoomEvent,
 } from "livekit-client";
@@ -20,9 +21,18 @@ import { translate } from "@/i18n/language";
 
 import { VoiceMicrophoneError } from "./microphone-devices";
 import { recordingMessages as m } from "./recording.messages";
-import type { VoiceListenerStatus } from "./voice-control-context";
+import {
+  resolveVoiceAsrFailureTerminal,
+  VoiceAsrFailureError,
+  type VoiceAsrFailure,
+} from "./voice-asr-failure";
+import type {
+  VoiceConnectingPhase,
+  VoiceListenerStatus,
+} from "./voice-control-context";
 import {
   describeError,
+  isForegroundCapture,
   isRetryableVoiceRequestError,
 } from "./voice-control-helpers";
 import {
@@ -50,6 +60,11 @@ export interface VoiceListenerConnection {
   requests: VoiceRequestScope;
   client: TeamHubClient;
   tenantId: string;
+  setAsrFailure: (failure: VoiceAsrFailure | undefined) => void;
+  setAsrLoading: Dispatch<SetStateAction<boolean>>;
+  setConnectingPhase: Dispatch<
+    SetStateAction<VoiceConnectingPhase | undefined>
+  >;
   setListenerError: Dispatch<SetStateAction<string | undefined>>;
   setListenerStatus: Dispatch<SetStateAction<VoiceListenerStatus>>;
   setVoiceSessionId: Dispatch<SetStateAction<string | undefined>>;
@@ -89,6 +104,8 @@ export async function connectVoiceListener(
   refs.manuallyDisabledRef.current = false;
   if (!connection.automatic) resumeVoiceListening(tenantId);
   connection.setListenerError(undefined);
+  connection.setAsrFailure(undefined);
+  connection.setAsrLoading(false);
   const cleanup = connection.cleanupMedia();
   refs.connectionControllerRef.current = controller;
   await cleanup;
@@ -106,6 +123,7 @@ export async function connectVoiceListener(
       }
       refs.publisherLeaseRef.current = release;
     }
+    connection.setConnectingPhase("microphone");
     connection.setListenerStatus("enabling");
     controller.signal.throwIfAborted();
     const livekit = await import("livekit-client");
@@ -137,6 +155,12 @@ export async function connectVoiceListener(
     refs.publisherLeaseRef.current?.();
     refs.publisherLeaseRef.current = undefined;
     if (refs.mountedRef.current) {
+      connection.setConnectingPhase(undefined);
+      connection.setAsrFailure(
+        error instanceof VoiceAsrFailureError
+          ? { code: error.code, terminal: error.terminal }
+          : undefined,
+      );
       connection.setListenerError(describeError(error));
       connection.setListenerStatus("error");
     }
@@ -161,6 +185,7 @@ async function joinVoiceSession(
     controller.signal.throwIfAborted();
     if (readVoiceListeningCapture(tenantId)?.stopped) {
       refs.manuallyDisabledRef.current = true;
+      connection.setConnectingPhase(undefined);
       connection.setListenerStatus("disabled");
       refs.publisherLeaseRef.current?.();
       refs.publisherLeaseRef.current = undefined;
@@ -184,6 +209,7 @@ async function joinVoiceSession(
     refs.captureRef.current?.status === "finalizing"
   )
     return;
+  let observedRoom: ReturnType<typeof observeVoiceRoom> | undefined;
   const { credential, room, track } = await publishVoiceMicrophone({
     livekit,
     client,
@@ -191,7 +217,13 @@ async function joinVoiceSession(
     microphone,
     signal: controller.signal,
     observe(room, RoomEvent, credential) {
-      observeVoiceRoom(connection, session.id, room, RoomEvent, credential);
+      observedRoom = observeVoiceRoom(
+        connection,
+        session.id,
+        room,
+        RoomEvent,
+        credential,
+      );
     },
     async opened(track) {
       refs.trackRef.current = track;
@@ -207,17 +239,67 @@ async function joinVoiceSession(
     track.mediaStreamTrack.getSettings().deviceId,
   );
   connection.observeTrackSilence(track);
+  // Inspect participants already present once Room.connect completes.
+  observedRoom?.syncParticipants();
+  if (refs.mountedRef.current && refs.roomRef.current === room) {
+    connection.setConnectingPhase("speech_recognition");
+  }
   // The session clock starts where audio starts, which is also the
   // Start offset a Capture opened from here reports.
   refs.sessionStartedAtRef.current = performance.now();
-  await waitForVoiceInputReady(
-    (signal) => readVoiceSession(client, session.id, signal),
-    credential.generation,
-    () => refs.mountedRef.current && refs.roomRef.current === room,
-  );
+  try {
+    await waitForVoiceInputReady(
+      (signal) => readVoiceSession(client, session.id, signal),
+      credential.generation,
+      () => refs.mountedRef.current && refs.roomRef.current === room,
+      undefined,
+      {
+        getAsrFailure: () => refs.asrFailureRef.current,
+        subscribeAsrFailure: observedRoom?.subscribeAsrFailure,
+        onAsrFailure: (failure) => {
+          if (refs.mountedRef.current && refs.roomRef.current === room) {
+            connection.setAsrFailure(failure);
+          }
+        },
+      },
+    );
+  } catch (error) {
+    controller.signal.throwIfAborted();
+    if (preserveForegroundCaptureOnAsrFailure(connection, room, error)) return;
+    throw error;
+  }
   controller.signal.throwIfAborted();
   if (!refs.mountedRef.current || refs.roomRef.current !== room) return;
+  connection.setConnectingPhase(undefined);
   connection.setListenerStatus("listening");
+}
+
+/**
+ * Keeps the microphone published for the independent recorder when ASR fails
+ * during a foreground Capture ("starting" or "recording") while the room is
+ * still current.
+ */
+function preserveForegroundCaptureOnAsrFailure(
+  connection: VoiceListenerConnection,
+  room: Room,
+  error: unknown,
+): boolean {
+  const { refs } = connection;
+  if (
+    !(error instanceof VoiceAsrFailureError) ||
+    !refs.mountedRef.current ||
+    refs.roomRef.current !== room ||
+    !isForegroundCapture(refs.captureRef.current)
+  ) {
+    return false;
+  }
+  connection.setConnectingPhase(undefined);
+  connection.setAsrFailure({
+    code: error.code,
+    terminal: error.terminal,
+  });
+  connection.setListenerStatus("listening");
+  return true;
 }
 
 // Retry only this read. The connection deadline and cleanup abort the same
@@ -257,24 +339,130 @@ function observeVoiceRoom(
 ) {
   const { refs } = connection;
   refs.roomRef.current = room;
+  const generation = String(credential.generation);
+  let runtimeIdentity: string | undefined;
+  const failureListeners = new Set<
+    (failure: VoiceAsrFailure | undefined) => void
+  >();
+  const isCurrent = () =>
+    refs.mountedRef.current && refs.roomRef.current === room;
+  const reportAsrFailure = (failure: VoiceAsrFailure | undefined) => {
+    if (!isCurrent()) return;
+    connection.setAsrFailure(failure);
+    for (const listener of failureListeners) listener(failure);
+  };
+  const inspectParticipant = (
+    participant: Participant,
+    changedAttributes?: Record<string, string>,
+  ) => {
+    if (!isCurrent() || !participant.isAgent) return;
+    const attributes = {
+      ...participant.attributes,
+      ...changedAttributes,
+    };
+    // Identify the ASR runtime participant (distinct from the recorder agent)
+    // from any generation-scoped attribute or hardware_control purpose marker.
+    const matchesRuntime =
+      attributes["linger.voice_ready_generation"] === generation ||
+      attributes["linger.voice_asr_failure_generation"] === generation ||
+      attributes["linger.voice_purpose"] === "hardware_control";
+    if (matchesRuntime) runtimeIdentity = participant.identity;
+    if (!runtimeIdentity || participant.identity !== runtimeIdentity) return;
+    const failureCode = attributes["linger.voice_asr_failure_code"]?.trim();
+    const failureGeneration = attributes["linger.voice_asr_failure_generation"];
+    const hasCurrentFailure =
+      Boolean(failureCode) && failureGeneration === generation;
+    connection.setAsrLoading(
+      !hasCurrentFailure && attributes["linger.voice_asr_loading"] === "1",
+    );
+    if (
+      attributes["linger.voice_ready_generation"] === generation &&
+      !failureCode
+    ) {
+      reportAsrFailure(undefined);
+      return;
+    }
+    if (failureCode && failureGeneration === generation) {
+      reportAsrFailure({
+        code: failureCode,
+        terminal: resolveVoiceAsrFailureTerminal(
+          failureCode,
+          attributes["linger.voice_asr_failure_terminal"],
+        ),
+      });
+      return;
+    }
+    if (
+      changedAttributes &&
+      "linger.voice_asr_failure_code" in changedAttributes &&
+      !failureCode
+    ) {
+      reportAsrFailure(undefined);
+    }
+  };
+  const syncParticipants = () => {
+    if (!room.remoteParticipants) return;
+    for (const participant of room.remoteParticipants.values()) {
+      inspectParticipant(participant);
+    }
+  };
+  const subscribeAsrFailure = (
+    listener: (failure: VoiceAsrFailure | undefined) => void,
+  ) => {
+    failureListeners.add(listener);
+    return () => {
+      failureListeners.delete(listener);
+    };
+  };
+  if (RoomEvent.ParticipantAttributesChanged) {
+    room.on(
+      RoomEvent.ParticipantAttributesChanged,
+      (attributes, participant) => {
+        inspectParticipant(participant, attributes);
+      },
+    );
+  }
+  if (RoomEvent.ParticipantConnected) {
+    room.on(RoomEvent.ParticipantConnected, (participant) => {
+      inspectParticipant(participant);
+    });
+  }
+  syncParticipants();
   room.on(RoomEvent.Reconnecting, () => {
-    if (refs.mountedRef.current && refs.roomRef.current === room) {
+    if (isCurrent()) {
+      connection.setConnectingPhase("microphone");
       connection.setListenerStatus("enabling");
     }
   });
   room.on(RoomEvent.Reconnected, () => {
-    const isCurrent = () =>
-      refs.mountedRef.current && refs.roomRef.current === room;
     if (!isCurrent()) return;
+    syncParticipants();
+    connection.setConnectingPhase("speech_recognition");
     void waitForVoiceInputReady(
       (signal) => readVoiceSession(connection.client, voiceSessionId, signal),
       credential.generation,
       isCurrent,
+      undefined,
+      {
+        getAsrFailure: () => refs.asrFailureRef.current,
+        subscribeAsrFailure,
+        onAsrFailure: (failure) => {
+          if (isCurrent()) connection.setAsrFailure(failure);
+        },
+      },
     ).then(
       () => {
-        if (isCurrent()) connection.setListenerStatus("listening");
+        if (isCurrent()) {
+          connection.setConnectingPhase(undefined);
+          connection.setListenerStatus("listening");
+        }
       },
       (error: unknown) => {
+        if (!isCurrent()) return;
+        // Keep microphone audio flowing to the independent recorder when ASR
+        // fails during a foreground meeting capture.
+        if (preserveForegroundCaptureOnAsrFailure(connection, room, error))
+          return;
         connection.failMedia(room, "error", error);
       },
     );
@@ -291,6 +479,7 @@ function observeVoiceRoom(
   room.on(RoomEvent.MediaDevicesError, (error) => {
     connection.failMedia(room, "error", error);
   });
+  return { subscribeAsrFailure, syncParticipants };
 }
 
 function readVoiceSession(

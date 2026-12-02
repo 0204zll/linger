@@ -11392,8 +11392,14 @@ type VoiceSession struct {
 	Purpose           VoiceSessionPurpose `json:"purpose"`
 
 	// RoomId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	RoomId Id                 `json:"room_id"`
-	Status VoiceSessionStatus `json:"status"`
+	RoomId Id `json:"room_id"`
+
+	// RuntimeFailureCode Live ASR failure code reported by the active Voice Runtime participant for the current publisher generation. Absent when the runtime is ready or has not reported a failure.
+	RuntimeFailureCode *string `json:"runtime_failure_code,omitempty"`
+
+	// RuntimeFailureTerminal Whether the Voice Runtime stopped retrying live transcription for the current publisher generation.
+	RuntimeFailureTerminal *bool              `json:"runtime_failure_terminal,omitempty"`
+	Status                 VoiceSessionStatus `json:"status"`
 
 	// TenantId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	TenantId Id `json:"tenant_id"`

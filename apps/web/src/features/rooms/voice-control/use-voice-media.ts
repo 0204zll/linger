@@ -8,6 +8,7 @@ import type { TeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { abortVoiceRequest } from "@/features/teamhub/voice-request-scope";
 
 import { listVoiceMicrophones } from "./microphone-devices";
+import { VoiceAsrFailureError } from "./voice-asr-failure";
 import {
   describeError,
   isActiveCapture,
@@ -25,8 +26,11 @@ export function useVoiceMedia(
   const {
     refs,
     requests,
+    setAsrFailure,
+    setAsrLoading,
     setBoundDevice,
     setCapture,
+    setConnectingPhase,
     setListenerError,
     setListenerStatus,
     setMicrophoneSilent,
@@ -60,6 +64,8 @@ export function useVoiceMedia(
     refs.silenceCleanupRef.current?.();
     refs.silenceCleanupRef.current = undefined;
     setMicrophoneSilent(false);
+    setAsrLoading(false);
+    setConnectingPhase(undefined);
     const room = refs.roomRef.current;
     const track = refs.trackRef.current;
     refs.roomRef.current = undefined;
@@ -69,11 +75,16 @@ export function useVoiceMedia(
       room && track ? room.localParticipant.unpublishTrack(track) : undefined,
       room?.disconnect(),
     ]);
-  }, [refs, setMicrophoneSilent]);
+  }, [refs, setAsrLoading, setConnectingPhase, setMicrophoneSilent]);
 
   const failMedia = useCallback(
     (room: Room, status: "error" | "device_disconnected", error?: unknown) => {
       if (!refs.mountedRef.current || refs.roomRef.current !== room) return;
+      setAsrFailure(
+        error instanceof VoiceAsrFailureError
+          ? { code: error.code, terminal: error.terminal }
+          : undefined,
+      );
       setListenerStatus(status);
       if (error !== undefined) setListenerError(describeError(error));
       // Detach and stop the current track synchronously before allowing
@@ -82,7 +93,7 @@ export function useVoiceMedia(
       refs.publisherLeaseRef.current?.();
       refs.publisherLeaseRef.current = undefined;
     },
-    [cleanupMedia, refs, setListenerError, setListenerStatus],
+    [cleanupMedia, refs, setAsrFailure, setListenerError, setListenerStatus],
   );
 
   const restoreActiveCapture = useCallback(

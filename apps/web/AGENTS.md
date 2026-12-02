@@ -262,6 +262,17 @@ build:assets` to check the initial JS budget.
   `local_asr_model_` family, as an offline Computer for
   `local_asr_local_computer_offline`, and otherwise as local speech
   recognition that is not responding.
+  Meeting startup separates microphone connection (`Connecting the microphone…`)
+  from speech recognition readiness (`Starting speech recognition…`), bounds
+  retryable Capture start errors (`requestVoiceCaptureStart`, max 4 retries /
+  20 s), never re-prompts the microphone on non-microphone readiness or
+  connection timeouts, and fails fast when the LiveKit agent participant or
+  TeamHub's `GET /v0/voice-sessions/{id}` (`runtime_failure_code` /
+  `runtime_failure_terminal`) reports a terminal ASR failure. During an active
+  Meeting capture, `observeVoiceRoom` tracks `linger.voice_asr_failure_*` and
+  `linger.voice_asr_loading` as structured `asrFailure` / `asrLoading` state and
+  `VoiceFocusNotices` surfaces live ASR failures while keeping the microphone
+  published so the separate recorder continues saving meeting audio.
   In the Room the Human's live words fade in phrase by phrase as in the
   window, and leave the moment the turn shows in the outbox. Active microphone
   capture in Voice Mode (Live and dictation) and Meeting recordings monitors

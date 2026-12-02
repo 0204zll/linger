@@ -388,7 +388,7 @@ describe("automatic voice policy connection recovery", () => {
     await advance(1);
     expect(screen.getByLabelText("listener-state")).toHaveTextContent("error");
     expect(screen.getByRole("alert")).toHaveTextContent(
-      "Microphone connection timed out",
+      "Voice connection timed out. Check your network and try again.",
     );
     const attempts = signals.length;
     await advance(60_000);
@@ -1324,6 +1324,36 @@ describe("Start waits for the input-ready handshake", () => {
     expect(screen.getByLabelText("capture-state")).toHaveTextContent(
       "recording",
     );
+  });
+
+  it("bounds retryable 503 capture-start failures so starting never spins forever", async () => {
+    let attempts = 0;
+    await setup((runtime) => {
+      runtime.server.on(
+        "POST",
+        "/v0/voice-sessions/{voiceSessionId}/captures",
+        () => {
+          attempts += 1;
+          return teamHubErrorResponse(
+            503,
+            "VOICE_MEDIA_UNAVAILABLE",
+            "Voice recorder is unavailable",
+          );
+        },
+      );
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start recording" }));
+    // 1 initial attempt + 4 retries (500 + 1000 + 2000 + 5000 = 8500 ms).
+    await advance(10_000);
+    expect(attempts).toBe(5);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Voice recorder is unavailable",
+    );
+    expect(
+      screen.getByRole("button", { name: "Start recording" }),
+    ).toBeEnabled();
+    await advance(60_000);
+    expect(attempts).toBe(5);
   });
 });
 

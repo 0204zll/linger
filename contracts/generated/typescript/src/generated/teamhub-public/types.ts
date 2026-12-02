@@ -7652,6 +7652,10 @@ export interface components {
        * @description Publisher generation whose Runtime has opened its ASR consumer. Zero means not ready.
        */
       input_ready_generation?: number;
+      /** @description Live ASR failure code reported by the active Voice Runtime participant for the current publisher generation. Absent when the runtime is ready or has not reported a failure. */
+      runtime_failure_code?: string;
+      /** @description Whether the Voice Runtime stopped retrying live transcription for the current publisher generation. */
+      runtime_failure_terminal?: boolean;
       /**
        * Format: int64
        * @description Latest persisted track_started offset on the session audio clock. Absent until Runtime reports an input boundary.

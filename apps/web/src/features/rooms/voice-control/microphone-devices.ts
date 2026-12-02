@@ -3,6 +3,10 @@ import { displayText } from "@linger/service-kit";
 import { translate } from "@/i18n/language";
 import type { Message } from "@/i18n/messages";
 import { recordingMessages as m } from "./recording.messages";
+import {
+  describeVoiceAsrFailure,
+  VoiceAsrFailureError,
+} from "./voice-asr-failure";
 
 export interface VoiceMicrophoneDevice {
   deviceId: string;
@@ -67,6 +71,9 @@ export function isVoiceAbortError(error: unknown) {
 }
 
 export function describeVoiceMediaError(error: unknown) {
+  if (error instanceof VoiceAsrFailureError) {
+    return describeVoiceAsrFailure(error.code, translate);
+  }
   if (error instanceof VoiceMicrophoneError) {
     return translate(microphoneErrorText[error.code]);
   }
