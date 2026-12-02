@@ -279,6 +279,11 @@ func doubleClickFallbackHint(goos string) string {
 // foreground and desktop delivery.
 const windowsScrollDescription = "Scroll a window in the background by amount steps in direction. A classic window with its own scroll bar scrolls with pid and window_id; a list or pane in a modern app scrolls by its own element_token from the latest get_window_state read. If background scroll is refused in Chrome, Edge, or Electron, read via get_window_state query, try PageDown when accepted, or use the page's pagination links."
 
+// windowsHotkeyDescription replaces Cua's generic hotkey description on Windows
+// so ui.help("computer") surfaces the WinUI 3 PostMessage modifier limitation
+// inside compactHelpText's 100-byte budget.
+const windowsHotkeyDescription = "Background PostMessage hotkey (WinUI 3 apps ignore modifiers; click Save/toolbar buttons instead). Check returned window state to confirm the shortcut took effect."
+
 // chromiumTarget reports whether an input's window is a Chromium frame.
 func (c *cuaSession) chromiumTarget(arguments map[string]any) bool {
 	return chromiumWindow(c.targetWindow(arguments))

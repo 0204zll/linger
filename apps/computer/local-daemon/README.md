@@ -1173,8 +1173,18 @@ Daemon accepts the activation only if `frontmostPID == pid`, `modalPanels`
 confirms zero blocking dialogs, `observed.focused_window_id == window_id`,
 `observed.process_front_window_on_display` names a non-target window, and every
 higher window on that display (including `process_front_window_on_display`) is
-proven to be a non-blocking overlay. `invoke_menu` is exposed on macOS under `focusGate` and
-retries once via `focusApp` when Cua refuses a disabled
+proven to be a non-blocking overlay. In the `ui_exec` window cache, `reindexed`
+partial diffs evict the cached row table so the next `observe()` (or an
+auto-diffed `observe()` / `no_change` readback, preserving trailing post-action
+notes) fetches a complete tree with true shifted indices. On non-Darwin
+platforms, `ui.app()` falls back to matching trailing `" - <app>"` /
+`" — <app>"` window title segments (excluding browsers, terminals, code
+editors, Explorer, and 1-char targets) when `app_name` and exact titles miss,
+and on Windows a multi-key `hotkey`, modified `press_key`, or `run_actions`
+batch containing one delivered `via PostMessage` appends a single trailing note
+after the final post-action readback warning that WinUI 3 apps can ignore
+background modifier state. `invoke_menu` is exposed on macOS under `focusGate`
+and retries once via `focusApp` when Cua refuses a disabled
 background menu item (`!agentChrome`). Role/name `locate` and `invoke_menu`
 auto-fill missing `window_id` from `focusedWindow` (falling back to
 `c.named[pid]`), and multi-window `bring_to_front({pid})` prefers

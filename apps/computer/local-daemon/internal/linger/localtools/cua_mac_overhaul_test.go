@@ -5182,3 +5182,75 @@ func TestMacOverlayEditableSetValueDateTimeClickAndFocusedBringToFront(t *testin
 		t.Fatalf("must fail closed when process_front_window_on_display is omitted even for sole listed window, res=%s err=%v", soleBtf, soleErr)
 	}
 }
+
+func TestWindowsPostMessageHotkeyNote(t *testing.T) {
+	okPostMsg := json.RawMessage(`{"content":[{"type":"text","text":"Pressed Ctrl+S on pid 40100 via PostMessage (Win32 target)."}]}`)
+	okSendInput := json.RawMessage(`{"content":[{"type":"text","text":"Pressed Ctrl+S on pid 40100 via SendInput."}]}`)
+	errPostMsg := json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"Failed Ctrl+S via PostMessage"}]}`)
+
+	if !isWindowsPostMessageHotkey("windows", "hotkey", map[string]any{"keys": []any{"ctrl", "s"}}, okPostMsg) {
+		t.Fatal("expected Windows hotkey via PostMessage to match")
+	}
+	if !isWindowsPostMessageHotkey("windows", "press_key", map[string]any{"key": "s", "modifiers": []any{"ctrl"}}, okPostMsg) {
+		t.Fatal("expected Windows press_key with modifiers via PostMessage to match")
+	}
+	if !isWindowsPostMessageHotkey("windows", "press_key", map[string]any{"key": "s", "modifiers": []string{"ctrl"}}, okPostMsg) {
+		t.Fatal("expected Windows press_key with typed string modifiers via PostMessage to match")
+	}
+	if !isWindowsPostMessageHotkey("windows", "press_key", map[string]any{"key": "ctrl+s"}, okPostMsg) {
+		t.Fatal("expected Windows press_key with chord key string via PostMessage to match")
+	}
+	if !isWindowsPostMessageHotkey("windows", "press_key", map[string]any{"key": "ctrl++"}, okPostMsg) {
+		t.Fatal("expected Windows press_key with trailing-plus chord via PostMessage to match")
+	}
+	if isWindowsPostMessageHotkey("windows", "press_key", map[string]any{"key": "++"}, okPostMsg) {
+		t.Fatal("degenerate double-plus key must not be treated as chord")
+	}
+	if isWindowsPostMessageHotkey("windows", "hotkey", map[string]any{"keys": []any{"escape"}}, okPostMsg) {
+		t.Fatal("single-key hotkey must not emit modifier warning")
+	}
+	if isWindowsPostMessageHotkey("windows", "press_key", map[string]any{"key": "s", "modifiers": []any{"  "}}, okPostMsg) {
+		t.Fatal("blank modifier entry must not emit modifier warning")
+	}
+	if isWindowsPostMessageHotkey("windows", "press_key", map[string]any{"key": "+"}, okPostMsg) {
+		t.Fatal("bare plus key must not be treated as chord")
+	}
+	if isWindowsPostMessageHotkey("windows", "press_key", map[string]any{"key": "return"}, okPostMsg) {
+		t.Fatal("bare Windows press_key without modifiers must not emit hotkey warning")
+	}
+	if isWindowsPostMessageHotkey("windows", "hotkey", map[string]any{"keys": []any{"ctrl", "s"}}, okSendInput) {
+		t.Fatal("SendInput hotkey must not emit PostMessage warning")
+	}
+	if isWindowsPostMessageHotkey("windows", "hotkey", map[string]any{"keys": []any{"ctrl", "s"}}, errPostMsg) {
+		t.Fatal("failed hotkey must not emit PostMessage warning")
+	}
+	if isWindowsPostMessageHotkey("darwin", "hotkey", map[string]any{"keys": []any{"cmd", "s"}}, okPostMsg) {
+		t.Fatal("darwin hotkey must not emit Windows PostMessage warning")
+	}
+	if isWindowsPostMessageHotkey("linux", "hotkey", map[string]any{"keys": []any{"ctrl", "s"}}, okPostMsg) {
+		t.Fatal("linux hotkey must not emit Windows PostMessage warning")
+	}
+	if isWindowsPostMessageHotkey("windows", "click", map[string]any{}, okPostMsg) {
+		t.Fatal("click must not emit Windows PostMessage hotkey warning")
+	}
+
+	// Verify withNote appends the warning AFTER the post-action window tree block
+	// so uiruntime's trailing-note extractor surfaces it in v.text.
+	combined := json.RawMessage(`{"content":[{"type":"text","text":"Pressed Ctrl+S via PostMessage"},{"type":"text","text":"window_id=1182178 pid=40100 snapshot_id=s01\n- [3] Button \"Save\""}]}`)
+	annotated := withNote(combined, windowsPostMessageHotkeyNote)
+	var parsed struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(annotated, &parsed); err != nil {
+		t.Fatalf("unmarshal annotated result: %v", err)
+	}
+	if len(parsed.Content) != 3 || !strings.HasPrefix(parsed.Content[1].Text, "window_id=1182178 ") || parsed.Content[2].Text != windowsPostMessageHotkeyNote {
+		t.Fatalf("expected PostMessage note after window_id block, got %+v", parsed.Content)
+	}
+	if compacted := compactHelpText(windowsHotkeyDescription, 100); !strings.Contains(compacted, "WinUI 3") || !strings.Contains(compacted, "Save/toolbar buttons") {
+		t.Fatalf("expected windowsHotkeyDescription first sentence to fit compactHelpText(100), got %q", compacted)
+	}
+}

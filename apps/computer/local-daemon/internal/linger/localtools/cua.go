@@ -255,8 +255,13 @@ func (m *Manager) openCuaWithCatalog(ctx context.Context, op *operation, needCat
 			windowsSchema(input)
 		}
 		item.InputSchema, _ = json.Marshal(input)
-		if item.Name == "scroll" && runtime.GOOS == "windows" {
-			item.Description = windowsScrollDescription
+		if runtime.GOOS == "windows" {
+			switch item.Name {
+			case "scroll":
+				item.Description = windowsScrollDescription
+			case "hotkey":
+				item.Description = windowsHotkeyDescription
+			}
 		}
 		if inputTools[item.Name] {
 			if runtime.GOOS == "darwin" {
@@ -2206,6 +2211,73 @@ var (
 	errEditorFocusUnconfirmed = fmt.Errorf("editor focus could not be verified after dispatch: %w", errOutcomeUnknown)
 )
 
+const windowsPostMessageHotkeyNote = "NOTE: Windows background PostMessage hotkeys do not update WinUI 3 keyboard modifier state and may be ignored or treated as a bare key (for example, Ctrl+S triggering plain S instead of Save). Verify from the updated window state that the expected shortcut took effect; if not, click the visible toolbar or menu control (such as the Save button or File menu)."
+
+func nonEmptyStringCount(raw any) int {
+	count := 0
+	switch items := raw.(type) {
+	case []any:
+		for _, item := range items {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				count++
+			}
+		}
+	case []string:
+		for _, s := range items {
+			if strings.TrimSpace(s) != "" {
+				count++
+			}
+		}
+	}
+	return count
+}
+
+func isChordKeyString(raw any) bool {
+	s, ok := raw.(string)
+	if !ok {
+		return false
+	}
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" || trimmed == "+" || !strings.Contains(trimmed, "+") {
+		return false
+	}
+	trailingPlus := strings.HasSuffix(trimmed, "++")
+	body := trimmed
+	if trailingPlus {
+		body = strings.TrimSuffix(trimmed, "+")
+	}
+	rawParts := strings.Split(body, "+")
+	if trailingPlus && len(rawParts) > 0 {
+		rawParts[len(rawParts)-1] = "+"
+	}
+	parts := 0
+	for _, seg := range rawParts {
+		if strings.TrimSpace(seg) != "" {
+			parts++
+		}
+	}
+	return parts >= 2
+}
+
+func isWindowsPostMessageHotkey(goos, name string, arguments map[string]any, result json.RawMessage) bool {
+	if goos != "windows" || failed(result) {
+		return false
+	}
+	switch name {
+	case "hotkey":
+		if nonEmptyStringCount(arguments["keys"]) < 2 {
+			return false
+		}
+	case "press_key":
+		if nonEmptyStringCount(arguments["modifiers"]) == 0 && !isChordKeyString(arguments["key"]) {
+			return false
+		}
+	default:
+		return false
+	}
+	return resultTextContains(result, "via PostMessage")
+}
+
 // annotateInputResult adds the notes that tell the Agent why a sent call had
 // no useful effect.
 func (c *cuaSession) annotateInputResult(name string, result json.RawMessage) json.RawMessage {
@@ -2534,6 +2606,7 @@ func (c *cuaSession) finishInput(ctx context.Context, name string, arguments map
 			}
 		}
 	}
+	postMessageHotkey := err == nil && ctx.Value(cuaInternalInput{}) == nil && isWindowsPostMessageHotkey(runtime.GOOS, name, arguments, result)
 	var confirmedDialogIDs []uint32
 	didReadback := false
 	if err == nil && inputTools[name] && ctx.Value(cuaInternalInput{}) == nil && (runtime.GOOS != "darwin" || namedWindow) {
@@ -2546,6 +2619,9 @@ func (c *cuaSession) finishInput(ctx context.Context, name string, arguments map
 				panelsAttemptedPID = int(p)
 			}
 		}
+	}
+	if postMessageHotkey {
+		result = withNote(result, windowsPostMessageHotkeyNote)
 	}
 	if err == nil && !didReadback && runtime.GOOS == "darwin" && name == "click" && !failed(result) && resultTextContains(result, "AXMenuBarItem") {
 		result = withNote(result, "This click opened a menu bar menu, and the app takes no other input until it closes: click a menu item from the latest read, or press_key escape with only pid.")
@@ -2864,6 +2940,7 @@ func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json
 	// report. A failure names the completed prefix, the state of the failed
 	// steps and the suffix that was never sent, so only inputs proven unsent
 	// are resent.
+	sawPostMessageHotkey := false
 	send := func(last int, name string, arguments any) (json.RawMessage, error) {
 		stepCtx := context.WithValue(ctx, cuaInternalInput{}, cuaBatchContext{
 			checked:      allBackground && last > 0,
@@ -2911,6 +2988,9 @@ func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json
 			note, _ := json.Marshal(map[string]string{"type": "text", "text": fmt.Sprintf("%s%s failed; the driver report below says which of them ran, and a failed step may have taken effect: read the window before resending it.%s%s", done, steps, rest, hint)})
 			refused, _ := json.Marshal(map[string]any{"isError": true, "content": append(append(reports, note), reply.Content...)})
 			return refused, nil
+		}
+		if stepArgs, ok := arguments.(map[string]any); ok && isWindowsPostMessageHotkey(runtime.GOOS, name, stepArgs, result) {
+			sawPostMessageHotkey = true
 		}
 		reports = append(reports, reply.Content...)
 		first = last + 1
@@ -3014,11 +3094,17 @@ func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json
 	}
 	if target == nil || runtime.GOOS == "darwin" || explicitRead {
 		// The explicit read above already captured the final state.
+		if sawPostMessageHotkey {
+			result = withNote(result, windowsPostMessageHotkeyNote)
+		}
 		return result, nil
 	}
 	if target["window_id"] == nil {
 		top, err := c.topWindow(ctx, target["pid"])
 		if err != nil || top == nil {
+			if sawPostMessageHotkey {
+				result = withNote(result, windowsPostMessageHotkeyNote)
+			}
 			return result, nil //nolint:nilerr // the input was sent; a failed window lookup only skips the readback
 		}
 		target["window_id"] = top.WindowID
@@ -3026,6 +3112,9 @@ func (c *cuaSession) runActions(ctx context.Context, args json.RawMessage) (json
 	combined, dialogIDs, _ := c.withWindowState(ctx, "run_actions", target, result, "")
 	if len(dialogIDs) > 0 {
 		combined = withModalWindowIDs(combined, dialogIDs)
+	}
+	if sawPostMessageHotkey {
+		combined = withNote(combined, windowsPostMessageHotkeyNote)
 	}
 	return combined, nil
 }

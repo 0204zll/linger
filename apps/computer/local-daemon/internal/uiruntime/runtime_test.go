@@ -3922,3 +3922,198 @@ return { matchedCount: matched.length, hasFreshSnap, hasStaleTokenHint, visualEr
 		t.Fatalf("expected right_click on s22:0, calls:\n%s", joined)
 	}
 }
+
+func TestReindexedDiffEvictsCacheAndNonDarwinTitleSuffixMatch(t *testing.T) {
+	// 1. Cross-turn reindexed diff (including withoutStructured header-only since_status=reindexed)
+	//    evicts windowRowCaches so Turn 3 observe() fetches a full tree without since="latest",
+	//    and an auto-diffed observe() that receives a reindexed diff falls back to a full read.
+	var getWindowArgs []map[string]any
+	readSeq := 0
+	r := nodeRuntimeForPlatform(t, "windows", func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Method {
+		case "get_window_state":
+			var args map[string]any
+			_ = json.Unmarshal(c.Arguments, &args)
+			getWindowArgs = append(getWindowArgs, args)
+			readSeq++
+			switch readSeq {
+			case 1:
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=8 pid=42 elements=3 snapshot_id=s01\n\n- [0] Button \"New\"\n- [1] ListItem \"A\"\n- [2] Button \"Close\""}]}`), nil
+			case 2:
+				// Turn 2 initial observe() sends since="latest" and gets no_change.
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=8 pid=42 snapshot_id=s01b since=s01 since_status=no_change\nno change since s01"}]}`), nil
+			case 3:
+				// Turn 3 observe() after reindexed diff must omit since="latest" and fetch full tree.
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=8 pid=42 elements=4 snapshot_id=s03\n\n- [0] Button \"New\"\n- [1] ListItem \"A\"\n- [2] ListItem \"ProjectAlpha\"\n- [3] Button \"Close\""}]}`), nil
+			case 4:
+				// Turn 4 auto-diffed observe() receiving header-only since_status=reindexed (withoutStructured).
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=8 pid=42 snapshot_id=s04 since=s03 since_status=reindexed\n+ [3] ListItem \"ProjectBeta\""}]}`), nil
+			case 5:
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=8 pid=42 elements=5 snapshot_id=s05\n\n- [0] Button \"New\"\n- [1] ListItem \"A\"\n- [2] ListItem \"ProjectAlpha\"\n- [3] ListItem \"ProjectBeta\"\n- [4] Button \"Close\""}]}`), nil
+			default:
+				return nil, fmt.Errorf("unexpected get_window_state #%d", readSeq)
+			}
+		case "press_key":
+			// Simulate live daemon withoutStructured (no structuredContent, header-only since_status=reindexed).
+			return json.RawMessage(`{"content":[{"type":"text","text":"Pressed return"},{"type":"text","text":"window_id=8 pid=42 snapshot_id=s02 since=s01b since_status=reindexed\n+ [2] ListItem \"ProjectAlpha\""}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected method %s", c.Method)
+		}
+	}, Limits{})
+
+	// Turn 1: full read delivered to model.
+	_ = execute(t, r, `return await ui.window(42, 8).observe();`)
+	// Turn 2: press_key returns reindexed partial diff and returns v to model (runs drain()).
+	_ = execute(t, r, `let v = await ui.window(42, 8).observe(); v = await v.press("Return"); return v;`)
+	// Turn 3: observe() must NOT send since="latest" because Turn 2 evicted windowRowCaches.
+	resTurn3 := execute(t, r, `const v = await ui.window(42, 8).observe(); return v;`)
+	if !strings.Contains(string(resTurn3.Value), `Button \"New\"`) || !strings.Contains(string(resTurn3.Value), `ProjectAlpha`) {
+		t.Fatalf("expected Turn 3 full tree after reindexed diff, got %s", resTurn3.Value)
+	}
+	if len(getWindowArgs) != 3 {
+		t.Fatalf("expected 3 get_window_state calls by Turn 3, got %d (%v)", len(getWindowArgs), getWindowArgs)
+	}
+	if _, hasSince := getWindowArgs[2]["since"]; hasSince {
+		t.Fatalf("Turn 3 observe() after reindexed diff must NOT send since=latest, got args=%v", getWindowArgs[2])
+	}
+	// Turn 4: auto-diffed observe() receives since_status=reindexed and falls back to full read immediately.
+	resTurn4 := execute(t, r, `const v = await ui.window(42, 8).observe(); return { hasNew: v.text.includes('Button "New"'), hasClose: v.text.includes('Button "Close"'), hasBeta: v.text.includes('ProjectBeta') };`)
+	if !strings.Contains(string(resTurn4.Value), `"hasNew":true`) ||
+		!strings.Contains(string(resTurn4.Value), `"hasClose":true`) ||
+		!strings.Contains(string(resTurn4.Value), `"hasBeta":true`) {
+		t.Fatalf("expected auto-diffed observe() on reindexed diff to fallback to full read, got %s", resTurn4.Value)
+	}
+	if len(getWindowArgs) != 5 || getWindowArgs[3]["since"] != "latest" {
+		t.Fatalf("expected Turn 4 auto-diff followed by full fallback, got %v", getWindowArgs)
+	}
+	if _, hasSince := getWindowArgs[4]["since"]; hasSince {
+		t.Fatalf("Turn 4 fallback must omit since, got %v", getWindowArgs[4])
+	}
+
+	// Verify immediate no_change after reindexed diff triggers baselineMismatch fallback
+	// AND preserves trailing post-action notes (such as Windows PostMessage hotkey warnings).
+	getWindowArgs = nil
+	readSeq = 0
+	const postMsgNote = "NOTE: Windows background PostMessage hotkeys may be ignored by WinUI 3."
+	r2 := nodeRuntimeForPlatform(t, "windows", func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Method {
+		case "get_window_state":
+			var args map[string]any
+			_ = json.Unmarshal(c.Arguments, &args)
+			getWindowArgs = append(getWindowArgs, args)
+			readSeq++
+			if readSeq == 1 {
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=8 pid=42 elements=3 snapshot_id=s01\n\n- [0] Button \"New\"\n- [1] ListItem \"A\"\n- [2] Button \"Close\""}]}`), nil
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=8 pid=42 elements=4 snapshot_id=s05\n\n- [0] Button \"New\"\n- [1] ListItem \"A\"\n- [2] ListItem \"ProjectAlpha\"\n- [3] Button \"Close\""}]}`), nil
+		case "press_key":
+			return json.RawMessage(`{"content":[{"type":"text","text":"Pressed return"},{"type":"text","text":"window_id=8 pid=42 snapshot_id=s02 since_status=diff\nreindexed: [1-2] -> [1-3]\n+ [2] ListItem \"ProjectAlpha\""}]}`), nil
+		case "hotkey":
+			return json.RawMessage(`{"content":[{"type":"text","text":"Pressed Ctrl+S via PostMessage"},{"type":"text","text":"window_id=8 pid=42 snapshot_id=s04 since_status=no_change\nno change since s02"},{"type":"text","text":"` + postMsgNote + `"}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected method %s", c.Method)
+		}
+	}, Limits{})
+
+	resFallback := execute(t, r2, `
+let v = await ui.window(42, 8).observe();
+v = await v.press("Return");
+v = await v.hotkey(["ctrl", "s"]);
+return { hasNew: v.text.includes('Button "New"'), hasAlpha: v.text.includes('ProjectAlpha'), hasNote: v.text.includes('PostMessage hotkeys') };
+`)
+	if !strings.Contains(string(resFallback.Value), `"hasNew":true`) ||
+		!strings.Contains(string(resFallback.Value), `"hasAlpha":true`) ||
+		!strings.Contains(string(resFallback.Value), `"hasNote":true`) {
+		t.Fatalf("expected baselineMismatch fallback to restore full tree AND preserve trailing note, got %s", resFallback.Value)
+	}
+	if len(getWindowArgs) != 2 {
+		t.Fatalf("expected 2 full get_window_state reads (initial + mismatch fallback), got %d", len(getWindowArgs))
+	}
+
+	// Verify header-only since_status=reindexed (without since_status=diff or "since <id>:")
+	// on explicit observe({since}) drops removed "- [N]" rows instead of keeping them clickable.
+	var reidxClicks []string
+	rReidx := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Method {
+		case "get_window_state":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=8 pid=42 snapshot_id=s09 since_status=reindexed\n- [1] AXButton \"Removed\"\n+ [2] AXButton \"Live\""}]}`), nil
+		case "click":
+			reidxClicks = append(reidxClicks, string(c.Arguments))
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=8 pid=42 snapshot_id=s10\n- [2] AXButton \"Live\""}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected method %s", c.Method)
+		}
+	}, Limits{})
+	resReidx := execute(t, rReidx, `
+const v = await ui.window(42, 8).observe({since: "s01"});
+let removedErr = "";
+try { await v.click(1); } catch (e) { removedErr = e.message; }
+await v.click(2);
+return { removedErr };
+`)
+	if !strings.Contains(string(resReidx.Value), `removedErr`) || strings.Contains(string(resReidx.Value), `"removedErr":""`) {
+		t.Fatalf("header-only since_status=reindexed must drop removed - [1] row, got %s clicks=%v", resReidx.Value, reidxClicks)
+	}
+	if len(reidxClicks) != 1 || !strings.Contains(reidxClicks[0], `"element_token":"s09:2"`) {
+		t.Fatalf("expected single click on live s09:2, got %v", reidxClicks)
+	}
+
+	// 2. Non-Darwin ui.app() matches trailing " - <app>" / " — <app>" title segments
+	//    only for ordinary native apps, refusing hijack via browsers, terminals, IDEs, Explorer,
+	//    single-char targets, and Darwin.
+	var launched []string
+	winListHandler := func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Method {
+		case "list_windows":
+			var args map[string]any
+			_ = json.Unmarshal(c.Arguments, &args)
+			if appFilter, _ := args["app"].(string); appFilter != "" {
+				return json.RawMessage(`{"content":[{"type":"text","text":"0 windows"}],"structuredContent":{"windows":[]}}`), nil
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"6 windows"}],"structuredContent":{"windows":[` +
+				`{"pid":23384,"window_id":21758226,"app_name":"mspaint","title":"cua-eval-w6 - \u753b\u56fe","is_on_screen":true},` +
+				`{"pid":9001,"window_id":777,"app_name":"Code","title":"notes.md \u2014 notes","is_on_screen":true},` +
+				`{"pid":9002,"window_id":778,"app_name":"chrome.exe","title":"Invoice - Notepad","is_on_screen":true},` +
+				`{"pid":9003,"window_id":779,"app_name":"WindowsTerminal","title":"pwsh - calc","is_on_screen":true},` +
+				`{"pid":9004,"window_id":780,"app_name":"explorer","title":"Backup - Photos","is_on_screen":true},` +
+				`{"pid":9005,"window_id":781,"app_name":"mspaint","title":"Appendix - Z","is_on_screen":true}` +
+				`]}}`), nil
+		case "launch_app":
+			var args map[string]any
+			_ = json.Unmarshal(c.Arguments, &args)
+			launched = append(launched, fmt.Sprint(args["name"]))
+			return json.RawMessage(`{"content":[{"type":"text","text":"launched"}],"structuredContent":{"pid":5555,"window_id":8888}}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected method %s", c.Method)
+		}
+	}
+	rWin := nodeRuntimeForPlatform(t, "windows", winListHandler, Limits{})
+	resWinMatch := execute(t, rWin, `
+const paint = await ui.app("\u753b\u56fe");
+const notes = await ui.app("notes");
+const notepad = await ui.app("Notepad");
+const calc = await ui.app("calc");
+const photos = await ui.app("Photos");
+const single = await ui.app("Z");
+return { paintPid: paint.pid, notesPid: notes.pid, notepadPid: notepad.pid, calcPid: calc.pid, photosPid: photos.pid, singlePid: single.pid };
+`)
+	if !strings.Contains(string(resWinMatch.Value), `"paintPid":23384`) ||
+		!strings.Contains(string(resWinMatch.Value), `"notesPid":5555`) ||
+		!strings.Contains(string(resWinMatch.Value), `"notepadPid":5555`) ||
+		!strings.Contains(string(resWinMatch.Value), `"calcPid":5555`) ||
+		!strings.Contains(string(resWinMatch.Value), `"photosPid":5555`) ||
+		!strings.Contains(string(resWinMatch.Value), `"singlePid":5555`) {
+		t.Fatalf("unexpected Windows title-suffix matching: %s (launched=%v)", resWinMatch.Value, launched)
+	}
+	wantLaunched := []string{"notes", "Notepad", "calc", "Photos", "Z"}
+	if len(launched) != len(wantLaunched) {
+		t.Fatalf("expected %v launched (no hijack from IDE/browser/terminal/explorer/single-char), got %v", wantLaunched, launched)
+	}
+
+	launched = nil
+	rMac := nodeRuntimeForPlatform(t, "darwin", winListHandler, Limits{})
+	resMac := execute(t, rMac, `const paint = await ui.app("\u753b\u56fe"); return { paintPid: paint.pid };`)
+	if !strings.Contains(string(resMac.Value), `"paintPid":5555`) || len(launched) != 1 {
+		t.Fatalf("darwin must not use trailing title-suffix matching, got %s launched=%v", resMac.Value, launched)
+	}
+}

@@ -476,7 +476,7 @@ const bridgeBytecode = compiler.compile(`(() => {
     const noChangeMatch = /^no change since\\s+(s[0-9a-f]+)\\b/m.exec(text);
     const isNoChange = sinceStatus === 'no_change' || /\\bsince_status=no_change\\b/.test(text) || Boolean(noChangeMatch);
     const isDiff = sinceStatus === 'diff' || /\\bsince_status=diff\\b/.test(text) || (/^since\\s+s[0-9a-f]+:/m.test(text) && !isNoChange);
-    const reindexed = sinceStatus === 'reindexed' || (typeof sc?.tree_diff === 'string' && /^reindexed:/m.test(sc.tree_diff)) || /^reindexed:/m.test(text);
+    const reindexed = sinceStatus === 'reindexed' || /\\bsince_status=reindexed\\b/.test(text) || (typeof sc?.tree_diff === 'string' && /^reindexed:/m.test(sc.tree_diff)) || /^reindexed:/m.test(text);
     const sinceMatch = /^since\\s+(s[0-9a-f]+):/m.exec(text) || /\\bsince=(s[0-9a-f]+)\\b/.exec(text) || noChangeMatch;
     const baselineId = (typeof sc?.since === 'string' && sc.since) || (sinceMatch ? sinceMatch[1] : '');
     const prev = windowRowCaches.get(cacheKey);
@@ -519,8 +519,9 @@ const bridgeBytecode = compiler.compile(`(() => {
       nextFullText = expandedText;
     } else {
       rows = (isDiff && !reindexed && baselineMatches) ? new Map(prev.rows) : new Map();
+      const isDiffView = isDiff || reindexed;
       for (const line of text.split('\\n')) {
-        if (isDiff) {
+        if (isDiffView) {
           const removedRange = /^\\s*-\\s+\\[(\\d+)\\.\\.(\\d+)\\](?:\\s|$)/.exec(line);
           if (removedRange) {
             const start = Number(removedRange[1]), end = Number(removedRange[2]);
@@ -532,7 +533,7 @@ const bridgeBytecode = compiler.compile(`(() => {
         }
         const match = /^\\s*(?:([-+~])\\s+)?\\[(\\d+)\\]\\*?\\s+([^\\s"=(\\[\\]]+(?:\\s+(?:menu\\s+item|button|box|item|tab|bar|cell|text))?)(?:\\s+("(?:[^"\\\\]|\\\\.)*"))?(?:\\s+=\\s+("(?:[^"\\\\]|\\\\.)*"|[^\\s()\\[\\]]+))?(?:\\s+\\(([^()\\n]*(?:\\([^()\\n]*\\)[^()\\n]*)*)\\))?(?=\\s|$)/.exec(line);
         if (!match) continue;
-        if (isDiff && match[1] === '-') {
+        if (isDiffView && match[1] === '-') {
           rows.delete(match[2]);
           continue;
         }
@@ -545,29 +546,29 @@ const bridgeBytecode = compiler.compile(`(() => {
         }
         const rawVal = match[5] || '';
         const quotedValue = rawVal ? (rawVal.startsWith('"') ? rawVal : stringify(rawVal)) : '';
-        const normalizedLine = isDiff ? line.replace(/^(\\s*)[+~]\\s+/, '$1- ') : line;
+        const normalizedLine = isDiffView ? line.replace(/^(\\s*)[+~]\\s+/, '$1- ') : line;
         rows.set(match[2], { role: match[3], quotedName: match[4] || '', quotedValue, desc: match[6] ? match[6].trim() : '', elemId, rawLine: normalizedLine });
       }
-      if (!isDiff && isFullTreeRead && rows.size > 0) {
+      if (!isDiff && !reindexed && isFullTreeRead && rows.size > 0) {
         nextFullText = text;
       } else if (isDiff && !reindexed && baselineMatches && isFullTreeRead && rows.size > 0) {
         nextFullText = buildExpandedTree(nextHeaderLine, '', rows);
       }
     }
-    if (!isFullTreeRead || rows.size === 0) {
+    if (!isFullTreeRead || rows.size === 0 || reindexed) {
       windowRowCaches.delete(cacheKey);
     } else if (snapshotId) {
       const baselineDelivered = Boolean(baselineMatches && prev && prev.deliveredToModel === true);
-      const isFullOrReindexed = !(isDiff || isNoChange) || reindexed;
+      const isFullRead = !(isDiff || isNoChange);
       const expandedUndelivered = Boolean(isNoChange && !baselineDelivered && expandedText);
       const deliveredCandidateText = expandedUndelivered ? expandedText : text;
       const fitsModelTextCap = utf8ByteLength(deliveredCandidateText) <= maxReturnedText;
-      const canDeliverComplete = Boolean((isFullOrReindexed || baselineDelivered || expandedUndelivered) && fitsModelTextCap);
+      const canDeliverComplete = Boolean((isFullRead || baselineDelivered || expandedUndelivered) && fitsModelTextCap);
       const deliveryText = canDeliverComplete ? deliveredCandidateText : '';
       const deliveredToModel = Boolean(isNoChange && baselineDelivered);
       windowRowCaches.set(cacheKey, { snapshotId, rows: new Map(rows), deliveredToModel, canDeliverComplete, deliveryText, unchangedFrom: new Set(unchangedFrom), fullText: nextFullText, headerLine: nextHeaderLine });
     }
-    return { snapshotId, rows, baselineMismatch: false, unchangedFrom, expandedText, priorDelivered: prevDelivered };
+    return { snapshotId, rows, baselineMismatch: false, reindexed, unchangedFrom, expandedText, priorDelivered: prevDelivered };
   };
   const resolveWindowTarget = (snapshotId, rows, targetOrRole, name, unchangedFrom) => {
     if (!snapshotId) throw new Error("Window snapshot_id unavailable; observe again (if this window has no accessibility tree, click logical screenshot coordinates with v.click({x, y}) or send keys with v.press('escape')/'return').");
@@ -908,24 +909,34 @@ const bridgeBytecode = compiler.compile(`(() => {
         const entry = windowRowCaches.get(cacheKey);
         if (entry) entry.deliveredToModel = false;
       };
-      const hydrateView = async (result, revision, fallbackOpts, isFullTreeRead = true, isActionResult = false) => {
-        const state = result.content?.find(part => part.type === 'text' && part.text.startsWith(prefix));
+      const hydrateView = async (result, revision, fallbackOpts, isFullTreeRead = true, isActionResult = false, fallbackOnReindexed = false) => {
+        const parts = Array.isArray(result.content) ? result.content : [];
+        const stateIndex = parts.findIndex(part => part && part.type === 'text' && typeof part.text === 'string' && part.text.startsWith(prefix));
+        const state = stateIndex >= 0 ? parts[stateIndex] : undefined;
         if (!state) {
           if (!isFullTreeRead) windowRowCaches.delete(cacheKey);
           if (isActionResult || result?._meta?.window_closed === true) {
             syncAppHandleCacheFromWindowResult(pid, window_id, result, '');
           }
-          return view(result, revision, { snapshotId: '', rows: new Map(), baselineMismatch: false, unchangedFrom: new Set(), expandedText: '', priorDelivered: false });
+          return view(result, revision, { snapshotId: '', rows: new Map(), baselineMismatch: false, reindexed: false, unchangedFrom: new Set(), expandedText: '', priorDelivered: false });
         }
         const parsed = parseWindowView(cacheKey, result, state.text, isFullTreeRead);
-        if (parsed.baselineMismatch) {
-          const priorImages = Array.isArray(result.content) ? result.content.filter(part => part && part.type === 'image') : [];
+        if (parsed.baselineMismatch || (fallbackOnReindexed && parsed.reindexed)) {
+          const priorImages = parts.filter(part => part && part.type === 'image');
+          const priorNotes = parts
+            .slice(stateIndex + 1)
+            .filter(part => part && part.type === 'text' && typeof part.text === 'string' && part.text.trim() !== '');
           const fullPending = c.get_window_state({...(fallbackOpts || {}), pid, window_id});
           const fullRevision = revisions.computer;
           const fullResult = await fullPending;
           const fullContent = Array.isArray(fullResult.content) ? [...fullResult.content] : [];
           if (priorImages.length > 0 && !fullContent.some(part => part && part.type === 'image')) {
             fullContent.push(...priorImages);
+          }
+          for (const note of priorNotes) {
+            if (!fullContent.some(part => part && part.type === 'text' && part.text === note.text)) {
+              fullContent.push(note);
+            }
           }
           const mergedResult = {...fullResult, content: fullContent};
           if (result.visual_status !== undefined && mergedResult.visual_status === undefined) {
@@ -938,7 +949,7 @@ const bridgeBytecode = compiler.compile(`(() => {
             mergedResult._meta = {...result._meta, ...(mergedResult._meta && typeof mergedResult._meta === 'object' ? mergedResult._meta : {})};
           }
           const fullState = mergedResult.content.find(part => part.type === 'text' && part.text.startsWith(prefix));
-          const fullParsed = fullState ? parseWindowView(cacheKey, mergedResult, fullState.text, true) : { snapshotId: '', rows: new Map(), baselineMismatch: false, unchangedFrom: new Set(), expandedText: '', priorDelivered: false };
+          const fullParsed = fullState ? parseWindowView(cacheKey, mergedResult, fullState.text, true) : { snapshotId: '', rows: new Map(), baselineMismatch: false, reindexed: false, unchangedFrom: new Set(), expandedText: '', priorDelivered: false };
           if (isActionResult || mergedResult?._meta?.window_closed === true) {
             syncAppHandleCacheFromWindowResult(pid, window_id, mergedResult, fullParsed.snapshotId);
           }
@@ -1023,7 +1034,7 @@ const bridgeBytecode = compiler.compile(`(() => {
         const fallbackOpts = extra.include_screenshot === true ? {include_screenshot: true} : null;
         const pending = c.get_window_state({...extra, pid, window_id});
         const revision = revisions.computer;
-        return hydrateView(await pending, revision, fallbackOpts, !isFiltered);
+        return hydrateView(await pending, revision, fallbackOpts, !isFiltered, false, canAutoDiff);
       };
       const screenshot = () => c.get_window_state({pid, window_id, include_screenshot: true, include_accessibility_tree: false});
       const bringToFront = async () => {
@@ -1556,6 +1567,8 @@ const bridgeBytecode = compiler.compile(`(() => {
         if (partial.length) return sortBestWindow(partial);
         // Only fall back to window titles when app_name misses:
         // - Exact title match on all OSes (never hijacks e.g. VS Code "notes.md — repo").
+        // - Trailing " - <app>" / " — <app>" title segment match on non-Darwin for
+        //   localized Windows/Linux app titles (e.g. "file.png - Paint").
         // - Substring title match on non-Darwin ONLY for generic wrapper hosts
         //   (e.g. WinForms powershell.exe, UWP ApplicationFrameHost, GTK python3).
         const titleExact = list.filter(w => {
@@ -1564,7 +1577,29 @@ const bridgeBytecode = compiler.compile(`(() => {
           return title === targetLower || (targetNorm.length >= 2 && normalizeAppName(title) === targetNorm);
         });
         if (titleExact.length) return sortBestWindow(titleExact);
+        const titleSuffixExcludedApps = new Set([
+          'chrome', 'googlechrome', 'msedge', 'chromium', 'chromiumbrowser', 'firefox', 'brave', 'vivaldi', 'opera', 'safari', 'arc', 'helium',
+          'windowsterminal', 'cmd', 'conhost', 'powershell', 'pwsh',
+          'gnometerminal', 'gnometerminalserver', 'konsole', 'alacritty', 'kitty', 'wezterm', 'xterm', 'xfce4terminal', 'tilix', 'terminator', 'foot', 'urxvt', 'st',
+          'code', 'codeinsiders', 'cursor', 'windsurf', 'codium', 'vscodium', 'idea64', 'pycharm64', 'webstorm64', 'goland64', 'clion64', 'rider64',
+          'explorer', 'nautilus', 'thunar', 'dolphin',
+        ]);
         if (!isDarwin) {
+          if (targetNorm.length >= 2) {
+            const titleSuffix = list.filter(w => {
+              if (titleSuffixExcludedApps.has(normalizeAppName(w.app_name))) return false;
+              const title = String(w.title || '').trim().toLowerCase();
+              if (!title) return false;
+              const sep = /\\s+[-\\u2013\\u2014]\\s+/g;
+              let lastEnd = -1;
+              for (let m; (m = sep.exec(title)) !== null;) lastEnd = m.index + m[0].length;
+              if (lastEnd < 0 || lastEnd >= title.length) return false;
+              const suffix = title.slice(lastEnd).trim();
+              if (!suffix) return false;
+              return suffix === targetLower || normalizeAppName(suffix) === targetNorm;
+            });
+            if (titleSuffix.length) return sortBestWindow(titleSuffix);
+          }
           const titlePartial = list.filter(w => {
             if (!genericWrapperHosts.has(normalizeAppName(w.app_name))) return false;
             const title = String(w.title || '').trim().toLowerCase();
