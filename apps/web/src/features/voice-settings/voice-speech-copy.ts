@@ -90,15 +90,17 @@ export function speechUnavailableMessage(
 }
 
 export function formatSpeechSize(bytes: number, t: Translate): string {
-  const mb = bytes / (1024 * 1024);
-  if (mb >= 1024) {
-    return t(m.sizeGb, { gb: (mb / 1024).toFixed(1) });
-  }
+  const kb = Math.max(1, Math.round(bytes / 1024));
   // On a slow link the first megabyte and the speed stay below 1 MB.
-  if (mb < 1) {
-    return t(m.sizeKb, { kb: Math.max(1, Math.round(bytes / 1024)) });
+  if (kb < 1024) {
+    return t(m.sizeKb, { kb });
   }
-  return t(m.sizeMb, { mb: Math.round(mb) });
+  const mb = bytes / (1024 * 1024);
+  const roundedMb = Math.round(mb);
+  if (roundedMb < 1024) {
+    return t(m.sizeMb, { mb: roundedMb });
+  }
+  return t(m.sizeGb, { gb: (mb / 1024).toFixed(1) });
 }
 
 export function formatSpeechDownloadPercent(

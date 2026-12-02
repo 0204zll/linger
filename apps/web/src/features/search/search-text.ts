@@ -50,13 +50,13 @@ export function relativeTimeLabel(
   const minute = 60_000;
   if (elapsed < minute) return t(m.ageNow);
   if (elapsed < 60 * minute) {
-    return t(m.ageMinutes, { value: Math.round(elapsed / minute) });
+    return t(m.ageMinutes, { value: Math.floor(elapsed / minute) });
   }
   if (elapsed < 24 * 60 * minute) {
-    return t(m.ageHours, { value: Math.round(elapsed / (60 * minute)) });
+    return t(m.ageHours, { value: Math.floor(elapsed / (60 * minute)) });
   }
   if (elapsed < 7 * 24 * 60 * minute) {
-    return t(m.ageDays, { value: Math.round(elapsed / (24 * 60 * minute)) });
+    return t(m.ageDays, { value: Math.floor(elapsed / (24 * 60 * minute)) });
   }
   return new Date(time).toLocaleDateString(formatLocale(), {
     day: "numeric",

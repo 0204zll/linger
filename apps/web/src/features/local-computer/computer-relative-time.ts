@@ -18,15 +18,15 @@ function relativeFormat(locale: string) {
  */
 export function relativeTime(value: string, translation?: Translation) {
   const format = relativeFormat(formatLocale(translation?.language ?? "en"));
-  const seconds = Math.round((new Date(value).getTime() - Date.now()) / 1_000);
+  const diffMs = new Date(value).getTime() - Date.now();
+  const absMs = Math.abs(diffMs);
   const units: [Intl.RelativeTimeFormatUnit, number][] = [
-    ["day", 86_400],
-    ["hour", 3_600],
-    ["minute", 60],
+    ["day", 86_400_000],
+    ["hour", 3_600_000],
+    ["minute", 60_000],
   ];
   for (const [unit, size] of units) {
-    if (Math.abs(seconds) >= size)
-      return format.format(Math.round(seconds / size), unit);
+    if (absMs >= size) return format.format(Math.trunc(diffMs / size), unit);
   }
   return translation
     ? translation.t(commonMessages.justNow)
