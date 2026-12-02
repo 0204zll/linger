@@ -2,15 +2,15 @@
   "platform": "linux",
   "arch": "x64",
   "localmodelsTool": {
-    "url": "https://d2ikbbcl3j6jz9.cloudfront.net/cli/localmodels/0.1.0.dev102/linux-x64.tgz",
+    "url": "https://d2ikbbcl3j6jz9.cloudfront.net/cli/localmodels/0.1.0.dev103/linux-x64.tgz",
     "mirrors": [
-      "https://registry.npmjs.org/@simplexai/localmodels-linux-x64/-/localmodels-linux-x64-0.1.0-dev.102.tgz",
-      "https://cdn.npmmirror.com/packages/@simplexai/localmodels-linux-x64/0.1.0-dev.102/localmodels-linux-x64-0.1.0-dev.102.tgz"
+      "https://registry.npmjs.org/@simplexai/localmodels-linux-x64/-/localmodels-linux-x64-0.1.0-dev.103.tgz",
+      "https://cdn.npmmirror.com/packages/@simplexai/localmodels-linux-x64/0.1.0-dev.103/localmodels-linux-x64-0.1.0-dev.103.tgz"
     ],
-    "sha256": "19fb31330b2fbc4a9ab4d011ea20d006b0cf95d03e4e5c92327c67c6f50e6626",
-    "bytes": 20958887,
-    "sourceCommit": "d4c3de858b2de935d7899649c74b094f215388f2",
-    "manifestSha256": "cbe14aaae62fda5a3f4281c44ef7cf169f4232f60b0089d35e2e7824bb23b531",
+    "sha256": "4af03006ec7b615bb2ec83bef7205e6c88d294d4b83a5fce07bfb4e64aeae722",
+    "bytes": 21072063,
+    "sourceCommit": "7a33f605710189af01669f4d943522816b357971",
+    "manifestSha256": "a3a152d20aa33682b4934b0cf6419b71a5096d6a29c853d612793baed9f4c304",
     "runtimeVersions": {
       "claude": "2.1.326",
       "codex": "0.171.0",
