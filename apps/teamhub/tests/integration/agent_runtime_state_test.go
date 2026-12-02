@@ -452,11 +452,6 @@ func TestAgentRuntimeDeletesContextWithLocalRunInputs(t *testing.T) {
 	if relationCount != 1 {
 		t.Fatalf("Local Run input relations after stale deletion=%d, want 1", relationCount)
 	}
-	if _, err := env.pool.Exec(t.Context(), `
-		UPDATE agent_registrations SET status='revoked'
-		WHERE agent_management_id=$1`, testRuntimeAgentID); err != nil {
-		t.Fatalf("revoke Agent registration before Context cleanup: %v", err)
-	}
 
 	request := agentruntimestate.DeleteContextInput{ContextKey: alter.Context.ContextKey,
 		ExpectedRevision: current.StateRevision,
