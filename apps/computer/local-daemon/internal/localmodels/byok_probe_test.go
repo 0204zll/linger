@@ -246,6 +246,114 @@ func TestProbeByokUpstreamAndListModelsProtocols(t *testing.T) {
 	}
 }
 
+func TestProbeByokUpstreamSurfacesSanitizedUpstreamErrorDetail(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		status         int
+		body           string
+		apiKey         string
+		wantCode       string
+		wantContain    string
+		wantNotContain string
+	}{
+		{
+			name:        "429 insufficient quota JSON error",
+			status:      http.StatusTooManyRequests,
+			body:        `{"error":{"message":"You have no credits remaining.","type":"insufficient_quota"}}`,
+			apiKey:      "sk-good",
+			wantCode:    "BYOK_UPSTREAM_REJECTED",
+			wantContain: "returned HTTP 429: You have no credits remaining.",
+		},
+		{
+			name:        "400 unsupported parameter JSON error",
+			status:      http.StatusBadRequest,
+			body:        `{"error":{"message":"Unsupported parameter: 'max_tokens'"}}`,
+			apiKey:      "sk-good",
+			wantCode:    "BYOK_UPSTREAM_REJECTED",
+			wantContain: "returned HTTP 400: Unsupported parameter: 'max_tokens'",
+		},
+		{
+			name:        "400 string error field",
+			status:      http.StatusBadRequest,
+			body:        `{"error":"model not loaded"}`,
+			apiKey:      "sk-good",
+			wantCode:    "BYOK_UPSTREAM_REJECTED",
+			wantContain: "returned HTTP 400: model not loaded",
+		},
+		{
+			name:        "400 top-level detail field",
+			status:      http.StatusBadRequest,
+			body:        `{"detail":"invalid request payload"}`,
+			apiKey:      "sk-good",
+			wantCode:    "BYOK_UPSTREAM_REJECTED",
+			wantContain: "returned HTTP 400: invalid request payload",
+		},
+		{
+			name:           "401 echoes submitted api key and gets redacted",
+			status:         http.StatusUnauthorized,
+			body:           `{"error":{"message":"Incorrect API key provided: sk-secret-echo-12345."}}`,
+			apiKey:         "sk-secret-echo-12345",
+			wantCode:       "BYOK_AUTH_FAILED",
+			wantContain:    "rejected the API key (HTTP 401): Incorrect API key provided:",
+			wantNotContain: "sk-secret-echo-12345",
+		},
+		{
+			name:        "404 with upstream message replaces generic fallback",
+			status:      http.StatusNotFound,
+			body:        `{"error":{"message":"The model 'gpt-nope' does not exist"}}`,
+			apiKey:      "sk-good",
+			wantCode:    "BYOK_NOT_FOUND",
+			wantContain: "returned HTTP 404: The model 'gpt-nope' does not exist",
+		},
+		{
+			name:        "404 with empty body keeps generic fallback",
+			status:      http.StatusNotFound,
+			body:        "",
+			apiKey:      "sk-good",
+			wantCode:    "BYOK_NOT_FOUND",
+			wantContain: "returned HTTP 404: the address or the model was not found.",
+		},
+		{
+			name:           "502 HTML body is ignored",
+			status:         http.StatusBadGateway,
+			body:           "<html><body>502 Bad Gateway</body></html>",
+			apiKey:         "sk-good",
+			wantCode:       "BYOK_UPSTREAM_REJECTED",
+			wantContain:    "returned HTTP 502.",
+			wantNotContain: "<html>",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+
+			ep, err := ResolveByokEndpoint(t.TempDir(), &wire.ByokConfigInput{
+				BaseURL: srv.URL, Path: "/v1", Endpoint: "/chat/completions", Protocol: "openai-chat", APIKey: tc.apiKey, ModelID: "alpha",
+			}, true, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = ProbeByokUpstream(t.Context(), srv.Client(), ep)
+			var msErr *ModelSourceError
+			if !errors.As(err, &msErr) {
+				t.Fatalf("err = %v, want *ModelSourceError", err)
+			}
+			if msErr.Code != tc.wantCode {
+				t.Fatalf("code = %q, want %q (message=%q)", msErr.Code, tc.wantCode, msErr.Message)
+			}
+			if !strings.Contains(msErr.Message, tc.wantContain) {
+				t.Fatalf("message = %q, want substring %q", msErr.Message, tc.wantContain)
+			}
+			if tc.wantNotContain != "" && strings.Contains(msErr.Message, tc.wantNotContain) {
+				t.Fatalf("message = %q, must not contain %q", msErr.Message, tc.wantNotContain)
+			}
+		})
+	}
+}
+
 func TestEscapePiConfigLiteralPreventsCommandAndEnvExpansion(t *testing.T) {
 	for _, tc := range []struct {
 		in, want string

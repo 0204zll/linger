@@ -482,7 +482,9 @@ refreshed library snapshot without falling back to another loaded model
 - **BYOK mode**: unified on Linger's bundled Pi (`runtime: "pi"`; legacy
   `claude`/`codex` BYOK requests and persisted state normalize transparently to
   `pi`). `byok_probe.go` validates URL/path/protocol/key, probes the configured
-  endpoint (`check`), lists `<baseUrl><path>/models` (`models`), and persists
+  endpoint (`check`, sending only protocol-required fields and surfacing
+  sanitized upstream JSON error details on non-2xx responses), lists
+  `<baseUrl><path>/models` (`models`), and persists
   `<state>/byok.json` via `privatefs`. Standard OpenAI Chat Completions,
   OpenAI Responses, and Anthropic Messages (`/v1/messages`) endpoints wire
   directly into the unified `<state>/pi-home/.pi/agent/models.json` alongside
