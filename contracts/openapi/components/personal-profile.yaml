@@ -64,12 +64,18 @@ components:
           maxItems: 20
           items:
             $ref: "#/components/schemas/PersonalProfilePoint"
+    PersonalProfileTimelineEntryKind:
+      type: string
+      enum: [employment, education]
+      description: Whether a timeline entry represents formal employment (jobs, internships, founding or running a company, faculty or research appointments, or ongoing consulting/independent practice — never individual papers, projects, or conference reviewing/submissions) or education (schools, degrees, academic programs).
     PersonalProfileTimelineEntry:
       type: object
       additionalProperties: false
-      description: One education or work entry; period and organization are required, and an empty place, role or description means the value is unknown.
+      description: One employment or education entry; period and organization are required, and an empty place, role or description means the value is unknown.
       required: [period, organization, place, role, description, details]
       properties:
+        kind:
+          $ref: "#/components/schemas/PersonalProfileTimelineEntryKind"
         period:
           type: string
           minLength: 1

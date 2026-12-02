@@ -30,6 +30,9 @@ const (
 	// mailSyncSweepInterval enqueues the nightly mail syncs once their time has
 	// passed, and catches up after a TeamHub that was down then starts.
 	mailSyncSweepInterval = 10 * time.Minute
+	// timelineBackfillSweepInterval enqueues legacy untyped Profile timeline
+	// backfills for online AnotherMe Computers.
+	timelineBackfillSweepInterval = 10 * time.Minute
 	// scheduleRepairInterval re-enqueues schedule occurrences that a lost job
 	// left overdue. Pending jobs dedupe, so most sweeps enqueue nothing.
 	scheduleRepairInterval = 5 * time.Minute
@@ -69,6 +72,7 @@ type (
 	connectionAuthReconcileArgs  struct{}
 	connectionReconcileSweepArgs struct{}
 	mailSyncSweepArgs            struct{}
+	timelineBackfillSweepArgs    struct{}
 	retentionArgs                struct{}
 )
 
@@ -97,6 +101,11 @@ func (connectionReconcileSweepArgs) InsertOpts() river.InsertOpts { return maint
 
 func (mailSyncSweepArgs) Kind() string                 { return "external.mail_sync_sweep" }
 func (mailSyncSweepArgs) InsertOpts() river.InsertOpts { return maintenanceInsertOpts }
+
+func (timelineBackfillSweepArgs) Kind() string {
+	return "personal_profile.timeline_backfill_sweep"
+}
+func (timelineBackfillSweepArgs) InsertOpts() river.InsertOpts { return maintenanceInsertOpts }
 
 func (retentionArgs) Kind() string                 { return "maintenance.retention" }
 func (retentionArgs) InsertOpts() river.InsertOpts { return maintenanceInsertOpts }
@@ -228,5 +237,15 @@ func (a *App) connectedAppSweeps(workers *river.Workers) []*river.PeriodicJob {
 		sweepSchedule[connectionAuthReconcileArgs](connectionAuthReconcileInterval),
 		sweepSchedule[connectionReconcileSweepArgs](connectionReconcileSweepInterval),
 		sweepSchedule[mailSyncSweepArgs](mailSyncSweepInterval),
+	}
+}
+
+// personalProfileSweepJobs registers the legacy Profile timeline backfill sweep.
+func (a *App) personalProfileSweepJobs(workers *river.Workers) []*river.PeriodicJob {
+	addSweepWorker[timelineBackfillSweepArgs](workers, func(ctx context.Context) error {
+		return a.personalProfile.EnqueuePendingTimelineBackfills(ctx)
+	})
+	return []*river.PeriodicJob{
+		sweepSchedule[timelineBackfillSweepArgs](timelineBackfillSweepInterval),
 	}
 }

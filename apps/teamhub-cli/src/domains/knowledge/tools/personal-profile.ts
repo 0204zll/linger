@@ -32,8 +32,14 @@ const profileModule = z
   .object(moduleShape)
   .strict()
   .describe("One module; needs an overview or at least one point.");
+const timelineEntryKind = z
+  .enum(["employment", "education"])
+  .describe(
+    "Entry category: employment (formal work positions: jobs, internships, founding, faculty or research appointments, or ongoing consulting — never standalone papers, projects, or conference reviewing/submissions) or education (school, degree, program).",
+  );
 const timelineEntry = z
   .object({
+    kind: timelineEntryKind.optional(),
     period: z
       .string()
       .min(1)
@@ -58,7 +64,7 @@ const timelineEntry = z
       .describe("Up to three supported details."),
   })
   .strict()
-  .describe("One education or work entry.");
+  .describe("One employment or education entry.");
 export const personalProfileDocumentSchema = z
   .object({
     name: z.string().min(1).max(200).describe("The subject's name."),
@@ -68,7 +74,7 @@ export const personalProfileDocumentSchema = z
         timeline: z
           .array(timelineEntry)
           .max(40)
-          .describe("Education and work, oldest first."),
+          .describe("Employment and education, newest first."),
       })
       .strict()
       .describe("Background; needs an overview, a point or a timeline entry."),

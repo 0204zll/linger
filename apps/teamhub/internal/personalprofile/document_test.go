@@ -73,6 +73,34 @@ Short sentences.`
 	}
 }
 
+func TestRenderProfileMarkdownSplitsEmploymentAndEducation(t *testing.T) {
+	doc := testDocument()
+	doc.Background.Timeline = []TimelineEntry{
+		{Kind: TimelineKindEmployment, Period: "2019–Present", Organization: "Acme", Role: "Design lead"},
+		{Kind: "work", Period: "2018", Organization: "Studio", Description: "Freelance work."},
+		{Kind: TimelineKindEducation, Period: "2014–2018", Organization: "Tongji University", Place: "Shanghai", Role: "BA, Industrial Design"},
+	}
+	normalized, err := NormalizeDocument(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if normalized.Background.Timeline[1].Kind != TimelineKindEmployment {
+		t.Fatalf("expected work alias to normalize to employment, got %q", normalized.Background.Timeline[1].Kind)
+	}
+	got := renderProfileMarkdown(normalized)
+	for _, want := range []string{
+		"\n### Employment\n\n- 2019–Present · Acme\n  Design lead\n- 2018 · Studio\n  Freelance work.\n",
+		"\n### Education\n\n- 2014–2018 · Tongji University · Shanghai\n  BA, Industrial Design\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing section %q in:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "### Timeline") {
+		t.Fatalf("unexpected untyped timeline heading in:\n%s", got)
+	}
+}
+
 func TestNormalizeDocumentTrimsAndCanonicalizes(t *testing.T) {
 	doc := testDocument()
 	doc.Name = "  \u9879\u76ee Lin  "
@@ -112,6 +140,7 @@ func TestNormalizeDocumentRejectsInvalidFields(t *testing.T) {
 			}
 		}, DocumentInvalid, "background.timeline"},
 		{"too many details", func(d *Document) { d.Background.Timeline[1].Details = []string{"a", "b", "c", "d"} }, DocumentInvalid, "background.timeline[1].details"},
+		{"invalid timeline kind", func(d *Document) { d.Background.Timeline[0].Kind = "hobby" }, DocumentInvalid, "background.timeline[0].kind"},
 		{"invalid utf8", func(d *Document) { d.WritingStyle.Overview = "\xff" }, DocumentInvalid, "writing_style.overview"},
 		{"oversized render", func(d *Document) {
 			d.Background.Points = nil

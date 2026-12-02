@@ -25,6 +25,13 @@
 
 - The Wiki landing shows its page title. An empty, idle Profile offers Add source once the source list confirms there are no connected accounts or accounts needing reconnection. The action opens the same picker as the Sources row.
 
-- Profile timeline upper bounds such as `≤2020` display as `–2020`. Keep the
-  stored period and editor Markdown intact so the source's date certainty is
-  retained. Sorting uses the stored period.
+- Profile timeline renders newest first (ongoing `Present` entries first, then
+  finished entries from most recent to oldest) in a Swiss editorial two-column
+  grid. When entries carry a structured `kind` (`employment` / `education`),
+  `Employment` and `Education` render as separate ruled sections (only showing
+  sections that have entries); legacy untyped timelines render as one unheaded
+  list without guessing categories from text. Upper bounds (`≤` / `<=`) are
+  stripped on display (`≤2020` / `<=2020` / `–≤2020` → `–2020`, `2019–≤2024` →
+  `2019–2024`) while keeping the stored period and editor Markdown intact so
+  date certainty is retained. Sorting uses the stored period, treating
+  standalone upper bounds as end years.

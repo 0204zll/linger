@@ -862,6 +862,9 @@ func (a *App) startJobs(ctx context.Context, runs func(Worker) bool) error {
 	}
 	if runs(PersonalProfileJobs) {
 		personalprofile.AddJobWorkers(riverWorkers, a.personalProfile)
+		if a.personalProfile.HasTimelineBackfiller() {
+			features.schedule(a.personalProfileSweepJobs(riverWorkers)...)
+		}
 	}
 	if runs(ReminderJobs) {
 		reminder.AddJobWorkers(riverWorkers, a.reminders, nil, a.logger)

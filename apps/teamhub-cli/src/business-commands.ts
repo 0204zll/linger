@@ -1431,6 +1431,7 @@ const personalProfileWrite = definition(
     notes: [
       ownerNote,
       "Run personal-profile show first, edit its profile JSON, write the complete document, and pass its revision_id as --base-revision.",
+      'Set kind ("employment" or "education") on every background.timeline entry, including entries kept from an older baseline. Keep only formal employment positions and education: fold notable papers or projects into the parent employer details and omit conference reviewing or submissions.',
       "TeamHub validates the document and renders its Markdown; profile_document_invalid and profile_module_empty name the rejected field.",
       "A profile_revision_conflict means the Profile changed since you read it: show it again, merge, and write again.",
     ],

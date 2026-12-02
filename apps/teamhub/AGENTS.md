@@ -579,3 +579,10 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   header, and defers River background workers until the fence file is cleared so
   pre-commit rollbacks can restore a consistent database snapshot with zero
   lost writes.
+- Temporary legacy Personal Profile timeline backfill
+  (`internal/personalprofile/timeline_backfill.go`) runs a 10-minute sweep over
+  online Another Me owners whose current revision has untyped timeline entries
+  (excluding human-edited `human-edit-v1` revisions), classifies each entry by
+  immutable input index (`keep`/`remove`/`defer`), reconstructs kept entries
+  verbatim in Go, and publishes via revision CAS without enqueueing a new
+  `personal_profile.memory_sync` job.

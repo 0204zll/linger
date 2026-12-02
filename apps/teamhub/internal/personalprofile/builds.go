@@ -14,17 +14,29 @@ const BuildWindow = 30 * time.Minute
 
 // StartBuild records that an Agent has started writing the Human's Profile, so
 // the Profile page can say so. A build already in progress keeps its start and
-// gets a fresh window; the next revision ends it.
+// gets a fresh window; the next revision ends it. Acquiring the per-owner
+// profile advisory lock serializes build start against silent backfill commits.
 func (s *Service) StartBuild(ctx context.Context, tenantID, ownerActorID string) (time.Time, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('user-profile|' || $1 || '|' || $2,0))`, tenantID, ownerActorID); err != nil {
+		return time.Time{}, err
+	}
 	var startedAt time.Time
-	err := s.pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		INSERT INTO personal_profile_builds(tenant_id,owner_actor_id,expires_at)
 		VALUES($1,$2,clock_timestamp()+make_interval(secs => $3))
 		ON CONFLICT (tenant_id,owner_actor_id) DO UPDATE SET
 			started_at=CASE WHEN personal_profile_builds.expires_at>clock_timestamp() THEN personal_profile_builds.started_at ELSE clock_timestamp() END,
 			expires_at=clock_timestamp()+make_interval(secs => $3)
 		RETURNING started_at`, tenantID, ownerActorID, BuildWindow.Seconds()).Scan(&startedAt)
-	return startedAt, err
+	if err != nil {
+		return time.Time{}, err
+	}
+	return startedAt, tx.Commit(ctx)
 }
 
 // buildingSince is when the Profile currently being written started: an

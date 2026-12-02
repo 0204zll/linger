@@ -190,34 +190,56 @@
   line-height: 1.5;
 }
 
-/* Background timeline: a thin rail with one dot per entry. */
-/* Background timeline: a résumé grid. The period sits in its own column on the
-   organization's line; every line inside an entry keeps one 24px pitch, and
-   hierarchy comes from weight, size and the two text colors only. */
-.wiki-profile-timeline {
+/* Background timeline: a Swiss editorial résumé grid. Employment and Education
+   render as separate ruled sections when typed; each row pairs a tabular
+   period column with its organization, role, summary, and highlights, separated
+   by subtle horizontal hairlines. */
+.wiki-profile-timeline-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
   margin: 20px 0 8px;
+}
+
+.wiki-profile-timeline-heading {
+  margin: 0 0 2px;
+  padding-bottom: 6px;
+  border-bottom: 1.5px solid
+    color-mix(in srgb, var(--app-link) 62%, var(--app-ink));
+  color: color-mix(in srgb, var(--app-link) 72%, var(--app-ink));
+  font-size: 17.5px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.35;
+}
+
+.wiki-profile-timeline {
+  margin: 0;
   padding: 0;
   list-style: none;
 }
 
 .wiki-profile-timeline-entry {
   display: grid;
-  grid-template-columns: 104px minmax(0, 1fr);
+  grid-template-columns: 108px minmax(0, 1fr);
   column-gap: 20px;
-  padding: 16px 0;
+  padding: 14px 0;
+  border-bottom: 1px solid hsl(var(--town-border) / 0.6);
 }
 
-.wiki-profile-timeline-entry:first-child {
+.wiki-profile-timeline-group:not(:has(> .wiki-profile-timeline-heading))
+  .wiki-profile-timeline-entry:first-child {
   padding-top: 0;
 }
 
 .wiki-profile-timeline-entry:last-child {
   padding-bottom: 0;
+  border-bottom: none;
 }
 
 .wiki-profile-timeline-period {
   color: var(--app-muted);
-  font-size: 15px;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
   line-height: 24px;
   white-space: nowrap;

@@ -237,7 +237,7 @@ describe("Wiki directory", () => {
     expect(content).toHaveTextContent("# Not a heading *or emphasis*");
     expect(content).toHaveTextContent("Runs research at Northstar.");
   });
-  it("renders the Background overview, then its timeline oldest first", async () => {
+  it("renders the Background overview, then its timeline newest first", async () => {
     const place = "\u676d\u5dde";
     await setup(
       "/t/tenant-northstar/library/wiki/profile",
@@ -246,6 +246,14 @@ describe("Wiki directory", () => {
           overview: "Avery leads research.",
           points: [],
           timeline: [
+            {
+              period: "2019.06–2020.01",
+              organization: "Example Lab",
+              place: "",
+              role: "",
+              description: "Built screening models.",
+              details: [],
+            },
             {
               period: "2026.02–Present",
               organization: "Example Co",
@@ -256,14 +264,6 @@ describe("Wiki directory", () => {
                 "Owns the voice assistant launch.",
                 "Works with the agent team.",
               ],
-            },
-            {
-              period: "2019.06–2020.01",
-              organization: "Example Lab",
-              place: "",
-              role: "",
-              description: "Built screening models.",
-              details: [],
             },
           ],
         },
@@ -278,8 +278,8 @@ describe("Wiki directory", () => {
       ...timeline.querySelectorAll(".wiki-profile-timeline-entry"),
     ].map((entry) => entry.textContent);
     expect(entries).toEqual([
-      "2019.06–2020.01Example LabBuilt screening models.",
       `2026.02–PresentExample Co · ${place}Product ManagerLeads the voice product.Owns the voice assistant launch.Works with the agent team.`,
+      "2019.06–2020.01Example LabBuilt screening models.",
     ]);
     const overview = within(content).getByText("Avery leads research.");
     expect(
@@ -287,7 +287,7 @@ describe("Wiki directory", () => {
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
   });
-  it("displays upper-bound periods with a dash and preserves their years", async () => {
+  it("strips upper-bound markers across standalone and ranged periods while sorting newest first", async () => {
     const entry = (period: string, organization: string) => ({
       period,
       organization,
@@ -303,9 +303,16 @@ describe("Wiki directory", () => {
           overview: "Avery leads research.",
           points: [],
           timeline: [
+            entry("Undated", "Undated Org"),
             entry("2020", "Example Co"),
             entry("\u22642020", "Example Lab"),
+            entry("<=2020", "Second Lab"),
+            entry("\u2013\u22642020", "Third Lab"),
+            entry("2019\u2013\u22642024", "Research Org"),
+            entry("\u20132024", "Recent Lab"),
+            entry("2019\u2013Present", "Earlier Current"),
             entry("\u20132018", "Example University"),
+            entry("2021\u2013Present", "Dated Current"),
             entry("Present", "Current Co"),
           ],
         },
@@ -321,11 +328,134 @@ describe("Wiki directory", () => {
       ...timeline.querySelectorAll(".wiki-profile-timeline-entry"),
     ].map((item) => item.textContent);
     expect(entries).toEqual([
-      "\u20132018Example University",
-      "\u20132020Example Lab",
-      "2020Example Co",
       "PresentCurrent Co",
+      "2021\u2013PresentDated Current",
+      "2019\u2013PresentEarlier Current",
+      "\u20132024Recent Lab",
+      "2019\u20132024Research Org",
+      "2020Example Co",
+      "\u20132020Example Lab",
+      "\u20132020Second Lab",
+      "\u20132020Third Lab",
+      "\u20132018Example University",
+      "UndatedUndated Org",
     ]);
+  });
+  it("separates Employment and Education sections newest first when entries carry kind", async () => {
+    const entry = (
+      kind: "employment" | "education",
+      period: string,
+      organization: string,
+    ) => ({
+      kind,
+      period,
+      organization,
+      place: "",
+      role: "",
+      description: "",
+      details: [],
+    });
+    await setup(
+      "/t/tenant-northstar/library/wiki/profile",
+      profileDocument({
+        background: {
+          overview: "Avery leads research.",
+          points: [],
+          timeline: [
+            entry("education", "2011\u20132015", "Zhejiang University"),
+            entry("employment", "2019\u2013\u22642024", "Research Org"),
+            entry("employment", "Present", "Simplex AI"),
+            entry("education", "2015\u20132019", "HKUST"),
+            entry("employment", "\u20132024", "DeepSeek"),
+          ],
+        },
+      }),
+    );
+    const content = await screen.findByRole("article", {
+      name: "Profile content",
+    });
+    const employmentList = await within(content).findByRole("list", {
+      name: "Employment",
+    });
+    const educationList = within(content).getByRole("list", {
+      name: "Education",
+    });
+    expect(
+      employmentList.compareDocumentPosition(educationList) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      [...employmentList.querySelectorAll(".wiki-profile-timeline-entry")].map(
+        (item) => item.textContent,
+      ),
+    ).toEqual([
+      "PresentSimplex AI",
+      "\u20132024DeepSeek",
+      "2019\u20132024Research Org",
+    ]);
+    expect(
+      [...educationList.querySelectorAll(".wiki-profile-timeline-entry")].map(
+        (item) => item.textContent,
+      ),
+    ).toEqual(["2015\u20132019HKUST", "2011\u20132015Zhejiang University"]);
+  });
+  it("renders only the populated section when a typed timeline has only Employment", async () => {
+    await setup(
+      "/t/tenant-northstar/library/wiki/profile",
+      profileDocument({
+        background: {
+          overview: "Avery leads research.",
+          points: [],
+          timeline: [
+            {
+              kind: "employment",
+              period: "Present",
+              organization: "Simplex AI",
+              place: "",
+              role: "Founder",
+              description: "",
+              details: [],
+            },
+          ],
+        },
+      }),
+    );
+    const content = await screen.findByRole("article", {
+      name: "Profile content",
+    });
+    expect(
+      await within(content).findByRole("heading", { name: "Employment" }),
+    ).toBeVisible();
+    expect(
+      within(content).queryByRole("heading", { name: "Education" }),
+    ).toBeNull();
+  });
+  it("normalizes all upper-bound period variants for timeline display", async () => {
+    const { formatTimelinePeriod } = await import("./wiki-profile-timeline");
+    for (const [stored, displayed] of [
+      ["\u22642020", "\u20132020"],
+      [" \u2264 2020 ", "\u20132020"],
+      ["<=2020", "\u20132020"],
+      ["\u22662020", "\u20132020"],
+      ["\u2013\u22642020", "\u20132020"],
+      ["-<= 2020", "\u20132020"],
+      ["\u22642020.05", "\u20132020.05"],
+      ["\u22642020-05", "\u20132020-05"],
+      ["\u22642020-05-12", "\u20132020-05-12"],
+      ["2019\u2013\u22642024", "2019\u20132024"],
+      ["2019 - <= 2024", "2019\u20132024"],
+      ["2019.06\u2013\u22642024.01", "2019.06\u20132024.01"],
+      ["\u22642019\u20132024", "2019\u20132024"],
+      ["\u22642019\u2013\u22642024", "2019\u20132024"],
+      ["\u22642019-2024", "2019-2024"],
+      ["\u22642019\u2013Present", "2019\u2013Present"],
+      ["2019\u20132024", "2019\u20132024"],
+      ["\u20132018", "\u20132018"],
+      ["2020", "2020"],
+      ["Present", "Present"],
+    ] as const) {
+      expect(formatTimelinePeriod(stored)).toBe(displayed);
+    }
   });
   it("says the Profile is being written while an Agent builds it", async () => {
     await setup(

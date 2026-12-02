@@ -1780,8 +1780,14 @@ export interface components {
       text: string;
       items: string[];
     };
-    /** @description One education or work entry; period and organization are required, and an empty place, role or description means the value is unknown. */
+    /**
+     * @description Whether a timeline entry represents formal employment (jobs, internships, founding or running a company, faculty or research appointments, or ongoing consulting/independent practice — never individual papers, projects, or conference reviewing/submissions) or education (schools, degrees, academic programs).
+     * @enum {string}
+     */
+    PersonalProfileTimelineEntryKind: "employment" | "education";
+    /** @description One employment or education entry; period and organization are required, and an empty place, role or description means the value is unknown. */
     PersonalProfileTimelineEntry: {
+      kind?: components["schemas"]["PersonalProfileTimelineEntryKind"];
       period: string;
       organization: string;
       place: string;

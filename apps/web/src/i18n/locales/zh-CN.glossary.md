@@ -167,6 +167,7 @@ elsewhere.
 | Tab (in a browser)            | 标签页                     |                                                   |
 | Sources (of the Profile)      | 来源                       | What Another Me reads to write the Profile.       |
 | Timeline                      | 时间线                     | A Wiki collection, and a list of periods.         |
+| Employment / Education        | 工作经历 / 教育背景        | Sections of the Profile Background timeline.      |
 | Projects / Topics             | 项目 / 主题                | Wiki collections.                                 |
 | People / Companies            | 人物 / 公司                | Wiki collections.                                 |
 | Daily / Weekly report         | 日报 / 周报                |                                                   |

@@ -595,6 +595,23 @@ describe("owner profile commands", () => {
         reader,
       ),
     ).rejects.toThrow();
+    const withoutKind = {
+      ...personalProfileDocument,
+      background: {
+        ...personalProfileDocument.background,
+        timeline: personalProfileDocument.background.timeline.map(
+          ({ kind: _kind, ...rest }) => rest,
+        ),
+      },
+    };
+    expect(
+      (
+        await write.normalize(
+          args({ "--content": JSON.stringify(withoutKind) }),
+          reader,
+        )
+      ).input,
+    ).toEqual({ profile: withoutKind });
     expect(
       (await command("personal-profile show").normalize(args(), reader)).input,
     ).toEqual({});

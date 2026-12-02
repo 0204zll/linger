@@ -40,12 +40,23 @@ type Point struct {
 	Title string   `json:"title"`
 }
 
-// TimelineEntry keeps the generated contract's field order so the app layer
-// can convert it directly. Period and Organization are required; an empty
-// Place, Role or Description means the value is unknown.
+// Timeline entry kinds separate employment history from education history.
+const (
+	// TimelineKindEmployment marks a formal work position such as a job,
+	// internship, founding role, faculty or research appointment, or ongoing
+	// consulting or independent practice.
+	TimelineKindEmployment = "employment"
+	// TimelineKindEducation marks a school, degree, or academic program entry.
+	TimelineKindEducation = "education"
+)
+
+// TimelineEntry represents one employment or education entry. Period and
+// Organization are required; an empty Kind, Place, Role or Description means
+// the value is unknown.
 type TimelineEntry struct {
 	Description  string   `json:"description"`
 	Details      []string `json:"details"`
+	Kind         string   `json:"kind,omitempty"`
 	Organization string   `json:"organization"`
 	Period       string   `json:"period"`
 	Place        string   `json:"place"`
@@ -87,6 +98,8 @@ const (
 const (
 	headingBackground         = "Background"
 	headingTimeline           = "Timeline"
+	headingEmployment         = "Employment"
+	headingEducation          = "Education"
 	headingCommunicationStyle = "Communication Style"
 	headingWorkingStyle       = "Working Style"
 	headingPreferences        = "Preferences"
@@ -203,7 +216,16 @@ func (v *documentValidator) timeline(field string, values []TimelineEntry) []Tim
 	out := make([]TimelineEntry, 0, len(values))
 	for i, value := range values {
 		path := fmt.Sprintf("%s[%d]", field, i)
+		kind := strings.ToLower(strings.TrimSpace(value.Kind))
+		switch kind {
+		case "", TimelineKindEmployment, TimelineKindEducation:
+		case "work":
+			kind = TimelineKindEmployment
+		default:
+			v.fail(DocumentInvalid, path+".kind")
+		}
 		out = append(out, TimelineEntry{
+			Kind:         kind,
 			Period:       v.line(path+".period", value.Period, 1, 100),
 			Organization: v.line(path+".organization", value.Organization, 1, 200),
 			Place:        v.line(path+".place", value.Place, 0, 200),
@@ -231,27 +253,20 @@ func renderProfileMarkdown(doc Document) string {
 	b.WriteString("\n## " + headingBackground + "\n")
 	writeParagraph(&b, doc.Background.Overview)
 	if len(doc.Background.Timeline) > 0 {
-		b.WriteString("\n### " + headingTimeline + "\n\n")
+		var employment, education, untyped []TimelineEntry
 		for _, entry := range doc.Background.Timeline {
-			first := "- " + entry.Period + " · " + entry.Organization
-			if entry.Place != "" {
-				first += " · " + entry.Place
-			}
-			b.WriteString(first + "\n")
-			second := entry.Role
-			if entry.Description != "" {
-				if second != "" {
-					second += " | "
-				}
-				second += entry.Description
-			}
-			if second != "" {
-				b.WriteString("  " + second + "\n")
-			}
-			for _, detail := range entry.Details {
-				b.WriteString("  - " + detail + "\n")
+			switch entry.Kind {
+			case TimelineKindEmployment:
+				employment = append(employment, entry)
+			case TimelineKindEducation:
+				education = append(education, entry)
+			default:
+				untyped = append(untyped, entry)
 			}
 		}
+		writeTimelineSection(&b, headingEmployment, employment)
+		writeTimelineSection(&b, headingEducation, education)
+		writeTimelineSection(&b, headingTimeline, untyped)
 	}
 	writePoints(&b, doc.Background.Points)
 	for _, section := range []struct {
@@ -268,6 +283,33 @@ func renderProfileMarkdown(doc Document) string {
 		writePoints(&b, section.module.Points)
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+func writeTimelineSection(b *strings.Builder, heading string, entries []TimelineEntry) {
+	if len(entries) == 0 {
+		return
+	}
+	b.WriteString("\n### " + heading + "\n\n")
+	for _, entry := range entries {
+		first := "- " + entry.Period + " · " + entry.Organization
+		if entry.Place != "" {
+			first += " · " + entry.Place
+		}
+		b.WriteString(first + "\n")
+		second := entry.Role
+		if entry.Description != "" {
+			if second != "" {
+				second += " | "
+			}
+			second += entry.Description
+		}
+		if second != "" {
+			b.WriteString("  " + second + "\n")
+		}
+		for _, detail := range entry.Details {
+			b.WriteString("  - " + detail + "\n")
+		}
+	}
 }
 
 func writeParagraph(b *strings.Builder, text string) {
@@ -306,7 +348,8 @@ func documentSchema() map[string]any {
 	point := object(map[string]any{"title": str, "text": str, "items": textList})
 	points := map[string]any{"type": "array", "items": point}
 	module := object(map[string]any{"overview": str, "points": points})
-	entry := object(map[string]any{"period": str, "organization": str, "place": str, "role": str, "description": str, "details": textList})
+	kind := map[string]any{"type": "string", "enum": []string{TimelineKindEmployment, TimelineKindEducation}}
+	entry := object(map[string]any{"kind": kind, "period": str, "organization": str, "place": str, "role": str, "description": str, "details": textList})
 	background := object(map[string]any{"overview": str, "points": points, "timeline": map[string]any{"type": "array", "items": entry}})
 	return object(map[string]any{
 		"name": str, "background": background, "communication_style": module,

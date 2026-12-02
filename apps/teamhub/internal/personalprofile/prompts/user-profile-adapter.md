@@ -73,15 +73,26 @@ heading, so no text field may contain Markdown headings (a line starting with
     lists of accounts or tools, how a fact is supported, and what is not
     established. Writing and communication traits
     belong to their own modules.
-- `background.timeline` merges education and work (employment, internships,
-  research, founding or running a company, and independent projects) into a
-  single list sorted oldest first by the year its period shows (the start
-  year, or the end year when only that is known), even when a baseline or
-  source lists them newest first; in the same year an entry that ends comes
-  before one that starts, and ongoing `Present` entries come last. Include every school and every organization
-  where the subject held a role, current ones included. Several titles in one
-  continuous job are one entry; studying and working at the same place are
-  separate entries. Each entry has:
+- `background.timeline` lists formal employment (jobs, internships, founding
+  or running a company, faculty or research appointments, and ongoing
+  consulting or independent practice) and education (schools, degrees, and
+  academic programs), sorted newest first within each kind: ongoing `Present`
+  entries come first, followed by finished entries from most recent to oldest
+  (even when a baseline or source lists them oldest first). Include every
+  school and every employer or institution where the subject held a position,
+  current ones included. Several titles in one continuous job are one entry;
+  studying and working at the same place are separate entries with their own
+  `kind`. Do not create standalone timeline entries for individual papers,
+  co-authored studies, research projects, products, open-source repositories,
+  or conference and journal service (such as reviewing, submitting papers,
+  talks, or one-off events): fold notable projects or outputs into the parent
+  organization's `details` or `background.overview`, and remove such
+  non-employment entries when updating from an older baseline. Each entry has:
+  - `kind`: `"employment"` for formal work positions (jobs, internships,
+    founding or running a company, faculty or research appointments, and
+    ongoing consulting or independent practice); `"education"` for schools,
+    degrees, and academic programs. Required on every entry, including entries
+    kept from an older baseline that omitted `kind`.
   - `period`: years only, never months or a sentence. A bare year is always
     the start year and a leading dash marks the end year: `2009–2013` when
     both years are known, `2019` when only the start year is known, `–2013`

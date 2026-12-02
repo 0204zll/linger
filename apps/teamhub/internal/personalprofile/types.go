@@ -11,7 +11,12 @@ import (
 )
 
 const (
-	PromptVersion             = "user-profile-v1"
+	// PromptVersion identifies the Personal Profile generation prompt contract.
+	PromptVersion = "user-profile-v1"
+	// HumanEditPromptVersion marks revisions saved directly by the Human in the
+	// Markdown editor so background legacy backfill never overwrites or prunes
+	// manual edits.
+	HumanEditPromptVersion    = "human-edit-v1"
 	MaxSources                = 8
 	MaxFiles                  = 5
 	MaxFileBytes              = 5 << 20
