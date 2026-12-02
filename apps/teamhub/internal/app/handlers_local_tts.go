@@ -117,13 +117,11 @@ func localTtsView(record agentruntimestate.LocalTtsRecord, viewerID string, now 
 	if localComputerOnline(record.Status, record.LastSeenAt, now) {
 		view.Computer.Status = httpapi.LocalModelsComputerOnline
 	}
-	if len(record.Host) > 0 {
-		var host httpapi.LocalModelHost
-		if err := json.Unmarshal(record.Host, &host); err != nil {
-			return httpapi.LocalTtsView{}, err
-		}
-		view.Computer.Host = &host
+	host, err := decodePublicLocalModelHost(record.Host, view.ViewerIsOwner)
+	if err != nil {
+		return httpapi.LocalTtsView{}, err
 	}
+	view.Computer.Host = host
 	if len(record.Snapshot) == 0 {
 		view.Reason = &httpapi.LocalTtsViewUnavailableReason{Code: httpapi.LocalTtsViewNotReported}
 		return view, nil
