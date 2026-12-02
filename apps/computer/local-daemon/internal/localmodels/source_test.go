@@ -673,6 +673,18 @@ func TestResolveRuntimePathsWithBundledRespectsBundledPiVersion(t *testing.T) {
 		}
 	}
 
+	appBundledPi := writeTestExecutable(t, filepath.Join(t.TempDir(), "resources", "cli", "computer-tools", "bin", piName))
+	writeModelSourceJSON(t, stateDir, map[string]any{
+		"schema":        modelSourceSchema,
+		"mode":          "local",
+		"runtime":       "pi",
+		"runtime_paths": map[string]string{"pi": appBundledPi},
+	})
+	got = ResolveRuntimePathsWithBundled(map[string]string{"pi": appBundledPi}, stateDir, "1.5.2", appBundledPi)
+	if got.Configured["pi"] != "" || got.Managed["pi"] != "" {
+		t.Fatalf("app-bundled pi leaked into layers despite bundledPiPaths: %+v", got)
+	}
+
 	userPi := writeTestExecutable(t, filepath.Join(t.TempDir(), piName))
 	writeModelSourceJSON(t, stateDir, map[string]any{
 		"schema":        modelSourceSchema,

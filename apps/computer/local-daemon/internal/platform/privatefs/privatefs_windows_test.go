@@ -3,10 +3,12 @@
 package privatefs
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Microsoft/go-winio"
 	"golang.org/x/sys/windows"
@@ -481,5 +483,43 @@ func TestWindowsEnsureDirSkipsRewriteWhenAlreadyPrivate(t *testing.T) {
 	}
 	if err := CheckPath(dir, "directory", true); err != nil {
 		t.Fatalf("CheckPath after EnsureDir repair: %v", err)
+	}
+}
+
+func TestReplaceFileRetriesTransientSharingErrors(t *testing.T) {
+	origRename := renameFile
+	origDelays := replaceRetryDelay
+	t.Cleanup(func() {
+		renameFile = origRename
+		replaceRetryDelay = origDelays
+	})
+	replaceRetryDelay = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
+
+	attempts := 0
+	renameFile = func(_, _ string) error {
+		attempts++
+		switch attempts {
+		case 1:
+			return &os.LinkError{Op: "rename", Err: windows.ERROR_SHARING_VIOLATION}
+		case 2:
+			return &os.LinkError{Op: "rename", Err: windows.ERROR_ACCESS_DENIED}
+		default:
+			return nil
+		}
+	}
+	if err := ReplaceFile("a.tmp", "a.json"); err != nil {
+		t.Fatalf("ReplaceFile failed after transient sharing errors: %v", err)
+	}
+	if attempts != 3 {
+		t.Fatalf("attempts = %d, want 3", attempts)
+	}
+
+	attempts = 0
+	renameFile = func(_, _ string) error {
+		attempts++
+		return &os.LinkError{Op: "rename", Err: windows.ERROR_FILE_NOT_FOUND}
+	}
+	if err := ReplaceFile("a.tmp", "a.json"); !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || attempts != 1 {
+		t.Fatalf("non-retryable error: err=%v attempts=%d, want ERROR_FILE_NOT_FOUND in 1 attempt", err, attempts)
 	}
 }

@@ -938,10 +938,16 @@ func TestRuntimeCredentialFilesIncludesAntigravity(t *testing.T) {
 	if winFiles["antigravity"] != wantWin {
 		t.Fatalf("antigravity USERPROFILE credential file = %q, want %q", winFiles["antigravity"], wantWin)
 	}
+	if wantCodex := filepath.Join(userProfile, ".codex", "auth.json"); winFiles["codex"] != wantCodex {
+		t.Fatalf("codex USERPROFILE credential file = %q, want %q", winFiles["codex"], wantCodex)
+	}
+	if wantClaude := filepath.Join(userProfile, ".claude", ".credentials.json"); winFiles["claude"] != wantClaude {
+		t.Fatalf("claude USERPROFILE credential file = %q, want %q", winFiles["claude"], wantClaude)
+	}
 
 	emptyFiles := runtimeCredentialFiles(map[string]string{})
-	if _, ok := emptyFiles["antigravity"]; ok {
-		t.Fatalf("unexpected antigravity credential file when home is empty: %+v", emptyFiles)
+	if len(emptyFiles) != 0 {
+		t.Fatalf("unexpected credential files when home is empty: %+v", emptyFiles)
 	}
 }
 
@@ -1951,6 +1957,72 @@ done
 	if got.Version != "1.5.2" || got.ExecutablePath != canonical(bundledPi) {
 		t.Fatalf("legacy/equal harness (%q, %q) vs bundled 1.5.2: got version=%q exe=%q, want 1.5.2 at %q",
 			harnessLegacyPi, harnessEqualPi, got.Version, got.ExecutablePath, canonical(bundledPi))
+	}
+
+	// 5. A previously persisted app-bundled Pi path in model-source.json or
+	//    configured does not outrank a user's PATH Pi.
+	persistedBundledDoc, err := json.Marshal(map[string]any{
+		"schema":        "localmodels.model-source/v1",
+		"mode":          "local",
+		"runtime":       "pi",
+		"runtime_paths": map[string]string{"pi": bundledPi},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "model-source.json"), persistedBundledDoc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got = discoverPi(map[string]string{"pi": bundledPi}, userBin)
+	if got.Version != "1.6.0" || got.ExecutablePath != canonical(pathPi) {
+		t.Fatalf("persisted bundled pi should not override user PATH 1.6: got version=%q exe=%q, want 1.6.0 at %q",
+			got.Version, got.ExecutablePath, canonical(pathPi))
+	}
+}
+
+func TestDaemonDiscoveryPathsStripsBundledPiEntry(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "runtime", "localmodels", "state")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bundledPi := filepath.Join(root, "resources", "cli", "computer-tools", "bin", "pi")
+	if runtime.GOOS == "windows" {
+		bundledPi += ".exe"
+	}
+	if err := os.MkdirAll(filepath.Dir(bundledPi), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bundledPi, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	overlayDoc, err := json.Marshal(map[string]any{
+		"schema":        "localmodels.model-source/v1",
+		"mode":          "local",
+		"runtime":       "pi",
+		"runtime_paths": map[string]string{"pi": bundledPi},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "model-source.json"), overlayDoc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	toolInstallation := &localtools.Installation{
+		PiEntry:   bundledPi,
+		PiVersion: "1.5.2",
+	}
+	configuredPaths, managedPaths, bundledPaths := daemonDiscoveryPaths(
+		map[string]string{"pi": bundledPi},
+		stateDir,
+		toolInstallation,
+	)
+	if configuredPaths["pi"] != "" || managedPaths["pi"] != "" {
+		t.Fatalf("bundled Pi leaked into configured/managed: configured=%+v managed=%+v", configuredPaths, managedPaths)
+	}
+	if bundledPaths["pi"] != bundledPi {
+		t.Fatalf("bundledPaths[pi] = %q, want %q", bundledPaths["pi"], bundledPi)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -194,7 +195,9 @@ func piWritePrivate(path string, data []byte) error {
 		return err
 	}
 	defer os.Remove(temp)
-	err = file.Chmod(0o600)
+	if runtime.GOOS != "windows" {
+		err = file.Chmod(0o600)
+	}
 	if err == nil {
 		_, err = file.Write(data)
 	}
@@ -207,5 +210,10 @@ func piWritePrivate(path string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(temp, path)
+	if runtime.GOOS == "windows" {
+		if err := privatefs.ProtectFile(temp); err != nil {
+			return err
+		}
+	}
+	return privatefs.ReplaceFile(temp, path)
 }

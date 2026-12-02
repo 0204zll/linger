@@ -854,7 +854,14 @@ func canonicalExecutable(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode().Perm()&0111 == 0 {
+	if runtime.GOOS == "windows" {
+		// Windows Store / MSIX App Execution Aliases report ModeIrregular.
+		if info.IsDir() || (!info.Mode().IsRegular() && info.Mode()&os.ModeIrregular == 0) {
+			return "", os.ErrNotExist
+		}
+		return resolved, nil
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
 		return "", os.ErrNotExist
 	}
 	return resolved, nil

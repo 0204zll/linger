@@ -210,7 +210,8 @@ func lookPath(name string, environment []string) (string, error) {
 			continue
 		}
 		candidate := filepath.Join(directory, name)
-		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
+		// Windows Store / MSIX App Execution Aliases (e.g. pwsh.exe) report ModeIrregular.
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && (info.Mode().IsRegular() || info.Mode()&os.ModeIrregular != 0) {
 			return candidate, nil
 		}
 	}

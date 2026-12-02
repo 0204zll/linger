@@ -72,5 +72,5 @@ func WriteFile(path string, data []byte, exclusive bool) error {
 		// publishes one complete, single-link file or leaves the path absent.
 		return publishExclusive(temp, path)
 	}
-	return os.Rename(temp, path)
+	return ReplaceFile(temp, path)
 }

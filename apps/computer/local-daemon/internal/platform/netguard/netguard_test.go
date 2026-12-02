@@ -55,3 +55,27 @@ func TestFilterDialAddrsHandlesDualStackAndPlainHTTP(t *testing.T) {
 		t.Fatalf("Alibaba IMDS = %v, want ErrDisallowedIP", err)
 	}
 }
+
+func TestPreferIPv4OrdersIPv4AheadOfIPv6PreservingOrder(t *testing.T) {
+	input := []netip.Addr{
+		netip.MustParseAddr("::1"),
+		netip.MustParseAddr("2001:db8::1"),
+		netip.MustParseAddr("127.0.0.1"),
+		netip.MustParseAddr("10.0.0.2"),
+	}
+	got := preferIPv4(input)
+	want := []netip.Addr{
+		netip.MustParseAddr("127.0.0.1"),
+		netip.MustParseAddr("10.0.0.2"),
+		netip.MustParseAddr("::1"),
+		netip.MustParseAddr("2001:db8::1"),
+	}
+	if len(got) != len(want) {
+		t.Fatalf("preferIPv4 len = %d, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("preferIPv4[%d] = %s, want %s (all=%v)", i, got[i], want[i], got)
+		}
+	}
+}

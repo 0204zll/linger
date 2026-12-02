@@ -977,16 +977,19 @@ func runtimeCredentialFiles(environment map[string]string) map[string]string {
 		home = environment["USERPROFILE"]
 	}
 	codexHome := environment["CODEX_HOME"]
-	if codexHome == "" {
-		codexHome = filepath.Join(environment["HOME"], ".codex")
+	if codexHome == "" && home != "" {
+		codexHome = filepath.Join(home, ".codex")
 	}
 	claudeHome := environment["CLAUDE_CONFIG_DIR"]
-	if claudeHome == "" {
-		claudeHome = filepath.Join(environment["HOME"], ".claude")
+	if claudeHome == "" && home != "" {
+		claudeHome = filepath.Join(home, ".claude")
 	}
-	files := map[string]string{
-		"codex":  filepath.Join(codexHome, "auth.json"),
-		"claude": filepath.Join(claudeHome, ".credentials.json"),
+	files := map[string]string{}
+	if codexHome != "" {
+		files["codex"] = filepath.Join(codexHome, "auth.json")
+	}
+	if claudeHome != "" {
+		files["claude"] = filepath.Join(claudeHome, ".credentials.json")
 	}
 	if home != "" {
 		files["antigravity"] = filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
@@ -1118,11 +1121,12 @@ func installedTeamHubCLIBinAt(executable string) string {
 }
 
 func daemonDiscoveryPaths(configured map[string]string, stateDir string, toolInstallation *localtools.Installation) (configuredPaths, managedPaths, bundledPaths map[string]string) {
-	var bundledPiVersion string
+	var bundledPiVersion, bundledPiEntry string
 	if toolInstallation != nil {
 		bundledPiVersion = toolInstallation.PiVersion
+		bundledPiEntry = toolInstallation.PiEntry
 	}
-	layers := localmodels.ResolveRuntimePathsWithBundled(configured, stateDir, bundledPiVersion)
+	layers := localmodels.ResolveRuntimePathsWithBundled(configured, stateDir, bundledPiVersion, bundledPiEntry)
 	return layers.Configured, layers.Managed, bundledRuntimePaths(toolInstallation)
 }
 
