@@ -4,7 +4,12 @@ import {
   DEFAULT_INBOX_PROMPT_TEMPLATE,
   renderInboxNotificationPrompt,
 } from "../../../src/agent/prompt/index.js";
-import { renderRuntimeContinuationReminder } from "../../../src/agent/prompt/inbox-notification.js";
+import {
+  isTeamProtocolSnapshot,
+  renderRuntimeContinuationReminder,
+  renderTeamProtocolReminder,
+  type TeamProtocolSnapshot,
+} from "../../../src/agent/prompt/inbox-notification.js";
 
 describe("Inbox notification message previews", () => {
   it("pairs each Inbox summary with its previews in the compact default", () => {
@@ -84,5 +89,262 @@ describe("renderRuntimeContinuationReminder", () => {
 
     const emptyRendered = renderRuntimeContinuationReminder([]);
     expect(emptyRendered).toContain("teamhub message read --list-inboxes");
+  });
+});
+
+describe("renderTeamProtocolReminder", () => {
+  const fanOutSnapshot: TeamProtocolSnapshot = {
+    pattern: "fan-out-and-synthesize",
+    publisherActorId: "actor_coord",
+    orchestrator: {
+      name: "Coordinator",
+      displayName: "Game Studio",
+      actorId: "actor_coord",
+      handoffTargets: [
+        {
+          name: "Designer",
+          displayName: "Character Designer",
+          actorId: "actor_design",
+        },
+        {
+          name: "EnemyDesigner",
+          displayName: "Enemy Designer",
+          actorId: "actor_enemy",
+        },
+      ],
+    },
+    entries: [
+      {
+        name: "Designer",
+        displayName: "Character Designer",
+        actorId: "actor_design",
+      },
+      {
+        name: "EnemyDesigner",
+        displayName: "Enemy Designer",
+        actorId: "actor_enemy",
+      },
+    ],
+    members: [
+      {
+        name: "Designer",
+        displayName: "Character Designer",
+        actorId: "actor_design",
+        role: "entry",
+        handoffTargets: [
+          {
+            name: "Balancer",
+            displayName: "Numeric Balancer",
+            actorId: "actor_balance",
+          },
+        ],
+      },
+      {
+        name: "EnemyDesigner",
+        displayName: "Enemy Designer",
+        actorId: "actor_enemy",
+        role: "entry",
+        handoffTargets: [
+          {
+            name: "Balancer",
+            displayName: "Numeric Balancer",
+            actorId: "actor_balance",
+          },
+          {
+            name: "Reviewer",
+            displayName: "QA Reviewer",
+            actorId: "actor_qa",
+          },
+        ],
+      },
+      {
+        name: "Balancer",
+        displayName: "Numeric Balancer",
+        actorId: "actor_balance",
+        role: "intermediate",
+        waitingOn: [
+          {
+            name: "Designer",
+            displayName: "Character Designer",
+            actorId: "actor_design",
+          },
+          {
+            name: "EnemyDesigner",
+            displayName: "Enemy Designer",
+            actorId: "actor_enemy",
+          },
+        ],
+        handoffTargets: [
+          {
+            name: "Coordinator",
+            displayName: "Game Studio",
+            actorId: "actor_coord",
+          },
+        ],
+      },
+    ],
+  };
+
+  it("renders a direct entry prompt with real orchestrator escalation and downstream handoff command", () => {
+    const rendered = renderTeamProtocolReminder("fan-out-and-synthesize", {
+      snapshot: fanOutSnapshot,
+      recipientActorId: "actor_design",
+    });
+    expect(rendered).toContain(
+      "You are an entry point of this collaboration. Do not wait for an upstream teammate handoff.",
+    );
+    expect(rendered).toContain("[@Game Studio](agent:actor_coord)");
+    expect(rendered).toContain(
+      'Handoff example: teamhub message send --content "[@Numeric Balancer](agent:actor_balance) <summary of result and next step>"',
+    );
+    expect(rendered).not.toContain("If you are an intermediate node");
+    expect(rendered).not.toContain("Other targets:");
+  });
+
+  it("lists additional downstream targets on the immediately following line", () => {
+    const rendered = renderTeamProtocolReminder("fan-out-and-synthesize", {
+      snapshot: fanOutSnapshot,
+      recipientActorId: "actor_enemy",
+    });
+    expect(rendered).toContain(
+      'Handoff example: teamhub message send --content "[@Numeric Balancer](agent:actor_balance) <summary of result and next step>"\nOther targets: [@QA Reviewer](agent:actor_qa)',
+    );
+  });
+
+  it("renders an intermediate prompt naming upstream teammates and terminal report_to target", () => {
+    const rendered = renderTeamProtocolReminder("fan-out-and-synthesize", {
+      snapshot: fanOutSnapshot,
+      recipientActorId: "actor_balance",
+    });
+    expect(rendered).toContain(
+      "You are an intermediate node waiting on Character Designer (Designer), Enemy Designer (EnemyDesigner).",
+    );
+    expect(rendered).toContain(
+      "Acknowledge briefly in one sentence in the Room and wait for that handoff before starting full work.",
+    );
+    expect(rendered).toContain("[@Game Studio](agent:actor_coord)");
+    expect(rendered).toContain(
+      'When your part is done, hand off with: teamhub message send --content "[@Game Studio](agent:actor_coord) <summary of result and next step>"',
+    );
+  });
+
+  it("renders appointed Orchestrator instructions for both active entries and empty-entry patterns", () => {
+    const appointedWithEntries = renderTeamProtocolReminder(
+      "fan-out-and-synthesize",
+      {
+        snapshot: { ...fanOutSnapshot, publisherActorId: "actor_design" },
+        recipientActorId: "actor_coord",
+      },
+    );
+    expect(appointedWithEntries).toContain(
+      "You are the appointed Orchestrator for this collaboration.",
+    );
+    expect(appointedWithEntries).toContain(
+      "Entry members launched by this publication: Character Designer (Designer), Enemy Designer (EnemyDesigner).",
+    );
+    expect(appointedWithEntries).toContain(
+      'Dispatch example: teamhub message send --content "[@Character Designer](agent:actor_design) <assignment goal, inputs, and expected output>"\nOther targets: [@Enemy Designer](agent:actor_enemy)',
+    );
+
+    const symmetricLoopSnapshot: TeamProtocolSnapshot = {
+      pattern: "loop-until-done",
+      publisherActorId: "actor_writer",
+      orchestrator: {
+        name: "Lead",
+        displayName: "Lead Coord",
+        actorId: "actor_lead",
+        handoffTargets: [
+          { name: "Writer", displayName: "Writer", actorId: "actor_writer" },
+          {
+            name: "Reviewer",
+            displayName: "Reviewer",
+            actorId: "actor_reviewer",
+          },
+        ],
+      },
+      entries: [],
+      members: [
+        {
+          name: "Writer",
+          displayName: "Writer",
+          actorId: "actor_writer",
+          role: "intermediate",
+          waitingOn: [
+            {
+              name: "Reviewer",
+              displayName: "Reviewer",
+              actorId: "actor_reviewer",
+            },
+          ],
+          handoffTargets: [
+            {
+              name: "Reviewer",
+              displayName: "Reviewer",
+              actorId: "actor_reviewer",
+            },
+          ],
+        },
+        {
+          name: "Reviewer",
+          displayName: "Reviewer",
+          actorId: "actor_reviewer",
+          role: "intermediate",
+          waitingOn: [
+            { name: "Writer", displayName: "Writer", actorId: "actor_writer" },
+          ],
+          handoffTargets: [
+            { name: "Writer", displayName: "Writer", actorId: "actor_writer" },
+          ],
+        },
+      ],
+    };
+    const appointedNoEntries = renderTeamProtocolReminder("loop-until-done", {
+      snapshot: symmetricLoopSnapshot,
+      recipientActorId: "actor_lead",
+    });
+    expect(appointedNoEntries).toContain(
+      "No member starts automatically on publication.",
+    );
+    expect(appointedNoEntries).toContain(
+      'Dispatch example: teamhub message send --content "[@Writer](agent:actor_writer) <assignment goal, inputs, and expected output>"\nOther targets: [@Reviewer](agent:actor_reviewer)',
+    );
+  });
+
+  it("falls back to the generic reminder when snapshot or recipientActorId is absent", () => {
+    const legacy = renderTeamProtocolReminder("adversarial-verification");
+    expect(legacy).toContain(
+      "Collaboration protocol published (adversarial-verification).",
+    );
+    expect(legacy).toContain(
+      "If you are the entry point of this collaboration:",
+    );
+    expect(legacy).toContain(
+      "If you are an intermediate node, acknowledge in the Room and wait for the handoff.",
+    );
+  });
+
+  it("rejects malformed optional fields in isTeamProtocolSnapshot", () => {
+    expect(isTeamProtocolSnapshot(fanOutSnapshot)).toBe(true);
+    expect(
+      isTeamProtocolSnapshot({
+        ...fanOutSnapshot,
+        publisherActorId: 42,
+      }),
+    ).toBe(false);
+    expect(
+      isTeamProtocolSnapshot({
+        ...fanOutSnapshot,
+        entries: [{ name: "Broken" }],
+      }),
+    ).toBe(false);
+    expect(
+      isTeamProtocolSnapshot({
+        ...fanOutSnapshot,
+        orchestrator: {
+          ...fanOutSnapshot.orchestrator,
+          handoffTargets: "not-an-array",
+        },
+      }),
+    ).toBe(false);
   });
 });

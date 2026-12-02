@@ -1,5 +1,9 @@
 import type { NotificationContextContributor } from "../inbox-source/types.js";
-import { renderTeamProtocolReminder } from "../../prompt/inbox-notification.js";
+import {
+  isTeamProtocolSnapshot,
+  renderTeamProtocolReminder,
+  type TeamProtocolSnapshot,
+} from "../../prompt/inbox-notification.js";
 
 /**
  * Collaboration context contributed to notification rendering: the Team
@@ -9,11 +13,30 @@ import { renderTeamProtocolReminder } from "../../prompt/inbox-notification.js";
 export const contributeInboxNotificationContext: NotificationContextContributor =
   (input) => {
     const sections: string[] = [];
-    const teamProtocolPattern = input.messages.reduce(
-      (latest, message) => message.teamProtocol ?? latest,
-      "",
-    );
-    if (teamProtocolPattern && input.inboxId.startsWith("room:"))
-      sections.push(renderTeamProtocolReminder(teamProtocolPattern));
+    const latestProtocol = input.messages.reduce<
+      | {
+          readonly pattern: string;
+          readonly snapshot?: TeamProtocolSnapshot;
+        }
+      | undefined
+    >((latest, message) => {
+      const snapshot = isTeamProtocolSnapshot(message.teamProtocolSnapshot)
+        ? message.teamProtocolSnapshot
+        : undefined;
+      const pattern = message.teamProtocol ?? snapshot?.pattern;
+      return pattern ? { pattern, ...(snapshot ? { snapshot } : {}) } : latest;
+    }, undefined);
+    if (latestProtocol && input.inboxId.startsWith("room:")) {
+      sections.push(
+        renderTeamProtocolReminder(latestProtocol.pattern, {
+          ...(latestProtocol.snapshot
+            ? { snapshot: latestProtocol.snapshot }
+            : {}),
+          ...(input.initiatorActorId
+            ? { recipientActorId: input.initiatorActorId }
+            : {}),
+        }),
+      );
+    }
     return sections;
   };

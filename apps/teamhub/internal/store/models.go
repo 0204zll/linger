@@ -1201,6 +1201,7 @@ type Message struct {
 	CardKind                pgtype.Text        `json:"card_kind"`
 	HumanWaiting            bool               `json:"human_waiting"`
 	Continues               bool               `json:"continues"`
+	TeamProtocolSnapshot    []byte             `json:"team_protocol_snapshot"`
 }
 
 type MessageCard struct {

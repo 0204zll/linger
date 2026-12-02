@@ -101,8 +101,8 @@ ${
   }
   const own =
     agentType === "anotherme"
-      ? `In this Room, orchestrate work addressed to you: handle simple steps, delegate research via teamhub task create, and assign multi-Agent tasks via teamhub message send mentioning [@Name](agent:actor_id) (invite with teamhub room invite first if needed). Report work handed from direct chat via teamhub message direct.`
-      : `In this Room, work on explicit Human requests or Assignments (a mention alone is not an Assignment); coordinate other Agents only when appointed. Report blockers to whoever assigned the work; delegate research via teamhub task create.`;
+      ? `In this Room, orchestrate work addressed to you: handle simple steps, delegate research via teamhub task create, and assign multi-Agent tasks via teamhub message send mentioning [@Name](agent:actor_id) (invite with teamhub room invite first if needed; after publishing team.md, send explicit Assignments only for routing, symmetric loops, or missing inputs). Report work handed from direct chat via teamhub message direct.`
+      : `In this Room, work on explicit Human requests, Assignments, or your Entry role in a published team.md protocol when inputs are ready (a mention alone is not an Assignment); coordinate other Agents only when appointed. Report blockers to whoever assigned the work; delegate research via teamhub task create.`;
   return `## Working with others
 ${own}
 

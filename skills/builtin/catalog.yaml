@@ -10,11 +10,14 @@ skills:
         version: 1.0.0
         package_path: builtin/create-meeting-minutes/1.0.0
   - skill_id: simplexai_collaborate
-    bootstrap_manifest_id: skill_manifest_simplexai_collaborate_1_0_1
+    bootstrap_manifest_id: skill_manifest_simplexai_collaborate_1_0_2
     default_agent_types:
       - anotherme
       - general
     manifests:
+      - manifest_id: skill_manifest_simplexai_collaborate_1_0_2
+        version: 1.0.2
+        package_path: builtin/collaborate/1.0.2
       - manifest_id: skill_manifest_simplexai_collaborate_1_0_1
         version: 1.0.1
         package_path: builtin/collaborate/1.0.1

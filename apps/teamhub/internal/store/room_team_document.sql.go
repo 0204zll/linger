@@ -52,19 +52,26 @@ func (q *Queries) GetRoomTeamDocument(ctx context.Context, arg GetRoomTeamDocume
 
 const markMessageTeamProtocol = `-- name: MarkMessageTeamProtocol :exec
 UPDATE messages
-SET team_protocol=$1::text
-WHERE id=$2::text
-  AND tenant_id=$3::text
+SET team_protocol=$1::text,
+    team_protocol_snapshot=$2::jsonb
+WHERE id=$3::text
+  AND tenant_id=$4::text
 `
 
 type MarkMessageTeamProtocolParams struct {
 	CollaboratePattern string `json:"collaborate_pattern"`
+	ProtocolSnapshot   []byte `json:"protocol_snapshot"`
 	MessageID          string `json:"message_id"`
 	TenantID           string `json:"tenant_id"`
 }
 
 func (q *Queries) MarkMessageTeamProtocol(ctx context.Context, arg MarkMessageTeamProtocolParams) error {
-	_, err := q.db.Exec(ctx, markMessageTeamProtocol, arg.CollaboratePattern, arg.MessageID, arg.TenantID)
+	_, err := q.db.Exec(ctx, markMessageTeamProtocol,
+		arg.CollaboratePattern,
+		arg.ProtocolSnapshot,
+		arg.MessageID,
+		arg.TenantID,
+	)
 	return err
 }
 

@@ -1,5 +1,9 @@
 import type { AcceptedInboxFact } from "../contracts.js";
-import type { InboxResourceReference } from "../../prompt/inbox-notification.js";
+import {
+  isTeamProtocolSnapshot,
+  type InboxResourceReference,
+  type TeamProtocolSnapshot,
+} from "../../prompt/inbox-notification.js";
 import type { Message } from "../../executor/types.js";
 import type { CanonicalInboxMessage } from "./types.js";
 import { isRecord } from "@linger/service-kit";
@@ -19,6 +23,7 @@ interface QueuedInboxMessage {
   readonly contextMessageIds?: readonly string[];
   readonly resourceReferences?: readonly InboxResourceReference[];
   readonly teamProtocol?: string;
+  readonly teamProtocolSnapshot?: TeamProtocolSnapshot;
 }
 
 /** How the Shell took up a TeamHub Inbox input. */
@@ -80,6 +85,9 @@ function factMessage(entry: unknown, sequence: bigint): CanonicalInboxMessage {
       ? { resourceReferences: queued.resourceReferences }
       : {}),
     ...(queued.teamProtocol ? { teamProtocol: queued.teamProtocol } : {}),
+    ...(isTeamProtocolSnapshot(queued.teamProtocolSnapshot)
+      ? { teamProtocolSnapshot: queued.teamProtocolSnapshot }
+      : {}),
     sender: {
       actorId: queued.authorActorId,
       ...(displayName ? { displayName } : {}),

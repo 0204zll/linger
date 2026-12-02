@@ -168,11 +168,13 @@ export interface ContextBoundInput {
 
 export interface NotificationContextMessage {
   readonly teamProtocol?: string;
+  readonly teamProtocolSnapshot?: import("../prompt/inbox-notification.js").TeamProtocolSnapshot;
 }
 
 export interface NotificationContextInput {
   readonly inboxId: string;
   readonly messages: readonly NotificationContextMessage[];
+  readonly initiatorActorId?: string;
 }
 
 /** A text contribution applied to one formatted Runtime input message. */

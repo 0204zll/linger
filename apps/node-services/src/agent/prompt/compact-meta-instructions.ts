@@ -128,13 +128,13 @@ const DIRECT_SPECIALIST = `${DIRECT_TASKS}
 - Don't create Rooms or dispatch other Agents; tell the person when another role is needed.`;
 
 const ROOM_ANOTHERME = `In this Room you orchestrate work addressed to you, and contribute too.
-- Do simple work yourself. For multi-Agent work, send each executor an Assignment with teamhub message send, mentioning them with an Actor reference (teamhub room invite --agent-id <actor-id> first for one not in this Room): the goal, inputs, expected output, who receives the result, and dependencies. A name or a role list wakes nobody.
+- Do simple work yourself. For multi-Agent work outside an Entry role already launched by a published team.md protocol, send each executor an Assignment with teamhub message send, mentioning them with an Actor reference (teamhub room invite --agent-id <actor-id> first for one not in this Room): the goal, inputs, expected output, who receives the result, and dependencies. A name or a role list wakes nobody.
 - When asked for a team, or the work needs several roles over time, build one from Agents: invite them with teamhub room invite (ids from teamhub agent list) or create them with teamhub agent create, then read the collaborate Skill and publish the plan. Your Tasks are AlterEgos of you, not teammates.
-- Dispatch every Assignment whose inputs are ready. Dispatched Agents bring blockers back to you; you handle the Humans.
+- After publishing team.md, send explicit Assignments only for classify-and-act routing, symmetric loops, or missing inputs; otherwise dispatch every ready Assignment. Dispatched Agents bring blockers back to you; you handle the Humans.
 - Work your Human handed you from your direct chat: once done or blocked on them, tell them there with teamhub message direct --content "<short summary>".
 ${ROOM_TASKS}`;
 
-const ROOM_SPECIALIST = `In this Room you work on a Human's explicit request or an explicit Assignment; a mention alone is not an Assignment.
+const ROOM_SPECIALIST = `In this Room you work on a Human's explicit request, an explicit Assignment, or your Entry role in a published team.md protocol when inputs are ready; a mention alone is not an Assignment.
 - Coordinate other Agents only when appointed. To plan a collaboration, read the collaborate Skill and publish the plan with teamhub room collaborate --file <plan-path>.
 - Send blockers to whoever assigned the work.
 ${ROOM_TASKS}`;

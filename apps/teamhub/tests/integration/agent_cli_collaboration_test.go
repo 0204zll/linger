@@ -14,6 +14,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentdirectmessage"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentsendmessage"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/messagecreation"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/teammd"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/typedcard"
 )
 
@@ -163,6 +164,15 @@ func TestAgentTeamMdPublicationAppendsRoomEvent(t *testing.T) {
 	if code, body := putRoomMember(t, env, alice, roomID, "actor_pk_team_md", "member"); code != http.StatusOK {
 		t.Fatalf("add team member: %d %s", code, body)
 	}
+	memberContextKey := `["meta","agent_pk_team_md","room","` + roomID + `"]`
+	if _, err := env.pool.Exec(t.Context(), `
+		INSERT INTO agent_execution_contexts(context_key,tenant_id,agent_actor_id,agent_management_id,context_kind,target_residency,room_id,membership_epoch_id)
+		SELECT $1,tenant_id,actor_id,'agent_pk_team_md','meta','suspended',room_id,membership_epoch_id
+		FROM active_room_members WHERE room_id=$2 AND actor_id='actor_pk_team_md'
+		ON CONFLICT (context_key) DO NOTHING
+	`, memberContextKey, roomID); err != nil {
+		t.Fatalf("seed team member context: %v", err)
+	}
 	before, _ := humanRoomEventsAfter(t, env, alice, roomID, 0)
 	service := newAgentSendService(t, env.pool, agentauth.New(env.pool))
 	result, err := service.CreateTeamMd(agentauth.WithTarget(t.Context(), "room", roomID), issued.AccessToken, agentsendmessage.CreateTeamMdInput{
@@ -206,5 +216,91 @@ Compare two vendors.
 	}
 	if len(published) != 1 || published[0] != (publishedPayload{Kind: "team_md.published", Revision: 1}) {
 		t.Fatalf("team_md.published events=%+v page=%s", published, body)
+	}
+
+	var persistedPattern string
+	var persistedSnapshotRaw []byte
+	if err := env.pool.QueryRow(t.Context(), `
+		SELECT team_protocol, team_protocol_snapshot
+		FROM messages
+		WHERE id=$1 AND tenant_id=$2
+	`, result.MessageID, acmeTenant).Scan(&persistedPattern, &persistedSnapshotRaw); err != nil {
+		t.Fatalf("load persisted team_protocol_snapshot: %v", err)
+	}
+	if persistedPattern != string(teammd.PatternFanOutAndSynthesize) {
+		t.Fatalf("persisted team_protocol=%q", persistedPattern)
+	}
+	var persistedSnapshot teammd.ProtocolSnapshot
+	decode(t, persistedSnapshotRaw, &persistedSnapshot)
+	if persistedSnapshot.Pattern != teammd.PatternFanOutAndSynthesize ||
+		persistedSnapshot.PublisherActorID != "actor_acme_official" ||
+		persistedSnapshot.Orchestrator.ActorID != "actor_acme_official" ||
+		len(persistedSnapshot.Entries) != 1 ||
+		persistedSnapshot.Entries[0].ActorID != "actor_pk_team_md" ||
+		persistedSnapshot.Entries[0].DisplayName != "Personal Knowledge Agent" ||
+		len(persistedSnapshot.Members) != 1 ||
+		persistedSnapshot.Members[0].Role != teammd.MemberRoleEntry ||
+		len(persistedSnapshot.Members[0].HandoffTargets) != 1 ||
+		persistedSnapshot.Members[0].HandoffTargets[0].ActorID != "actor_acme_official" {
+		t.Fatalf("persisted team_protocol_snapshot=%+v", persistedSnapshot)
+	}
+
+	var queuedPayloadRaw []byte
+	if err := env.pool.QueryRow(t.Context(), `
+		SELECT payload
+		FROM agent_runtime_inputs
+		WHERE context_key=$1 AND source_message_id=$2
+	`, memberContextKey, result.MessageID).Scan(&queuedPayloadRaw); err != nil {
+		t.Fatalf("load queued team.md notification payload: %v", err)
+	}
+	var queuedPayload struct {
+		AcceptedNotification struct {
+			Messages []struct {
+				TeamProtocol         string                  `json:"teamProtocol"`
+				TeamProtocolSnapshot teammd.ProtocolSnapshot `json:"teamProtocolSnapshot"`
+			} `json:"messages"`
+		} `json:"acceptedNotification"`
+	}
+	decode(t, queuedPayloadRaw, &queuedPayload)
+	if len(queuedPayload.AcceptedNotification.Messages) != 1 {
+		t.Fatalf("queued notification messages=%s", queuedPayloadRaw)
+	}
+	queuedMessage := queuedPayload.AcceptedNotification.Messages[0]
+	if queuedMessage.TeamProtocol != string(teammd.PatternFanOutAndSynthesize) ||
+		queuedMessage.TeamProtocolSnapshot.PublisherActorID != "actor_acme_official" ||
+		len(queuedMessage.TeamProtocolSnapshot.Members) != 1 ||
+		queuedMessage.TeamProtocolSnapshot.Members[0].Role != teammd.MemberRoleEntry ||
+		len(queuedMessage.TeamProtocolSnapshot.Members[0].HandoffTargets) != 1 ||
+		queuedMessage.TeamProtocolSnapshot.Members[0].HandoffTargets[0].ActorID != "actor_acme_official" {
+		t.Fatalf("queued teamProtocolSnapshot=%+v", queuedMessage)
+	}
+
+	regular, err := service.Send(agentauth.WithTarget(t.Context(), "room", roomID), issued.AccessToken, agentSendInput(
+		"room:"+roomID, "agent-invocation-sha256:"+strings.Repeat("e", 64),
+		agentsendmessage.PreparedSegment{Type: "reference", Content: "@Personal Knowledge Agent", Target: "actor_pk_team_md", TargetType: "agent"},
+		agentsendmessage.PreparedSegment{Type: "text", Content: " regular follow-up"},
+	))
+	if err != nil || !regular.Accepted {
+		t.Fatalf("send regular message: result=%+v err=%v", regular, err)
+	}
+	var regularPayloadRaw []byte
+	if err := env.pool.QueryRow(t.Context(), `
+		SELECT payload
+		FROM agent_runtime_inputs
+		WHERE context_key=$1 AND source_message_id=$2
+	`, memberContextKey, regular.MessageID).Scan(&regularPayloadRaw); err != nil {
+		t.Fatalf("load regular notification payload: %v", err)
+	}
+	var regularPayload struct {
+		AcceptedNotification struct {
+			Messages []map[string]any `json:"messages"`
+		} `json:"acceptedNotification"`
+	}
+	decode(t, regularPayloadRaw, &regularPayload)
+	if len(regularPayload.AcceptedNotification.Messages) != 1 {
+		t.Fatalf("regular notification messages=%s", regularPayloadRaw)
+	}
+	if _, hasSnapshot := regularPayload.AcceptedNotification.Messages[0]["teamProtocolSnapshot"]; hasSnapshot {
+		t.Fatalf("non-protocol notification must omit teamProtocolSnapshot: %s", regularPayloadRaw)
 	}
 }
