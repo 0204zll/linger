@@ -9,7 +9,7 @@ Use the [shared execution and evidence rules](README.md).
 
 **Setup:** Use a ready Agent in a Room Meta Context and its own AlterEgo on the same Computer. Start with the Agent's actual Direct Room, then cover ordinary Rooms separately. Confirm the current CLI inventory and permissions. Use disposable inputs and a checkable output.
 
-**Journey:** Ask Meta to delegate a bounded task through `teamhub task create --name --requirement`. Creation starts the Task directly; do not look for the retired Task-creation approval card. Confirm the Task's origin Room, Work Room and executor. While it runs, send Meta another message and inspect the background-task indicator.
+**Journey:** Ask Meta to delegate a bounded task through `teamhub task create --name --requirement`. Creation starts the Task directly; do not look for the retired Task-creation approval card. Confirm the Task's origin Room, Work Room and executor. While it runs, send Meta another message and inspect the background-task indicator (note: Tasks spawned by proactive wakes or Tracking-Item Routines are marked `quiet` and intentionally stay hidden from the running-Task indicator).
 
 Put the marked-file requirement and self-contained final report into Meta's `task create --requirement`; the Human does not message AlterEgo in the Work Room. The file belongs under `./playground/<taskId>/`. Verify the Task becomes idle. Read the actual final report from `task check` or the persisted Task callback record, then verify coordinator delivery separately from Meta's visible paraphrase. Ask Meta to read the shared file and publish the requested Document into the origin Room. Open that delivered version in a fresh browser session. The verifier must not copy or publish the file for Meta. To prove shared-file reading rather than a paraphrased callback, let the executor generate a fresh harmless marker in the file and return only its path and hash. Compare that hash with an independent file read and the published content. Correlate the coordinator Context with its native session and selected tool-call results; Agent actor identity alone does not distinguish Meta from AlterEgo. Never retain model reasoning or credentials as evidence.
 
@@ -101,7 +101,7 @@ If an expected approval is part of the scenario, inspect and decide that exact c
 For a denial check, deny a separate action and verify that it produces no corresponding effect.
 
 **Pass:** Distinguish allow, deny, pending approval and unavailable service.
-Only the permitted action executes, under the approved scope and exact-action semantics.
+Only the permitted action executes, under the approved scope and exact-action semantics (on macOS, window-only Computer Use permission cards bypass the model judge and support per-app scopes `once`, `task`, and `always` — persisted in `local_computer_app_grants`, non-expiring, and revocable under Settings → Computers → Access → Allowed Desktop Apps via `GET/DELETE /v0/tenants/{tenantId}/local-computers/{computerId}/app-grants`).
 A denied or pending action is not completed through a different route.
 Submitting the same public Decision again with its old card version returns 409.
 Verify that it creates no duplicate grant, completion receipt or business effect.
@@ -124,19 +124,19 @@ Neither proves a real supplier account was used.
 
 **Setup:** For a real claim, identify the authorized supplier account, Agent grant and allowed target/action.
 Use the current provider and tool prerequisites from the [TeamHub CLI README](../../../../apps/teamhub-cli/README.md).
-The Connectors page (`/t/{tenantId}/apps`, nav label `Connectors`) renders the 16 grouped managed apps from `apps/web/src/features/apps/app-groups.ts` (backed by the 18-app catalog in `apps/teamhub/internal/externalsource/catalog.go`, omitting `googledrive` and `facebook` unless already connected), filtered by one pill row (`All`, each app group, and `Web search`) plus a `Connected only` toggle.
+The Connectors page (`/t/{tenantId}/apps`, nav label `Connectors`) renders the 16 grouped managed apps from `apps/web/src/features/apps/app-groups.ts` (backed by the 19-app catalog in `apps/teamhub/internal/externalsource/catalog.go`, omitting `googledrive` and `facebook` unless already connected, and always omitting `anotherme`-only self-authorized `feishu_mail`, which is managed via Another Me's `Agent info → Connectors` or `?app=feishu_mail`), filtered by a button group (`role="group"`, `All`, each app group, and `Web search`) plus a `Connected only` switch (`role="switch"`).
 It has no search box, provider toolkit sync or paginated catalog; GitLab and HubSpot are not offered.
-Connecting needs a Composio API key from `COMPOSIO_API_KEY` or saved in the Connectors setup modal or `Settings → Account → API keys`.
+Connecting Composio-backed apps needs a Composio API key from `COMPOSIO_API_KEY` or saved in the Connectors setup modal or `Settings → Account → API keys`; `feishu_mail` is self-authorized via `lark-cli` on the owner's online Computer with no Composio key, and `Web search` backends use their own keys or keyless DuckDuckGo/You.com.
 
 **Journey:** Connect the account from the app's card through the provider popup.
 Pending authorization reconciles immediately when the popup lands on `/oauth/composio-complete` (`POST /v0/external-connection-completions`), with a 5-second fallback poll for the first 3 minutes and a 1-minute poll thereafter.
 The first active connection grants only the owner's active `anotherme` Agent(s) by default; general Agents are not auto-granted and require an explicit grant or authorization card.
-Inspect and change Agent grants in `Agent info` → `Connectors`; the Connectors manage dialog has no Agent grant section (it does own `Auto reminders` for app-listening triggers).
+Inspect and toggle Agent grants in `Agent info` → `Connectors`; the Connectors manage dialog (`AppManageDialog`) does not toggle Agent access on/off, but does own `Auto reminders` (for app-listening triggers) and an expandable `Write permissions` section setting each granted Agent's 3-tier `write_policy` (`auto`, `always_allow`, `always_ask`, mirrored in `Agent info → Connectors`).
 Ask the product Agent for a bounded read of a known supplier object.
-Gmail, Outlook, Slack, Google Calendar, Notion, Google Drive, Figma and GitHub have dedicated `teamhub` commands, and `fal` / `higgsfield` use `teamhub image-gen` and `teamhub video-gen`; other apps use `teamhub apps search` and `teamhub apps execute`.
+Gmail, Outlook (`outlook` + `outlook-calendar`), Feishu Mail (`feishu-mail`), Slack, Google Calendar, Notion, Google Drive, Figma and GitHub have dedicated `teamhub` commands, and `fal` / `higgsfield` use `teamhub image-gen` and `teamhub video-gen`; other apps use `teamhub apps search` and `teamhub apps execute`.
 An Outlook Calendar connection exposes only calendar tools; Outlook mail tools under it return `tool_not_found`.
 If a draft or write is explicitly in scope, perform that exact action and read the resulting object through the supplier.
-Confirmation-class writes wait for the Sponsor's card; see the [TeamHub CLI README](../../../../apps/teamhub-cli/README.md).
+Writes follow the 3-tier confirmation model (`auto` offers "Always allow" on rememberable workspace writes, `always_allow` runs rememberable writes directly, `always_ask` prompts on every write; strict-confirm tools always prompt with `can_remember: false`); see the [TeamHub CLI README](../../../../apps/teamhub-cli/README.md).
 Revoke the relevant Agent grant or disconnect the disposable account, then verify that access is no longer usable.
 
 **Pass:** The intended account and Agent grant are used.
@@ -153,7 +153,7 @@ Report app availability, OAuth, tool execution and external write as distinct ou
 
 **Reuse:** `room-routines.spec.ts` covers persisted Routine selection, reopening, editing and one firing through real services.
 
-**Journey:** In an owned environment, create a safe bounded schedule using the current Routine UI (`Agent info` → `Routines`) or authorized tool (including fixed-grid `every_n_minutes` intervals down to 10 minutes with overlap skipping).
+**Journey:** In an owned environment, create a safe bounded schedule using the current Routine UI (`Agent info` → `Routines`, which creates/edits `once`, `daily`, `weekly`, and `every_n_hours`) or authorized CLI/API (which also supports fixed-grid `every_n_minutes` intervals down to 10 minutes with overlap skipping).
 Reopen it, change it, observe the intended firing, then disable or delete it.
 Check timezone and target Room when scheduling behavior is affected.
 Exercise the `Upcoming` (enabled one-time schedules), `Recurring`, `Paused` and collapsible `Done` (elapsed one-time schedules) groups.
@@ -187,8 +187,8 @@ Default-on proactive review and supplier-dependent event variants have separate 
 ## Ordinary Work Items and Dashboard
 
 **Setup:** Use two disposable members, a source Room, and a normal Work Item rather than a managed Task.
-The Dashboard (`/t/{tenantId}/dashboard/{workItemId}`; there is no bare `/dashboard` route) is a read surface. Create, assign, comment and change status through the public Human API (`/v0/tenants/{tenantId}/work-items`, `/v0/work-items/{workItemId}*`) or internal Agent Service API (`/v0/agents/{agentId}/work-items*`, which has no Agent assignment-update endpoint).
-Do not report an API mutation as a UI edit or invent a Dashboard editing control.
+The Dashboard (`/t/{tenantId}/dashboard/{workItemId}`; there is no bare `/dashboard` route) supports live Human comment posting in its detail drawer (`WorkItemCommentForm` → `POST /v0/work-items/{workItemId}/comments`), while creation, assignment, status transitions, and archiving remain API-only through the public Human API (`/v0/tenants/{tenantId}/work-items`, `/v0/work-items/{workItemId}*`) or internal Agent Service API (`/v0/agents/{agentId}/work-items*`, which has no Agent assignment-update endpoint).
+Do not report an API mutation as a UI edit or invent non-comment Dashboard editing controls.
 
 **Journey:** Create an item with a unique title; assign it, add a comment and advance its status.
 Open its Dashboard link, apply the Room filter, reopen the item and inspect the current responsible member and status.

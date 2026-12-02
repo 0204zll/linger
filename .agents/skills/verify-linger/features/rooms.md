@@ -7,11 +7,11 @@ Resolve IDs from the owned environment rather than copying sample IDs.
 
 ## Room collaboration
 
-**Reuse:** `room-login-chain.spec.ts`, `room-creation.spec.ts` and `room-startup.spec.ts`.
-Real-service tests cover login, membership, messages and sharing; Room layout is covered by Web unit tests only.
+**Reuse:** `room-login-chain.spec.ts`, `room-creation.spec.ts` and `room-startup.spec.ts` (note: check current UI flows when running `room-creation.spec.ts` and `room-startup.spec.ts`, because clicking `Create Room` now creates `"New Room"` directly and opens `Add Room members`, Room Settings uses in-place `Rename {name}`, and deleted-Room access renders `"You may not have access, or it was deleted."`).
+Real-service tests cover login, membership, messages, single-confirm Room deletion, and sharing; Room layout, the v2 `UnreachableSurface` (`/readyz` → `/v0/me` backoff probe, pause/resume, diagnostics modal), 150 layered animal avatars, code-block copy fallback, and image lightbox are covered by Web unit tests (`route-error-surfaces.test.tsx`, `message-markdown.test.tsx`, `agent-avatar-picker.test.tsx`).
 
-**Journey:** Sign in through the form, create a Room, and complete or skip the optional member dialog.
-Send a unique message, open its Thread, reply, and reopen the Room in a fresh session.
+**Journey:** Sign in through the form, create a Room (`Create chat` → `Create Room` opens `"New Room"` with `Add Room members`; rename in place via Room Settings `Rename {name}`), and complete or skip the optional member dialog.
+Send a unique message (including a fenced code block and an image/file attachment when testing rendering/copy/lightbox), verify `@` mention suggestions exclude the current user, open its Thread, reply, and reopen the Room in a fresh session.
 Follow a global-search Thread result back to the same conversation.
 For membership or sharing changes, use the corresponding existing real-service scenarios.
 
@@ -45,7 +45,7 @@ A source-built Computer does not prove installation or upgrade of a released pac
 Deployment releases come from the `node-services` image through `/install/`; see [Release Versioning](../../../../apps/computer/AGENTS.md#release-versioning).
 Record the active bundle `app-sha256` against the deployment target; the package version alone is not upgrade evidence.
 The image builds macOS, Linux and `win32-x64` packages; see [Windows install](local-computer.md#windows-install-pairing-and-background-run).
-Check current Computer version floors (`0.53.0` single-call stop, `0.54.0` `model_source`, `0.55.0` Pi background Memory/Wiki, `0.56.0` BYOK endpoint commands) and complete Daemon/Runtime Registration identities before driving a released Computer.
+Check current Computer version floors (`0.53.0` single-call stop, `0.54.0` `model_source`, `0.55.0` Pi background Memory/Wiki, `0.56.0` BYOK endpoint commands, `0.57.0` stop hook, `0.59.0` `runtime login`, `0.62.0` background `model_invoke` model, `0.63.0` `previous_session`, `0.65.0`/`0.66.0` Pi/Antigravity compaction, `0.67.0` Antigravity `model_invoke`, `0.68.0` `local_voice_asr`, `0.69.0` wake local model, `0.70.0` local model `force` load) and complete Daemon/Runtime Registration identities before driving a released Computer.
 The Gateway speaks Runner protocol 2. An older Computer only receives `target_release` and updates itself.
 An old Computer or incomplete identity is not a usable execution environment.
 
@@ -75,8 +75,8 @@ There is no provisioning job, opening generator or Retry route.
 **Setup:** A fresh disposable Human with no Computer, and a Computer with a signed-in Codex, Claude Code, Pi, or Antigravity Runtime.
 **Journey:**
 
-1. Before pairing, sign in and confirm `LocalComputerGate` (`Before you start`) overlays the shell outside `/t/{tenantId}/settings/*`; `GET /v0/tenants/{tenantId}/another-me` returns an empty object; recording to Another Me is unavailable.
-2. Pair the Computer and start the Daemon. Do not reload by hand; the gate polls `local-computers` and `another-me` every 3 seconds alongside realtime invalidation and auto-navigates into Another Me (`Linger`) Chat once created.
+1. Before pairing, sign in and confirm `LocalComputerGate` (`Connect your computer`) overlays the shell outside `/t/{tenantId}/settings/*`; `GET /v0/tenants/{tenantId}/another-me` returns an empty object (or `{ placement_blocker: ... }` once a Computer is registered but ineligible); recording to Another Me is unavailable.
+2. Pair the Computer and start the Daemon. Do not reload by hand; the gate polls `local-computers` and `another-me` every 3 seconds alongside realtime invalidation and auto-navigates into Another Me (`Linger`) Chat (playing `AnotherMeIntro` on first visit) once created.
 3. In Another Me Chat, send a simple request and wait for the reply. When testing cross-Room handoff, also verify `teamhub room handoff` (`POST /api/agent/v1/room-handoffs`) from a human-initiated direct-chat request.
 4. Optional failure branch: make the first creation fail on an owned instance. The Computer must still connect, and a later heartbeat must create Another Me once.
 
@@ -125,13 +125,13 @@ Report idle reconnect and interrupted-execution recovery separately.
 ### Run status and Stop by Run ID
 
 The Dock reads only pushed Run statuses: the `GET /v0/rooms/{roomId}/run-statuses` snapshot plus `agent_run.status_changed` on `/v0/events` (with a 60-second post-end snapshot reread and `stream.resync` / `resource.invalidated` refreshes). A failed snapshot read retries with 1–30 s backoff.
-Stop calls `POST /v0/rooms/{roomId}/runs/{runId}/cancel` for that row's Run only. Finished Runs with unconfirmed follow-ups stay in the Dock as `Needs attention` (`Follow-up delivery unconfirmed`) with a `Resend` button calling `POST /v0/rooms/{roomId}/runs/{runId}/redeliver-unconfirmed-inputs`. Replied Runs re-enter the Dock when a follow-up joins them. The Web keeps no Message receipts and does not poll.
+Stop calls `POST /v0/rooms/{roomId}/runs/{runId}/cancel` for that row's Run only. The Dock above the composer shows only active Runs and Runs waiting on a Human decision card (`Waiting for you to answer its request`). Ended `Failed`, `Stopped`, and `Needs attention` Runs move out of the Dock into centered inline timeline pills (`TerminalRunNoticeRows` / `AgentTerminalRunNotices`), where unconfirmed follow-ups render `"Your follow-up may not have arrived"` with a `Resend` button calling `POST /v0/rooms/{roomId}/runs/{runId}/redeliver-unconfirmed-inputs`, and failed Runs render `"Couldn't finish"` with a `Details` link. Replied Runs re-enter the Dock when a follow-up joins them. The Web keeps no Message receipts and does not poll.
 `GET /v0/rooms/{roomId}/active-runs` and `POST .../agents/{agentId}/cancel-messages` are deleted; do not use them as entry points.
-Source: `apps/web/src/features/rooms/chat/room-run-controls.tsx`, `apps/web/src/features/teamhub/run-status-transport.ts` and the [Room run-control contract](../../../../contracts/openapi/paths/room-run-control.yaml).
+Source: `apps/web/src/features/rooms/chat/room-run-controls.tsx`, `apps/web/src/features/rooms/chat/message-timeline.tsx`, `apps/web/src/features/teamhub/run-status-transport.ts` and the [Room run-control contract](../../../../contracts/openapi/paths/room-run-control.yaml).
 
 **Journey:** In a Room with two working Agents, wait for the status line to show the chosen Agent and press its named Stop button. Hovering or focusing the line holds that Agent in place. The activity button opens the currently shown Agent's Activity panel; it is not a multi-Agent dropdown. Repeat while that Agent's request is still being submitted. Stop a queued Run. Stop a Run that just ended.
 **Pass:** The page shows Stopping for `cancel_requested`, and Stopped for `canceled` or `already_terminal`. The other Agent's Run keeps going. Before stopping, retain one snapshot with both distinct Agent Run IDs active in the same Room. A second accepted message alone does not prove simultaneous execution. Afterward, correlate the canceled Run with its actor, the other Run with its delivered reply, and a fresh request to the canceled Agent with a new Run. A canceled queued Run never starts the provider. Published messages and saved files stay.
-While a Run is queued or in its first segment with no activities yet, the Dock shows animated typing dots (`Starting` tooltip), then the Activity title (`Thinking` only when `status === "thinking"` with no title, or `Working` as fallback), and the Agent leaves the Dock on the reply. Interrupted Runs (`failure.code === "interrupted"`, including `process_interrupted` hard kills) render as `Stopped` in the Dock with a warn line (never prefixed with `Run failed:`) and canceled tone in Activity; pre-event aborted Runs show `Run stopped`. Other failures show `Run failed` above the composer only. The Thread and Chat show the same state.
+While a Run is active, the Dock renders its visibility state (`Loading local model…`, `Queued · {count} ahead`, calm background-wake text, or animated typing dots / Activity title `Thinking` / `Working`) and leaves the Dock on reply. Interrupted Runs (`failure.code === "interrupted"`, including `process_interrupted` hard kills) and other terminal failures render as centered inline timeline pills (`Stopped` / `Couldn't finish` with `Details`, canceled tone in Activity), rather than remaining in the Dock above the composer. The Thread and Chat show the same state.
 **Evidence:** The cancel request's `runId`, the Run status events before and after, and a fresh `run-statuses` read. A network log with no `active-runs` poll. For a submit-in-flight check, hold the actual POST response after the server commits it, leave Room events flowing, click the visible Stop before releasing the receipt, then release the original response. This proves cancellation while the browser awaits acknowledgement, not every server-side submission race. Do not fabricate a successful response.
 **Reuse:** `room-run-controls.test.tsx`, `run-status-transport.test.ts` and `message-timeline-card.test.tsx`. Unit tests do not prove a real Runtime stopped.
 
@@ -173,7 +173,7 @@ credential only in private recovery storage and report the unresolved state.
 **Pass:** The account identity and tenant scope remain unchanged. Saved fields survive reload.
 Invalid input does not replace saved state. A signed-out/expired session cannot reuse cached private content.
 A return URL cannot send the user to an unrelated external site.
-Settings exposes `Account` (`/settings/account`: the profile card, password and API keys; `/settings/security` redirects there), `Computers` (`/settings/computers`), and `Models` (`/settings/models`, with `/settings/local-models` redirecting). For local model management, BYOK configuration, and `Runtime settings` links to `Settings › Models`, see [Local Models and BYOK](local-models-and-byok.md).
+Settings exposes six sections (`Settings sections` nav): `Account` (`/settings/account`: profile card, password, and API keys with `Voice settings` link on Soniox when `voice_available`; `/settings/security` and `/settings/administration` redirect here), `Computers` (`/settings/computers`), `Models` (`/settings/models`, with `/settings/local-models` redirecting), `Phones` (`/settings/phones`, showing `"Mobile app coming soon"` while `TEAMHUB_MOBILE_ENABLED=false`), `Voice` (`/settings/voice`, speech models, language, GPU toggle, and microphone test), and `Language` (`/settings/language`), plus desktop-only `Save diagnostics…`. For local model management and BYOK, see [Local Models and BYOK](local-models-and-byok.md); for Voice & speech settings, see [Voice, speech recognition, and recording](voice.md).
 **Evidence:** Save screenshots and sanitized status/identity reads; never retain entered passwords or session cookies.
 **Reuse:** `room-login-chain.spec.ts` (login, return target, wrong password, logout), `apps/teamhub/tests/integration/account_password_change_test.go` (real PostgreSQL password-change persistence, `INVALID_CURRENT_PASSWORD`, session revocation, and rate limiting), and the Settings unit tests; browser E2E does not yet cover password change.
 
