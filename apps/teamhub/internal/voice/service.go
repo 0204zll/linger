@@ -4,6 +4,7 @@
 package voice
 
 import (
+	"context"
 	"log/slog"
 	"sync"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/agentregistry"
 	artifactstore "github.com/simplexai-labs/linger/apps/teamhub/internal/artifact"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/collaboration"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/composio"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/document"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/memoryclient"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/reminder"
@@ -76,27 +78,32 @@ type Service struct {
 	// slackSelfDMs keeps each Slack connection's DM with its own user;
 	// Slack never changes a DM's channel.
 	slackSelfDMs sync.Map
-	// savedCanvasDrafts keeps, per canvas and Gmail connection, the draft
-	// last saved from it and a digest of what was saved, so a send that
-	// follows unchanged skips saving the same draft again.
+	// savedCanvasDrafts retains, per canvas and mail connection, the last
+	// saved draft (draftID and metadata) so a subsequent save (including
+	// after a failed job) updates the existing draft in place.
 	savedCanvasDrafts sync.Map
-	// canvasDraftJobs holds, per canvas and Gmail connection, the draft
-	// save a question started.
-	canvasDraftJobs sync.Map
+	// canvasDraftJobsMu guards canvasDraftJobs so concurrent synchronous
+	// and background saves share one claimed slot per canvas and connection.
+	canvasDraftJobsMu sync.Mutex
+	// canvasDraftJobs holds, per canvas and mail connection, the latest
+	// claimed draft save.
+	canvasDraftJobs map[string]*canvasDraftJob
 	// canvasDraftSyncs holds, per Document, the timer that saves its draft
 	// ahead once it stops changing.
 	canvasDraftSyncs sync.Map
+	// saveMailCanvasDraft overrides s.agentConnectedApps.SaveMailCanvasDraft in unit tests.
+	saveMailCanvasDraft func(ctx context.Context, token, connectionID, target, draftID string, built agentconnectedapps.CanvasDraft) (composio.GmailDraft, error)
 }
 
-// savedCanvasDraft is one Gmail draft saved from a canvas.
-// canvasDraftJob is a draft save running while the user hears a question.
+// canvasDraftJob is one claimed draft save for a canvas and mail connection.
 // Its results are read only after done closes.
 type canvasDraftJob struct {
-	digest string
-	done   chan struct{}
-	saved  savedCanvasDraft
-	output string
-	err    error
+	digest       string
+	namedDraftID string
+	done         chan struct{}
+	saved        savedCanvasDraft
+	output       string
+	err          error
 }
 
 // canvasDraftSync is a pending save ahead of one canvas's draft.
@@ -104,8 +111,9 @@ type canvasDraftSync struct {
 	timer *time.Timer
 }
 
+// savedCanvasDraft is one mail draft saved from a canvas.
 type savedCanvasDraft struct {
-	draftID, digest string
+	draftID string
 	// attachments names the files the draft carries.
 	attachments []string
 }
