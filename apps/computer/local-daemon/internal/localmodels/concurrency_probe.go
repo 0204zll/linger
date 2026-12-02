@@ -260,6 +260,7 @@ type concurrencyProber struct {
 	toolStateDir string
 	client       *http.Client
 	cfg          probeConfig
+	now          func() time.Time
 }
 
 func newConcurrencyProber(cacheDir, toolStateDir string) *concurrencyProber {
@@ -271,7 +272,15 @@ func newConcurrencyProber(cacheDir, toolStateDir string) *concurrencyProber {
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 		cfg: defaultProbeConfig(),
+		now: time.Now,
 	}
+}
+
+func (p *concurrencyProber) currentTime() time.Time {
+	if p != nil && p.now != nil {
+		return p.now()
+	}
+	return time.Now()
 }
 
 type deployRecord struct {
@@ -670,14 +679,14 @@ func (p *concurrencyProber) runChatCompletion(ctx context.Context, baseURL, mode
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
-	started := time.Now()
+	started := p.currentTime()
 	resp, err := p.client.Do(req)
 	if err != nil {
 		return 0, err
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxProbeResponseBytes))
-	elapsed := time.Since(started)
+	elapsed := p.currentTime().Sub(started)
 	if err != nil {
 		return elapsed, err
 	}

@@ -713,6 +713,7 @@ export async function stopNativeProcesses(
 }
 const STOP_POLL_MS = [20, 40, 80, 100] as const;
 const POSIX_LEASE_REFRESH_MS = 500;
+const POSIX_SUPERVISOR_SELF_EXIT_WAIT_MS = 500;
 const WINDOWS_EXIT_WAIT_MS = 500;
 const WINDOWS_SUPERVISOR_SELF_EXIT_WAIT_MS = 150;
 
@@ -816,13 +817,27 @@ async function stopLease(
   }
   const owner = owned.find((candidate) => candidate.pid === record.pid);
   if (owner) {
-    await signalOwned(owner, "SIGKILL");
-    // Wait briefly for the supervisor itself to exit before the full lease and
-    // process-group check so the first confirmation scan settles immediately.
-    const ownerDeadline = Date.now() + POSIX_LEASE_REFRESH_MS;
-    for (let poll = 0; Date.now() < ownerDeadline; poll++) {
-      if (!(await stillLive(record.pid))) break;
+    // Give the supervisor a bounded grace window to flush final output, record
+    // the `stop_requested` exit line, and exit cleanly before escalating to
+    // SIGKILL.
+    const selfExitDeadline = Date.now() + POSIX_SUPERVISOR_SELF_EXIT_WAIT_MS;
+    let ownerAlive = true;
+    for (let poll = 0; Date.now() < selfExitDeadline; poll++) {
+      if (!(await stillLive(record.pid))) {
+        ownerAlive = false;
+        break;
+      }
       await pollDelay(poll);
+    }
+    if (ownerAlive && (await stillLive(record.pid))) {
+      await signalOwned(owner, "SIGKILL");
+      // Wait briefly for the supervisor itself to exit before the full lease and
+      // process-group check so the first confirmation scan settles immediately.
+      const ownerDeadline = Date.now() + POSIX_LEASE_REFRESH_MS;
+      for (let poll = 0; Date.now() < ownerDeadline; poll++) {
+        if (!(await stillLive(record.pid))) break;
+        await pollDelay(poll);
+      }
     }
   }
   // A supervisor that checked for the stop request just before it was

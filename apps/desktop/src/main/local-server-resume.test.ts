@@ -34,7 +34,7 @@ import {
 } from "./test-support.js";
 
 // These tests run the installer stub in real subprocesses.
-if (process.platform === "win32") vi.setConfig({ testTimeout: 20_000 });
+vi.setConfig({ testTimeout: process.platform === "win32" ? 20_000 : 15_000 });
 
 async function writeDesktopInstance(home: string, port: number): Promise<void> {
   const root = instanceRoot({ name: "desktop", home });
@@ -2837,6 +2837,7 @@ describe("LocalServerModule warm restart fast path", () => {
 
   it("blocks watch/unreachable recovery and shows start-failed when blockForManualRecovery is called live", async () => {
     let beforeResumeCalls = 0;
+    let serverHealthy = true;
     const f = setupResumeFixture(
       `
         const fs = require("node:fs");
@@ -2844,6 +2845,12 @@ describe("LocalServerModule warm restart fast path", () => {
         process.stdout.write(JSON.stringify({ code: 0, details: { origin: "http://localhost:3000" } }) + "\\n");
       `,
       {
+        // Keep the probe healthy until manual recovery is triggered so the
+        // 25 ms watch loop cannot start a second resume before the live block.
+        fetch: (async () => {
+          if (!serverHealthy) throw new Error("offline");
+          return new Response("", { status: 200 });
+        }) as typeof fetch,
         watchMs: 25,
         unreachableGraceMs: 25,
         beforeResume: async () => {
@@ -2873,6 +2880,7 @@ describe("LocalServerModule warm restart fast path", () => {
       expect(resumeRuns()).toBe(1);
 
       // Simulate a live non-rollbackSafe rollback whose DB restore failed.
+      serverHealthy = false;
       f.module.blockForManualRecovery("live manual recovery required");
       expect(f.module.status()).toMatchObject({
         phase: "failed",

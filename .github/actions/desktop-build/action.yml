@@ -56,6 +56,20 @@ runs:
         go_ver=$(sed -n 's/^toolchain go//p' apps/teamhub/go.mod | head -n 1)
         [ -n "$go_ver" ] || go_ver=$(sed -n 's/^go //p' apps/teamhub/go.mod | head -n 1)
         echo "go=$go_ver" >>"$GITHUB_OUTPUT"
+        if [ -n "${XDG_CACHE_HOME:-}" ]; then
+          pnpm_cache_dir="$XDG_CACHE_HOME/pnpm"
+        elif [ "$RUNNER_OS" = macOS ]; then
+          pnpm_cache_dir="$HOME/Library/Caches/pnpm"
+        elif [ "$RUNNER_OS" = Windows ]; then
+          if [ -n "${LOCALAPPDATA:-}" ]; then
+            pnpm_cache_dir="$LOCALAPPDATA/pnpm-cache"
+          else
+            pnpm_cache_dir="$HOME/.pnpm-cache"
+          fi
+        else
+          pnpm_cache_dir="$HOME/.cache/pnpm"
+        fi
+        echo "pnpm-verified=$pnpm_cache_dir/lockfile-verified.jsonl" >>"$GITHUB_OUTPUT"
     - uses: actions/cache@v6
       with:
         path: ${{ runner.tool_cache }}/node/${{ steps.versions.outputs.node }}
@@ -96,8 +110,17 @@ runs:
         if [ -d ~/.cache/go-build ]; then
           find ~/.cache/go-build -type f -exec touch -m -d '2 hours ago' {} +
         fi
+    - uses: actions/cache/restore@v6
+      with:
+        path: ${{ steps.versions.outputs.pnpm-verified }}
+        key: pnpm-verified-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'package.json') }}
     - shell: bash
-      run: pnpm install --frozen-lockfile --ignore-scripts
+      run: >-
+        pnpm install --frozen-lockfile --ignore-scripts
+        --fetch-retries=5
+        --fetch-timeout=120000
+        --fetch-retry-mintimeout=5000
+        --fetch-retry-maxtimeout=60000
     # Pinned binary downloads reused across releases: Electron, PowerShell 7,
     # Cua driver, native PostgreSQL + voice tools, rcodesign, and the pinned
     # Node.js distribution.

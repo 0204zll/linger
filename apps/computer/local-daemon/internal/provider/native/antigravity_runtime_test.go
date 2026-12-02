@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1153,6 +1154,251 @@ func TestAntigravityStopHookBlocksOnceAndGuardsReentry(t *testing.T) {
 		_, outcome := drainAgy(t, run)
 		if outcome.Status != statusAborted {
 			t.Fatalf("outcome=%+v, want aborted", outcome)
+		}
+	})
+
+	t.Run("stop_hook_drains_buffered_stdout_before_clearing_text_boundary", func(t *testing.T) {
+		stdoutR, stdoutW, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = stdoutR.Close()
+			_ = stdoutW.Close()
+		})
+
+		pipeReader := newACPPipeReader(stdoutR)
+		pipeReader.syncTimeout = 5 * time.Second
+		inInitialHandle := make(chan struct{})
+		releaseInitialHandle := make(chan struct{})
+		var releaseOnce sync.Once
+		releaseInitial := func() {
+			releaseOnce.Do(func() {
+				close(releaseInitialHandle)
+			})
+		}
+		t.Cleanup(releaseInitial)
+		var gateOnce sync.Once
+
+		var turn *antigravityTurn
+		conn := newACPConn(io.Discard, func(frame acpFrame) {
+			gateOnce.Do(func() {
+				close(inInitialHandle)
+				<-releaseInitialHandle
+			})
+			turn.handle(frame)
+		})
+		runCtx, cancelRun := context.WithCancel(t.Context())
+		defer cancelRun()
+		proc := &acpProcess{
+			stdout:     stdoutR,
+			pipeReader: pipeReader,
+			conn:       conn,
+		}
+		turn = newAntigravityTurn(runCtx, cancelRun, Profile{}, RunSpec{
+			Dir: t.TempDir(),
+			StopHook: func(_ context.Context, req StopHookRequest) StopHookDecision {
+				if !req.StopHookActive {
+					return StopHookDecision{Action: "block", Reason: "Send the Room message first."}
+				}
+				return StopHookDecision{Action: "allow"}
+			},
+		}, proc, false, false, releaseFence{}, nil)
+		turn.mu.Lock()
+		turn.prompting = true
+		turn.mu.Unlock()
+
+		writeChunk := func(text string) {
+			t.Helper()
+			line, marshalErr := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "session/update",
+				"params": map[string]any{
+					"sessionId": "sess-drain",
+					"update": map[string]any{
+						"sessionUpdate": "agent_message_chunk",
+						"content":       map[string]any{"type": "text", "text": text},
+					},
+				},
+			})
+			if marshalErr != nil {
+				t.Fatal(marshalErr)
+			}
+			if _, writeErr := stdoutW.Write(append(line, '\n')); writeErr != nil {
+				t.Fatal(writeErr)
+			}
+		}
+
+		// Queue the initial chunk before starting serve so both unread pipe bytes
+		// and in-flight frame handling must drain before Stop resets textID.
+		writeChunk("Initial answer.")
+		go func() {
+			conn.serve(pipeReader)
+			pipeReader.markClosed()
+		}()
+		select {
+		case <-inInitialHandle:
+		case <-time.After(5 * time.Second):
+			t.Fatal("initial chunk did not reach ACP handler")
+		}
+
+		fullyIdle := true
+		hookDone := make(chan AntigravityHookResponse, 1)
+		go func() {
+			hookDone <- turn.onHook(t.Context(), AntigravityHookRequest{
+				HookEventName:      "Stop",
+				ConversationID:     "sess-drain",
+				ExecutionNum:       0,
+				ContinuationActive: false,
+				TerminationReason:  "NO_TOOL_CALL",
+				FullyIdle:          &fullyIdle,
+			})
+		}()
+
+		select {
+		case resp := <-hookDone:
+			t.Fatalf("Stop hook returned %+v before initial ACP chunk finished", resp)
+		case <-time.After(20 * time.Millisecond):
+		}
+
+		releaseInitial()
+		var resp AntigravityHookResponse
+		select {
+		case resp = <-hookDone:
+		case <-time.After(5 * time.Second):
+			t.Fatal("Stop hook did not return after ACP chunk finished")
+		}
+		if resp.Decision != "continue" || resp.Reason != "Send the Room message first." {
+			t.Fatalf("Stop hook resp=%+v, want continue", resp)
+		}
+
+		writeChunk("Continued:" + resp.Reason)
+		_ = stdoutW.Close()
+		select {
+		case <-conn.closed:
+		case <-time.After(5 * time.Second):
+			t.Fatal("ACP reader did not close after stdout EOF")
+		}
+
+		turn.mu.Lock()
+		gotOutput := turn.output.String()
+		turn.mu.Unlock()
+		if gotOutput != "Continued:Send the Room message first." {
+			t.Fatalf("output=%q, want continuation text only", gotOutput)
+		}
+	})
+
+	t.Run("stop_hook_drains_unread_pipe_bytes_before_clearing_text_boundary", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("kernel pipe poll inspection is Unix-only")
+		}
+		stdoutR, stdoutW, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = stdoutR.Close()
+			_ = stdoutW.Close()
+		})
+
+		pipeReader := newACPPipeReader(stdoutR)
+		pipeReader.syncTimeout = 5 * time.Second
+		var turn *antigravityTurn
+		conn := newACPConn(io.Discard, func(frame acpFrame) {
+			turn.handle(frame)
+		})
+		runCtx, cancelRun := context.WithCancel(t.Context())
+		defer cancelRun()
+		proc := &acpProcess{
+			stdout:     stdoutR,
+			pipeReader: pipeReader,
+			conn:       conn,
+		}
+		turn = newAntigravityTurn(runCtx, cancelRun, Profile{}, RunSpec{
+			Dir: t.TempDir(),
+			StopHook: func(_ context.Context, req StopHookRequest) StopHookDecision {
+				if !req.StopHookActive {
+					return StopHookDecision{Action: "block", Reason: "Send the Room message first."}
+				}
+				return StopHookDecision{Action: "allow"}
+			},
+		}, proc, false, false, releaseFence{}, nil)
+		turn.mu.Lock()
+		turn.prompting = true
+		turn.mu.Unlock()
+
+		writeChunk := func(text string) {
+			t.Helper()
+			line, marshalErr := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "session/update",
+				"params": map[string]any{
+					"sessionId": "sess-unread",
+					"update": map[string]any{
+						"sessionUpdate": "agent_message_chunk",
+						"content":       map[string]any{"type": "text", "text": text},
+					},
+				},
+			})
+			if marshalErr != nil {
+				t.Fatal(marshalErr)
+			}
+			if _, writeErr := stdoutW.Write(append(line, '\n')); writeErr != nil {
+				t.Fatal(writeErr)
+			}
+		}
+
+		// Write the initial chunk to the pipe while serve is not yet running so
+		// bytes sit unread in the kernel pipe buffer when Stop arrives.
+		writeChunk("Initial answer.")
+
+		fullyIdle := true
+		hookDone := make(chan AntigravityHookResponse, 1)
+		go func() {
+			hookDone <- turn.onHook(t.Context(), AntigravityHookRequest{
+				HookEventName:      "Stop",
+				ConversationID:     "sess-unread",
+				ExecutionNum:       0,
+				ContinuationActive: false,
+				TerminationReason:  "NO_TOOL_CALL",
+				FullyIdle:          &fullyIdle,
+			})
+		}()
+
+		select {
+		case resp := <-hookDone:
+			t.Fatalf("Stop hook returned %+v while unread ACP bytes remained in the pipe", resp)
+		case <-time.After(20 * time.Millisecond):
+		}
+
+		go func() {
+			conn.serve(pipeReader)
+			pipeReader.markClosed()
+		}()
+
+		var resp AntigravityHookResponse
+		select {
+		case resp = <-hookDone:
+		case <-time.After(5 * time.Second):
+			t.Fatal("Stop hook did not return after unread pipe bytes drained")
+		}
+		if resp.Decision != "continue" || resp.Reason != "Send the Room message first." {
+			t.Fatalf("Stop hook resp=%+v, want continue", resp)
+		}
+
+		writeChunk("Continued:" + resp.Reason)
+		_ = stdoutW.Close()
+		select {
+		case <-conn.closed:
+		case <-time.After(5 * time.Second):
+			t.Fatal("ACP reader did not close after stdout EOF")
+		}
+
+		turn.mu.Lock()
+		gotOutput := turn.output.String()
+		turn.mu.Unlock()
+		if gotOutput != "Continued:Send the Room message first." {
+			t.Fatalf("output=%q, want continuation text only", gotOutput)
 		}
 	})
 }

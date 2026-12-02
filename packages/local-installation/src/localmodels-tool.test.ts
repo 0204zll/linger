@@ -2026,13 +2026,18 @@ async function ensurePinnedKitOrSkip(
 ): Promise<Awaited<ReturnType<typeof ensureLocalmodelsTool>> | undefined> {
   const skipOnDownloadFailure =
     !options.alreadyCached && !options.requireNetwork;
-  const downloadOptions = skipOnDownloadFailure
-    ? {
-        signal: AbortSignal.timeout(
-          options.timeoutMs ?? UNCACHED_KIT_DOWNLOAD_TIMEOUT_MS,
-        ),
-      }
-    : {};
+  const controller = skipOnDownloadFailure ? new AbortController() : undefined;
+  const timeoutMs = options.timeoutMs ?? UNCACHED_KIT_DOWNLOAD_TIMEOUT_MS;
+  const timer = controller
+    ? setTimeout(
+        () =>
+          controller.abort(
+            new Error(`The operation timed out after ${timeoutMs} ms`),
+          ),
+        timeoutMs,
+      )
+    : undefined;
+  const downloadOptions = controller ? { signal: controller.signal } : {};
   try {
     return await ensureLocalmodelsTool(options.kitHome, downloadOptions, {
       source: options.source,
@@ -2046,6 +2051,8 @@ async function ensurePinnedKitOrSkip(
       return undefined;
     }
     throw error;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -2077,52 +2084,69 @@ test("ensurePinnedKitOrSkip aborts slow uncached downloads on timeout and skips 
     sourceCommit: "1".repeat(40),
   };
 
-  let receivedSignal: AbortSignal | undefined;
-  const hangingFetcher = vi.fn<typeof fetch>(
-    (_input, init) =>
-      new Promise<Response>((_resolve, reject) => {
-        receivedSignal = init?.signal ?? undefined;
-        if (receivedSignal?.aborted) {
-          reject(receivedSignal.reason);
-          return;
-        }
-        receivedSignal?.addEventListener(
-          "abort",
-          () => reject(receivedSignal?.reason),
-          { once: true },
-        );
-      }),
-  );
-  const skip = vi.fn<(note: string) => void>();
-  const startedAt = Date.now();
-  const result = await ensurePinnedKitOrSkip({
-    kitHome,
-    source,
-    alreadyCached: false,
-    requireNetwork: false,
-    skip,
-    timeoutMs: 50,
-    fetcher: hangingFetcher,
-  });
-  expect(Date.now() - startedAt).toBeLessThan(5_000);
-  expect(result).toBeUndefined();
-  expect(hangingFetcher).toHaveBeenCalledTimes(1);
-  expect(receivedSignal?.aborted).toBe(true);
-  expect(skip).toHaveBeenCalledTimes(1);
-  expect(skip.mock.calls[0]?.[0]).toMatch(
-    /uncached kit download unavailable:.*(?:timed out|timeout|aborted)/i,
-  );
+  // Fake only setTimeout/clearTimeout and advance virtual time after the
+  // fetcher has actually started so real filesystem lock/directory I/O under
+  // CI load cannot burn the 50 ms timeout before fetch is reached.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    let receivedSignal: AbortSignal | undefined;
+    let markHangingStarted!: () => void;
+    const hangingStarted = new Promise<void>((resolve) => {
+      markHangingStarted = resolve;
+    });
+    const hangingFetcher = vi.fn<typeof fetch>(
+      (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          receivedSignal = init?.signal ?? undefined;
+          markHangingStarted();
+          if (receivedSignal?.aborted) {
+            reject(receivedSignal.reason);
+            return;
+          }
+          receivedSignal?.addEventListener(
+            "abort",
+            () => reject(receivedSignal?.reason),
+            { once: true },
+          );
+        }),
+    );
+    const skip = vi.fn<(note: string) => void>();
+    const startedAt = Date.now();
+    const pendingResult = ensurePinnedKitOrSkip({
+      kitHome,
+      source,
+      alreadyCached: false,
+      requireNetwork: false,
+      skip,
+      timeoutMs: 50,
+      fetcher: hangingFetcher,
+    });
+    await Promise.race([hangingStarted, pendingResult]);
+    await vi.advanceTimersByTimeAsync(50);
+    const result = await pendingResult;
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+    expect(result).toBeUndefined();
+    expect(hangingFetcher).toHaveBeenCalledTimes(1);
+    expect(receivedSignal?.aborted).toBe(true);
+    expect(skip).toHaveBeenCalledTimes(1);
+    expect(skip.mock.calls[0]?.[0]).toMatch(
+      /uncached kit download unavailable:.*(?:timed out|timeout|aborted)/i,
+    );
 
-  // When network tests are required, do not attach the skip timeout or swallow failures.
-  let requiredSignalAbortedAfterDelay: boolean | undefined;
-  const failingFetcher = vi.fn<typeof fetch>(async (_input, init) => {
-    await new Promise((resolve) => setTimeout(resolve, 80));
-    requiredSignalAbortedAfterDelay = init?.signal?.aborted ?? false;
-    return new Response("not found", { status: 404 });
-  });
-  const requiredSkip = vi.fn<(note: string) => void>();
-  await expect(
-    ensurePinnedKitOrSkip({
+    // When network tests are required, do not attach the skip timeout or swallow failures.
+    let requiredSignalAbortedAfterDelay: boolean | undefined;
+    let markFailingStarted!: () => void;
+    const failingStarted = new Promise<void>((resolve) => {
+      markFailingStarted = resolve;
+    });
+    const failingFetcher = vi.fn<typeof fetch>(async (_input, init) => {
+      markFailingStarted();
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      requiredSignalAbortedAfterDelay = init?.signal?.aborted ?? false;
+      return new Response("not found", { status: 404 });
+    });
+    const requiredSkip = vi.fn<(note: string) => void>();
+    const pendingRequiredResult = ensurePinnedKitOrSkip({
       kitHome,
       source,
       alreadyCached: false,
@@ -2130,26 +2154,32 @@ test("ensurePinnedKitOrSkip aborts slow uncached downloads on timeout and skips 
       skip: requiredSkip,
       timeoutMs: 50,
       fetcher: failingFetcher,
-    }),
-  ).rejects.toThrow();
-  expect(failingFetcher).toHaveBeenCalledTimes(1);
-  expect(requiredSignalAbortedAfterDelay).toBe(false);
-  expect(requiredSkip).not.toHaveBeenCalled();
+    });
+    const requiredFailure = expect(pendingRequiredResult).rejects.toThrow();
+    await Promise.race([failingStarted, pendingRequiredResult]);
+    await vi.advanceTimersByTimeAsync(80);
+    await requiredFailure;
+    expect(failingFetcher).toHaveBeenCalledTimes(1);
+    expect(requiredSignalAbortedAfterDelay).toBe(false);
+    expect(requiredSkip).not.toHaveBeenCalled();
 
-  // When already cached, failures are never skipped or bounded by the uncached timeout.
-  const cachedSkip = vi.fn<(note: string) => void>();
-  await expect(
-    ensurePinnedKitOrSkip({
-      kitHome,
-      source,
-      alreadyCached: true,
-      requireNetwork: false,
-      skip: cachedSkip,
-      timeoutMs: 50,
-      fetcher: async () => new Response("not found", { status: 404 }),
-    }),
-  ).rejects.toThrow();
-  expect(cachedSkip).not.toHaveBeenCalled();
+    // When already cached, failures are never skipped or bounded by the uncached timeout.
+    const cachedSkip = vi.fn<(note: string) => void>();
+    await expect(
+      ensurePinnedKitOrSkip({
+        kitHome,
+        source,
+        alreadyCached: true,
+        requireNetwork: false,
+        skip: cachedSkip,
+        timeoutMs: 50,
+        fetcher: async () => new Response("not found", { status: 404 }),
+      }),
+    ).rejects.toThrow();
+    expect(cachedSkip).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("stopLocalmodels records active models before unloading, preserves pending list across chained stops, and marks explicit empty stops", async () => {

@@ -336,6 +336,37 @@ describe("stopLease on macOS", () => {
     ]);
   });
 
+  it("lets a supervisor self-exit after its child drains without sending SIGKILL", async () => {
+    const start = "Wed Nov 18 06:04:14 2026";
+    await writeLeaseRecord(250, start);
+    table = [
+      { pid: 250, pgid: 250, uid: 501, state: "Ss", start, lease },
+      { pid: 251, pgid: 250, uid: 501, state: "S", start, lease },
+    ];
+    let supervisorStatusChecks = 0;
+    installDarwinTable((pid, signal) => {
+      if (pid === 251 && signal === "SIGINT") {
+        table = table.filter((entry) => entry.pid !== 251);
+      }
+    });
+    const baseHandler = output.psHandler!;
+    output.psHandler = (args) => {
+      if (args[0] === "-p" && args[1] === "250" && args[3] === "stat=") {
+        supervisorStatusChecks += 1;
+        // Supervisor finishes flushing logs and self-exits before the grace window ends.
+        if (supervisorStatusChecks >= 2) {
+          table = table.filter((entry) => entry.pid !== 250);
+        }
+      }
+      return baseHandler(args);
+    };
+
+    await stopNativeProcess(root, "web", 2_000);
+
+    expect(supervisorStatusChecks).toBeGreaterThanOrEqual(2);
+    expect(signalled).toEqual([{ pid: 251, signal: "SIGINT" }]);
+  });
+
   it("catches a newly spawned descendant during confirmation and treats zombies as exited", async () => {
     const start = "Wed Nov 18 06:04:14 2026";
     await writeLeaseRecord(300, start);

@@ -95,11 +95,13 @@ describe("File previews in the language on screen", () => {
     });
     const view = render(surface(runtime, node, false));
 
-    expect(
-      await screen.findByRole("button", {
-        name: preview.downloadFile.replace("{name}", node.title),
-      }),
-    ).toBeEnabled();
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", {
+          name: preview.downloadFile.replace("{name}", node.title),
+        }),
+      ).toBeEnabled(),
+    );
     const versionPrefix = preview.versionDetails.split("{version}")[0]!;
     expect(
       screen.getByText((text) => text.startsWith(versionPrefix)),

@@ -641,6 +641,13 @@ func (t *antigravityTurn) onHook(hookCtx context.Context, req AntigravityHookReq
 		if t.compaction {
 			return AntigravityHookResponse{}
 		}
+		stopCtx, stopCancel := context.WithCancel(hookCtx)
+		defer stopCancel()
+		stopWatcher := context.AfterFunc(t.runCtx, stopCancel)
+		defer stopWatcher()
+		// Drain ACP stdout notifications written before this out-of-band HTTP
+		// hook so tool state and text message boundaries reflect prior frames.
+		t.proc.drainStdout(stopCtx)
 		if req.FullyIdle != nil && !*req.FullyIdle {
 			t.mu.Lock()
 			if t.ended || t.runCtx.Err() != nil {
@@ -687,10 +694,6 @@ func (t *antigravityTurn) onHook(hookCtx context.Context, req AntigravityHookReq
 		if !eligible {
 			return AntigravityHookResponse{}
 		}
-		stopCtx, stopCancel := context.WithCancel(hookCtx)
-		defer stopCancel()
-		stopWatcher := context.AfterFunc(t.runCtx, stopCancel)
-		defer stopWatcher()
 		decision := stopHook(stopCtx, StopHookRequest{
 			Runtime:        "antigravity",
 			StopHookActive: stopHookActive,
@@ -698,6 +701,7 @@ func (t *antigravityTurn) onHook(hookCtx context.Context, req AntigravityHookReq
 		if decision.Action == "block" {
 			reason := strings.TrimSpace(decision.Reason)
 			if reason != "" {
+				t.proc.drainStdout(stopCtx)
 				t.mu.Lock()
 				if t.ended || t.runCtx.Err() != nil {
 					t.mu.Unlock()

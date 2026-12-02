@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { JobManager } from "./jobs.js";
 import { privateWrite } from "./storage.js";
+// Each job persist calls fsync via atomicPrivate; allow headroom on loaded CI disks.
+vi.setConfig({ testTimeout: 20_000 });
 // Windows reports 0666 for every writable file; its private access is the
 // DACL that the Windows private-path tests check.
 const posixModes = process.platform !== "win32";
@@ -13,8 +15,10 @@ afterEach(async () => {
 });
 async function setup(run: ConstructorParameters<typeof JobManager>[1]) {
   const dir = await mkdtemp(path.join(tmpdir(), "installer-jobs-"));
-  cleanup.push(() => rm(dir, { force: true, recursive: true }));
   const jobs = new JobManager(dir, run);
+  // Cleanup runs in reverse order: drain in-flight job writes before deleting dir.
+  cleanup.push(() => rm(dir, { force: true, recursive: true, maxRetries: 5 }));
+  cleanup.push(() => jobs.shutdown().catch(() => {}));
   await jobs.load();
   return { jobs, dir };
 }
@@ -84,6 +88,7 @@ test("late log events after a terminal state do not overwrite job message or sta
     stage: "services",
     message: "late parallel log line",
   });
+  await jobs.wait(failed.id);
   expect(jobs.get(failed.id)?.state).toBe("failed");
   expect(jobs.get(failed.id)?.stage).toBe("runtime");
   expect(jobs.get(failed.id)?.message).toBe("Terminal failure reason");
@@ -95,6 +100,7 @@ test("late log events after a terminal state do not overwrite job message or sta
     stage: "images",
     message: "another late parallel log line",
   });
+  await jobs.wait(succeeded.id);
   expect(jobs.get(succeeded.id)?.state).toBe("succeeded");
   expect(jobs.get(succeeded.id)?.stage).toBe("runtime");
   expect(jobs.get(succeeded.id)?.message).toBe("Install succeeded");
@@ -148,9 +154,13 @@ test("duplicate starts return current job and task survives subscriber disconnec
   expect(jobs.get(first.id)?.state).toBe("succeeded");
 });
 test("public snapshots/events remove secrets and restart marks pending job interrupted", async () => {
-  const { jobs, dir } = await setup(async (_input, _signal, emit) => {
+  const { jobs, dir } = await setup(async (_input, signal, emit) => {
     emit({ kind: "log", message: `${input.password} ${input.model.apiKey}` });
-    await new Promise(() => {});
+    await new Promise<void>((_resolve, reject) =>
+      signal.addEventListener("abort", () => reject(new Error("stopped")), {
+        once: true,
+      }),
+    );
   });
   const job = await jobs.start(input);
   await new Promise((resolve) => setTimeout(resolve, 30));
@@ -204,6 +214,9 @@ test("cancel waits through account mutation and stops at the next safe stage", a
     current.throwIfAborted();
   });
   const job = await jobs.start({ instance: "default" });
+  cleanup.push(async () => {
+    next?.();
+  });
   await new Promise((resolve) => setTimeout(resolve, 10));
   const canceled = await jobs.cancel(job.id);
   expect(canceled?.state).toBe("waiting_user");
@@ -387,6 +400,10 @@ function servicesRun() {
   const runs: Array<string | undefined> = [];
   let finish!: () => void;
   const finished = new Promise<void>((resolve) => (finish = resolve));
+  let markEnteredServices!: () => void;
+  const enteredServices = new Promise<void>(
+    (resolve) => (markEnteredServices = resolve),
+  );
   let firstEnded = false;
   const startedAfterFirstEnded: boolean[] = [];
   const run: ConstructorParameters<typeof JobManager>[1] = async (
@@ -402,27 +419,45 @@ function servicesRun() {
         state: "running",
         message: "Starting the services…",
       });
+      markEnteredServices();
       await finished;
       firstEnded = true;
     } else startedAfterFirstEnded.push(firstEnded);
     return { state: "ready", code: 0, message: "Complete" };
   };
-  return { run, runs, finish, startedAfterFirstEnded };
+  return {
+    run,
+    runs,
+    finish,
+    enteredServices,
+    get firstEnded() {
+      return firstEnded;
+    },
+    startedAfterFirstEnded,
+  };
 }
 
-const settled = <T>(value: Promise<T>, ms = 1_000) =>
-  Promise.race([
+// Guard against deadlocking on the blocked services job, with enough headroom
+// for multiple real atomicPrivate fsync calls on loaded CI disks.
+const settled = <T>(value: Promise<T>, ms = 10_000) => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
     value,
-    new Promise<never>((_resolve, reject) =>
-      setTimeout(() => reject(new Error(`not settled in ${ms} ms`)), ms),
-    ),
-  ]);
+    new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`not settled in ${ms} ms`)),
+        ms,
+      );
+    }),
+  ]).finally(() => clearTimeout(timer));
+};
 
 test("a start that replaces a job starting its services answers at once and runs after it", async () => {
   const fake = servicesRun();
   const { jobs } = await setup(fake.run);
+  cleanup.push(async () => fake.finish());
   const codex = await jobs.start({ instance: "default", setupChoice: "codex" });
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await fake.enteredServices;
   expect(jobs.get(codex.id)?.stage).toBe("services");
   // The person quit while the services were starting, reopened and chose
   // the local model. The request is answered while the Codex job goes on.
@@ -432,6 +467,7 @@ test("a start that replaces a job starting its services answers at once and runs
       jobs.start({ instance: "default", setupChoice: "local-models" }),
     ]),
   );
+  expect(fake.firstEnded).toBe(false);
   expect(local.id).not.toBe(codex.id);
   expect(local).toMatchObject({ state: "queued", setupChoice: "local-models" });
   expect(again.id).toBe(local.id);
@@ -458,8 +494,9 @@ test("a start that replaces a job starting its services answers at once and runs
 test("choosing again while a replacement waits still runs after the first job", async () => {
   const fake = servicesRun();
   const { jobs } = await setup(fake.run);
+  cleanup.push(async () => fake.finish());
   const codex = await jobs.start({ instance: "default", setupChoice: "codex" });
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await fake.enteredServices;
   const local = await settled(
     jobs.start({ instance: "default", setupChoice: "local-models" }),
   );
@@ -467,6 +504,7 @@ test("choosing again while a replacement waits still runs after the first job", 
   const claude = await settled(
     jobs.start({ instance: "default", setupChoice: "claude" }),
   );
+  expect(fake.firstEnded).toBe(false);
   expect(claude.id).not.toBe(local.id);
   expect(jobs.get(local.id)?.state).toBe("canceled");
   await new Promise((resolve) => setTimeout(resolve, 20));
@@ -484,11 +522,13 @@ test("choosing again while a replacement waits still runs after the first job", 
 test("shutdown stops a replacement that is still waiting before it runs", async () => {
   const fake = servicesRun();
   const { jobs } = await setup(fake.run);
+  cleanup.push(async () => fake.finish());
   const codex = await jobs.start({ instance: "default", setupChoice: "codex" });
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await fake.enteredServices;
   const local = await settled(
     jobs.start({ instance: "default", setupChoice: "local-models" }),
   );
+  expect(fake.firstEnded).toBe(false);
   const stopped = jobs.shutdown();
   await new Promise((resolve) => setTimeout(resolve, 20));
   fake.finish();
@@ -1048,6 +1088,7 @@ test("a step update without a counter clears the finished download's bytes", asy
     return { code: 0, state: "ready", message: "Ready" };
   });
   const job = await jobs.start({ instance: "default" });
+  cleanup.push(async () => release());
   await vi.waitFor(() =>
     expect(jobs.get(job.id)?.message).toBe("Installing the selected Harness…"),
   );

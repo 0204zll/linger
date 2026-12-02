@@ -514,10 +514,12 @@ During POSIX `stopLease`, draining descendants are polled by PID
 (`posixLivePids`: `/bin/ps -p ... -o pid=,stat=` on macOS, `/proc/<pid>/stat`
 on Linux, excluding zombies) with full `nativeLeaseProcesses` refreshes once
 tracked PIDs exit or every 500 ms so newly spawned descendants are caught and
-reused PIDs cannot stall shutdown; after `SIGKILL` to the supervisor,
-`stopLease` waits briefly for the supervisor PID to exit before running the
-post-supervisor lease and process-group confirmation, and skips any extra scan
-once that loop settles cleanly.
+reused PIDs cannot stall shutdown; once descendants have drained, `stopLease`
+gives the supervisor up to 500 ms (`POSIX_SUPERVISOR_SELF_EXIT_WAIT_MS`) to
+flush its final output and exit on its own before escalating to `SIGKILL` (and,
+when `SIGKILL` is needed, waits briefly for the supervisor PID to exit) before
+running the post-supervisor lease and process-group confirmation, and skips any
+extra scan once that loop settles cleanly.
 On macOS every identity check reads `ps` start times in the C locale.
 Linger 0.1.2 recorded them in the locale it ran in; such a record is
 converted once to the C-locale birth when `ps` in the installer's own
@@ -550,12 +552,13 @@ supervision with a `gave up restarting` line, the supervisor exits, and the
 next resume starts the service as one that is not running. Every intended
 stop (`stopNativeProcess`, `stopNativeProcesses`, a configuration restart, quit,
 uninstall, `reclaimNativeOrphans`) first writes `<name>.<lease>.stop` beside the
-record; the supervisor reads it before deciding and again right before
-restarting, and on Windows skips its post-exit PowerShell lease check and exits
-immediately once `.stop` is present (since child parent links are already
-severed and the installer stops the tree leaves-first), while the POSIX stop
-also kills what holds the lease after the supervisor, so a restart racing the
-stop cannot outlive it. A start without `restartOnExit` logs exits with
+record; the supervisor reads it before deciding, polls it at 50 ms granularity
+during restart backoff, and checks it again right before restarting, and on all
+platforms skips its post-exit lease check to flush and exit immediately once
+`.stop` is present (since `stopNativeProcess` owns stopping every leased
+descendant on both POSIX and Windows), while the POSIX stop also kills what
+holds the lease after the supervisor, so a restart racing the stop cannot
+outlive it. A start without `restartOnExit` logs exits with
 `reason=not_supervised`.
 
 Native runtime and localmodels kit verification (`native-runtime.ts` and

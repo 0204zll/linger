@@ -1405,16 +1405,10 @@ describe("ReleaseOrchestratorModule & HealthWatchdogModule", () => {
 
       observedDepthByStep.length = 0;
       suspendReasons.length = 0;
-      watchdog.recordCrash("teamhub", "exit 42");
-      await vi.waitFor(
-        async () => {
-          expect((await store.readCurrent())?.appVersion).toBe(
-            "0.1.14-v2test.2",
-          );
-        },
-        { timeout: 3_000 },
-      );
+      expect(await watchdog.recordCrash("teamhub", "exit 42")).toBe(true);
+      expect((await store.readCurrent())?.appVersion).toBe("0.1.14-v2test.2");
       expect(suspendReasons).toEqual(["rollback:0.1.14-v2test.4"]);
+      expect(observedDepthByStep.length).toBeGreaterThan(0);
       expect(observedDepthByStep.every((entry) => entry.depth > 0)).toBe(true);
       expect(suspendDepth).toBe(0);
     } finally {
