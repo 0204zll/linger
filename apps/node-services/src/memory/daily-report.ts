@@ -27,7 +27,7 @@ export interface DailyReportOutput {
   pattern: string[];
 }
 
-export function dailyReportSchema(sourceRefs: readonly string[]) {
+export function dailyReportSchema(sourceRefs?: readonly string[]) {
   const object = (properties: Record<string, unknown>) => ({
     type: "object",
     additionalProperties: false,

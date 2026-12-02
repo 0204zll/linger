@@ -498,11 +498,13 @@ describe("AgentWikiBackend", () => {
       "batch:1:write:0/1",
       "batch:1:write:0/2",
     ]);
-    // Every step is one stateless call in a session of its own that
-    // carries the task input again.
+    // Steps of the same task share one session key for prefix-cache reuse
+    // while carrying the task input again for stateless runtimes and retries;
+    // separate tasks get distinct session keys.
     const sessions = requests.map((entry) => entry.sessionKey);
     expect(sessions.every(Boolean)).toBe(true);
-    expect(new Set(sessions).size).toBe(sessions.length);
+    expect(sessions[0]).not.toBe(sessions[1]);
+    expect(sessions[1]).toBe(sessions[2]);
     expect(requests[2]!.input).toContain("# Evidence");
     // Both pages are in the one task; its finish waits for the topic.
     expect(requests[1]!.input).toContain("topics/pilot-program.md (new page");

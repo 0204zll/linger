@@ -45,19 +45,36 @@ func TestModelInvokerAntigravity(t *testing.T) {
 			env[k] = v
 		}
 		return ModelInvoker{
-			TempBase: t.TempDir(),
+			TempBase:      t.TempDir(),
+			StableWorkDir: filepath.Join(t.TempDir(), "stable-work"),
 			Lookup: func(_ context.Context, runtimeType string) (ModelInvokeRuntime, bool, error) {
 				return ModelInvokeRuntime{
 					ExecutablePath: fakeBin,
 					Environment:    env,
-					Version:        "1.5.18",
+					Version:        "1.5.21",
+					DefaultModel:   "gemini-pro",
+					Models: []RuntimeModel{
+						{
+							ID:                     "gemini-pro",
+							AllowedReasoningEffort: []string{"low", "high"},
+							DefaultReasoningEffort: "low",
+							IsDefault:              true,
+						},
+						{
+							ID:                     "gemini-flash",
+							AllowedReasoningEffort: []string{"medium"},
+							DefaultReasoningEffort: "medium",
+						},
+					},
 				}, runtimeType == "antigravity", nil
 			},
 		}
 	}
 
 	t.Run("text", func(t *testing.T) {
-		res := makeInvoker("model-invoke", nil).Invoke(t.Context(), ModelInvokeRequest{
+		metaPath := filepath.Join(t.TempDir(), "meta.json")
+		invoker := makeInvoker("model-invoke", map[string]string{"AGY_FAKE_META": metaPath})
+		res := invoker.Invoke(t.Context(), ModelInvokeRequest{
 			RuntimeType:     "antigravity",
 			Mode:            ModelInvokeText,
 			Model:           "gemini-flash",
@@ -66,7 +83,7 @@ func TestModelInvokerAntigravity(t *testing.T) {
 			Input:           "hello",
 			Timeout:         15 * time.Second,
 		})
-		if res.Outcome != ModelInvokeCompleted || res.Text != "Antigravity answer: hello" || res.Model != "gemini-flash" || res.RuntimeVersion != "1.5.18" {
+		if res.Outcome != ModelInvokeCompleted || res.Text != "Antigravity answer: Be concise.\n\n<input>\nhello\n</input>" || res.Model != "gemini-flash" || res.RuntimeVersion != "1.5.21" {
 			t.Fatalf("text result = %+v", res)
 		}
 		wantUsage := ModelInvokeUsage{
@@ -74,32 +91,118 @@ func TestModelInvokerAntigravity(t *testing.T) {
 			CachedInputTokens:     5,
 			CacheWriteInputTokens: 3,
 			OutputTokens:          8,
+			ReasoningTokens:       2,
 		}
 		if res.Usage == nil || *res.Usage != wantUsage {
 			t.Fatalf("usage = %+v, want %+v", res.Usage, wantUsage)
 		}
+		rawMeta, err := os.ReadFile(metaPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var meta struct {
+			Effort string `json:"effort"`
+			Cwd    string `json:"cwd"`
+		}
+		if err := json.Unmarshal(rawMeta, &meta); err != nil {
+			t.Fatal(err)
+		}
+		// gemini-flash advertises only "medium"; requested "high" must clamp to "medium".
+		if meta.Effort != "medium" {
+			t.Fatalf("effort = %q, want clamped medium", meta.Effort)
+		}
+		wantCwd := invoker.StableWorkDir
+		if resolved, err := filepath.EvalSymlinks(wantCwd); err == nil {
+			wantCwd = resolved
+		}
+		if meta.Cwd != wantCwd {
+			t.Fatalf("cwd = %q, want stable work dir %q", meta.Cwd, wantCwd)
+		}
 	})
 
-	t.Run("structured_appends_schema", func(t *testing.T) {
+	t.Run("structured_uses_native_json_schema", func(t *testing.T) {
+		metaPath := filepath.Join(t.TempDir(), "meta.json")
 		recordPath := filepath.Join(t.TempDir(), "reqs.jsonl")
-		res := makeInvoker("model-invoke", map[string]string{"AGY_FAKE_RECORD": recordPath}).Invoke(t.Context(), ModelInvokeRequest{
+		schema := json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}}}`)
+		res := makeInvoker("model-invoke", map[string]string{
+			"AGY_FAKE_META":   metaPath,
+			"AGY_FAKE_RECORD": recordPath,
+		}).Invoke(t.Context(), ModelInvokeRequest{
 			RuntimeType:     "antigravity",
 			Mode:            ModelInvokeStructured,
 			ReasoningEffort: "low",
 			Instructions:    "Return JSON.",
 			Input:           "json please",
-			OutputSchema:    json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}}}`),
+			OutputSchema:    schema,
 			Timeout:         15 * time.Second,
 		})
 		if res.Outcome != ModelInvokeCompleted || res.Text != `{"ok":true}` || res.Model != "gemini-pro" {
 			t.Fatalf("structured result = %+v", res)
 		}
-		raw, err := os.ReadFile(recordPath)
+		rawMeta, err := os.ReadFile(metaPath)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(raw), "Return only a JSON object matching this schema:") {
-			t.Fatalf("expected schema appended to systemPrompt: %s", raw)
+		var meta struct {
+			Schema string `json:"schema"`
+		}
+		if err := json.Unmarshal(rawMeta, &meta); err != nil {
+			t.Fatal(err)
+		}
+		if meta.Schema != string(schema) {
+			t.Fatalf("native --json-schema = %q, want %q", meta.Schema, string(schema))
+		}
+		rawReq, err := os.ReadFile(recordPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(rawReq), "Return only a JSON object matching this schema:") {
+			t.Fatalf("schema prose must not be appended when native --json-schema is active: %s", rawReq)
+		}
+	})
+
+	t.Run("session_reuses_resident_process", func(t *testing.T) {
+		recordPath := filepath.Join(t.TempDir(), "session-turns.jsonl")
+		invoker := makeInvoker("model-invoke", map[string]string{"AGY_FAKE_RECORD": recordPath})
+		invoker.AntigravitySessions = &AntigravitySessions{Root: filepath.Join(t.TempDir(), "agy-sessions")}
+		defer invoker.Close()
+
+		req := ModelInvokeRequest{
+			RuntimeType:     "antigravity",
+			Mode:            ModelInvokeStructured,
+			Model:           "gemini-pro",
+			ReasoningEffort: "low",
+			Instructions:    "Follow strict rules.",
+			Input:           "step 1",
+			OutputSchema:    json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}}}`),
+			SessionKey:      "wiki-task:123",
+			Timeout:         15 * time.Second,
+		}
+		res1 := invoker.Invoke(t.Context(), req)
+		if res1.Outcome != ModelInvokeCompleted || res1.Text != `{"ok":true,"turn":1}` || res1.Model != "gemini-pro" {
+			t.Fatalf("session turn 1 = %+v", res1)
+		}
+		req.Input = "step 2"
+		res2 := invoker.Invoke(t.Context(), req)
+		if res2.Outcome != ModelInvokeCompleted || res2.Text != `{"ok":true,"turn":2}` || res2.Model != "gemini-pro" {
+			t.Fatalf("session turn 2 = %+v", res2)
+		}
+		if res2.Usage == nil || res2.Usage.CachedInputTokens != 25 || res2.Usage.InputTokens != 29 {
+			t.Fatalf("session turn 2 delta usage = %+v, want cached=25 total=29", res2.Usage)
+		}
+		rawTurns, err := os.ReadFile(recordPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(rawTurns)), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("expected 2 turn records, got %d: %s", len(lines), rawTurns)
+		}
+		var t1, t2 struct {
+			PID int `json:"pid"`
+		}
+		if json.Unmarshal([]byte(lines[0]), &t1) != nil || json.Unmarshal([]byte(lines[1]), &t2) != nil || t1.PID != t2.PID {
+			t.Fatalf("expected identical PID across session turns: %s", rawTurns)
 		}
 	})
 
@@ -195,6 +298,11 @@ func TestClassifyAntigravityModelInvokeFailure(t *testing.T) {
 			name:   "context too long failure code",
 			answer: native.Outcome{Status: "failed", FailureCode: "context_too_long", ExitConfirmed: true},
 			want:   ModelInvokeContextTooLong,
+		},
+		{
+			name:   "output limited failure code",
+			answer: native.Outcome{Status: "failed", FailureCode: "output_limited", ExitConfirmed: true},
+			want:   ModelInvokeOutputLimited,
 		},
 		{
 			name:   "structured context length exceeded",

@@ -203,29 +203,28 @@ export interface FactBatchWindow {
  * far above one 3,000-character window, so windows share a call. */
 export const FACT_BATCH_WINDOWS = 16;
 
-/** One answer per window, keyed by the window_sha256 the prompt gives it. */
-function batchSchema(shas: readonly string[]) {
-  return {
-    type: "object",
-    additionalProperties: false,
-    required: ["windows"],
-    properties: {
-      windows: {
-        type: "array",
-        maxItems: shas.length,
-        items: {
-          type: "object",
-          additionalProperties: false,
-          required: ["window_sha256", "facts"],
-          properties: {
-            window_sha256: { type: "string", enum: [...shas] },
-            facts: RESPONSE_SCHEMA.properties.facts,
-          },
+/** Static batch response schema; window_sha256 membership is checked locally
+ * so the schema prefix stays cacheable across batches. */
+const BATCH_RESPONSE_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["windows"],
+  properties: {
+    windows: {
+      type: "array",
+      maxItems: FACT_BATCH_WINDOWS,
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["window_sha256", "facts"],
+        properties: {
+          window_sha256: { type: "string", minLength: 1 },
+          facts: RESPONSE_SCHEMA.properties.facts,
         },
       },
     },
-  };
-}
+  },
+};
 
 /** Hindsight's user message for every window of a batch, each under its key. */
 export function factBatchMessage(batch: readonly FactBatchWindow[]): string {
@@ -245,8 +244,7 @@ async function requestBatchFacts(
   step: string,
 ): Promise<Map<string, ExtractedFact[]>> {
   // Sessions can repeat a window word for word; the answer is keyed by
-  // window_sha256, so each distinct window is asked once and its schema enum
-  // stays free of duplicates.
+  // window_sha256, so each distinct window is asked once.
   const distinct = [
     ...new Map(batch.map((item) => [item.window.sha256, item])).values(),
   ];
@@ -256,7 +254,7 @@ async function requestBatchFacts(
     instructions: await loadSystemPrompt(),
     input: factBatchMessage(distinct),
     schemaName: "fact_extraction",
-    outputSchema: batchSchema(shas),
+    outputSchema: BATCH_RESPONSE_SCHEMA,
     // Hindsight's evaluated retain runs at low reasoning effort.
     effort: "low",
   });

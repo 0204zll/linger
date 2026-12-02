@@ -1098,3 +1098,57 @@ func TestModelInvokerClampsClaudeEfforts(t *testing.T) {
 		})
 	}
 }
+
+func TestModelInvokerStableWorkDirReusedOnlyForNonWorkspaceCalls(t *testing.T) {
+	home := t.TempDir()
+	claudeDir := filepath.Join(home, ".claude")
+	if err := os.MkdirAll(claudeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(claudeDir, ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"tok"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stableWork := filepath.Join(t.TempDir(), "stable-work")
+	var observedDirs []string
+	invoker := ModelInvoker{
+		TempBase:      filepath.Join(t.TempDir(), "operation-tmp"),
+		StableWorkDir: stableWork,
+		Lookup: func(_ context.Context, runtimeType string) (ModelInvokeRuntime, bool, error) {
+			return ModelInvokeRuntime{
+				ExecutablePath: "/fixture/claude",
+				Version:        "2.1.309",
+				Environment:    map[string]string{"HOME": home, "CLAUDE_CONFIG_DIR": claudeDir, "PATH": "/usr/bin"},
+			}, runtimeType == "claude", nil
+		},
+		Run: func(_ context.Context, command *exec.Cmd) error {
+			observedDirs = append(observedDirs, command.Dir)
+			_, _ = io.WriteString(command.Stdout, `{"type":"result","is_error":false,"result":"OK"}`)
+			return nil
+		},
+	}
+
+	for range 2 {
+		res := invoker.Invoke(context.Background(), ModelInvokeRequest{
+			RuntimeType: "claude",
+			Mode:        ModelInvokeText,
+			Input:       "hello",
+			Timeout:     time.Minute,
+		})
+		if res.Outcome != ModelInvokeCompleted {
+			t.Fatalf("non-workspace result = %+v", res)
+		}
+	}
+	wsRes := invoker.Invoke(context.Background(), ModelInvokeRequest{
+		RuntimeType:    "claude",
+		Mode:           ModelInvokeWorkspace,
+		Input:          "edit",
+		WorkspaceFiles: []ModelInvokeFile{{Path: "note.txt", Content: []byte("hi")}},
+		Timeout:        time.Minute,
+	})
+	if wsRes.Outcome != ModelInvokeCompleted {
+		t.Fatalf("workspace result = %+v", wsRes)
+	}
+	if len(observedDirs) != 3 || observedDirs[0] != stableWork || observedDirs[1] != stableWork || observedDirs[2] == stableWork {
+		t.Fatalf("observed dirs = %q, want [%q %q <isolated>]", observedDirs, stableWork, stableWork)
+	}
+}

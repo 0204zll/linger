@@ -139,7 +139,7 @@ type ModelInvokeRequest struct {
 	WorkspaceFiles  []ModelInvokeFile
 	Timeout         time.Duration
 	// SessionKey names the session a structured call belongs to; calls of one
-	// session share a resident Codex thread.
+	// session share a resident Codex or Antigravity session.
 	SessionKey string
 	// MaxOutputChars caps the reply a session call may stream; zero is no cap.
 	MaxOutputChars int
@@ -215,6 +215,10 @@ type ModelInvoker struct {
 	// TempBase holds the per-call temporary directories; empty uses the OS
 	// temporary directory.
 	TempBase string
+	// StableWorkDir is the empty working directory shared by non-workspace
+	// model calls so runtime prompts keep a stable working-directory prefix;
+	// empty uses a fresh directory per call.
+	StableWorkDir string
 	// ClaudeConfigRoot is the Claude configuration root model calls share. It
 	// outlives each call so a refreshed OAuth login is kept; empty uses a
 	// temporary root per call.
@@ -226,6 +230,9 @@ type ModelInvoker struct {
 	// CodexSessions answers structured Codex calls that name a session; nil
 	// runs every call on its own.
 	CodexSessions *CodexSessions
+	// AntigravitySessions answers structured Antigravity calls that name a
+	// session; nil runs every call on its own.
+	AntigravitySessions *AntigravitySessions
 	// RuntimeHomeRoot holds the Context homes whose models cache a call's
 	// Codex home reuses; empty reuses only the source and session homes.
 	RuntimeHomeRoot string
@@ -238,6 +245,13 @@ type CodexSessions struct {
 	native.CodexModelSessions
 	// prepare serializes rewriting the shared Codex home.
 	prepare sync.Mutex
+}
+
+// AntigravitySessions holds resident headless Antigravity processes for
+// structured session calls, with isolated per-session directories under Root.
+type AntigravitySessions struct {
+	Root string
+	native.AntigravityModelSessions
 }
 
 // Home is the session calls' Codex home.
@@ -256,10 +270,13 @@ func (m ModelInvoker) codexModelsCache() localworkspace.CodexModelsCachePeers {
 	return peers
 }
 
-// Close stops the resident Codex process of session calls.
+// Close stops resident model session processes.
 func (m ModelInvoker) Close() {
 	if m.CodexSessions != nil {
 		m.CodexSessions.Close()
+	}
+	if m.AntigravitySessions != nil {
+		m.AntigravitySessions.Close()
 	}
 }
 
@@ -311,10 +328,16 @@ func (m ModelInvoker) invoke(ctx context.Context, request ModelInvokeRequest, in
 	defer cleanup()
 	work := filepath.Join(root, "work")
 	scratch := filepath.Join(root, "tmp")
-	for _, directory := range []string{work, scratch} {
-		if err := os.Mkdir(directory, 0o700); err != nil {
+	if err := os.Mkdir(scratch, 0o700); err != nil {
+		return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Prepare model invocation directory: " + err.Error()}
+	}
+	if request.Mode != ModelInvokeWorkspace && m.StableWorkDir != "" {
+		work = m.StableWorkDir
+		if err := os.MkdirAll(work, 0o700); err != nil {
 			return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Prepare model invocation directory: " + err.Error()}
 		}
+	} else if err := os.Mkdir(work, 0o700); err != nil {
+		return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Prepare model invocation directory: " + err.Error()}
 	}
 	if request.RuntimeType == "pi" {
 		return invokePiModel(ctx, request, installed, work, scratch)
@@ -413,11 +436,14 @@ func modelInvokeTimeout(timeout time.Duration) time.Duration {
 	return timeout
 }
 
-// sessionInvoke answers a structured Codex call that names a session in that
-// session's resident thread. It reports false when the call runs on its own
-// instead: it names no session, uses another Runtime or mode, or its thread is
-// answering another call.
+// sessionInvoke answers a structured Codex or Antigravity call that names a
+// session in that session's resident process. It reports false when the call
+// runs on its own instead: it names no session, uses another Runtime or mode,
+// or its session is answering another call.
 func (m ModelInvoker) sessionInvoke(ctx context.Context, request ModelInvokeRequest, installed ModelInvokeRuntime) (ModelInvokeResult, bool) {
+	if request.RuntimeType == "antigravity" {
+		return m.antigravitySessionInvoke(ctx, request, installed)
+	}
 	sessions := m.CodexSessions
 	if sessions == nil || sessions.Root == "" || request.SessionKey == "" || request.RuntimeType != "codex" ||
 		request.Mode != ModelInvokeStructured || request.Instructions == "" {

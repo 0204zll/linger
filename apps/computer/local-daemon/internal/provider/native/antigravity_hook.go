@@ -29,8 +29,9 @@ import (
 const AntigravityHookTimeout = 15 * time.Second
 
 const (
-	maxAntigravityHookBytes     = 1 << 20
-	antigravityHookDenyToolsArg = "--deny-tools"
+	maxAntigravityHookBytes                = 1 << 20
+	antigravityHookDenyToolsArg            = "--deny-tools"
+	antigravityHookDenyToolsAllowFinishArg = "--deny-tools-allow-finish"
 )
 
 // AntigravityHookToolCall holds the tool call details Antigravity passes to
@@ -401,13 +402,27 @@ func quoteAntigravityHookArgForOS(goos, value string) string {
 }
 
 // AntigravityRunHook is the `antigravity-hook` subcommand invoked by `agy`: it
-// forwards hook stdin to endpointURL and writes the JSON response to stdout, or
-// denies every tool call when invoked with `--deny-tools`. Any forwarding
-// failure fails open with `{"decision":"allow"}\n` for PreToolUse and `{}\n`
-// otherwise, with exit status 0 so Antigravity turns are never wedged.
+// forwards hook stdin to endpointURL and writes the JSON response to stdout,
+// denies every tool call when invoked with `--deny-tools`, or allows only the
+// structured-output `finish` tool while denying all others when invoked with
+// `--deny-tools-allow-finish`. Any forwarding failure fails open with
+// `{"decision":"allow"}\n` for PreToolUse and `{}\n` otherwise, with exit
+// status 0 so Antigravity turns are never wedged.
 func AntigravityRunHook(stdin io.Reader, stdout, _ io.Writer, endpointURL string) int {
 	if endpointURL == antigravityHookDenyToolsArg {
 		_, _ = io.Copy(io.Discard, io.LimitReader(stdin, maxAntigravityHookBytes))
+		_, _ = io.WriteString(stdout, `{"decision":"deny","reason":"Tools are disabled for this model invocation."}`+"\n")
+		return 0
+	}
+	if endpointURL == antigravityHookDenyToolsAllowFinishArg {
+		input, readErr := io.ReadAll(io.LimitReader(stdin, maxAntigravityHookBytes+1))
+		if readErr == nil && len(input) <= maxAntigravityHookBytes {
+			var req AntigravityHookRequest
+			if json.Unmarshal(input, &req) == nil && req.ToolCall != nil && strings.EqualFold(strings.TrimSpace(req.ToolCall.Name), "finish") {
+				_, _ = io.WriteString(stdout, `{"decision":"allow"}`+"\n")
+				return 0
+			}
+		}
 		_, _ = io.WriteString(stdout, `{"decision":"deny","reason":"Tools are disabled for this model invocation."}`+"\n")
 		return 0
 	}

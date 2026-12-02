@@ -17,13 +17,16 @@ export const reportTextSchema = {
 
 export const reportTextListSchema = { type: "array", items: reportTextSchema };
 
-export function reportSourceRefsSchema(sourceRefs: readonly string[]) {
+export function reportSourceRefsSchema(sourceRefs?: readonly string[]) {
   return {
     type: "array",
     minItems: 1,
     // Provider structured-output schemas do not support uniqueItems; the
     // renderer rejects duplicates locally.
-    items: { type: "string", enum: [...new Set(sourceRefs)] },
+    items:
+      sourceRefs !== undefined
+        ? { type: "string", enum: [...new Set(sourceRefs)] }
+        : { type: "string", minLength: 1 },
   };
 }
 

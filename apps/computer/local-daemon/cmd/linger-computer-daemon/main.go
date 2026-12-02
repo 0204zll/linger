@@ -519,6 +519,7 @@ func run(args []string) (resultErr error) {
 		return catalogs
 	}
 	codexModelSessions := &provider.CodexSessions{Root: filepath.Join(computer.StateDirectory, "model-invoke", "codex-sessions")}
+	antigravityModelSessions := &provider.AntigravitySessions{Root: filepath.Join(computer.StateDirectory, "model-invoke", "antigravity-sessions")}
 	antigravityHome, _ := localworkspace.AntigravitySourceHome(providerEnvironment)
 	localDaemon, err = daemon.New(daemon.Options{
 		ComputerID: computer.ComputerID, DisplayName: computer.DisplayName,
@@ -554,10 +555,12 @@ func run(args []string) (resultErr error) {
 		LocalTts:            localTts,
 		ModelSource:         modelSource,
 		ModelInvoker: provider.ModelInvoker{
-			TempBase:         operationTempBase,
-			ClaudeConfigRoot: filepath.Join(computer.StateDirectory, "model-invoke", "claude", ".claude"),
-			CodexSessions:    codexModelSessions,
-			RuntimeHomeRoot:  filepath.Join(computer.StateDirectory, "runtime-homes"),
+			TempBase:            operationTempBase,
+			StableWorkDir:       filepath.Join(computer.StateDirectory, "model-invoke", "work"),
+			ClaudeConfigRoot:    filepath.Join(computer.StateDirectory, "model-invoke", "claude", ".claude"),
+			CodexSessions:       codexModelSessions,
+			AntigravitySessions: antigravityModelSessions,
+			RuntimeHomeRoot:     filepath.Join(computer.StateDirectory, "runtime-homes"),
 			Lookup: func(ctx context.Context, runtimeType string) (provider.ModelInvokeRuntime, bool, error) {
 				installed, ok, err := providerCatalog.Lookup(ctx, runtimeType)
 				return provider.ModelInvokeRuntime{

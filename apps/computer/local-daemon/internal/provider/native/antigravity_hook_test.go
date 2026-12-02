@@ -172,6 +172,31 @@ func TestAntigravityRunHookFailsOpenAndSupportsDenyTools(t *testing.T) {
 		t.Fatalf("deny-tools hook code=%d out=%q", code, out.String())
 	}
 
+	// --deny-tools-allow-finish allows only the structured-output `finish` tool
+	// and fails closed on every other tool or malformed input.
+	for _, tc := range []struct {
+		name         string
+		stdin        string
+		wantDecision string
+	}{
+		{name: "allow_finish", stdin: `{"hookEventName":"PreToolUse","toolCall":{"name":"finish"}}`, wantDecision: "allow"},
+		{name: "allow_finish_case", stdin: `{"hookEventName":"PreToolUse","toolCall":{"name":" FINISH "}}`, wantDecision: "allow"},
+		{name: "deny_run_command", stdin: `{"hookEventName":"PreToolUse","toolCall":{"name":"run_command"}}`, wantDecision: "deny"},
+		{name: "deny_read_file", stdin: `{"hookEventName":"PreToolUse","toolCall":{"name":"read_file"}}`, wantDecision: "deny"},
+		{name: "deny_missing_tool", stdin: `{"hookEventName":"PreToolUse"}`, wantDecision: "deny"},
+		{name: "deny_invalid_json", stdin: `{not-json`, wantDecision: "deny"},
+		{name: "deny_oversized", stdin: strings.Repeat("x", maxAntigravityHookBytes+16), wantDecision: "deny"},
+	} {
+		t.Run("deny_tools_allow_finish_"+tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			gotCode := AntigravityRunHook(strings.NewReader(tc.stdin), &stdout, &stderr, antigravityHookDenyToolsAllowFinishArg)
+			var resp AntigravityHookResponse
+			if gotCode != 0 || json.Unmarshal(stdout.Bytes(), &resp) != nil || resp.Decision != tc.wantDecision {
+				t.Fatalf("code=%d out=%q, want decision=%q", gotCode, stdout.String(), tc.wantDecision)
+			}
+		})
+	}
+
 	// PreToolUse URL fails open with {"decision":"allow"} even when stdin exceeds 1 MiB or is invalid JSON.
 	liveEP, err := newAntigravityHookEndpoint("/bin/daemon", "")
 	if err != nil {

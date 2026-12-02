@@ -131,8 +131,8 @@ export function userMemoryCapacity(sections: UserMemorySections) {
   };
 }
 
-/** The edits one memory.md update answers with, citing these refs. */
-export function userMemoryEditSchema(refs: readonly string[]) {
+/** Static JSON schema of one memory.md update; refs are checked locally. */
+export function userMemoryEditSchema() {
   return {
     type: "object",
     additionalProperties: false,
@@ -163,7 +163,7 @@ export function userMemoryEditSchema(refs: readonly string[]) {
               ],
             },
             text: { type: "string" },
-            source_ref: { type: "string", enum: [...refs, "memory"] },
+            source_ref: { type: "string", minLength: 1 },
             quote: { type: "string", maxLength: 300 },
           },
         },
@@ -410,7 +410,6 @@ export async function updateUserMemory(
     path.join(promptRoot, "user-memory/update.md"),
     "utf8",
   );
-  const refs = input.evidence.map(({ ref }) => ref);
   const evidence = input.evidence.map(({ ref, kind, content }) => ({
     ref,
     kind,
@@ -445,7 +444,7 @@ export async function updateUserMemory(
         compact,
       }),
       schemaName: "user_memory_update",
-      schema: userMemoryEditSchema(refs),
+      schema: userMemoryEditSchema(),
       reasoningEffort: "low",
       validate: (output) => {
         latest = output as unknown as UserMemoryProposal;

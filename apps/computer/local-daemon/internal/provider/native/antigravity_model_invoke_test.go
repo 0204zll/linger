@@ -14,12 +14,8 @@ import (
 	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
 )
 
-func TestInvokeAntigravityModelIsolatedAndClampsEffort(t *testing.T) {
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	base := t.TempDir()
+func seedFakeAntigravityHome(t *testing.T, base string) string {
+	t.Helper()
 	userHome := filepath.Join(base, "user-home")
 	userAppData := filepath.Join(userHome, ".gemini", "antigravity-cli")
 	if err := os.MkdirAll(userAppData, 0o700); err != nil {
@@ -31,6 +27,17 @@ func TestInvokeAntigravityModelIsolatedAndClampsEffort(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(userAppData, "settings.json"), []byte(`{"theme":"dark"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return userHome
+}
+
+func TestInvokeAntigravityModelIsolatedAndStructured(t *testing.T) {
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	userHome := seedFakeAntigravityHome(t, base)
+	userAppData := filepath.Join(userHome, ".gemini", "antigravity-cli")
 
 	workDir := filepath.Join(base, "work")
 	scratchDir := filepath.Join(base, "scratch")
@@ -48,28 +55,31 @@ func TestInvokeAntigravityModelIsolatedAndClampsEffort(t *testing.T) {
 		agyFakeMetaEnv:   metaPath,
 	}
 
-	// gemini-flash in agyFakeSession offers only "medium"; requesting "high" must clamp to "medium".
+	schema := json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}`)
 	outcome, reportedModel, err := InvokeAntigravityModel(
 		t.Context(),
 		Profile{Program: program, Env: env},
-		workDir,
-		scratchDir,
-		"Return concise text.",
-		"gemini-flash",
-		"hello world",
-		"high",
+		AntigravityModelInvokeOptions{
+			WorkDir:      workDir,
+			ScratchDir:   scratchDir,
+			Instructions: "Return concise JSON.",
+			Input:        "hello world",
+			Model:        "gemini-flash",
+			Effort:       "none",
+			OutputSchema: schema,
+		},
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if outcome.Status != statusCompleted || !outcome.ExitConfirmed || reportedModel != "gemini-flash" || outcome.Output != "Antigravity answer: hello world" {
+	if outcome.Status != statusCompleted || !outcome.ExitConfirmed || reportedModel != "gemini-flash" || outcome.Output != `{"ok":true}` {
 		t.Fatalf("outcome=%+v model=%q", outcome, reportedModel)
 	}
-	if usage := outcome.Usage["gemini-flash"]; usage != (TokenCount{Input: 20, Output: 8, CacheRead: 5, CacheWrite: 3}) {
+	// stream-json output_tokens (8) already includes thinking_tokens (2).
+	if usage := outcome.Usage["gemini-flash"]; usage != (TokenCount{Input: 20, Output: 8, CacheRead: 5, CacheWrite: 3, Reasoning: 2}) {
 		t.Fatalf("usage=%+v", outcome.Usage)
 	}
 
-	// Verify isolated --gemini-dir, --include-default-customizations=false, and credential seeding.
 	metaBytes, err := os.ReadFile(metaPath)
 	if err != nil {
 		t.Fatal(err)
@@ -77,19 +87,33 @@ func TestInvokeAntigravityModelIsolatedAndClampsEffort(t *testing.T) {
 	var meta struct {
 		Args      []string `json:"args"`
 		GeminiDir string   `json:"geminiDir"`
-		AddDir    string   `json:"addDir"`
+		Effort    string   `json:"effort"`
+		Schema    string   `json:"schema"`
 		Token     string   `json:"token"`
 		Settings  string   `json:"settings"`
 	}
 	if err := json.Unmarshal(metaBytes, &meta); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(meta.Args, "--include-default-customizations=false") {
-		t.Fatalf("expected --include-default-customizations=false in args: %v", meta.Args)
+	if !slices.Contains(meta.Args, "--disable-slash-commands") || !slices.Contains(meta.Args, "--json-schema") || slices.Contains(meta.Args, "acp") {
+		t.Fatalf("unexpected print args: %v", meta.Args)
+	}
+	if meta.Effort != "low" {
+		t.Fatalf("effort = %q, want clamped low for none", meta.Effort)
+	}
+	if meta.Schema != string(schema) {
+		t.Fatalf("schema = %q, want %q", meta.Schema, string(schema))
 	}
 	if !strings.HasPrefix(meta.GeminiDir, scratchDir) || meta.Token != "seeded-oauth" || meta.Settings != `{"theme":"dark"}` {
 		t.Fatalf("unexpected isolated meta: %+v", meta)
 	}
+
+	// Verify instructions and input were passed via stdin without appending raw schema prose.
+	turns := readAgyPrintRecords(t, recordPath)
+	if len(turns) != 1 || !strings.Contains(turns[0].Content, "Return concise JSON.") || !strings.Contains(turns[0].Content, "<input>\nhello world\n</input>") {
+		t.Fatalf("unexpected stdin records: %+v", turns)
+	}
+
 	// Verify zero pollution of user ~/.gemini/antigravity-cli (only the two original files exist).
 	entries, err := os.ReadDir(userAppData)
 	if err != nil {
@@ -98,170 +122,59 @@ func TestInvokeAntigravityModelIsolatedAndClampsEffort(t *testing.T) {
 	if len(entries) != 2 {
 		t.Fatalf("user ~/.gemini/antigravity-cli was polluted: %v", entries)
 	}
-
-	// Verify systemPrompt.append and clamped thought_level="medium" in ACP requests.
-	reqs := readAgyRequests(t, recordPath)
-	if len(reqs["session/new"]) != 1 {
-		t.Fatalf("session/new=%v", reqs["session/new"])
-	}
-	newParams := reqs["session/new"][0]["params"].(map[string]any)
-	metaParam := newParams["_meta"].(map[string]any)["antigravity"].(map[string]any)["systemPrompt"].(map[string]any)
-	if metaParam["append"] != "Return concise text." {
-		t.Fatalf("systemPrompt.append=%v", metaParam["append"])
-	}
-	var thoughtValue string
-	for _, req := range reqs["session/set_config_option"] {
-		params := req["params"].(map[string]any)
-		if params["configId"] == "thought_level" {
-			thoughtValue, _ = params["value"].(string)
-		}
-	}
-	if thoughtValue != "medium" {
-		t.Fatalf("thought_level=%q, want clamped medium", thoughtValue)
-	}
-
-	// gemini-pro in agyFakeSession offers ["low", "high"]; requesting "none" must clamp to "low".
-	noneRecordPath := filepath.Join(base, "requests-none.jsonl")
-	noneWorkDir := t.TempDir()
-	noneScratchDir := t.TempDir()
-	noneEnv := map[string]string{
-		"HOME":           userHome,
-		agyFakeEnv:       "model-invoke",
-		agyFakeRecordEnv: noneRecordPath,
-	}
-	noneOutcome, noneModel, err := InvokeAntigravityModel(
-		t.Context(),
-		Profile{Program: program, Env: noneEnv},
-		noneWorkDir,
-		noneScratchDir,
-		"",
-		"gemini-pro",
-		"hello none",
-		"none",
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if noneOutcome.Status != statusCompleted || noneModel != "gemini-pro" {
-		t.Fatalf("none outcome=%+v model=%q", noneOutcome, noneModel)
-	}
-	noneThought := ""
-	for _, req := range readAgyRequests(t, noneRecordPath)["session/set_config_option"] {
-		params := req["params"].(map[string]any)
-		if params["configId"] == "thought_level" {
-			noneThought, _ = params["value"].(string)
-		}
-	}
-	if noneThought != "low" {
-		t.Fatalf("none thought_level=%q, want clamped low", noneThought)
-	}
-
-	// gemini-lite advertises gemini-lite-none and gemini-lite-low in ACP availableModels;
-	// antigravityCatalog must parse "none" so InvokeAntigravityModel preserves thought_level="none".
-	supportedRecordPath := filepath.Join(base, "requests-none-supported.jsonl")
-	supportedWorkDir := t.TempDir()
-	supportedScratchDir := t.TempDir()
-	supportedEnv := map[string]string{
-		"HOME":                userHome,
-		agyFakeEnv:            "model-invoke",
-		agyFakeRecordEnv:      supportedRecordPath,
-		agyFakeExtraModelsEnv: "gemini-lite",
-		agyFakeExtraPairsEnv:  "gemini-lite-none,gemini-lite-low",
-	}
-	supportedOutcome, supportedModel, err := InvokeAntigravityModel(
-		t.Context(),
-		Profile{Program: program, Env: supportedEnv},
-		supportedWorkDir,
-		supportedScratchDir,
-		"",
-		"gemini-lite",
-		"hello supported none",
-		"none",
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if supportedOutcome.Status != statusCompleted || supportedModel != "gemini-lite" {
-		t.Fatalf("supported none outcome=%+v model=%q", supportedOutcome, supportedModel)
-	}
-	supportedThought := ""
-	for _, req := range readAgyRequests(t, supportedRecordPath)["session/set_config_option"] {
-		params := req["params"].(map[string]any)
-		if params["configId"] == "thought_level" {
-			supportedThought, _ = params["value"].(string)
-		}
-	}
-	if supportedThought != "none" {
-		t.Fatalf("supported none thought_level=%q, want none", supportedThought)
-	}
 }
 
-func TestAntigravityClampModelInvokeEffort(t *testing.T) {
-	var session acpSession
-	raw := []byte(`{
-		"sessionId": "session-1",
-		"models": {
-			"availableModels": [
-				{"modelId": "gemini-lite-none", "name": "Gemini Lite (None)"},
-				{"modelId": "gemini-lite-low", "name": "Gemini Lite (Low)"},
-				{"modelId": "gemini-pro-low", "name": "Gemini Pro (Low)"},
-				{"modelId": "gemini-pro-high", "name": "Gemini Pro (High)"}
-			],
-			"currentModelId": "gemini-lite-low"
-		},
-		"configOptions": [
-			{
-				"id": "model",
-				"category": "model",
-				"currentValue": "gemini-lite",
-				"options": [
-					{"value": "gemini-lite", "name": "Gemini Lite"},
-					{"value": "gemini-pro", "name": "Gemini Pro"}
-				]
-			}
-		]
-	}`)
-	if err := json.Unmarshal(raw, &session); err != nil {
-		t.Fatal(err)
-	}
-	catalog := antigravityCatalog(session, nil)
-	if got, listed := antigravityClampModelInvokeEffort(catalog, "gemini-lite", "none"); got != "none" || !listed {
-		t.Fatalf("supported none = (%q, %v), want (none, true)", got, listed)
-	}
-	if got, listed := antigravityClampModelInvokeEffort(catalog, "gemini-pro", "none"); got != "low" || !listed {
-		t.Fatalf("clamped none = (%q, %v), want (low, true)", got, listed)
-	}
-}
-
-func TestInvokeAntigravityModelDeniesToolsAndPermissions(t *testing.T) {
+func TestInvokeAntigravityModelHookPolicyForStructuredAndText(t *testing.T) {
 	program, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	base := t.TempDir()
+	userHome := seedFakeAntigravityHome(t, base)
 	workDir := filepath.Join(base, "work")
-	scratchDir := filepath.Join(base, "scratch")
-	for _, d := range []string{workDir, scratchDir} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.MkdirAll(workDir, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	outcome, _, err := InvokeAntigravityModel(
+
+	// Structured mode allows only `finish` and denies `run_command` and `read_file`.
+	structuredOut, _, err := InvokeAntigravityModel(
 		t.Context(),
-		Profile{Program: program, Env: map[string]string{"HOME": base, agyFakeEnv: "model-invoke-tool"}},
-		workDir,
-		scratchDir,
-		"",
-		"",
-		"run tool",
-		"low",
+		Profile{Program: program, Env: map[string]string{"HOME": userHome, agyFakeEnv: "model-invoke-tool"}},
+		AntigravityModelInvokeOptions{
+			WorkDir:      workDir,
+			ScratchDir:   t.TempDir(),
+			Input:        "run tool",
+			Effort:       "low",
+			OutputSchema: json.RawMessage(`{"type":"object"}`),
+		},
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Pre-tool scratch must be reset on tool_call, PreToolUse must deny, and permission must deny.
-	if outcome.Status != statusCompleted || !outcome.ExitConfirmed || outcome.Output != "hook=deny perm=deny" {
-		t.Fatalf("outcome=%+v, want hook=deny perm=deny", outcome)
+	var decisions map[string]string
+	if structuredOut.Status != statusCompleted || !structuredOut.ExitConfirmed || json.Unmarshal([]byte(structuredOut.Output), &decisions) != nil {
+		t.Fatalf("structured tool outcome = %+v", structuredOut)
+	}
+	if decisions["run"] != "deny" || decisions["read"] != "deny" || decisions["finish"] != "allow" {
+		t.Fatalf("structured tool decisions = %+v, want run=deny read=deny finish=allow", decisions)
+	}
+
+	// Text mode denies every tool including `finish`.
+	textOut, _, err := InvokeAntigravityModel(
+		t.Context(),
+		Profile{Program: program, Env: map[string]string{"HOME": userHome, agyFakeEnv: "model-invoke-tool"}},
+		AntigravityModelInvokeOptions{
+			WorkDir:    workDir,
+			ScratchDir: t.TempDir(),
+			Input:      "run tool",
+			Effort:     "low",
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if textOut.Status != statusCompleted || !textOut.ExitConfirmed || textOut.Output != "run=deny finish=deny" {
+		t.Fatalf("text tool outcome = %+v, want run=deny finish=deny", textOut)
 	}
 }
 
@@ -271,68 +184,70 @@ func TestInvokeAntigravityModelFailuresAndCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Run("signed_out", func(t *testing.T) {
-		base := t.TempDir()
+	t.Run("missing_credentials_fails_fast", func(t *testing.T) {
+		emptyHome := t.TempDir()
 		outcome, _, err := InvokeAntigravityModel(
 			t.Context(),
-			Profile{Program: program, Env: map[string]string{"HOME": base, agyFakeEnv: "signed-out"}},
-			base,
-			t.TempDir(),
-			"",
-			"",
-			"hi",
-			"low",
+			Profile{Program: program, Env: map[string]string{"HOME": emptyHome, agyFakeEnv: "model-invoke-hang"}},
+			AntigravityModelInvokeOptions{
+				WorkDir:    t.TempDir(),
+				ScratchDir: t.TempDir(),
+				Input:      "hi",
+			},
+		)
+		if err != nil || outcome.Status != statusFailed || outcome.FailureCode != "authentication_required" || !outcome.ExitConfirmed {
+			t.Fatalf("missing_credentials outcome=%+v err=%v", outcome, err)
+		}
+	})
+
+	t.Run("expired_token_oauth_prompt_cancels_without_url_leak", func(t *testing.T) {
+		userHome := seedFakeAntigravityHome(t, t.TempDir())
+		outcome, _, err := InvokeAntigravityModel(
+			t.Context(),
+			Profile{Program: program, Env: map[string]string{"HOME": userHome, agyFakeEnv: "signed-out"}},
+			AntigravityModelInvokeOptions{
+				WorkDir:    t.TempDir(),
+				ScratchDir: t.TempDir(),
+				Input:      "hi",
+			},
 		)
 		if err != nil || outcome.Status != statusFailed || outcome.FailureCode != "authentication_required" || !outcome.ExitConfirmed {
 			t.Fatalf("signed_out outcome=%+v err=%v", outcome, err)
 		}
+		if strings.Contains(outcome.Error, "oauth2") || strings.Contains(outcome.Error, "secret-token") {
+			t.Fatalf("auth error leaked OAuth URL: %q", outcome.Error)
+		}
 	})
 
 	t.Run("unknown_model", func(t *testing.T) {
-		base := t.TempDir()
+		userHome := seedFakeAntigravityHome(t, t.TempDir())
 		outcome, _, err := InvokeAntigravityModel(
 			t.Context(),
-			Profile{Program: program, Env: map[string]string{"HOME": base, agyFakeEnv: "model-invoke"}},
-			base,
-			t.TempDir(),
-			"",
-			"unknown-model",
-			"hi",
-			"low",
+			Profile{Program: program, Env: map[string]string{"HOME": userHome, agyFakeEnv: "model-invoke"}},
+			AntigravityModelInvokeOptions{
+				WorkDir:    t.TempDir(),
+				ScratchDir: t.TempDir(),
+				Model:      "unknown-model",
+				Input:      "hi",
+				Effort:     "low",
+			},
 		)
 		if err != nil || outcome.Status != statusFailed || outcome.FailureCode != "model_not_offered" || !outcome.ExitConfirmed {
 			t.Fatalf("unknown_model outcome=%+v err=%v", outcome, err)
 		}
 	})
 
-	t.Run("prompt_auth_error", func(t *testing.T) {
-		base := t.TempDir()
-		outcome, _, err := InvokeAntigravityModel(
-			t.Context(),
-			Profile{Program: program, Env: map[string]string{"HOME": base, agyFakeEnv: "prompt-auth-error"}},
-			base,
-			t.TempDir(),
-			"",
-			"",
-			"hi",
-			"low",
-		)
-		if err != nil || outcome.Status != statusFailed || outcome.FailureCode != "authentication_required" || !outcome.ExitConfirmed {
-			t.Fatalf("prompt_auth_error outcome=%+v err=%v", outcome, err)
-		}
-	})
-
 	t.Run("prompt_structured_429", func(t *testing.T) {
-		base := t.TempDir()
+		userHome := seedFakeAntigravityHome(t, t.TempDir())
 		outcome, _, err := InvokeAntigravityModel(
 			t.Context(),
-			Profile{Program: program, Env: map[string]string{"HOME": base, agyFakeEnv: "prompt-error-429"}},
-			base,
-			t.TempDir(),
-			"",
-			"",
-			"hi",
-			"low",
+			Profile{Program: program, Env: map[string]string{"HOME": userHome, agyFakeEnv: "prompt-error-429"}},
+			AntigravityModelInvokeOptions{
+				WorkDir:    t.TempDir(),
+				ScratchDir: t.TempDir(),
+				Input:      "hi",
+				Effort:     "low",
+			},
 		)
 		if err != nil || outcome.Status != statusFailed || outcome.FailureCode != "rate_limited" ||
 			outcome.Diagnostics.StatusCode == nil || *outcome.Diagnostics.StatusCode != 429 || !outcome.ExitConfirmed {
@@ -342,29 +257,30 @@ func TestInvokeAntigravityModelFailuresAndCancel(t *testing.T) {
 
 	t.Run("cancel", func(t *testing.T) {
 		base := t.TempDir()
+		userHome := seedFakeAntigravityHome(t, base)
 		recordPath := filepath.Join(base, "requests.jsonl")
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan Outcome, 1)
 		go func() {
 			out, _, _ := InvokeAntigravityModel(
 				ctx,
-				Profile{Program: program, Env: map[string]string{"HOME": base, agyFakeEnv: "model-invoke-hang", agyFakeRecordEnv: recordPath}},
-				base,
-				t.TempDir(),
-				"",
-				"",
-				"hang",
-				"low",
+				Profile{Program: program, Env: map[string]string{"HOME": userHome, agyFakeEnv: "model-invoke-hang", agyFakeRecordEnv: recordPath}},
+				AntigravityModelInvokeOptions{
+					WorkDir:    base,
+					ScratchDir: t.TempDir(),
+					Input:      "hang",
+					Effort:     "low",
+				},
 			)
 			done <- out
 		}()
 		deadline := time.Now().Add(10 * time.Second)
 		for {
-			if raw, readErr := os.ReadFile(recordPath); readErr == nil && strings.Contains(string(raw), `"session/prompt"`) {
+			if raw, readErr := os.ReadFile(recordPath); readErr == nil && strings.Contains(string(raw), `"turn":1`) {
 				break
 			}
 			if time.Now().After(deadline) {
-				t.Fatal("model-invoke-hang did not send session/prompt")
+				t.Fatal("model-invoke-hang did not start")
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
@@ -380,25 +296,52 @@ func TestInvokeAntigravityModelFailuresAndCancel(t *testing.T) {
 	})
 }
 
-func readAgyRequests(t *testing.T, path string) map[string][]map[string]any {
+func TestAntigravityPrintEffortNormalization(t *testing.T) {
+	cases := map[string]string{
+		"":        "",
+		"none":    "low",
+		"minimal": "low",
+		"low":     "low",
+		"medium":  "medium",
+		"high":    "high",
+		"xhigh":   "xhigh",
+		"max":     "max",
+		"bogus":   "",
+	}
+	for input, want := range cases {
+		if got := antigravityPrintEffort(input); got != want {
+			t.Fatalf("antigravityPrintEffort(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
+type agyPrintRecord struct {
+	PID     int    `json:"pid"`
+	Turn    int    `json:"turn"`
+	Content string `json:"content"`
+	Model   string `json:"model"`
+	Effort  string `json:"effort"`
+	Schema  string `json:"schema"`
+}
+
+func readAgyPrintRecords(t *testing.T, path string) []agyPrintRecord {
 	t.Helper()
 	file, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer file.Close()
-	out := map[string][]map[string]any{}
+	var records []agyPrintRecord
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 1<<20), 1<<20)
 	for scanner.Scan() {
-		var frame map[string]any
-		if json.Unmarshal(scanner.Bytes(), &frame) != nil {
-			t.Fatalf("invalid JSON line: %s", scanner.Text())
+		var rec agyPrintRecord
+		if err := json.Unmarshal(scanner.Bytes(), &rec); err != nil {
+			t.Fatalf("invalid JSON line %q: %v", scanner.Text(), err)
 		}
-		method, _ := frame["method"].(string)
-		out[method] = append(out[method], frame)
+		records = append(records, rec)
 	}
-	return out
+	return records
 }
 
 func TestAntigravityProbeHomeCaseInsensitiveLookup(t *testing.T) {

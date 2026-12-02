@@ -243,6 +243,57 @@ describe("nightly tracking reconciliation", () => {
     ).rejects.toThrow("Unknown Tracking Item source");
     expect(apply).not.toHaveBeenCalled();
   });
+  it("uses static schemas and validates per-page IDs and source refs", async () => {
+    const { store } = setup([item(1), item(2, "done")]);
+    const schemas: Record<string, unknown>[] = [];
+    const validators: Array<
+      (
+        output: Record<string, unknown>,
+      ) => string | undefined | Promise<string | undefined>
+    > = [];
+    await updateTrackingItems(
+      input,
+      store,
+      async ({ user, schema, validate }) => {
+        const request = JSON.parse(user) as { phase: string };
+        if (request.phase === "extract") return { create: [fields] };
+        schemas.push(schema);
+        if (validate) validators.push(validate);
+        return { matched: ["C1"], update: [] };
+      },
+    );
+    expect(schemas).toHaveLength(1);
+    const serialized = JSON.stringify(schemas[0]);
+    expect(serialized).not.toContain(item(1).id);
+    expect(serialized).not.toContain('"C1"');
+    expect(serialized).not.toContain('"S1"');
+    const validate = validators[0]!;
+    expect(await validate({ matched: ["C1"], update: [] })).toBeUndefined();
+    expect(await validate({ matched: ["C9"], update: [] })).toContain(
+      "unknown matched candidate_id",
+    );
+    expect(
+      await validate({
+        matched: [],
+        update: [{ ...fields, id: item(2).id, status: "open" }],
+      }),
+    ).toContain("unknown or closed update id");
+    expect(
+      await validate({
+        matched: [],
+        update: [
+          { ...fields, id: item(1).id, source_ref: "S9", status: "done" },
+        ],
+      }),
+    ).toContain("unknown source_ref");
+    expect(
+      await validate({
+        matched: [],
+        update: [{ ...fields, id: item(1).id, status: "done" }],
+      }),
+    ).toBeUndefined();
+  });
+
   it("bounds raw Session chunks and retains their evidence identity", async () => {
     const { store } = setup();
     const sizes: number[] = [];

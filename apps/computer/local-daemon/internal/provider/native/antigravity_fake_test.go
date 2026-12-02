@@ -186,6 +186,9 @@ func agyFakeInitializeResult() map[string]any {
 }
 
 func agyFake(mode string, args []string) int {
+	if len(args) > 0 && args[0] != "acp" {
+		return agyFakePrint(mode, args)
+	}
 	if len(args) == 0 || args[0] != "acp" {
 		fmt.Fprintln(os.Stderr, "unexpected argv")
 		return 2
@@ -329,7 +332,9 @@ func (f *agyFakeProcess) callHook(payload map[string]any) AntigravityHookRespons
 		return AntigravityHookResponse{}
 	}
 	arg := ""
-	if strings.Contains(cmdStr, antigravityHookDenyToolsArg) {
+	if strings.Contains(cmdStr, antigravityHookDenyToolsAllowFinishArg) {
+		arg = antigravityHookDenyToolsAllowFinishArg
+	} else if strings.Contains(cmdStr, antigravityHookDenyToolsArg) {
 		arg = antigravityHookDenyToolsArg
 	} else if idx := strings.Index(cmdStr, "http://127.0.0.1:"); idx >= 0 {
 		urlPart := cmdStr[idx:]

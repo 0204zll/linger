@@ -5,6 +5,7 @@ import { promptRoot } from "../../src/memory/paths.js";
 import type { MemoryModelChainRunner } from "../../src/memory/llm.js";
 import {
   extractWindowBatch,
+  FACT_BATCH_WINDOWS,
   factBatchKey,
   factUserMessage,
   factWindows,
@@ -213,14 +214,15 @@ describe("Session fact extraction", () => {
       properties: {
         windows: {
           maxItems: number;
-          items: { properties: { window_sha256: { enum: string[] } } };
+          items: { properties: { window_sha256: Record<string, unknown> } };
         };
       };
     };
-    expect(schema.properties.windows.maxItems).toBe(1);
-    expect(
-      schema.properties.windows.items.properties.window_sha256.enum,
-    ).toEqual([window!.window.sha256]);
+    expect(schema.properties.windows.maxItems).toBe(FACT_BATCH_WINDOWS);
+    expect(schema.properties.windows.items.properties.window_sha256).toEqual({
+      type: "string",
+      minLength: 1,
+    });
     expect(
       requests[0]!.input.split(
         `=== window_sha256: ${window!.window.sha256} ===`,
@@ -280,14 +282,15 @@ describe("Session fact extraction", () => {
       properties: {
         windows: {
           maxItems: number;
-          items: { properties: { window_sha256: { enum: string[] } } };
+          items: { properties: { window_sha256: Record<string, unknown> } };
         };
       };
     };
-    expect(schema.properties.windows.maxItems).toBe(3);
-    expect(
-      schema.properties.windows.items.properties.window_sha256.enum,
-    ).toEqual(batch.map((item) => item.window.sha256));
+    expect(schema.properties.windows.maxItems).toBe(FACT_BATCH_WINDOWS);
+    expect(schema.properties.windows.items.properties.window_sha256).toEqual({
+      type: "string",
+      minLength: 1,
+    });
     expect(facts.get(batch[0]!.window.sha256)?.map(({ what }) => what)).toEqual(
       ["Ann volunteers"],
     );

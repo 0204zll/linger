@@ -190,8 +190,20 @@ describe("runDayRead", () => {
     expect(requests[0]!.instructions).toContain(
       "the memory.md edits, then the Daily report",
     );
-    // memory.md is told which cadence's rules apply to one day.
+    // Static instructions and schema exclude per-day evidence and timestamps so
+    // prompt prefixes stay cacheable across days.
+    expect(requests[0]!.instructions).not.toContain(collection.generatedAt);
+    expect(requests[0]!.instructions).not.toContain(
+      "I'm moving to Berlin next month.",
+    );
+    expect(JSON.stringify(requests[0]!.outputSchema)).not.toContain(
+      "room-alpha",
+    );
+    // memory.md is told which cadence's rules apply to one day, alongside the
+    // day's dynamic Daily collection.
     expect(requests[0]!.input).toContain('"cadence":"daily"');
+    expect(requests[0]!.input).toContain('"daily_collection":');
+    expect(requests[0]!.input).toContain("I'm moving to Berlin next month.");
     expect(requests[1]!.input).toContain("unknown section nowhere");
     expect(result).toMatchObject({
       merged: true,

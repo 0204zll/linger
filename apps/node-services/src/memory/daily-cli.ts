@@ -436,17 +436,24 @@ async function writeDailyPrompt(
   await writeJsonFile(artifacts.schemaPath, schema);
 }
 
-/** The Daily prompt and output schema for one collected day. */
-export async function dailyPrompt(
+export interface DailyPromptParts {
+  /** Static rules reusable across days so prompt prefixes stay cacheable. */
+  instructions: string;
+  /** Per-day dynamic evidence payload (date, sessions, yesterday's Daily). */
+  collection: Record<string, unknown>;
+  /** Static report schema; exact source_ref membership is validated locally. */
+  schema: Record<string, unknown>;
+}
+
+const DAILY_SOURCE_REFERENCE_NOTE =
+  "## Deterministic Source References\n\nThe session inputs expose only `source_ref` values. Select the report's evidence only through `source_refs` using the supplied `sessionFiles[].source_ref` values. Do not write a Session path, a `teamhub://rooms/...` URI, or a source list yourself. In field text, cite a selected source only as `[[source:<source_ref>]]`. The caller validates those markers and renders the report file, its sources and its Markdown links.";
+
+function buildDailyPromptCollection(
   options: DailyOptions,
   collection: DailyCollection,
-): Promise<{ prompt: string; schema: Record<string, unknown> }> {
-  const template = await fs.readFile(
-    path.join(promptRoot, "sync", "daily", "daily-summary.md"),
-    "utf8",
-  );
-  const sourceCatalog = dailySourceCatalog(collection.sessionFiles);
-  const promptCollection = {
+  sourceCatalog: readonly ReportSourceReference[],
+): Record<string, unknown> {
+  return {
     schemaVersion: collection.schemaVersion,
     date: collection.date,
     timeZone: collection.timeZone,
@@ -467,6 +474,50 @@ export async function dailyPrompt(
       return { source_ref: source.sourceRef, content: file.content };
     }),
   };
+}
+
+/** Static Daily instructions, dynamic collection payload, and static schema. */
+export async function dailyPromptParts(
+  options: DailyOptions,
+  collection: DailyCollection,
+): Promise<DailyPromptParts> {
+  const template = await fs.readFile(
+    path.join(promptRoot, "sync", "daily", "daily-summary.md"),
+    "utf8",
+  );
+  const sourceCatalog = dailySourceCatalog(collection.sessionFiles);
+  const rulesOnly = template
+    .replace(/\n*Prepared input:\n+\{\{collectionJson\}\}\s*$/u, "")
+    .replaceAll(
+      "Summarize the supplied logical date {{date}} ({{timeZone}}).",
+      "Summarize the supplied logical date and time zone from the Daily collection.",
+    )
+    .replaceAll("{{date}}", "the supplied date")
+    .replaceAll("{{timeZone}}", "the supplied time zone")
+    .replaceAll("{{historyDate}}", "the previous date")
+    .trimEnd();
+  return {
+    instructions: `${rulesOnly}\n\n${DAILY_SOURCE_REFERENCE_NOTE}\n\n${renderSyncPolicyBoundary("daily")}\n`,
+    collection: buildDailyPromptCollection(options, collection, sourceCatalog),
+    schema: dailyReportSchema(),
+  };
+}
+
+/** The Daily prompt and output schema for one collected day. */
+export async function dailyPrompt(
+  options: DailyOptions,
+  collection: DailyCollection,
+): Promise<{ prompt: string; schema: Record<string, unknown> }> {
+  const template = await fs.readFile(
+    path.join(promptRoot, "sync", "daily", "daily-summary.md"),
+    "utf8",
+  );
+  const sourceCatalog = dailySourceCatalog(collection.sessionFiles);
+  const promptCollection = buildDailyPromptCollection(
+    options,
+    collection,
+    sourceCatalog,
+  );
   const prompt = template
     .replaceAll("{{date}}", options.date)
     .replaceAll("{{timeZone}}", collection.timeZone)

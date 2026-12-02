@@ -1,131 +1,190 @@
 package native
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
+	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/process"
 	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
 )
 
-const antigravityModelInvokeMaxBuffer = (1 << 20) + 4096
+const (
+	antigravityModelInvokeMaxBuffer = (1 << 20) + 4096
+	antigravityModelMaxLineBytes    = 4 << 20
+	antigravityModelPartialBytes    = 256 << 10
+	antigravityModelBlankRun        = 2048
+)
 
-type antigravityModelInvokeState struct {
-	mu           sync.Mutex
-	output       strings.Builder
-	sawActivity  bool
-	overflowed   bool
-	promptCancel context.CancelFunc
-	proc         atomic.Pointer[acpProcess]
+// AntigravityModelInvokeOptions configures one stateless headless Antigravity
+// model invocation via `agy --input-format text --output-format stream-json`.
+type AntigravityModelInvokeOptions struct {
+	WorkDir        string
+	ScratchDir     string
+	Instructions   string
+	Input          string
+	Model          string
+	Effort         string
+	OutputSchema   json.RawMessage
+	MaxOutputChars int
 }
 
-func (s *antigravityModelInvokeState) handle(frame acpFrame) {
-	switch frame.Method {
-	case "session/update":
-		var envelope struct {
-			Update acpUpdate `json:"update"`
-		}
-		if json.Unmarshal(frame.Params, &envelope) != nil {
-			return
-		}
-		update := envelope.Update
-		switch update.SessionUpdate {
-		case "agent_message_chunk":
-			text := acpContentText(update.Content)
-			if text == "" {
-				return
-			}
-			var cancel context.CancelFunc
-			s.mu.Lock()
-			if !s.overflowed {
-				remaining := antigravityModelInvokeMaxBuffer - s.output.Len()
-				if len(text) > remaining {
-					if remaining > 0 {
-						s.output.WriteString(text[:remaining])
-					}
-					s.overflowed = true
-					cancel = s.promptCancel
-				} else {
-					s.output.WriteString(text)
-				}
-			}
-			s.mu.Unlock()
-			if cancel != nil {
-				cancel()
-			}
-		case "agent_thought_chunk", "plan":
-			s.mu.Lock()
-			s.sawActivity = true
-			s.mu.Unlock()
-		case "tool_call":
-			s.mu.Lock()
-			s.sawActivity = true
-			if !s.overflowed {
-				s.output.Reset()
-			}
-			s.mu.Unlock()
-		}
-	case "session/request_permission":
-		go s.denyPermission(frame)
+type antigravityPrintEvent struct {
+	Event          string                  `json:"event"`
+	ConversationID string                  `json:"conversation_id"`
+	Init           *antigravityPrintInit   `json:"init"`
+	StepUpdate     *antigravityPrintStep   `json:"step_update"`
+	Result         *antigravityPrintResult `json:"result"`
+}
+
+type antigravityPrintInit struct {
+	Model string `json:"model"`
+}
+
+type antigravityPrintUsage struct {
+	InputTokens      int64 `json:"input_tokens"`
+	OutputTokens     int64 `json:"output_tokens"`
+	ThinkingTokens   int64 `json:"thinking_tokens"`
+	CacheReadTokens  int64 `json:"cache_read_tokens"`
+	CacheWriteTokens int64 `json:"cache_write_tokens"`
+	TotalTokens      int64 `json:"total_tokens"`
+}
+
+func (u antigravityPrintUsage) nonzero() bool {
+	return u.InputTokens > 0 || u.OutputTokens > 0 || u.ThinkingTokens > 0 || u.CacheReadTokens > 0 || u.CacheWriteTokens > 0
+}
+
+func (u antigravityPrintUsage) add(other antigravityPrintUsage) antigravityPrintUsage {
+	return antigravityPrintUsage{
+		InputTokens:      u.InputTokens + max(other.InputTokens, 0),
+		OutputTokens:     u.OutputTokens + max(other.OutputTokens, 0),
+		ThinkingTokens:   u.ThinkingTokens + max(other.ThinkingTokens, 0),
+		CacheReadTokens:  u.CacheReadTokens + max(other.CacheReadTokens, 0),
+		CacheWriteTokens: u.CacheWriteTokens + max(other.CacheWriteTokens, 0),
+		TotalTokens:      u.TotalTokens + max(other.TotalTokens, 0),
+	}
+}
+
+// count maps `agy --output-format stream-json` usage onto TokenCount.
+// Unlike ACP, stream-json output_tokens already includes thinking_tokens,
+// while input_tokens excludes cache_read_tokens and cache_write_tokens.
+func (u antigravityPrintUsage) count() TokenCount {
+	out := max(u.OutputTokens, 0)
+	return TokenCount{
+		Input:      max(u.InputTokens, 0),
+		Output:     out,
+		CacheRead:  max(u.CacheReadTokens, 0),
+		CacheWrite: max(u.CacheWriteTokens, 0),
+		Reasoning:  min(max(u.ThinkingTokens, 0), out),
+	}
+}
+
+// totalInputTokens returns the full prompt size including cached tokens.
+func (u antigravityPrintUsage) totalInputTokens() int64 {
+	return max(u.InputTokens, 0) + max(u.CacheReadTokens, 0) + max(u.CacheWriteTokens, 0)
+}
+
+type antigravityPrintStep struct {
+	StepIndex int                    `json:"step_index"`
+	State     string                 `json:"state"`
+	StepType  string                 `json:"step_type"`
+	TextDelta string                 `json:"text_delta"`
+	ToolName  string                 `json:"tool_name"`
+	Usage     *antigravityPrintUsage `json:"usage"`
+}
+
+type antigravityPrintResult struct {
+	ConversationID   string                 `json:"conversation_id"`
+	Status           string                 `json:"status"`
+	Response         string                 `json:"response"`
+	StructuredOutput json.RawMessage        `json:"structured_output"`
+	Error            string                 `json:"error"`
+	FinishedReason   string                 `json:"finished_reason"`
+	Usage            *antigravityPrintUsage `json:"usage"`
+}
+
+// antigravityPrintEffort maps a requested reasoning effort onto the flag values
+// accepted by `agy --effort` (low|medium|high|xhigh|max).
+func antigravityPrintEffort(effort string) string {
+	switch strings.ToLower(strings.TrimSpace(effort)) {
+	case "":
+		return ""
+	case "none", "minimal", "low":
+		return "low"
+	case "medium":
+		return "medium"
+	case "high":
+		return "high"
+	case "xhigh":
+		return "xhigh"
+	case "max":
+		return "max"
 	default:
-		if len(frame.ID) > 0 {
-			if proc := s.proc.Load(); proc != nil {
-				_ = proc.conn.respondError(frame.ID, -32601, "method not supported by Linger")
-			}
-		}
+		return ""
 	}
 }
 
-func (s *antigravityModelInvokeState) denyPermission(frame acpFrame) {
-	proc := s.proc.Load()
-	if proc == nil {
-		return
+func antigravityModelPrompt(instructions, input string) string {
+	if instructions == "" {
+		return input
 	}
-	var request struct {
-		Options []struct {
-			OptionID string `json:"optionId"`
-			Kind     string `json:"kind"`
-		} `json:"options"`
-	}
-	if json.Unmarshal(frame.Params, &request) != nil {
-		_ = proc.conn.respondError(frame.ID, -32602, "invalid permission request")
-		return
-	}
-	for _, kind := range []string{"reject_once", "reject_always"} {
-		for _, option := range request.Options {
-			if option.Kind == kind {
-				_ = proc.conn.respond(frame.ID, map[string]any{
-					"outcome": map[string]any{"outcome": "selected", "optionId": option.OptionID},
-				})
-				return
-			}
-		}
-	}
-	_ = proc.conn.respond(frame.ID, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}})
+	return instructions + "\n\n<input>\n" + input + "\n</input>\n"
 }
 
-func (s *antigravityModelInvokeState) snapshot() (output string, sawActivity, overflowed bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.output.String(), s.sawActivity, s.overflowed
+func antigravityHasCredentials(appDataDir string, env map[string]string) bool {
+	if antigravityHasAPIKey(env) {
+		return true
+	}
+	return localworkspace.AntigravityHasOAuthToken(appDataDir)
 }
 
-func writeAntigravityDenyToolsHooks(hooksDir, daemonExecutable string) error {
+func antigravityPrintArgs(geminiDir, logFile, hooksDir, inputFormat, model, effort, schemaPath string) []string {
+	args := []string{
+		"--gemini_dir", geminiDir,
+		"--log-file", logFile,
+		"--add-dir", hooksDir,
+		"--input-format", inputFormat,
+		"--output-format", "stream-json",
+		"--disable-slash-commands",
+	}
+	if model != "" && model != antigravityDefaultModel {
+		args = append(args, "--model", model)
+	}
+	if cliEffort := antigravityPrintEffort(effort); cliEffort != "" {
+		args = append(args, "--effort", cliEffort)
+	}
+	if schemaPath != "" {
+		args = append(args, "--json-schema", schemaPath)
+	}
+	return args
+}
+
+func writeAntigravityModelInvokeHooks(hooksDir, daemonExecutable string, allowFinish bool) error {
 	agentsDir := filepath.Join(hooksDir, ".agents")
 	if err := privatefs.EnsureDir(hooksDir); err != nil {
 		return err
 	}
 	if err := privatefs.EnsureDir(agentsDir); err != nil {
 		return err
+	}
+	hookArg := antigravityHookDenyToolsArg
+	if allowFinish {
+		hookArg = antigravityHookDenyToolsAllowFinishArg
 	}
 	hooksFile := filepath.Join(agentsDir, "hooks.json")
 	doc := map[string]any{
@@ -135,7 +194,7 @@ func writeAntigravityDenyToolsHooks(hooksDir, daemonExecutable string) error {
 					"matcher": "*",
 					"hooks": []any{map[string]any{
 						"type":    "command",
-						"command": antigravityHookCommand(daemonExecutable, antigravityHookDenyToolsArg),
+						"command": antigravityHookCommand(daemonExecutable, hookArg),
 						"timeout": 10,
 					}},
 				},
@@ -152,14 +211,296 @@ func writeAntigravityDenyToolsHooks(hooksDir, daemonExecutable string) error {
 	return sealAntigravityHookDir(hooksDir, agentsDir, hooksFile)
 }
 
-// InvokeAntigravityModel runs one stateless, tool-disabled ACP prompt against
-// an isolated temporary Gemini directory without touching the user's
-// ~/.gemini/antigravity-cli store. It returns the turn outcome and the model
-// Antigravity selected.
+// antigravityStderrMonitor keeps a bounded stderr tail and triggers onAuth
+// immediately if headless `agy` attempts an interactive OAuth login flow.
+type antigravityStderrMonitor struct {
+	tail          *errorTail
+	mu            sync.Mutex
+	line          []byte
+	authTriggered bool
+	onAuth        func()
+}
+
+func newAntigravityStderrMonitor(onAuth func()) *antigravityStderrMonitor {
+	return &antigravityStderrMonitor{
+		tail:   newErrorTail(nil, defaultStderrTail),
+		onAuth: onAuth,
+	}
+}
+
+func (m *antigravityStderrMonitor) Write(p []byte) (int, error) {
+	_, _ = m.tail.Write(p)
+	var trigger func()
+	m.mu.Lock()
+	if !m.authTriggered {
+		for _, b := range p {
+			if b == '\n' {
+				if antigravityLooksLikeAuthPrompt(string(m.line)) {
+					m.authTriggered = true
+					trigger = m.onAuth
+					m.line = m.line[:0]
+					break
+				}
+				m.line = m.line[:0]
+				continue
+			}
+			if len(m.line) < 1024 {
+				m.line = append(m.line, b)
+			}
+		}
+		if !m.authTriggered && antigravityLooksLikeAuthPrompt(string(m.line)) {
+			m.authTriggered = true
+			trigger = m.onAuth
+		}
+	}
+	m.mu.Unlock()
+	if trigger != nil {
+		trigger()
+	}
+	return len(p), nil
+}
+
+func (m *antigravityStderrMonitor) sawAuthPrompt() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.authTriggered
+}
+
+func (m *antigravityStderrMonitor) text() string {
+	return strings.TrimSpace(m.tail.Tail())
+}
+
+func antigravityLooksLikeAuthPrompt(text string) bool {
+	lower := strings.ToLower(text)
+	return strings.Contains(lower, "authentication required") ||
+		strings.Contains(lower, "please visit the url to log in") ||
+		strings.Contains(lower, "accounts.google.com/o/oauth2/auth")
+}
+
+// readAntigravityStreamLine reads one NDJSON line up to limit bytes. When a
+// line exceeds limit, it drains the remainder of the line and returns
+// oversized=true without error.
+func readAntigravityStreamLine(reader *bufio.Reader, limit int) (line []byte, oversized bool, err error) {
+	for {
+		chunk, readErr := reader.ReadSlice('\n')
+		if errors.Is(readErr, bufio.ErrBufferFull) {
+			if !oversized {
+				if len(line)+len(chunk) > limit {
+					oversized = true
+					line = line[:0]
+				} else {
+					line = append(line, chunk...)
+				}
+			}
+			continue
+		}
+		if !oversized {
+			if len(line)+len(chunk) > limit {
+				oversized = true
+				line = line[:0]
+			} else {
+				line = append(line, chunk...)
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) && (len(line) > 0 || oversized) {
+				return bytes.TrimRight(line, "\r\n"), oversized, nil
+			}
+			return bytes.TrimRight(line, "\r\n"), oversized, readErr
+		}
+		return bytes.TrimRight(line, "\r\n"), oversized, nil
+	}
+}
+
+type antigravityPrintProcess struct {
+	cmd    *exec.Cmd
+	stdin  *os.File
+	stdout *os.File
+	stderr *antigravityStderrMonitor
+	exited chan struct{}
+	cancel context.CancelFunc
+
+	waitMu  sync.Mutex
+	waitErr error
+
+	stopOnce  sync.Once
+	confirmed bool
+}
+
+func startAntigravityPrintProcess(
+	inv Invocation,
+	dir string,
+	logger *slog.Logger,
+	args []string,
+	onAuth func(),
+) (*antigravityPrintProcess, error) {
+	stdinRead, stdinWrite, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	stdoutRead, stdoutWrite, err := os.Pipe()
+	if err != nil {
+		_ = stdinRead.Close()
+		_ = stdinWrite.Close()
+		return nil, err
+	}
+	procCtx, cancel := context.WithCancel(context.Background())
+	stderr := newAntigravityStderrMonitor(func() {
+		cancel()
+		if onAuth != nil {
+			onAuth()
+		}
+	})
+	cmd := ownedCommand(procCtx, inv, args...)
+	cmd.Dir = dir
+	cmd.WaitDelay = antigravityPipeDrain
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdinRead, stdoutWrite, stderr
+	startErr := process.Start(cmd)
+	_ = stdinRead.Close()
+	_ = stdoutWrite.Close()
+	if startErr != nil {
+		cancel()
+		_ = stdinWrite.Close()
+		_ = stdoutRead.Close()
+		return nil, fmt.Errorf("Antigravity could not be started: %w", ExplainExecError(startErr))
+	}
+	if logger != nil {
+		logRuntimeLaunch(logger, "antigravity", "print", cmd)
+	}
+	p := &antigravityPrintProcess{
+		cmd:    cmd,
+		stdin:  stdinWrite,
+		stdout: stdoutRead,
+		stderr: stderr,
+		exited: make(chan struct{}),
+		cancel: cancel,
+	}
+	go func() {
+		waitErr := cmd.Wait()
+		p.waitMu.Lock()
+		p.waitErr = waitErr
+		p.waitMu.Unlock()
+		close(p.exited)
+	}()
+	return p, nil
+}
+
+func (p *antigravityPrintProcess) exitError() error {
+	p.waitMu.Lock()
+	defer p.waitMu.Unlock()
+	return p.waitErr
+}
+
+func (p *antigravityPrintProcess) gone() bool {
+	select {
+	case <-p.exited:
+		return true
+	default:
+		return false
+	}
+}
+
+func (p *antigravityPrintProcess) stop() bool {
+	p.stopOnce.Do(func() {
+		go func() { _ = p.stdin.Close() }()
+		if !acpWait(p.exited, antigravityExitWait) {
+			_ = process.Signal(p.cmd, syscall.SIGTERM)
+			if !acpWait(p.exited, antigravityTermWait) {
+				_ = process.Signal(p.cmd, syscall.SIGKILL)
+				go func() { _ = p.stdout.Close() }()
+				<-p.exited
+			}
+		}
+		if !antigravityTreeGone(p.cmd, 100*time.Millisecond) {
+			_ = process.Signal(p.cmd, syscall.SIGKILL)
+		}
+		p.confirmed = antigravityTreeGone(p.cmd, antigravityGroupWait)
+		_ = p.stdout.Close()
+		p.cancel()
+		if p.confirmed {
+			process.Release(p.cmd)
+		}
+	})
+	return p.confirmed
+}
+
+func antigravityPrintErrorFailure(errText, stderrText string, sawAuthPrompt bool) (code, message string, diag RuntimeFailureDiagnostics) {
+	if sawAuthPrompt || antigravityLooksLikeAuthPrompt(errText) || antigravityLooksLikeAuthPrompt(stderrText) {
+		return "authentication_required", "Antigravity sign-in is required", RuntimeFailureDiagnostics{}
+	}
+	primary := strings.TrimSpace(errText)
+	if primary == "" {
+		primary = strings.TrimSpace(stderrText)
+	}
+	if apiErr, ok := decodeAPIErrorData([]byte(primary)); ok {
+		code, diag = ClassifyStructuredAPIError(apiErr)
+		return code, primary, diag
+	}
+	if apiErr, ok := ParseStructuredAPIError(primary); ok {
+		code, diag = ClassifyStructuredAPIError(apiErr)
+		return code, primary, diag
+	}
+	if stderrText != "" && stderrText != primary {
+		if apiErr, ok := decodeAPIErrorData([]byte(stderrText)); ok {
+			code, diag = ClassifyStructuredAPIError(apiErr)
+			return code, primary, diag
+		}
+		if apiErr, ok := ParseStructuredAPIError(stderrText); ok {
+			code, diag = ClassifyStructuredAPIError(apiErr)
+			return code, primary, diag
+		}
+	}
+	evidence := strings.ToLower(primary + "\n" + stderrText)
+	switch {
+	case strings.Contains(evidence, "invalid model selection"),
+		strings.Contains(evidence, "not recognized as a known model"),
+		strings.Contains(evidence, "unknown model"):
+		return "model_not_offered", primary, RuntimeFailureDiagnostics{}
+	case strings.Contains(evidence, "authentication failed"),
+		strings.Contains(evidence, "unauthenticated"),
+		strings.Contains(evidence, "please sign in"),
+		strings.Contains(evidence, "not logged in"):
+		return "authentication_required", "Antigravity sign-in is required", RuntimeFailureDiagnostics{}
+	case strings.Contains(evidence, "context length"),
+		strings.Contains(evidence, "prompt is too long"),
+		strings.Contains(evidence, "token limit"):
+		return "context_too_long", primary, RuntimeFailureDiagnostics{}
+	case strings.Contains(evidence, "flag provided but not defined"),
+		strings.Contains(evidence, "unknown flag"),
+		strings.Contains(evidence, "unrecognized option"):
+		return "protocol_incompatible", primary, RuntimeFailureDiagnostics{}
+	}
+	return "", primary, RuntimeFailureDiagnostics{}
+}
+
+func extractAntigravityResultOutput(result *antigravityPrintResult, structured bool, streamed string) (string, error) {
+	if structured {
+		raw := bytes.TrimSpace(result.StructuredOutput)
+		if len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+			return string(raw), nil
+		}
+	}
+	if strings.TrimSpace(result.Response) != "" {
+		return result.Response, nil
+	}
+	if strings.TrimSpace(streamed) != "" {
+		return streamed, nil
+	}
+	if structured {
+		return "", errors.New("Antigravity returned no structured output")
+	}
+	return "", errors.New("Antigravity ended the turn without a model response")
+}
+
+// InvokeAntigravityModel runs one stateless, tool-disabled headless Antigravity
+// prompt against an isolated temporary Gemini directory without touching the
+// user's ~/.gemini/antigravity-cli store. When opts.OutputSchema is non-empty,
+// it enforces the schema natively via `--json-schema` and allows only the
+// internal `finish` tool in its PreToolUse hook.
 func InvokeAntigravityModel(
 	ctx context.Context,
 	profile Profile,
-	workDir, scratchDir, instructions, model, prompt, effort string,
+	opts AntigravityModelInvokeOptions,
 ) (outcome Outcome, reportedModel string, err error) {
 	started := time.Now()
 	program, err := antigravityResolveProgram(profile.Program)
@@ -169,60 +510,11 @@ func InvokeAntigravityModel(
 	if localworkspace.AntigravityUserAppDataDir(profile.Env) == "" && !antigravityHasAPIKey(profile.Env) {
 		return Outcome{}, "", errors.New("Antigravity background call requires HOME or Gemini API key")
 	}
-	geminiDir, logFile, err := prepareAntigravityIsolatedDir(filepath.Join(scratchDir, "antigravity-home"), profile.Env, true)
+	homeBase := filepath.Join(opts.ScratchDir, "antigravity-home")
+	geminiDir, logFile, err := prepareAntigravityIsolatedDir(homeBase, profile.Env, true)
 	if err != nil {
 		return Outcome{}, "", err
 	}
-	daemonExe, err := os.Executable()
-	if err != nil {
-		return Outcome{}, "", fmt.Errorf("locate Daemon executable for Antigravity model invoke hooks: %w", err)
-	}
-	hooksDir := filepath.Join(scratchDir, "antigravity-hooks")
-	if err := writeAntigravityDenyToolsHooks(hooksDir, daemonExe); err != nil {
-		unlockAntigravityHookDir(hooksDir)
-		return Outcome{}, "", err
-	}
-	if resolved, err := filepath.EvalSymlinks(hooksDir); err == nil && resolved != "" {
-		hooksDir = resolved
-	}
-	defer unlockAntigravityHookDir(hooksDir)
-
-	promptCtx, promptCancel := context.WithCancel(ctx)
-	defer promptCancel()
-	state := &antigravityModelInvokeState{promptCancel: promptCancel}
-	extraArgs := []string{
-		"--gemini-dir", geminiDir,
-		"--log-file", logFile,
-		"--add-dir", hooksDir,
-		"--include-default-customizations=false",
-	}
-	logger := profile.Logger
-	if logger == nil {
-		logger = slog.Default()
-	}
-	proc, err := startACP(profileInvocation(program, nil, profile.Env), workDir, logger, state.handle, extraArgs...)
-	if err != nil {
-		return Outcome{}, "", err
-	}
-	state.proc.Store(proc)
-	proc.res.bind(workDir, profile)
-
-	var sessionID string
-	defer func() {
-		_, _, overflowed := state.snapshot()
-		if (ctx.Err() != nil || overflowed) && sessionID != "" {
-			_ = proc.conn.notify("session/cancel", map[string]any{"sessionId": sessionID})
-		}
-		confirmed := proc.stop()
-		if confirmed {
-			antigravityResidents.forget(proc)
-		} else {
-			antigravityResidents.hold(proc)
-		}
-		outcome.ExitConfirmed = confirmed
-		outcome.ExitUnconfirmed = !confirmed
-	}()
-
 	failed := func(code, message string) Outcome {
 		return Outcome{
 			Status:       statusFailed,
@@ -232,150 +524,220 @@ func InvokeAntigravityModel(
 			ElapsedMs:    time.Since(started).Milliseconds(),
 		}
 	}
+	if !antigravityHasCredentials(localworkspace.AntigravityAppDataDir(homeBase), profile.Env) {
+		out := failed("authentication_required", "Antigravity sign-in is required")
+		out.ExitConfirmed = true
+		return out, "", nil
+	}
 
-	if _, err := acpInitialize(ctx, proc.conn); err != nil {
-		return failed("protocol_incompatible", "Antigravity ACP handshake failed: "+err.Error()), "", nil
-	}
-	sessionParams := map[string]any{"cwd": workDir, "mcpServers": []any{}}
-	if instructions != "" {
-		sessionParams["_meta"] = map[string]any{
-			"antigravity": map[string]any{
-				"systemPrompt": map[string]any{"append": instructions},
-			},
-		}
-	}
-	raw, err := acpOpenSession(ctx, proc.conn, profile.Env, func() (json.RawMessage, error) {
-		return proc.conn.call(ctx, "session/new", sessionParams)
-	})
-	if acpNeedsAuth(err) {
-		return failed("authentication_required", "Antigravity sign-in is required"), "", nil
-	}
+	daemonExe, err := os.Executable()
 	if err != nil {
-		return failed("", "Antigravity session/new failed: "+err.Error()), "", nil
+		return Outcome{}, "", fmt.Errorf("locate Daemon executable for Antigravity model invoke hooks: %w", err)
 	}
-	var session acpSession
-	if json.Unmarshal(raw, &session) != nil || session.SessionID == "" {
-		return failed("", "Antigravity session/new returned no session"), "", nil
+	structured := len(bytes.TrimSpace(opts.OutputSchema)) > 0
+	hooksDir := filepath.Join(opts.ScratchDir, "antigravity-hooks")
+	if err := writeAntigravityModelInvokeHooks(hooksDir, daemonExe, structured); err != nil {
+		unlockAntigravityHookDir(hooksDir)
+		return Outcome{}, "", err
 	}
-	sessionID = session.SessionID
-	reportedModel = acpConfigValue(session.ConfigOptions, "model")
-	if model != "" && model != antigravityDefaultModel {
-		if _, err := proc.conn.call(ctx, "session/set_config_option", map[string]any{
-			"sessionId": sessionID,
-			"configId":  "model",
-			"value":     model,
-		}); err != nil {
-			return failed(acpOptionFailure(err), "Antigravity model "+model+" could not be selected: "+err.Error()), "", nil
+	if resolved, evalErr := filepath.EvalSymlinks(hooksDir); evalErr == nil && resolved != "" {
+		hooksDir = resolved
+	}
+	defer unlockAntigravityHookDir(hooksDir)
+
+	schemaPath := ""
+	if structured {
+		schemaPath = filepath.Join(opts.ScratchDir, "schema.json")
+		if err := privatefs.WriteFile(schemaPath, opts.OutputSchema, true); err != nil {
+			return Outcome{}, "", fmt.Errorf("write Antigravity output schema: %w", err)
 		}
-		reportedModel = model
 	}
 
-	effectiveEffort, listedInCatalog := antigravityClampModelInvokeEffort(antigravityCatalog(session, nil), reportedModel, effort)
-	if effectiveEffort != "" {
-		if _, err := proc.conn.call(ctx, "session/set_config_option", map[string]any{
-			"sessionId": sessionID,
-			"configId":  "thought_level",
-			"value":     effectiveEffort,
-		}); err != nil {
-			var rpc *acpError
-			if !(errors.As(err, &rpc) && rpc.Code == -32602 && !listedInCatalog) {
-				return failed(acpOptionFailure(err), "Antigravity thinking level "+effectiveEffort+" could not be selected: "+err.Error()), reportedModel, nil
+	logger := profile.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	args := antigravityPrintArgs(geminiDir, logFile, hooksDir, "text", opts.Model, opts.Effort, schemaPath)
+	proc, err := startAntigravityPrintProcess(profileInvocation(program, nil, profile.Env), opts.WorkDir, logger, args, nil)
+	if err != nil {
+		return Outcome{}, "", err
+	}
+
+	promptText := antigravityModelPrompt(opts.Instructions, opts.Input)
+	go func() {
+		_, _ = io.WriteString(proc.stdin, promptText)
+		_ = proc.stdin.Close()
+	}()
+
+	stopWatch := context.AfterFunc(ctx, func() {
+		go proc.stop()
+	})
+	defer func() {
+		stopWatch()
+		confirmed := proc.stop()
+		outcome.ExitConfirmed = confirmed
+		outcome.ExitUnconfirmed = !confirmed
+	}()
+
+	reader := bufio.NewReaderSize(proc.stdout, 64<<10)
+	var (
+		streamed    strings.Builder
+		streamRunes int
+		blankRun    int
+		overflowed  bool
+		stepUsage   antigravityPrintUsage
+		finalResult *antigravityPrintResult
+	)
+	for {
+		line, oversized, readErr := readAntigravityStreamLine(reader, antigravityModelMaxLineBytes)
+		if oversized {
+			overflowed = true
+			go proc.stop()
+			break
+		}
+		if len(line) > 0 {
+			var ev antigravityPrintEvent
+			if json.Unmarshal(line, &ev) == nil {
+				switch ev.Event {
+				case "init":
+					if ev.Init != nil && strings.TrimSpace(ev.Init.Model) != "" {
+						reportedModel = strings.TrimSpace(ev.Init.Model)
+					}
+				case "step_update":
+					if ev.StepUpdate != nil {
+						if ev.StepUpdate.Usage != nil {
+							stepUsage = stepUsage.add(*ev.StepUpdate.Usage)
+						}
+						if delta := ev.StepUpdate.TextDelta; delta != "" {
+							remaining := antigravityModelInvokeMaxBuffer - streamed.Len()
+							if len(delta) > remaining {
+								if remaining > 0 {
+									streamed.WriteString(delta[:remaining])
+								}
+								overflowed = true
+							} else {
+								streamed.WriteString(delta)
+							}
+							streamRunes += utf8.RuneCountInString(delta)
+							for _, r := range delta {
+								if unicode.IsSpace(r) {
+									blankRun++
+								} else {
+									blankRun = 0
+								}
+							}
+							if blankRun >= antigravityModelBlankRun || (opts.MaxOutputChars > 0 && streamRunes > opts.MaxOutputChars) {
+								overflowed = true
+							}
+							if overflowed {
+								go proc.stop()
+							}
+						}
+					}
+				case "result":
+					if ev.Result != nil {
+						finalResult = ev.Result
+					}
+				}
 			}
 		}
+		if overflowed {
+			break
+		}
+		if readErr != nil {
+			break
+		}
 	}
 
-	promptRaw, promptErr := proc.conn.call(promptCtx, "session/prompt", map[string]any{
-		"sessionId": sessionID,
-		"prompt":    []any{map[string]any{"type": "text", "text": prompt}},
-	})
-	output, sawActivity, overflowed := state.snapshot()
-	if overflowed && ctx.Err() == nil {
-		return Outcome{
-			Status:    statusCompleted,
-			Output:    output,
-			ElapsedMs: time.Since(started).Milliseconds(),
-		}, reportedModel, nil
+	if reportedModel == "" && opts.Model != "" && opts.Model != antigravityDefaultModel {
+		reportedModel = opts.Model
 	}
-	if promptErr != nil {
-		if status := interruptedStatus(ctx); status != "" {
-			return Outcome{
-				Status:    status,
-				Error:     "Antigravity session/prompt failed: " + ctx.Err().Error(),
-				ElapsedMs: time.Since(started).Milliseconds(),
-			}, reportedModel, nil
+	usageModelKey := reportedModel
+	if usageModelKey == "" {
+		usageModelKey = antigravityDefaultModel
+	}
+	attachUsage := func(out *Outcome, u *antigravityPrintUsage) {
+		var chosen antigravityPrintUsage
+		if u != nil && u.nonzero() {
+			chosen = *u
+		} else if stepUsage.nonzero() {
+			chosen = stepUsage
 		}
-		if errors.Is(promptErr, errACPClosed) {
-			return failed("", "Antigravity exited before the turn finished"), reportedModel, nil
+		if chosen.nonzero() {
+			count := chosen.count()
+			out.Usage = map[string]TokenCount{usageModelKey: count}
+			out.LastUsage = map[string]TokenCount{usageModelKey: count}
 		}
-		code, diag := acpErrorFailure(promptErr)
-		out := failed(code, "Antigravity session/prompt failed: "+promptErr.Error())
-		out.Diagnostics = diag
+	}
+
+	if proc.stderr.sawAuthPrompt() {
+		out := failed("authentication_required", "Antigravity sign-in is required")
+		attachUsage(&out, nil)
+		return out, reportedModel, nil
+	}
+	if status := interruptedStatus(ctx); status != "" {
+		out := Outcome{
+			Status:    status,
+			Error:     "Antigravity model invocation failed: " + ctx.Err().Error(),
+			Output:    truncateBytes(streamed.String(), antigravityModelPartialBytes),
+			ElapsedMs: time.Since(started).Milliseconds(),
+		}
+		attachUsage(&out, nil)
+		return out, reportedModel, nil
+	}
+	if overflowed {
+		out := failed("output_limited", "Antigravity background reply exceeds output limit")
+		out.Output = truncateBytes(streamed.String(), antigravityModelPartialBytes)
+		attachUsage(&out, nil)
 		return out, reportedModel, nil
 	}
 
-	var result struct {
-		StopReason string             `json:"stopReason"`
-		Usage      *antigravityTokens `json:"usage"`
+	if finalResult == nil {
+		// Wait briefly for process exit so stderr and exit code are populated.
+		acpWait(proc.exited, antigravityExitWait)
+		code, message, diag := antigravityPrintErrorFailure("", proc.stderr.text(), proc.stderr.sawAuthPrompt())
+		if message == "" {
+			if waitErr := proc.exitError(); waitErr != nil {
+				message = "Antigravity exited before the turn finished: " + waitErr.Error()
+			} else {
+				message = "Antigravity exited before the turn finished"
+			}
+		}
+		out := failed(code, message)
+		out.Diagnostics = diag
+		attachUsage(&out, nil)
+		return out, reportedModel, nil
 	}
-	_ = json.Unmarshal(promptRaw, &result)
-	hasNonzeroUsage := result.Usage != nil && result.Usage.nonzero()
+
+	if !strings.EqualFold(finalResult.Status, "SUCCESS") {
+		code, message, diag := antigravityPrintErrorFailure(finalResult.Error, proc.stderr.text(), proc.stderr.sawAuthPrompt())
+		if message == "" {
+			message = "Antigravity model invocation failed: " + finalResult.Status
+		}
+		out := failed(code, message)
+		out.Diagnostics = diag
+		attachUsage(&out, finalResult.Usage)
+		return out, reportedModel, nil
+	}
+
+	output, extractErr := extractAntigravityResultOutput(finalResult, structured, streamed.String())
+	if extractErr != nil {
+		out := failed("", extractErr.Error())
+		attachUsage(&out, finalResult.Usage)
+		return out, reportedModel, nil
+	}
+	if len(output) > antigravityModelInvokeMaxBuffer || (opts.MaxOutputChars > 0 && utf8.RuneCountInString(output) > opts.MaxOutputChars) {
+		out := failed("output_limited", "Antigravity background reply exceeds output limit")
+		out.Output = truncateBytes(output, antigravityModelPartialBytes)
+		attachUsage(&out, finalResult.Usage)
+		return out, reportedModel, nil
+	}
+
 	outcome = Outcome{
+		Status:    statusCompleted,
 		Output:    output,
 		ElapsedMs: time.Since(started).Milliseconds(),
 	}
-	if result.Usage != nil {
-		modelKey := reportedModel
-		if modelKey == "" {
-			modelKey = antigravityDefaultModel
-		}
-		count := result.Usage.count()
-		outcome.Usage = map[string]TokenCount{modelKey: count}
-		outcome.LastUsage = map[string]TokenCount{modelKey: count}
-	}
-	switch result.StopReason {
-	case "end_turn":
-		if !hasNonzeroUsage && !sawActivity {
-			outcome.Status = statusFailed
-			outcome.Error = strings.TrimSpace(outcome.Output)
-			if outcome.Error == "" {
-				outcome.Error = "Antigravity ended the turn without a model response"
-			}
-			outcome.PublicDetail = outcome.Error
-			outcome.Output = ""
-		} else {
-			outcome.Status = statusCompleted
-		}
-	case "cancelled":
-		outcome.Status = statusAborted
-		outcome.Error = "Antigravity turn was cancelled"
-	default:
-		outcome.Status = statusFailed
-		outcome.Error = "Antigravity stopped the turn: " + result.StopReason
-		outcome.PublicDetail = outcome.Error
-	}
+	attachUsage(&outcome, finalResult.Usage)
 	return outcome, reportedModel, nil
-}
-
-// antigravityClampModelInvokeEffort resolves the thinking level for model from
-// the live session catalog. It reports whether the catalog listed explicit
-// effort options for that model.
-func antigravityClampModelInvokeEffort(catalog ModelList, model, requested string) (string, bool) {
-	requested = strings.TrimSpace(requested)
-	if requested == "" {
-		return "", false
-	}
-	for _, option := range catalog.Models {
-		if option.ID != model {
-			continue
-		}
-		if option.Effort == nil || len(option.Effort.Options) == 0 {
-			return "", true
-		}
-		allowed := make([]string, len(option.Effort.Options))
-		for i, entry := range option.Effort.Options {
-			allowed[i] = entry.Value
-		}
-		return NormalizeReasoningEffort(requested, allowed, option.Effort.Default), true
-	}
-	return requested, false
 }

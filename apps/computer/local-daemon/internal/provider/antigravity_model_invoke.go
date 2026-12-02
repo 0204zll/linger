@@ -1,12 +1,65 @@
 package provider
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/redact"
+	localworkspace "github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/workspace"
 )
+
+const antigravityDefaultModelID = "antigravity-default"
+
+var antigravityPrintAllowedEfforts = []string{"low", "medium", "high", "xhigh", "max"}
+
+func antigravityRequestedModel(model string) string {
+	trimmed := strings.TrimSpace(model)
+	if trimmed == "" || trimmed == antigravityDefaultModelID {
+		return ""
+	}
+	return trimmed
+}
+
+// antigravityModelInvokeEffort clamps requested against the catalog model's
+// advertised efforts and the levels accepted by `agy --effort`.
+func antigravityModelInvokeEffort(models []RuntimeModel, modelID, requested string) string {
+	requested = strings.TrimSpace(requested)
+	if requested == "" {
+		return ""
+	}
+	if len(models) > 0 {
+		if selected, ok := catalogModelForEffort(models, strings.TrimSpace(modelID)); ok {
+			if len(selected.AllowedReasoningEffort) == 0 {
+				return ""
+			}
+			requested = clampModelInvokeEffort("antigravity", models, modelID, requested)
+		}
+	}
+	lower := strings.ToLower(strings.TrimSpace(requested))
+	if lower == "none" || lower == "minimal" {
+		if len(models) > 0 {
+			if selected, ok := catalogModelForEffort(models, strings.TrimSpace(modelID)); ok {
+				for _, level := range antigravityPrintAllowedEfforts {
+					if slices.Contains(selected.AllowedReasoningEffort, level) {
+						return level
+					}
+				}
+			}
+		}
+		return "low"
+	}
+	if slices.Contains(antigravityPrintAllowedEfforts, lower) {
+		return lower
+	}
+	return ""
+}
 
 func invokeAntigravityModel(
 	ctx context.Context,
@@ -21,23 +74,43 @@ func invokeAntigravityModel(
 		}
 	}
 	environment := modelInvokeEnvironment(installed.Environment, scratch)
-	instructions := structuredModelInvokeInstructions(request)
+	requestedModel := antigravityRequestedModel(request.Model)
+	effectiveModel := cmp.Or(requestedModel, installed.DefaultModel)
+	effort := antigravityModelInvokeEffort(installed.Models, effectiveModel, request.ReasoningEffort)
+	var schema json.RawMessage
+	if request.Mode == ModelInvokeStructured {
+		schema = request.OutputSchema
+	}
 	invokeCtx, cancel := context.WithTimeout(ctx, modelInvokeTimeout(request.Timeout))
 	defer cancel()
 	answer, model, err := native.InvokeAntigravityModel(
 		invokeCtx,
 		native.Profile{Program: installed.ExecutablePath, Env: environment},
-		work,
-		scratch,
-		instructions,
-		request.Model,
-		request.Input,
-		request.ReasoningEffort,
+		native.AntigravityModelInvokeOptions{
+			WorkDir:        work,
+			ScratchDir:     scratch,
+			Instructions:   request.Instructions,
+			Input:          request.Input,
+			Model:          requestedModel,
+			Effort:         effort,
+			OutputSchema:   schema,
+			MaxOutputChars: request.MaxOutputChars,
+		},
 	)
+	reportedModel := cmp.Or(model, requestedModel, installed.DefaultModel)
 	var result ModelInvokeResult
 	switch {
 	case invokeCtx.Err() != nil:
 		result = classifyModelInvokeFailure(ctx, invokeCtx, err, "", "")
+		if result.Outcome == ModelInvokeTimedOut || result.Outcome == ModelInvokeCanceled {
+			result.Text = answer.Output
+		}
+	case err == nil && answer.FailureCode == "output_limited":
+		result = ModelInvokeResult{
+			Outcome: ModelInvokeOutputLimited,
+			Reason:  "Antigravity background reply exceeds output limit",
+			Text:    answer.Output,
+		}
 	case err != nil || answer.Status != "completed" || !answer.ExitConfirmed:
 		result = classifyAntigravityModelInvokeFailure(err, answer)
 	case len(answer.Output) > ModelInvokeMaxTextBytes:
@@ -47,7 +120,120 @@ func invokeAntigravityModel(
 	default:
 		result = ModelInvokeResult{Outcome: ModelInvokeCompleted, Text: answer.Output}
 	}
-	return attachNativeModelInvokeOutcome(result, model, answer.Usage)
+	return attachNativeModelInvokeOutcome(result, reportedModel, answer.Usage)
+}
+
+func (m ModelInvoker) antigravitySessionInvoke(
+	ctx context.Context,
+	request ModelInvokeRequest,
+	installed ModelInvokeRuntime,
+) (ModelInvokeResult, bool) {
+	sessions := m.AntigravitySessions
+	if sessions == nil || sessions.Root == "" || request.SessionKey == "" || request.RuntimeType != "antigravity" ||
+		request.Mode != ModelInvokeStructured || request.Instructions == "" {
+		return ModelInvokeResult{}, false
+	}
+	work := m.StableWorkDir
+	if work == "" {
+		work = filepath.Join(sessions.Root, "work")
+	}
+	scratch := filepath.Join(sessions.Root, "tmp")
+	for _, directory := range []string{sessions.Root, work, scratch} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			return ModelInvokeResult{Outcome: ModelInvokeFailed, Reason: "Prepare model session directory: " + err.Error()}, true
+		}
+	}
+	environment := modelInvokeEnvironment(installed.Environment, scratch)
+	requestedModel := antigravityRequestedModel(request.Model)
+	effectiveModel := cmp.Or(requestedModel, installed.DefaultModel)
+	effort := antigravityModelInvokeEffort(installed.Models, effectiveModel, request.ReasoningEffort)
+	invokeCtx, cancel := context.WithTimeout(ctx, modelInvokeTimeout(request.Timeout))
+	defer cancel()
+	answer, err := sessions.Run(invokeCtx, native.AntigravityModelRuntime{
+		Executable:      installed.ExecutablePath,
+		Version:         installed.Version,
+		Model:           requestedModel,
+		Environment:     environment,
+		Dir:             work,
+		Root:            sessions.Root,
+		AuthFingerprint: localworkspace.AntigravityAuthFingerprint(environment),
+	}, native.AntigravityModelCall{
+		Session:        request.SessionKey,
+		Instructions:   request.Instructions,
+		Input:          request.Input,
+		OutputSchema:   request.OutputSchema,
+		Effort:         effort,
+		MaxOutputChars: request.MaxOutputChars,
+	})
+	model := cmp.Or(answer.Model, requestedModel, installed.DefaultModel)
+	answerOut := max(answer.Output, 0)
+	answerUsage := &ModelInvokeUsage{
+		InputTokens:           max(answer.Input, 0),
+		CachedInputTokens:     max(answer.CachedInput, 0),
+		CacheWriteInputTokens: max(answer.CacheWrite, 0),
+		OutputTokens:          answerOut,
+		ReasoningTokens:       min(max(answer.Reasoning, 0), answerOut),
+	}
+	switch {
+	case errors.Is(err, native.ErrAntigravityModelSessionBusy):
+		return ModelInvokeResult{}, false
+	case errors.Is(err, native.ErrAntigravityModelOutputLimit):
+		return ModelInvokeResult{
+			Outcome: ModelInvokeOutputLimited,
+			Reason:  "Model reply exceeded its output limit",
+			Text:    answer.Text,
+			Model:   model,
+			Usage:   nonZeroModelInvokeUsage(answerUsage),
+		}, true
+	case err != nil:
+		result := classifyAntigravityModelSessionFailure(ctx, invokeCtx, err)
+		if result.Outcome == ModelInvokeTimedOut || result.Outcome == ModelInvokeCanceled {
+			result.Text = answer.Text
+		}
+		result.Model = model
+		result.Usage = nonZeroModelInvokeUsage(answerUsage)
+		return result, true
+	case len(answer.Text) > ModelInvokeMaxTextBytes:
+		return ModelInvokeResult{
+			Outcome: ModelInvokeOutputLimited,
+			Reason:  "Antigravity background reply exceeds 1 MiB",
+			Model:   model,
+			Usage:   nonZeroModelInvokeUsage(answerUsage),
+		}, true
+	case strings.TrimSpace(answer.Text) == "":
+		return ModelInvokeResult{
+			Outcome: ModelInvokeFailed,
+			Reason:  "Runtime exited without a reply",
+			Model:   model,
+			Usage:   nonZeroModelInvokeUsage(answerUsage),
+		}, true
+	}
+	return ModelInvokeResult{
+		Outcome: ModelInvokeCompleted,
+		Text:    answer.Text,
+		Model:   model,
+		Usage:   nonZeroModelInvokeUsage(answerUsage),
+	}, true
+}
+
+func classifyAntigravityModelSessionFailure(ctx, invokeCtx context.Context, err error) ModelInvokeResult {
+	if ctx.Err() != nil {
+		return ModelInvokeResult{Outcome: ModelInvokeCanceled, Reason: "Model invocation was canceled"}
+	}
+	if errors.Is(invokeCtx.Err(), context.DeadlineExceeded) {
+		return ModelInvokeResult{Outcome: ModelInvokeTimedOut, Reason: "Model invocation timed out"}
+	}
+	var sessionErr *native.AntigravityModelFailureError
+	if errors.As(err, &sessionErr) {
+		return classifyAntigravityModelInvokeFailure(nil, native.Outcome{
+			Status:        "failed",
+			FailureCode:   sessionErr.FailureCode,
+			Error:         sessionErr.Message,
+			Diagnostics:   sessionErr.Diagnostics,
+			ExitConfirmed: true,
+		})
+	}
+	return classifyAntigravityModelInvokeFailure(err, native.Outcome{})
 }
 
 func classifyAntigravityModelInvokeFailure(err error, answer native.Outcome) ModelInvokeResult {
@@ -63,6 +249,8 @@ func classifyAntigravityModelInvokeFailure(err error, answer native.Outcome) Mod
 			return ModelInvokeResult{Outcome: ModelInvokeRuntimeIncompatible, Reason: reason}
 		case "context_too_long":
 			return ModelInvokeResult{Outcome: ModelInvokeContextTooLong, Reason: "Model invocation prompt exceeds the model context window"}
+		case "output_limited":
+			return ModelInvokeResult{Outcome: ModelInvokeOutputLimited, Reason: "Antigravity background reply exceeds output limit", Text: answer.Output}
 		}
 	}
 	return classifyNativeModelInvokeFailure("Antigravity", err, answer, true)

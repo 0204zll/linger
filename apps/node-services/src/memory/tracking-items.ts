@@ -59,6 +59,25 @@ const objectSchema = (properties: Record<string, object>) => ({
   properties,
 });
 const arrayOf = (items: object) => ({ type: "array", maxItems: 200, items });
+const TRACKING_EXTRACT_SCHEMA = objectSchema({
+  create: arrayOf(objectSchema(fields)),
+});
+// Static schemas keep the prompt/tool prefix cacheable across pages and days;
+// per-page ID and source_ref membership is enforced in validate callbacks.
+const TRACKING_RECONCILE_SCHEMA = objectSchema({
+  matched: arrayOf({ type: "string", minLength: 1 }),
+  update: arrayOf(
+    objectSchema({
+      ...fields,
+      source_ref: { type: "string", minLength: 1 },
+      id: { type: "string", minLength: 1 },
+      status: { type: "string", enum: ["open", "done"] },
+    }),
+  ),
+});
+const TRACKING_RETRACT_SCHEMA = objectSchema({
+  retract: arrayOf({ type: "string", minLength: 1 }),
+});
 function evidence(
   value: Evidence,
   refs: Map<string, string>,
@@ -150,7 +169,7 @@ export async function updateTrackingItems(
       system,
       user: JSON.stringify({ ...context, phase: "extract" }),
       schemaName: "tracking_extract",
-      schema: objectSchema({ create: arrayOf(objectSchema(fields)) }),
+      schema: TRACKING_EXTRACT_SCHEMA,
       reasoningEffort: "low",
     })) as { create: Evidence[] };
     if (!Array.isArray(extracted.create) || extracted.create.length > 200)
@@ -181,9 +200,9 @@ export async function updateTrackingItems(
         .map((item) => item.id);
       const doneOnlyPage = openIds.length === 0;
       if (doneOnlyPage && candidates.size === 0) break;
-      // The schema allows only this page's candidate and open item IDs and
-      // today's Session references, so a confused reply cannot fail the night.
-      const sessionRefs = [...refs.keys()];
+      const sessionRefs = new Set(refs.keys());
+      const openIdSet = new Set(openIds);
+      const candidateIds = new Set(candidates.keys());
       const pathRefs = new Map([...refs].map(([ref, path]) => [path, ref]));
       const reconcileContext = doneOnlyPage
         ? {
@@ -206,22 +225,42 @@ export async function updateTrackingItems(
           })),
         }),
         schemaName: "tracking_reconcile",
-        schema: objectSchema({
-          matched: candidates.size
-            ? arrayOf({ type: "string", enum: [...candidates.keys()] })
-            : { type: "array", maxItems: 0, items: { type: "string" } },
-          update: openIds.length
-            ? arrayOf(
-                objectSchema({
-                  ...fields,
-                  source_ref: { type: "string", enum: sessionRefs },
-                  id: { type: "string", enum: openIds },
-                  status: { type: "string", enum: ["open", "done"] },
-                }),
-              )
-            : { type: "array", maxItems: 0, items: { type: "string" } },
-        }),
+        schema: TRACKING_RECONCILE_SCHEMA,
         reasoningEffort: "low",
+        validate: (output) => {
+          const matched = output.matched;
+          const update = output.update;
+          if (!Array.isArray(matched) || !Array.isArray(update))
+            return "matched and update must be arrays";
+          if (candidateIds.size === 0 && matched.length > 0)
+            return "matched must be empty when there are no candidates";
+          for (const id of matched) {
+            if (typeof id !== "string" || !candidateIds.has(id))
+              return `unknown matched candidate_id: ${String(id)}`;
+          }
+          if (update.length > 100) return "update exceeds page limit of 100";
+          if (openIdSet.size === 0 && update.length > 0)
+            return "update must be empty on a page with no open items";
+          for (const entry of update as Array<
+            Evidence & { id?: unknown; status?: unknown }
+          >) {
+            if (typeof entry.id !== "string" || !openIdSet.has(entry.id))
+              return `unknown or closed update id: ${String(entry.id)}`;
+            if (entry.status !== "open" && entry.status !== "done")
+              return `invalid status for ${entry.id}: ${String(entry.status)}`;
+            if (
+              typeof entry.source_ref !== "string" ||
+              !sessionRefs.has(entry.source_ref)
+            )
+              return `unknown source_ref for ${entry.id}: ${String(entry.source_ref)}`;
+            try {
+              evidence(entry, refs, input.date);
+            } catch (error) {
+              return error instanceof Error ? error.message : String(error);
+            }
+          }
+          return undefined;
+        },
       })) as {
         matched: string[];
         update: (Evidence & { id: string; status: "open" | "done" })[];
@@ -359,6 +398,7 @@ export async function refreshPocketNoteTrackingItems(
   };
   let retract: TrackingItem[] = [];
   if (fromNote.length) {
+    const fromNoteIds = new Set(fromNote.map((item) => item.id));
     const result = (await request({
       owner: input.owner,
       system: await fs.readFile(
@@ -374,14 +414,17 @@ export async function refreshPocketNoteTrackingItems(
         current_items: fromNote,
       }),
       schemaName: "tracking_retract",
-      schema: objectSchema({
-        retract: {
-          type: "array",
-          maxItems: fromNote.length,
-          items: { type: "string", enum: fromNote.map((item) => item.id) },
-        },
-      }),
+      schema: TRACKING_RETRACT_SCHEMA,
       reasoningEffort: "low",
+      validate: (output) => {
+        const ids = output.retract;
+        if (!Array.isArray(ids)) return "retract must be an array";
+        for (const id of ids) {
+          if (typeof id !== "string" || !fromNoteIds.has(id))
+            return `unknown retract item id: ${String(id)}`;
+        }
+        return undefined;
+      },
     })) as { retract: string[] };
     if (!Array.isArray(result.retract))
       throw new Error("Invalid Tracking Item retraction");
