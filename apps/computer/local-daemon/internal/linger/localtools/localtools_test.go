@@ -1822,7 +1822,7 @@ func TestLocalToolCuaMacMenuItemNotFoundSaysToSendItsShortcut(t *testing.T) {
 	}
 	c := cuaFixtureSession(t, "menutitle", filepath.Join(t.TempDir(), "calls.jsonl"))
 	result, err := c.call(t.Context(), "click", json.RawMessage(`{"pid":42,"window_id":9,"element_token":"s1:4"}`))
-	if err != nil || !strings.Contains(string(result), "Send the item's keyboard shortcut instead") {
+	if err != nil || !strings.Contains(string(result), "Check the listed items first") || !strings.Contains(string(result), "do not blindly send its toggle shortcut") {
 		t.Fatalf("result=%s err=%v", result, err)
 	}
 	if err := c.drain(); err != nil {

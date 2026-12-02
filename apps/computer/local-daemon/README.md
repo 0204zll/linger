@@ -1168,10 +1168,39 @@ background menu item (`!agentChrome`). Role/name `locate` and `invoke_menu`
 auto-fill missing `window_id` from `focusedWindow` (falling back to
 `c.named[pid]`), and multi-window `bring_to_front({pid})` prefers
 `focusedWindow` once focus is tracked (or `c.named[pid]` before focus tracking
-starts). When the application is already frontmost,
+starts). When an alive macOS app has zero open windows (for example after
+closing its last document), both `bring_to_front({pid})` and `focusApp`
+(such as `hotkey({pid, keys: ["cmd","n"]})`) activate the process directly
+when Cua refuses with `No eligible top-level windows found`, while windowless
+`invoke_menu` refuses immediately with `COMPUTER_INPUT_NOT_SENT`. When an
+`AXTextArea` / `AXTextField` / `AXSearchField` / `AXComboBox` click fails with
+`AXPress` `-25206`, the Daemon falls back to a validated in-bounds center pixel
+click using a dedicated bounds-checked `logicalScales` cache (kept separate
+from `coordScales` used by normalized screenshot scaling). `cleanWindowStateResult`
+annotates `AXSlider` rows with `= "<value>"` and `range=min..max`, `bring_to_front`
+surfaces visible floating panels, and empty `get_window_state` reads mark
+`_meta.window_closed: true` only after confirming the window is absent from
+both `list_windows` and `modalPanels`. When the application is already frontmost,
 the Daemon does not raise any of its windows again, since re-raising would end a
 rename field or close a menu. On macOS the key tools take no `scope` or
 `target`; `delivery_mode` applies only to input with an element or coordinates.
+
+Unfiltered `list_windows({})` retains live macOS windows on other Spaces
+(`on_current_space: false`, `minimized: false`) behind current-Space visible
+windows while still dropping minimized/hidden ghost windows and honoring
+explicit `on_screen_only: true`. When `get_window_state` hits an AX-unresolved
+other-Space window, it marks `_meta.window_other_space: true` (and
+`_meta.window_auto_surface: true` when `checkFront` allows taking focus) so
+`ui.app().observe()` automatically surfaces it via
+`bring_to_front({pid, window_id, respect_user_focus: true})` and re-observes
+through `runWithAppWindow` (including Space-2 modals even when `bring_to_front`
+reports `bring_to_front_exact_window_unverified`). Background inputs refused
+with `off_space_or_ax_unresolved` refresh `appWindows` space visibility and,
+when holding `focusGate`, escalate through `focusApp` to switch Spaces or bring
+on-screen AX-unresolved overlays forward. In `uiruntime`, view handles expose
+`doubleClick`/`rightClick`, expand cached full trees into JS `v.text` on
+`no_change` while keeping the wire reply compact, and synchronize cached
+`ui.app()` handles on modal open or window close.
 
 Cua's `z_index` does not follow window switches inside an application, so the
 Daemon tracks each application's focused window itself. After `bring_to_front`

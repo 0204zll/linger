@@ -38,9 +38,19 @@ type snapshotRows struct {
 	generation *atomic.Uint64
 }
 
+type elementCenter struct {
+	relX float64
+	relY float64
+}
+
 type snapshotRead struct {
 	window     string
 	rows       map[string]string
+	centers    map[string]elementCenter
+	winW       float64
+	winH       float64
+	scaleX     float64
+	scaleY     float64
 	generation uint64
 }
 
@@ -78,13 +88,33 @@ func (s *snapshotRows) observe(params any, result json.RawMessage) {
 
 // windowRead is the part of a get_window_state result that names its rows.
 type windowRead struct {
-	Snapshot string  `json:"snapshot_id"`
-	PID      float64 `json:"pid"`
-	Window   float64 `json:"window_id"`
-	Tree     string  `json:"tree_markdown"`
-	Diff     string  `json:"tree_diff"`
-	Since    string  `json:"since"`
-	Status   string  `json:"since_status"`
+	Snapshot             string             `json:"snapshot_id"`
+	PID                  float64            `json:"pid"`
+	Window               float64            `json:"window_id"`
+	Tree                 string             `json:"tree_markdown"`
+	Diff                 string             `json:"tree_diff"`
+	Since                string             `json:"since"`
+	Status               string             `json:"since_status"`
+	WindowBounds         *cuaWindowBounds   `json:"window_bounds"`
+	Elements             []cuaElementRecord `json:"elements"`
+	ScreenshotScale      float64            `json:"screenshot_scale"`
+	ScreenshotWidth      int                `json:"screenshot_width"`
+	ScreenshotHeight     int                `json:"screenshot_height"`
+	ScreenshotFrameValid *bool              `json:"screenshot_frame_valid"`
+}
+
+func computePixelScale(bounds *cuaWindowBounds, shotW, shotH int, fallbackScale float64) (float64, float64, bool) {
+	if bounds != nil && bounds.Width > 0 && bounds.Height > 0 && shotW > 0 && shotH > 0 {
+		sx := float64(shotW) / bounds.Width
+		sy := float64(shotH) / bounds.Height
+		if sx > 0 && sy > 0 && !math.IsNaN(sx) && !math.IsNaN(sy) && !math.IsInf(sx, 0) && !math.IsInf(sy, 0) {
+			return sx, sy, true
+		}
+	}
+	if fallbackScale > 0 && !math.IsNaN(fallbackScale) && !math.IsInf(fallbackScale, 0) {
+		return fallbackScale, fallbackScale, true
+	}
+	return 0, 0, false
 }
 
 // record keeps the rows of read as its window's current snapshot.
@@ -94,9 +124,37 @@ func (s *snapshotRows) record(read windowRead) {
 	}
 	window := fmt.Sprintf("%g:%g", read.PID, read.Window)
 	rows := map[string]string{}
+	var centers map[string]elementCenter
+	var winW, winH float64
+	hasReadBounds := read.WindowBounds != nil && read.WindowBounds.Width > 0 && read.WindowBounds.Height > 0
+	if hasReadBounds {
+		winW = read.WindowBounds.Width
+		winH = read.WindowBounds.Height
+	}
+	var scaleX, scaleY float64
+	var hasScale bool
+	if read.ScreenshotFrameValid == nil || *read.ScreenshotFrameValid {
+		scaleX, scaleY, hasScale = computePixelScale(read.WindowBounds, read.ScreenshotWidth, read.ScreenshotHeight, read.ScreenshotScale)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	text := read.Tree
+	copyBaseGeometry := func(base snapshotRead) {
+		resized := hasReadBounds && base.winW > 0 && base.winH > 0 &&
+			(math.Abs(winW-base.winW) > 2 || math.Abs(winH-base.winH) > 2)
+		if !resized && len(base.centers) > 0 {
+			centers = maps.Clone(base.centers)
+			if !hasReadBounds {
+				winW = base.winW
+				winH = base.winH
+			}
+		}
+		if !hasScale && !resized && base.scaleX > 0 && base.scaleY > 0 {
+			scaleX = base.scaleX
+			scaleY = base.scaleY
+			hasScale = true
+		}
+	}
 	if read.Status == "no_change" && text == "" {
 		baseID := read.Since
 		if baseID == "" {
@@ -104,6 +162,7 @@ func (s *snapshotRows) record(read windowRead) {
 		}
 		if base, ok := s.reads[baseID]; ok && base.window == window {
 			maps.Copy(rows, base.rows)
+			copyBaseGeometry(base)
 		}
 	} else if read.Status == "diff" {
 		text = read.Diff
@@ -112,18 +171,41 @@ func (s *snapshotRows) record(read windowRead) {
 		// shifted.
 		if base, ok := s.reads[read.Since]; ok && base.window == window && !strings.Contains(read.Diff, "reindexed:") {
 			maps.Copy(rows, base.rows)
+			copyBaseGeometry(base)
+		}
+	}
+	if hasReadBounds && len(read.Elements) > 0 {
+		centers = make(map[string]elementCenter, len(read.Elements))
+		winW = read.WindowBounds.Width
+		winH = read.WindowBounds.Height
+		for _, el := range read.Elements {
+			if el.Frame == nil || el.Frame.W <= 0 || el.Frame.H <= 0 {
+				continue
+			}
+			cx := (el.Frame.X - read.WindowBounds.X) + el.Frame.W/2
+			cy := (el.Frame.Y - read.WindowBounds.Y) + el.Frame.H/2
+			if cx > 0 && cx < winW && cy > 0 && cy < winH {
+				centers[strconv.Itoa(el.ElementIndex)] = elementCenter{relX: cx, relY: cy}
+			}
 		}
 	}
 	for _, line := range strings.Split(text, "\n") {
 		trimmed := strings.TrimLeft(line, " ")
 		removed := strings.HasPrefix(trimmed, "- [") && read.Status == "diff"
+		changed := (strings.HasPrefix(trimmed, "~ [") || strings.HasPrefix(trimmed, "+ [")) && read.Status == "diff"
 		index, row, ok := snapshotRow(trimmed)
 		if !ok {
 			continue
 		}
 		if removed {
 			delete(rows, index)
+			delete(centers, index)
 			continue
+		}
+		if changed {
+			// A changed/added diff row has no updated geometry; drop any stale
+			// cached center so coordinate fallbacks never target moved bounds.
+			delete(centers, index)
 		}
 		rows[index] = row
 	}
@@ -131,7 +213,16 @@ func (s *snapshotRows) record(read windowRead) {
 		s.order = append(s.order, read.Snapshot)
 	}
 	generation := s.generation.Load()
-	s.reads[read.Snapshot] = snapshotRead{window: window, rows: rows, generation: generation}
+	s.reads[read.Snapshot] = snapshotRead{
+		window:     window,
+		rows:       rows,
+		centers:    centers,
+		winW:       winW,
+		winH:       winH,
+		scaleX:     scaleX,
+		scaleY:     scaleY,
+		generation: generation,
+	}
 	s.current[window] = windowSnapshot{id: read.Snapshot, generation: generation}
 	for len(s.order) > snapshotRowsKept {
 		delete(s.reads, s.order[0])
@@ -243,6 +334,29 @@ func (s *snapshotRows) rowByToken(token string) (string, bool) {
 		return "", false
 	}
 	return body, true
+}
+
+// elementCenter returns the validated window-relative center (in logical points),
+// recorded window dimensions, and screenshot pixel scale for token, if available.
+func (s *snapshotRows) elementCenter(token string) (relX, relY, winW, winH, scaleX, scaleY float64, ok bool) {
+	if s == nil {
+		return 0, 0, 0, 0, 0, 0, false
+	}
+	snapshot, index, cut := strings.Cut(token, ":")
+	if !cut {
+		return 0, 0, 0, 0, 0, 0, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	read, found := s.reads[snapshot]
+	if !found {
+		return 0, 0, 0, 0, 0, 0, false
+	}
+	center, hasCenter := read.centers[index]
+	if !hasCenter {
+		return 0, 0, 0, 0, 0, 0, false
+	}
+	return center.relX, center.relY, read.winW, read.winH, read.scaleX, read.scaleY, true
 }
 
 // hasBaseline reports whether (pid, window) has a recorded snapshot on this
@@ -580,10 +694,13 @@ type windowChromeButton struct {
 }
 
 type cuaElementRecord struct {
-	ElementIndex int    `json:"element_index"`
-	ParentIndex  *int   `json:"parent_index"`
-	Role         string `json:"role"`
-	Label        string `json:"label"`
+	ElementIndex int      `json:"element_index"`
+	ParentIndex  *int     `json:"parent_index"`
+	Role         string   `json:"role"`
+	Label        string   `json:"label"`
+	Value        any      `json:"value"`
+	Min          *float64 `json:"min"`
+	Max          *float64 `json:"max"`
 	Frame        *struct {
 		X float64 `json:"x"`
 		Y float64 `json:"y"`
@@ -720,9 +837,131 @@ func annotateChromeButtonLines(text string, labels map[int]string) string {
 	return strings.Join(lines, "\n")
 }
 
+type sliderMeta struct {
+	value string
+	min   *float64
+	max   *float64
+}
+
+func formatElementScalarValue(raw any) string {
+	switch v := raw.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return ""
+		}
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	case int:
+		return strconv.Itoa(v)
+	case int64:
+		return strconv.FormatInt(v, 10)
+	case json.Number:
+		return strings.TrimSpace(v.String())
+	default:
+		return ""
+	}
+}
+
+func collectSliderAnnotations(elements []cuaElementRecord) map[int]sliderMeta {
+	if len(elements) == 0 {
+		return nil
+	}
+	var out map[int]sliderMeta
+	for _, el := range elements {
+		if el.Role != "AXSlider" {
+			continue
+		}
+		val := formatElementScalarValue(el.Value)
+		hasRange := el.Min != nil && el.Max != nil && !math.IsNaN(*el.Min) && !math.IsNaN(*el.Max) && !math.IsInf(*el.Min, 0) && !math.IsInf(*el.Max, 0)
+		if val == "" && !hasRange {
+			continue
+		}
+		if out == nil {
+			out = map[int]sliderMeta{}
+		}
+		meta := sliderMeta{value: val}
+		if hasRange {
+			meta.min = el.Min
+			meta.max = el.Max
+		}
+		out[el.ElementIndex] = meta
+	}
+	return out
+}
+
+// annotateSliderLines surfaces AXSlider current value and min..max range from
+// structured elements on markdown rows where cua-driver omits them.
+func annotateSliderLines(text string, sliders map[int]sliderMeta) string {
+	if len(sliders) == 0 {
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	changed := false
+	for i, line := range lines {
+		trimmed := strings.TrimLeft(line, " ")
+		prefix := line[:len(line)-len(trimmed)]
+		marker := ""
+		for _, m := range []string{"- ", "+ ", "~ "} {
+			if strings.HasPrefix(trimmed, m) {
+				marker = m
+				trimmed = strings.TrimPrefix(trimmed, m)
+				break
+			}
+		}
+		if !strings.HasPrefix(trimmed, "[") {
+			continue
+		}
+		idStr, rest, ok := strings.Cut(trimmed[1:], "] ")
+		if !ok {
+			continue
+		}
+		idx, err := strconv.Atoi(idStr)
+		if err != nil {
+			continue
+		}
+		meta, found := sliders[idx]
+		if !found {
+			continue
+		}
+		if rest != "AXSlider" && !strings.HasPrefix(rest, "AXSlider ") {
+			continue
+		}
+		updated := rest
+		if meta.value != "" && !strings.Contains(updated, " = ") {
+			if updated == "AXSlider" {
+				updated = "AXSlider = " + strconv.Quote(meta.value)
+			} else if strings.HasPrefix(updated, "AXSlider [") || strings.HasPrefix(updated, "AXSlider (") {
+				updated = "AXSlider = " + strconv.Quote(meta.value) + updated[len("AXSlider"):]
+			} else if strings.HasPrefix(updated, `AXSlider "`) {
+				if end := quotedPrefixEnd(updated[len("AXSlider "):]); end > 0 {
+					pos := len("AXSlider ") + end
+					updated = updated[:pos] + " = " + strconv.Quote(meta.value) + updated[pos:]
+				}
+			}
+		}
+		if meta.min != nil && meta.max != nil && !strings.Contains(updated, "range=") {
+			rangeAttr := "range=" + strconv.FormatFloat(*meta.min, 'f', -1, 64) + ".." + strconv.FormatFloat(*meta.max, 'f', -1, 64)
+			if strings.HasSuffix(updated, "]") {
+				updated = updated[:len(updated)-1] + " " + rangeAttr + "]"
+			} else {
+				updated += " [" + rangeAttr + "]"
+			}
+		}
+		if updated != rest {
+			lines[i] = prefix + marker + "[" + idStr + "] " + updated
+			changed = true
+		}
+	}
+	if !changed {
+		return text
+	}
+	return strings.Join(lines, "\n")
+}
+
 // cleanWindowStateContent cleans NSImage dumps and applies optional macOS window
-// chrome annotations across text content parts.
-func cleanWindowStateContent(parts []json.RawMessage, chromeLabels map[int]string) []json.RawMessage {
+// chrome and slider metadata annotations across text content parts.
+func cleanWindowStateContent(parts []json.RawMessage, chromeLabels map[int]string, sliders map[int]sliderMeta) []json.RawMessage {
 	changed := false
 	out := make([]json.RawMessage, len(parts))
 	copy(out, parts)
@@ -738,6 +977,9 @@ func cleanWindowStateContent(parts []json.RawMessage, chromeLabels map[int]strin
 		cleaned := cleanAXTreeText(text)
 		if len(chromeLabels) > 0 {
 			cleaned = annotateChromeButtonLines(cleaned, chromeLabels)
+		}
+		if len(sliders) > 0 {
+			cleaned = annotateSliderLines(cleaned, sliders)
 		}
 		if cleaned == text {
 			continue
@@ -755,7 +997,7 @@ func cleanWindowStateContent(parts []json.RawMessage, chromeLabels map[int]strin
 }
 
 // cleanWindowStateResult strips verbose NSImage dumps and annotates macOS
-// window chrome buttons on a get_window_state MCP result.
+// window chrome buttons and slider ranges on a get_window_state MCP result.
 func cleanWindowStateResult(result json.RawMessage, annotateChrome bool) json.RawMessage {
 	var parsed struct {
 		IsError    bool `json:"isError"`
@@ -768,8 +1010,10 @@ func cleanWindowStateResult(result json.RawMessage, annotateChrome bool) json.Ra
 		return result
 	}
 	var chromeLabels map[int]string
+	var sliders map[int]sliderMeta
 	if annotateChrome {
 		chromeLabels = detectMacChromeButtons(parsed.Structured.WindowBounds, parsed.Structured.Elements)
+		sliders = collectSliderAnnotations(parsed.Structured.Elements)
 	}
 	var reply map[string]json.RawMessage
 	if json.Unmarshal(result, &reply) != nil || len(reply["content"]) == 0 {
@@ -779,7 +1023,7 @@ func cleanWindowStateResult(result json.RawMessage, annotateChrome bool) json.Ra
 	if json.Unmarshal(reply["content"], &parts) != nil {
 		return result
 	}
-	cleanedParts := cleanWindowStateContent(parts, chromeLabels)
+	cleanedParts := cleanWindowStateContent(parts, chromeLabels, sliders)
 	contentChanged := false
 	for i := range parts {
 		if string(cleanedParts[i]) != string(parts[i]) {
