@@ -1599,3 +1599,95 @@ func TestIsPureUIHelpScriptAndCatalogMissLoopGuard(t *testing.T) {
 		t.Fatalf("expected UI_LOOP_GUARD block on 3rd identical JS throw after caught catalog miss, got %s", res3)
 	}
 }
+
+func TestUIRuntimeDispatchNormalizationHelpPatternAndMethodHints(t *testing.T) {
+	// 1. isPureUIHelpScript accepts assigned-and-returned ui.help() and await ui.help(); return;
+	//    while rejecting mismatched identifiers and multi-action/extra-statement scripts.
+	for _, valid := range []string{
+		`await ui.help('computer')`,
+		`return await ui.help("guide");`,
+		`await ui.help('computer'); return;`,
+		`const h = await ui.help('computer'); return h;`,
+		"let help = await ui.help(\"browser\");\nreturn help;",
+		`var out = await ui.help(); return out`,
+	} {
+		if !isPureUIHelpScript(valid) {
+			t.Fatalf("expected isPureUIHelpScript(%q) == true", valid)
+		}
+	}
+	for _, invalid := range []string{
+		`const h = await ui.help('computer'); return other;`,
+		`await ui.help('guide'); ui.emit("plain text"); return "still no action";`,
+		`return await ui.help('computer'); return;`,
+		"// ui.help('computer')\nreturn 1;",
+	} {
+		if isPureUIHelpScript(invalid) {
+			t.Fatalf("expected isPureUIHelpScript(%q) == false", invalid)
+		}
+	}
+
+	// 2. computer.press_key({pid, keys}) redirects to hotkey (and is reviewed under mcp__computer__hotkey!),
+	//    list_windows({app_name}) normalizes to {app}, computer.observe returns targeted hint,
+	//    and assigned pure ui.help bypasses the zero-action loop guard.
+	var lastMethod string
+	var lastArgs string
+	f := newUIRuntimeDriverFixture(t, false, "computer", []string{"list_windows", "get_window_state", "press_key", "hotkey"}, func(_ context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
+		lastMethod = name
+		lastArgs = string(args)
+		return uiTextResult(map[string]any{"method": name}), nil
+	})
+	clear, err := f.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear()
+
+	resHotkey := f.execute(t, `return await ui.computer.press_key({pid: 42, keys: ["cmd", "a"]});`)
+	if strings.Contains(string(resHotkey), `"isError":true`) || lastMethod != "hotkey" || !strings.Contains(lastArgs, `"keys":["cmd","a"]`) {
+		t.Fatalf("press_key({pid, keys}) did not normalize to hotkey: method=%q args=%s res=%s", lastMethod, lastArgs, resHotkey)
+	}
+
+	resList := f.execute(t, `return await ui.computer.list_windows({app_name: "TextEdit"});`)
+	if strings.Contains(string(resList), `"isError":true`) || lastMethod != "list_windows" || !strings.Contains(lastArgs, `"app":"TextEdit"`) || strings.Contains(lastArgs, `"app_name"`) {
+		t.Fatalf("list_windows({app_name}) did not normalize to app: method=%q args=%s res=%s", lastMethod, lastArgs, resList)
+	}
+
+	resObserve := f.execute(t, `return await ui.computer.observe({screenshot: true});`)
+	if !strings.Contains(string(resObserve), `"isError":true`) || !strings.Contains(string(resObserve), "computer.observe") || !strings.Contains(string(resObserve), "app.observe({screenshot: true})") || !strings.Contains(string(resObserve), "get_window_state") {
+		t.Fatalf("computer.observe missing targeted recovery hint: %s", resObserve)
+	}
+
+	// Non-object args passed to a nonexistent method still return the targeted method hint.
+	resObserveScalar := f.execute(t, `return await ui.computer.observe(42);`)
+	if !strings.Contains(string(resObserveScalar), `"isError":true`) || !strings.Contains(string(resObserveScalar), "computer.observe") {
+		t.Fatalf("computer.observe(42) should return targeted method hint, got: %s", resObserveScalar)
+	}
+
+	// Verify permission review sees the normalized mcp__computer__hotkey tool name.
+	var reviewedDispatched atomic.Int32
+	fRev := newUIRuntimeDriverFixture(t, true, "computer", []string{"press_key", "hotkey"}, func(_ context.Context, _ string, _ json.RawMessage) (json.RawMessage, error) {
+		reviewedDispatched.Add(1)
+		return uiTextResult("ok"), nil
+	})
+	requester := &denyUIRequester{}
+	clearRev, err := fRev.set.RegisterToolReviewer(&permission.Reviewer{Requester: requester, LocalAllowed: fRev.set.LocalAllowed, LocalEvidence: fRev.set.LocalEvidence})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clearRev()
+	denied := fRev.execute(t, `await ui.computer.press_key({pid: 42, keys: ["cmd", "a"]});`)
+	if !strings.Contains(string(denied), "fixture denied") || reviewedDispatched.Load() != 0 || requester.tool != "mcp__computer__hotkey" {
+		t.Fatalf("normalized press_key -> hotkey permission review mismatch: tool=%q dispatched=%d res=%s", requester.tool, reviewedDispatched.Load(), denied)
+	}
+
+	// Verify `const h = await ui.help('computer'); return h;` stays allowed after zero-action loop guard triggers.
+	_ = f.execute(t, `console.log("noop1");`)
+	_ = f.execute(t, `console.log("noop2");`)
+	_ = f.execute(t, `console.log("noop3");`)
+	_ = f.execute(t, `console.log("noop4");`)
+	_ = f.execute(t, `console.log("noop5");`)
+	helpRes := f.execute(t, `const h = await ui.help('computer'); return h;`)
+	if strings.Contains(string(helpRes), `"isError":true`) || !strings.Contains(string(helpRes), `"namespace":"computer"`) {
+		t.Fatalf("assigned pure ui.help script was unexpectedly blocked by loop guard: %s", helpRes)
+	}
+}

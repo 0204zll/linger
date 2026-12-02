@@ -900,6 +900,31 @@ const bridgeBytecode = compiler.compile(`(() => {
           throw new Error('Target window_id ' + targetWid + ' does not match window ' + window_id);
         }
       };
+      const normalizeMenuPath = (pathOrObj, rest) => {
+        let path;
+        if (Array.isArray(pathOrObj)) {
+          path = pathOrObj;
+        } else if (pathOrObj && typeof pathOrObj === 'object' && Array.isArray(pathOrObj.path)) {
+          assertBoundWindowTarget(pathOrObj);
+          path = pathOrObj.path;
+        } else if (typeof pathOrObj === 'string' && rest.every(x => typeof x === 'string')) {
+          path = [pathOrObj, ...rest];
+        }
+        if (!Array.isArray(path) || path.length === 0 || !path.every(item => typeof item === 'string' && item.trim().length > 0)) {
+          throw new Error("invokeMenu requires a non-empty array of menu path strings, e.g. v.invokeMenu(['File', 'Save'])");
+        }
+        return path.map(item => item.trim());
+      };
+      const invokeMenu = (pathOrObj, ...rest) => {
+        if (platform !== 'darwin') {
+          return Promise.reject(new Error('invokeMenu is only supported on macOS; use v.hotkey(...) or v.click(...) instead'));
+        }
+        return dispatchWindowCall('invoke_menu', () => ({
+          pid,
+          window_id,
+          path: normalizeMenuPath(pathOrObj, rest),
+        }));
+      };
       const observe = async opts => {
         const extra = opts && typeof opts === 'object' ? {...opts} : {};
         const forceFull = extra.full === true;
@@ -1092,6 +1117,8 @@ const bridgeBytecode = compiler.compile(`(() => {
           bringToFront,
           bring_to_front: bringToFront,
           raiseToFront: bringToFront,
+          invokeMenu,
+          invoke_menu: invokeMenu,
           click: (roleOrIdx, nameOrOpts, maybeOpts) => send('click', () => {
             if (isRoleNameTuple(roleOrIdx)) {
               maybeOpts = nameOrOpts;
@@ -1337,6 +1364,8 @@ const bridgeBytecode = compiler.compile(`(() => {
         bringToFront,
         bring_to_front: bringToFront,
         raiseToFront: bringToFront,
+        invokeMenu,
+        invoke_menu: invokeMenu,
         get text() { return unread(); },
         get click() { return unread(); },
         get clickMany() { return unread(); },
@@ -1564,6 +1593,7 @@ const bridgeBytecode = compiler.compile(`(() => {
         const hasExplicitWid = Number.isSafeInteger(explicitWid) && explicitWid > 0;
         const usedFastPath = !hasExplicitWid && (pendingModalWindowId > 0 || windowResolvedFresh || fromCache);
         const wasCached = !hasExplicitWid && fromCache;
+        let checkCachedOffscreen = wasCached;
         let wid = await resolveWindow(explicitWid);
         let res;
         try {
@@ -1571,6 +1601,7 @@ const bridgeBytecode = compiler.compile(`(() => {
         } catch (error) {
           if (!shouldAttachAutoContext(error)) throw error;
           if (wasCached) {
+            checkCachedOffscreen = false;
             appHandleCache.delete(targetLower);
             await discoverApp();
             wid = await resolveWindow(0);
@@ -1588,6 +1619,52 @@ const bridgeBytecode = compiler.compile(`(() => {
           }
         }
         fromCache = false;
+        if (checkCachedOffscreen && res?._meta?.window_offscreen === true) {
+          appHandleCache.delete(targetLower);
+          let listed = null;
+          try {
+            listed = await c.list_windows({pid});
+          } catch (listErr) {
+            if (!shouldAttachAutoContext(listErr)) throw listErr;
+          }
+          let switched = false;
+          if (listed) {
+            const detectedModal = extractModalWindowId(listed);
+            const freshWin = sortBestWindow(listed?.structuredContent?.windows);
+            const nextWid = detectedModal > 0
+              ? detectedModal
+              : (freshWin && freshWin.is_on_screen !== false && freshWin.on_screen !== false ? Number(freshWin.window_id) || 0 : 0);
+            if (nextWid > 0 && nextWid !== wid) {
+              const prevModal = modalWindowId;
+              const prevPending = pendingModalWindowId;
+              const prevCur = currentWindowId;
+              if (detectedModal > 0) {
+                modalWindowId = detectedModal;
+                pendingModalWindowId = 0;
+              } else {
+                modalWindowId = 0;
+                pendingModalWindowId = 0;
+              }
+              currentWindowId = nextWid;
+              try {
+                res = await fn(pid, nextWid);
+                wid = nextWid;
+                switched = true;
+              } catch (retryErr) {
+                if (!shouldAttachAutoContext(retryErr)) throw retryErr;
+                modalWindowId = prevModal;
+                pendingModalWindowId = prevPending;
+                currentWindowId = prevCur;
+              }
+            }
+          }
+          if (!switched) {
+            // list_windows incremented revisions.computer (even if it threw a
+            // non-fatal error or found no replacement); re-run so returned view
+            // stays at the current revision.
+            res = await fn(pid, wid);
+          }
+        }
         const nextModal = extractModalWindowId(res);
         if (!hasExplicitWid && usedFastPath && nextModal > 0 && nextModal !== wid) {
           modalWindowId = nextModal;
@@ -1606,7 +1683,11 @@ const bridgeBytecode = compiler.compile(`(() => {
           modalWindowId = nextModal;
           pendingModalWindowId = nextModal;
         }
-        saveAppCache();
+        if (res?._meta?.window_offscreen === true) {
+          appHandleCache.delete(targetLower);
+        } else {
+          saveAppCache();
+        }
         return res;
       };
       const observe = async (observeOpts) => {
@@ -1657,6 +1738,28 @@ const bridgeBytecode = compiler.compile(`(() => {
       };
       const screenshot = () => runWithAppWindow(0, (p, w) => ui.window(p, w).screenshot());
       const bringToFront = () => runWithAppWindow(0, (p, w) => ui.window(p, w).bringToFront());
+      const invokeMenu = async (...args) => {
+        if (platform !== 'darwin') {
+          throw new Error('invokeMenu is only supported on macOS; use v.hotkey(...) or v.click(...) instead');
+        }
+        let wid;
+        if (fromCache) {
+          windowResolvedFresh = false;
+          pendingModalWindowId = 0;
+          try {
+            wid = await resolveWindow(0);
+          } catch (error) {
+            if (!shouldAttachAutoContext(error)) throw error;
+            appHandleCache.delete(targetLower);
+            await discoverApp();
+            wid = await resolveWindow(0);
+          }
+          fromCache = false;
+        } else {
+          wid = await resolveWindow(0);
+        }
+        return recordAppActionResult(await ui.window(pid, wid).invokeMenu(...args));
+      };
       const handle = Object.freeze({
         get pid() { return pid; },
         get windowId() { return currentWindowId; },
@@ -1669,6 +1772,8 @@ const bridgeBytecode = compiler.compile(`(() => {
         bringToFront,
         bring_to_front: bringToFront,
         raiseToFront: bringToFront,
+        invokeMenu,
+        invoke_menu: invokeMenu,
         click: (...args) => actOnApp('click', args),
         clickMany: (...args) => actOnApp('clickMany', args),
         type: (...args) => actOnApp('type', args),
@@ -1822,18 +1927,20 @@ function annotateGuestError(errMessage) {
     return `${errMessage} (v.text, v.url, and v.title are plain strings, not functions; read them without ())`;
   }
   if (
-    /(?:^|[^\w$.])ui\.(?:click|clickMany|press|type|type_text|press_key|hotkey|run_actions|run_script|set_value|setValue|paste|observe|screenshot|capture|bring_to_front|bringToFront|list_windows|get_window_state)\s*\(/.test(
+    /(?:^|[^\w$.])ui\.(?:click|clickMany|press|type|type_text|press_key|hotkey|run_actions|run_script|set_value|setValue|paste|observe|screenshot|capture|bring_to_front|bringToFront|invoke_menu|invokeMenu|list_windows|get_window_state)\s*\(/.test(
       currentCode,
     )
   ) {
     return `${errMessage} (ui has no such direct method; call v.click/v.type/v.press/v.hotkey(['${errorHintModifier}','s']) on an observed view v, or call ui.computer.<method>({...}))`;
   }
   if (
-    /(?:^|[^\w$.])(?!computer\b)[A-Za-z_$][\w$]*\.(?:press_key|type_text|run_script|set_value|run_actions|get_window_state|list_windows)\s*\(/.test(
+    /(?:^|[^\w$.])(?!computer\b)[A-Za-z_$][\w$]*\.(?:press_key|type_text|run_script|set_value|run_actions|get_window_state|list_windows|pickMenuItem)\s*\(/.test(
       currentCode,
     )
   ) {
-    return `${errMessage} (use v.press(key), v.hotkey(['${errorHintModifier}','s']), v.paste(text), v.type(text), or ui.computer.<method>({...}))`;
+    const menuHint =
+      limits.platform === "darwin" ? " v.invokeMenu([...])," : "";
+    return `${errMessage} (use v.press(key), v.hotkey(['${errorHintModifier}','s']), v.paste(text), v.type(text),${menuHint} or ui.computer.<method>({...}))`;
   }
   if (
     /\blist_windows\b/.test(currentCode) &&

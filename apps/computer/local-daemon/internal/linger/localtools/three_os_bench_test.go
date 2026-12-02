@@ -28,6 +28,7 @@ func TestThreeOSComputerAndBrowserBench(t *testing.T) {
 	if os.Getenv("LINGER_3OS_BENCH") != "1" {
 		t.Skip("opt-in Tier 0 3-OS computer/browser benchmark")
 	}
+	restoreRealMacWindowServer(t)
 
 	nodePath := firstNonEmpty(os.Getenv("LINGER_NODE"), os.Getenv("LINGER_PLAYWRIGHT_COMPAT_NODE"))
 	if nodePath == "" {
@@ -194,25 +195,34 @@ func TestThreeOSComputerAndBrowserBench(t *testing.T) {
 	}
 
 	// =========================================================================
-	// Operation 1: QuickJS + Browser + Viewport ClickAt + Loop Guard + Desktop
+	// QuickJS cold / warm / post-error hot guest reset micro-bench
+	// =========================================================================
+	// Run synthetic probes on a dedicated Operation using pure ui.help() calls so
+	// they stay exempt from UI_NO_ACTION/UI_LOOP_GUARD and leave op-1 state clean.
+	func() {
+		_, fMicro, closeMicro := openOp("op-micro")
+		defer closeMicro()
+
+		_, isErr, coldMs := execTimed(fMicro, `return await ui.help();`)
+		results["ui_exec_cold_ms"] = coldMs
+		results["ui_exec_cold_ok"] = !isErr
+
+		_, isErr, warmMs := execTimed(fMicro, `return await ui.help();`)
+		results["ui_exec_warm_ms"] = warmMs
+		results["ui_exec_warm_ok"] = !isErr
+
+		_, _, errMs := execTimed(fMicro, `throw new Error("intentional test error");`)
+		results["ui_exec_throw_ms"] = errMs
+
+		_, isErr, afterErrMs := execTimed(fMicro, `return await ui.help();`)
+		results["ui_exec_after_js_error_ms"] = afterErrMs
+		results["ui_exec_after_js_error_ok"] = !isErr
+	}()
+
+	// =========================================================================
+	// Operation 1: Browser + Viewport ClickAt + Loop Guard + Desktop
 	// =========================================================================
 	_, f1, closeOp1 := openOp("op-1")
-
-	// 1. QuickJS cold / warm / post-error hot guest reset latency
-	_, isErr, coldMs := execTimed(f1, `return "warm";`)
-	results["ui_exec_cold_ms"] = coldMs
-	results["ui_exec_cold_ok"] = !isErr
-
-	_, isErr, warmMs := execTimed(f1, `return "hot";`)
-	results["ui_exec_warm_ms"] = warmMs
-	results["ui_exec_warm_ok"] = !isErr
-
-	_, _, errMs := execTimed(f1, `throw new Error("intentional test error");`)
-	results["ui_exec_throw_ms"] = errMs
-
-	_, isErr, afterErrMs := execTimed(f1, `return "recovered";`)
-	results["ui_exec_after_js_error_ms"] = afterErrMs
-	results["ui_exec_after_js_error_ok"] = !isErr
 
 	// 2. Browser-use Op 1: cold start, multi-step form, screenshot, local file://,
 	//    generic [cursor=pointer] click, and viewport capture() + clickAt(x,y)
@@ -695,6 +705,7 @@ func TestUIBenchmarkHost(t *testing.T) {
 	if hostDir == "" {
 		t.Skip("opt-in live UI benchmark MCP host")
 	}
+	restoreRealMacWindowServer(t)
 	nodePath := firstNonEmpty(os.Getenv("LINGER_NODE"), os.Getenv("LINGER_PLAYWRIGHT_COMPAT_NODE"))
 	if nodePath == "" {
 		if resolved, err := exec.LookPath("node"); err == nil {

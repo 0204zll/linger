@@ -37,12 +37,37 @@ const minVisibleWindowAlpha = 0.01
 // modalPanel is one visible floating or modal panel of an app.
 type modalPanel struct {
 	WindowID float64  `json:"window_id"`
+	PID      int      `json:"pid,omitempty"`
+	AppName  string   `json:"app_name,omitempty"`
 	Title    string   `json:"title"`
 	Layer    int      `json:"layer,omitempty"`
 	Width    float64  `json:"width,omitempty"`
 	Height   float64  `json:"height,omitempty"`
 	Alpha    *float64 `json:"alpha,omitempty"`
 }
+
+const allFloatingPanelScript = `ObjC.import('CoreGraphics');
+function run(argv) {
+	const layer = Number(argv[0]);
+	const raw = $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, 0);
+	const list = raw ? (ObjC.deepUnwrap(ObjC.castRefToObject(raw)) || []) : [];
+	const out = [];
+	for (const w of list) {
+		if (w.kCGWindowLayer !== layer) continue;
+		if (w.kCGWindowIsOnscreen === false) continue;
+		const pid = Number(w.kCGWindowOwnerPID || 0);
+		if (pid <= 0) continue;
+		const title = String(w.kCGWindowName || '');
+		if (!title.trim()) continue;
+		const alpha = typeof w.kCGWindowAlpha === 'number' ? w.kCGWindowAlpha : 1;
+		if (alpha <= 0.01) continue;
+		const b = w.kCGWindowBounds || {};
+		const width = Number(b.Width || 0), height = Number(b.Height || 0);
+		if (width <= 40 || height <= 40) continue;
+		out.push({window_id: w.kCGWindowNumber, pid: pid, app_name: String(w.kCGWindowOwnerName || ''), title: title, layer: w.kCGWindowLayer, width: width, height: height, alpha: alpha});
+	}
+	return JSON.stringify(out);
+}`
 
 const modalPanelScript = `ObjC.import('CoreGraphics');
 function run(argv) {
@@ -162,6 +187,26 @@ var modalPanels = func(ctx context.Context, pid int) ([]modalPanel, error) {
 	ctx, cancel := context.WithTimeout(ctx, macLookupTimeout)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", modalPanelScript, strconv.Itoa(pid), strconv.Itoa(modalPanelLayer), strconv.Itoa(floatingPanelLayer)).Output()
+	if err != nil {
+		return nil, err
+	}
+	var panels []modalPanel
+	if err := json.Unmarshal(out, &panels); err != nil {
+		return nil, err
+	}
+	return panels, nil
+}
+
+// allFloatingPanels lists every visible, named layer-3 floating utility panel
+// across running macOS apps in a single CoreGraphics pass for unfiltered
+// list_windows({}) discovery.
+var allFloatingPanels = func(ctx context.Context) ([]modalPanel, error) {
+	if runtime.GOOS != "darwin" {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, macLookupTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", allFloatingPanelScript, strconv.Itoa(floatingPanelLayer)).Output()
 	if err != nil {
 		return nil, err
 	}
@@ -459,10 +504,12 @@ func singleListedPID(result json.RawMessage, arguments map[string]any) int {
 
 // appendMacFloatingPanels merges visible, named non-helper layer-3 floating
 // utility panels (such as Preview's Adjust Color or Inspector panels) into a
-// filtered macOS list_windows reply so callers can discover and target them
-// without confusing them with blocking layer-8 modal dialogs.
+// macOS list_windows reply. When pid > 0, panels are attributed to that single
+// filtered pid; when pid == 0 (unfiltered list_windows({})), each panel uses
+// its own panel.PID and panel.AppName (falling back to the window list's app
+// name for that pid).
 func appendMacFloatingPanels(result json.RawMessage, pid int, panels []modalPanel) json.RawMessage {
-	if pid <= 0 || len(panels) == 0 {
+	if len(panels) == 0 {
 		return result
 	}
 	var reply map[string]json.RawMessage
@@ -482,7 +529,8 @@ func appendMacFloatingPanels(result json.RawMessage, pid int, panels []modalPane
 		return result
 	}
 	existing := map[float64]bool{}
-	appName := ""
+	singleAppName := ""
+	appByPID := map[int]string{}
 	for _, raw := range rawWindows {
 		var meta listedWindow
 		if json.Unmarshal(raw, &meta) != nil {
@@ -491,18 +539,40 @@ func appendMacFloatingPanels(result json.RawMessage, pid int, panels []modalPane
 		if meta.WindowID > 0 {
 			existing[meta.WindowID] = true
 		}
-		if appName == "" && !isHelperMacWindow(meta) && strings.TrimSpace(meta.AppName) != "" {
-			appName = meta.AppName
+		if !isHelperMacWindow(meta) && strings.TrimSpace(meta.AppName) != "" {
+			if singleAppName == "" {
+				singleAppName = meta.AppName
+			}
+			if meta.PID > 0 {
+				if _, ok := appByPID[int(meta.PID)]; !ok {
+					appByPID[int(meta.PID)] = meta.AppName
+				}
+			}
 		}
 	}
 	added := 0
 	for _, panel := range panels {
-		if !isListableMacFloatingPanel(panel, pid, appName) || existing[panel.WindowID] {
+		if existing[panel.WindowID] {
+			continue
+		}
+		targetPID := pid
+		appName := singleAppName
+		if targetPID <= 0 {
+			targetPID = panel.PID
+			if targetPID <= 0 {
+				continue
+			}
+			appName = strings.TrimSpace(panel.AppName)
+			if appName == "" {
+				appName = appByPID[targetPID]
+			}
+		}
+		if !isListableMacFloatingPanel(panel, targetPID, appName) {
 			continue
 		}
 		entry := map[string]any{
 			"window_id":    panel.WindowID,
-			"pid":          pid,
+			"pid":          targetPID,
 			"app_name":     appName,
 			"title":        panel.Title,
 			"layer":        floatingPanelLayer,

@@ -18,9 +18,9 @@ import (
 // never sends it on Windows.
 
 // windowsHiddenTools are the Cua tools the Agent does not get on Windows:
-// bring_to_front keeps another app in front of the user, and move_cursor
-// moves the user's own pointer.
-var windowsHiddenTools = map[string]bool{"bring_to_front": true, "move_cursor": true}
+// bring_to_front keeps another app in front of the user, move_cursor moves the
+// user's own pointer, and invoke_menu may activate a foreground window.
+var windowsHiddenTools = map[string]bool{"bring_to_front": true, "move_cursor": true, "invoke_menu": true}
 
 // windowsForegroundFields are the Cua arguments that select foreground or
 // whole-desktop delivery; they are hidden from the Windows schemas.
@@ -110,6 +110,169 @@ func windowsSchema(input map[string]any) {
 	for _, field := range windowsForegroundFields {
 		delete(props, field)
 	}
+}
+
+// normalizeWindowsKeyToken maps macOS and Super modifier aliases to safe
+// Windows equivalents so chords such as cmd+l or super+l never dispatch Win+L
+// and lock the workstation.
+func normalizeWindowsKeyToken(tok string) string {
+	switch strings.ToLower(strings.TrimSpace(tok)) {
+	case "cmd", "command", "super", "meta":
+		return "ctrl"
+	case "option", "opt":
+		return "alt"
+	default:
+		return tok
+	}
+}
+
+func normalizeWindowsKeyCombo(combo string) string {
+	trimmed := strings.TrimSpace(combo)
+	if trimmed == "" || trimmed == "+" {
+		return combo
+	}
+	if !strings.Contains(trimmed, "+") {
+		return normalizeWindowsKeyToken(trimmed)
+	}
+	trailingPlus := strings.HasSuffix(trimmed, "++")
+	body := trimmed
+	if trailingPlus {
+		body = strings.TrimSuffix(trimmed, "+")
+	}
+	parts := strings.Split(body, "+")
+	if trailingPlus {
+		parts[len(parts)-1] = "+"
+	}
+	out := make([]string, 0, len(parts))
+	seenMod := map[string]bool{}
+	for i, part := range parts {
+		if part == "" && i < len(parts)-1 {
+			continue
+		}
+		norm := normalizeWindowsKeyToken(part)
+		lower := strings.ToLower(norm)
+		if i < len(parts)-1 && (lower == "ctrl" || lower == "alt" || lower == "shift") {
+			if seenMod[lower] {
+				continue
+			}
+			seenMod[lower] = true
+		}
+		out = append(out, norm)
+	}
+	if len(out) == 0 {
+		return combo
+	}
+	return strings.Join(out, "+")
+}
+
+func normalizeWindowsKeyList(raw any, allModifiers bool) (any, bool) {
+	dedupeAppend := func(out []string, seen map[string]bool, tok string, isModifierPos bool) []string {
+		norm := normalizeWindowsKeyToken(tok)
+		lower := strings.ToLower(norm)
+		if isModifierPos && (lower == "ctrl" || lower == "alt" || lower == "shift") {
+			if seen[lower] {
+				return out
+			}
+			seen[lower] = true
+		}
+		return append(out, norm)
+	}
+	switch typed := raw.(type) {
+	case []any:
+		out := make([]any, 0, len(typed))
+		seen := map[string]bool{}
+		changed := false
+		for i, item := range typed {
+			s, ok := item.(string)
+			if !ok {
+				out = append(out, item)
+				continue
+			}
+			norm := normalizeWindowsKeyToken(s)
+			lower := strings.ToLower(norm)
+			if norm != s {
+				changed = true
+			}
+			if (allModifiers || i < len(typed)-1) && (lower == "ctrl" || lower == "alt" || lower == "shift") {
+				if seen[lower] {
+					changed = true
+					continue
+				}
+				seen[lower] = true
+			}
+			out = append(out, norm)
+		}
+		return out, changed
+	case []string:
+		out := make([]string, 0, len(typed))
+		seen := map[string]bool{}
+		changed := false
+		for i, s := range typed {
+			prevLen := len(out)
+			out = dedupeAppend(out, seen, s, allModifiers || i < len(typed)-1)
+			if len(out) == prevLen || out[len(out)-1] != s {
+				changed = true
+			}
+		}
+		return out, changed
+	default:
+		return raw, false
+	}
+}
+
+// normalizeWindowsKeyArgs rewrites macOS/Super modifier names (cmd, command,
+// super, meta -> ctrl; option, opt -> alt) on Windows hotkey, press_key, and
+// modified pointer calls as defense in depth against Win+L workstation locks.
+func normalizeWindowsKeyArgs(name string, arguments map[string]any) {
+	if arguments == nil {
+		return
+	}
+	switch name {
+	case "hotkey":
+		if updated, changed := normalizeWindowsKeyList(arguments["keys"], false); changed {
+			arguments["keys"] = updated
+		}
+	case "press_key":
+		if key, ok := arguments["key"].(string); ok {
+			if norm := normalizeWindowsKeyCombo(key); norm != key {
+				arguments["key"] = norm
+			}
+		}
+		if updated, changed := normalizeWindowsKeyList(arguments["modifiers"], true); changed {
+			arguments["modifiers"] = updated
+		}
+	case "click", "double_click", "right_click":
+		if updated, changed := normalizeWindowsKeyList(arguments["modifier"], true); changed {
+			arguments["modifier"] = updated
+		}
+	}
+}
+
+// isListableWindowsOwnedDialog reports whether a newly appeared visible owned
+// window on Windows looks like an interactive top-level dialog (such as Save
+// As, Open, Confirm, or Extract All) rather than an untitled or tiny helper.
+func isListableWindowsOwnedDialog(item listedWindow) bool {
+	if !item.IsOnScreen || strings.TrimSpace(item.Title) == "" || item.WindowID <= 0 {
+		return false
+	}
+	if (item.Bounds.Width > 0 || item.Bounds.Height > 0) && (item.Bounds.Width <= minVisiblePanelSide || item.Bounds.Height <= minVisiblePanelSide) {
+		return false
+	}
+	return true
+}
+
+func typeTextOSNote(goos string) string {
+	if goos == "darwin" {
+		return " In a macOS Open or Save panel, the name field takes a file name only: a slash there becomes a colon in the saved name. To choose the folder, press cmd+shift+g on that window, enter the folder path in the field that opens, press return, then set the name."
+	}
+	return " In an Open or Save dialog, enter the full path in the file name field or use ctrl+l to focus the address bar, enter the folder path and press Enter, then set the file name and press Enter or ctrl+s."
+}
+
+func doubleClickFallbackHint(goos string) string {
+	if goos == "darwin" {
+		return " The element cannot be opened by double_click: click it, then send hotkey cmd+o or cmd+down, which opens the selected item in Finder."
+	}
+	return " The element cannot be opened by double_click: select it with click, then press Return/Enter or use the app's Open button or menu."
 }
 
 // windowsScrollDescription replaces Cua's scroll description, which offers

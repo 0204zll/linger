@@ -471,7 +471,7 @@ func runToolFixture(mode string) {
 						result = map[string]any{"content": []any{map[string]string{"type": "text", "text": "[3] AXButton Save"}}, "structuredContent": map[string]string{"snapshot_id": "s00000002"}}
 					case a["since"] == "latest", a["include_screenshot"] == false:
 						result = map[string]any{"content": []any{}, "structuredContent": map[string]string{"degraded_reason": "ax_window_unresolved"}}
-					case a["display_only"] == true && a["include_accessibility_tree"] == false:
+					case a["include_accessibility_tree"] == false && (a["display_only"] == true || a["include_screenshot"] != false):
 						result = map[string]any{"content": []any{map[string]string{"type": "text", "text": "window metadata"}, map[string]string{"type": "image", "mimeType": "image/png", "data": "after"}}}
 					default:
 						os.Exit(29)
@@ -1808,7 +1808,7 @@ func TestLocalToolCuaMacTextAreaPressSaysToTypeInstead(t *testing.T) {
 	}
 	c := cuaFixtureSession(t, "textarea", filepath.Join(t.TempDir(), "calls.jsonl"))
 	result, err := c.call(t.Context(), "click", json.RawMessage(`{"pid":42,"window_id":9,"element_token":"s1:1"}`))
-	if err != nil || !strings.Contains(string(result), "send type_text with only pid") {
+	if err != nil || !strings.Contains(string(result), "await v.type('text')") || !strings.Contains(string(result), "ui.computer.type_text") || strings.Contains(string(result), "send type_text with only pid") {
 		t.Fatalf("result=%s err=%v", result, err)
 	}
 	if err := c.drain(); err != nil {

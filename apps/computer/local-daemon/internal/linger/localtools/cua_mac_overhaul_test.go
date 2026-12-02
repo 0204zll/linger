@@ -10,6 +10,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -180,7 +181,7 @@ func TestNormalizeMacWindowScreenshotUnifiesLogicalCoordinates(t *testing.T) {
 		},
 	}
 	raw, _ := json.Marshal(payload)
-	normalized, scale, sawImage := normalizeMacWindowScreenshot(raw)
+	normalized, scale, sawImage := normalizeWindowScreenshot(raw)
 	if !sawImage {
 		t.Fatal("expected sawImage=true")
 	}
@@ -210,7 +211,7 @@ func TestNormalizeMacWindowScreenshotUnifiesLogicalCoordinates(t *testing.T) {
 	c := &cuaSession{}
 	c.setCoordScale(float64(33459), float64(2966), scale)
 	args := map[string]any{"pid": float64(33459), "window_id": float64(2966), "x": float64(350), "y": float64(346)}
-	c.scaleMacPointerArgs("click", args)
+	c.scalePointerArgs("click", args)
 	if args["x"] != float64(683) || args["y"] != float64(675) {
 		t.Fatalf("scaled click coords = (%v, %v), want (683, 675)", args["x"], args["y"])
 	}
@@ -515,7 +516,7 @@ func TestMacDesktopScopedPolicyAndDragTargetScaled(t *testing.T) {
 	sc.setCoordScale(float64(500), float64(10), windowCoordScale{scaleX: 2.0, scaleY: 2.0})
 
 	dragArgs := map[string]any{"pid": float64(500), "window_id": float64(10), "from_x": float64(100), "from_y": float64(150), "to_x": float64(400), "to_y": float64(250)}
-	sc.scaleMacPointerArgs("drag", dragArgs)
+	sc.scalePointerArgs("drag", dragArgs)
 	if dragArgs["from_x"] != float64(200) || dragArgs["from_y"] != float64(300) || dragArgs["to_x"] != float64(800) || dragArgs["to_y"] != float64(500) {
 		t.Fatalf("drag coordinates did not scale: %+v", dragArgs)
 	}
@@ -525,7 +526,7 @@ func TestMacDesktopScopedPolicyAndDragTargetScaled(t *testing.T) {
 		"x":      float64(120),
 		"y":      float64(80),
 	}
-	sc.scaleMacPointerArgs("move_cursor", moveArgs)
+	sc.scalePointerArgs("move_cursor", moveArgs)
 	if moveArgs["x"] != float64(240) || moveArgs["y"] != float64(160) {
 		t.Fatalf("move_cursor nested target coordinates did not scale: %+v", moveArgs)
 	}
@@ -661,7 +662,7 @@ func TestNormalizeMacWindowScreenshotExact2xFastPathAndSubImage(t *testing.T) {
 		},
 	}
 	raw, _ := json.Marshal(payload)
-	normalized, scale, sawImage := normalizeMacWindowScreenshot(raw)
+	normalized, scale, sawImage := normalizeWindowScreenshot(raw)
 	if !sawImage || scale.scaleX != 2 || scale.scaleY != 2 {
 		t.Fatalf("sawImage=%v scale=%+v, want true (2,2)", sawImage, scale)
 	}
@@ -1902,5 +1903,1501 @@ func TestMacMenuBarItemClickAutoFallbackAndFocusGate(t *testing.T) {
 	}
 	if len(restored) != 0 {
 		t.Fatalf("run_actions with AXMenuBarItem click must not restore focus away from target app, restored=%v", restored)
+	}
+}
+
+func TestMacInvokeMenuCatalogFocusGateAndBackgroundRetry(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS invoke_menu is darwin-only")
+	}
+	windowViewDelay = 0
+	t.Cleanup(func() { windowViewDelay = 100 * time.Millisecond })
+
+	// 1. invoke_menu is registered across macOS tool sets and requires focusGate.
+	if !cuaTools["invoke_menu"] || !inputTools["invoke_menu"] || !textResultTools["invoke_menu"] {
+		t.Fatalf("invoke_menu missing from tool maps: cua=%v input=%v text=%v", cuaTools["invoke_menu"], inputTools["invoke_menu"], textResultTools["invoke_menu"])
+	}
+	if _, ok := macCompactTools["invoke_menu"]; !ok {
+		t.Fatal("invoke_menu missing from macCompactTools")
+	}
+	c := &cuaSession{
+		op:        &operation{manager: &Manager{}},
+		snapshots: newSnapshotRows(new(atomic.Uint64)),
+		named:     map[int]float64{42: 7},
+	}
+	if !c.needsFocus(t.Context(), "invoke_menu", json.RawMessage(`{"pid":42,"path":["Edit","Find"]}`)) {
+		t.Fatal("invoke_menu must require focusGate")
+	}
+
+	clientEnd, driverEnd := net.Pipe()
+	client := &mcpClient{stdin: clientEnd, stdout: clientEnd, done: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
+	go client.read()
+	t.Cleanup(func() { _ = driverEnd.Close(); _ = clientEnd.Close(); <-client.done })
+
+	var mu sync.Mutex
+	var mode string
+	var invokeCalls []map[string]any
+	var broughtToFront int
+	go func() {
+		dec, enc := json.NewDecoder(driverEnd), json.NewEncoder(driverEnd)
+		for {
+			var req struct {
+				ID     uint64
+				Params struct {
+					Name      string         `json:"name"`
+					Arguments map[string]any `json:"arguments"`
+				} `json:"params"`
+			}
+			if dec.Decode(&req) != nil {
+				return
+			}
+			var reply any
+			switch req.Params.Name {
+			case "list_windows":
+				reply = map[string]any{
+					"content": []any{},
+					"structuredContent": map[string]any{
+						"windows": []map[string]any{
+							{"window_id": 7, "pid": 42, "app_name": "TextEdit", "title": "Doc", "layer": 0, "is_on_screen": true, "z_index": 10},
+							{"window_id": 8, "pid": 42, "app_name": "TextEdit", "title": "Other", "layer": 0, "is_on_screen": true, "z_index": 5},
+						},
+					},
+				}
+			case "bring_to_front":
+				mu.Lock()
+				broughtToFront++
+				mu.Unlock()
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "fronted"}}}
+			case "invoke_menu":
+				mu.Lock()
+				curMode := mode
+				invokeCalls = append(invokeCalls, req.Params.Arguments)
+				n := len(invokeCalls)
+				mu.Unlock()
+				switch curMode {
+				case "bg_then_ok":
+					if n == 1 {
+						reply = map[string]any{
+							"isError":           true,
+							"content":           []map[string]string{{"type": "text", "text": "invoke_menu: disabled. invoke_menu does not activate a background app: macOS keeps this menu item unavailable while the app is behind the user's window."}},
+							"structuredContent": map[string]any{"code": "background_unavailable", "effect": "refused"},
+						}
+					} else {
+						reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "Invoked Edit > Find"}}}
+					}
+				case "nested_bg_then_ok":
+					// Primary cua-driver outputSchema branch: nested structuredContent.error.code without prose substring.
+					if n == 1 {
+						reply = map[string]any{
+							"isError": true,
+							"content": []map[string]string{{"type": "text", "text": "Menu item disabled in background"}},
+							"structuredContent": map[string]any{
+								"effect": "refused",
+								"error":  map[string]any{"code": "background_unavailable", "hint": "activate app"},
+							},
+						}
+					} else {
+						reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "Invoked Edit > Find"}}}
+					}
+				case "unverifiable":
+					reply = map[string]any{
+						"isError":           true,
+						"content":           []map[string]string{{"type": "text", "text": "invoke_menu does not activate a background app"}},
+						"structuredContent": map[string]any{"code": "background_unavailable", "effect": "unverifiable"},
+					}
+				default:
+					reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "ok"}}}
+				}
+			case "get_window_state":
+				reply = map[string]any{
+					"content":           []map[string]string{{"type": "text", "text": "window_id=7 pid=42 snapshot_id=s02 since=s01 since_status=no_change"}},
+					"structuredContent": map[string]any{"snapshot_id": "s02", "since": "s01", "since_status": "no_change"},
+				}
+			default:
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "ok"}}}
+			}
+			if enc.Encode(map[string]any{"id": req.ID, "result": reply}) != nil {
+				return
+			}
+		}
+	}()
+
+	c.client = client
+	c.label = "s"
+	c.started = true
+	focusedCtx := context.WithValue(t.Context(), focusHeld{}, true)
+
+	// 2. Without focusHeld, background refusal is NOT retried.
+	mu.Lock()
+	mode = "bg_then_ok"
+	invokeCalls = nil
+	broughtToFront = 0
+	mu.Unlock()
+	stubFront(t, 100, 42)
+	resNoFocus, errNoFocus := c.sendInput(t.Context(), "invoke_menu", map[string]any{"pid": 42.0, "path": []any{"Edit", "Find"}, "session": "s"}, false, false)
+	if errNoFocus != nil || !failed(resNoFocus) {
+		t.Fatalf("expected invoke_menu without focusHeld to stay refused, res=%s err=%v", resNoFocus, errNoFocus)
+	}
+	mu.Lock()
+	gotCount := len(invokeCalls)
+	gotWid := invokeCalls[0]["window_id"]
+	mu.Unlock()
+	if gotCount != 1 || gotWid != 7.0 {
+		t.Fatalf("expected 1 invoke_menu call with auto-filled window_id=7, got count=%d wid=%v", gotCount, gotWid)
+	}
+
+	// 3. With focusHeld && !agentChrome, disabled-in-background refusal activates app via focusApp and succeeds on retry.
+	mu.Lock()
+	invokeCalls = nil
+	broughtToFront = 0
+	mu.Unlock()
+	stubFront(t, 100, 42)
+	resOK, activated, _, errOK := c.sendInputDetailed(focusedCtx, "invoke_menu", map[string]any{"pid": 42.0, "path": []any{"Edit", "Find"}, "session": "s"}, false, false)
+	if errOK != nil || failed(resOK) || !activated || !resultTextContains(resOK, "Invoked Edit > Find") {
+		t.Fatalf("expected invoke_menu foreground retry to succeed, activated=%v res=%s err=%v", activated, resOK, errOK)
+	}
+	mu.Lock()
+	gotCount, gotFront := len(invokeCalls), broughtToFront
+	mu.Unlock()
+	if gotCount != 2 || gotFront != 1 {
+		t.Fatalf("expected 2 invoke_menu calls and 1 bring_to_front, got calls=%d front=%d", gotCount, gotFront)
+	}
+
+	// 3b. Primary cua-driver nested structuredContent.error.code="background_unavailable" (without prose) also retries in foreground.
+	c.leased = 0
+	mu.Lock()
+	mode = "nested_bg_then_ok"
+	invokeCalls = nil
+	broughtToFront = 0
+	mu.Unlock()
+	stubFront(t, 100, 42)
+	resNested, activatedNested, _, errNested := c.sendInputDetailed(focusedCtx, "invoke_menu", map[string]any{"pid": 42.0, "path": []any{"Edit", "Find"}, "session": "s"}, false, false)
+	if errNested != nil || failed(resNested) || !activatedNested || !resultTextContains(resNested, "Invoked Edit > Find") {
+		t.Fatalf("expected nested error.code background_unavailable retry to succeed, activated=%v res=%s err=%v", activatedNested, resNested, errNested)
+	}
+	mu.Lock()
+	nestedCount, nestedFront := len(invokeCalls), broughtToFront
+	mode = "bg_then_ok"
+	mu.Unlock()
+	if nestedCount != 2 || nestedFront != 1 {
+		t.Fatalf("expected 2 invoke_menu calls and 1 bring_to_front for nested error.code, got calls=%d front=%d", nestedCount, nestedFront)
+	}
+	// Verify string-valued structuredContent.error does not break cuaResult unmarshaling.
+	if isInvokeMenuBackgroundRefusal(json.RawMessage(`{"isError":true,"content":[{"type":"text","text":"other"}],"structuredContent":{"effect":"refused","error":"plain string"}}`)) {
+		t.Fatal("unrelated string error should not match isInvokeMenuBackgroundRefusal")
+	}
+
+	// 4. agentChrome=true never retries in foreground.
+	mu.Lock()
+	invokeCalls = nil
+	broughtToFront = 0
+	mu.Unlock()
+	resChrome, errChrome := c.sendInput(focusedCtx, "invoke_menu", map[string]any{"pid": 42.0, "window_id": 7.0, "path": []any{"Edit", "Find"}, "session": "s"}, false, true)
+	if errChrome != nil || !failed(resChrome) {
+		t.Fatalf("expected agentChrome invoke_menu refusal to stay failed, res=%s err=%v", resChrome, errChrome)
+	}
+	mu.Lock()
+	if len(invokeCalls) != 1 || broughtToFront != 0 {
+		t.Fatalf("agentChrome invoke_menu must not retry in foreground: calls=%d front=%d", len(invokeCalls), broughtToFront)
+	}
+	mu.Unlock()
+
+	// 5. COMPUTER_USER_TOOK_OVER blocks foreground retry.
+	mu.Lock()
+	invokeCalls = nil
+	broughtToFront = 0
+	mu.Unlock()
+	c.leased = 42
+	stubFront(t, 999)
+	_, errTakeover := c.sendInput(focusedCtx, "invoke_menu", map[string]any{"pid": 42.0, "window_id": 7.0, "path": []any{"Edit", "Find"}, "session": "s"}, false, false)
+	if errTakeover == nil || !errors.Is(errTakeover, errNotSent) || !strings.Contains(errTakeover.Error(), "COMPUTER_USER_TOOK_OVER") {
+		t.Fatalf("expected COMPUTER_USER_TOOK_OVER on invoke_menu retry, got %v", errTakeover)
+	}
+	c.leased = 0
+
+	// 6. Unverifiable effect must NEVER retry.
+	mu.Lock()
+	mode = "unverifiable"
+	invokeCalls = nil
+	broughtToFront = 0
+	mu.Unlock()
+	stubFront(t, 100, 42)
+	resUnv, errUnv := c.sendInput(focusedCtx, "invoke_menu", map[string]any{"pid": 42.0, "window_id": 7.0, "path": []any{"Edit", "Find"}, "session": "s"}, false, false)
+	if errUnv != nil || !failed(resUnv) {
+		t.Fatalf("expected unverifiable invoke_menu to stay failed, res=%s err=%v", resUnv, errUnv)
+	}
+	mu.Lock()
+	if len(invokeCalls) != 1 || broughtToFront != 0 {
+		t.Fatalf("unverifiable invoke_menu must not retry: calls=%d front=%d", len(invokeCalls), broughtToFront)
+	}
+	mu.Unlock()
+
+	// 7. AXMenuBarItem click with no_change readback emits invoke_menu hint instead of "opened a menu bar menu",
+	//    and background AXCheckBox no_change click emits the floating-panel guidance.
+	c.snapshots.record(windowRead{Snapshot: "s01", PID: 42, Window: 7, Tree: "- [9] AXMenuBarItem \"Edit\"\n- [18] AXCheckBox \"Adjust Color\""})
+	menuNoChange, _, _ := c.withWindowState(t.Context(), "click", map[string]any{"pid": 42.0, "window_id": 7.0, "session": "s"}, json.RawMessage(`{"content":[{"type":"text","text":"Performed AXPress on [9] AXMenuBarItem \"Edit\"."}]}`), "")
+	if !strings.Contains(string(menuNoChange), "The menu did not stay open") || strings.Contains(string(menuNoChange), "This click opened a menu bar menu") {
+		t.Fatalf("expected no_change AXMenuBarItem hint, got %s", menuNoChange)
+	}
+	toggleNoChange, _, _ := c.withWindowState(t.Context(), "click", map[string]any{"pid": 42.0, "window_id": 7.0, "session": "s"}, json.RawMessage(`{"content":[{"type":"text","text":"Performed AXPress on [18] AXCheckBox \"Adjust Color\"."}]}`), "")
+	if !strings.Contains(string(toggleNoChange), "floating utility panel") {
+		t.Fatalf("expected background AXCheckBox no_change floating-panel hint, got %s", toggleNoChange)
+	}
+
+	// 8. Everyday user Chrome refuses invoke_menu before dispatch (same guard as hotkey/press_key).
+	origEveryday := everydayChromePID
+	t.Cleanup(func() { everydayChromePID = origEveryday })
+	everydayChromePID = func(context.Context) (int, string, error) { return 8888, "/Applications/Google Chrome.app", nil }
+	_, errUserChrome := c.call(focusedCtx, "invoke_menu", json.RawMessage(`{"pid":8888,"window_id":7,"path":["File","Close Window"]}`))
+	if errUserChrome == nil || !errors.Is(errUserChrome, errNotSent) || !strings.Contains(errUserChrome.Error(), "COMPUTER_KEYS_REFUSED") {
+		t.Fatalf("expected COMPUTER_KEYS_REFUSED for invoke_menu on everyday Chrome, got %v", errUserChrome)
+	}
+}
+
+func TestMacOverlayTextFieldTypeFallbackAndKeyWindowFocusFallback(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS overlay field fallback is darwin-only")
+	}
+
+	selfPID := os.Getpid()
+	c := &cuaSession{
+		op:        &operation{manager: &Manager{}},
+		snapshots: newSnapshotRows(new(atomic.Uint64)),
+		label:     "s",
+		started:   true,
+	}
+	tree := fmt.Sprintf("window_id=7 pid=%d snapshot_id=s01\n- [0] AXTextField = \"untitled folder\" [id=ShrinkToFit Text Field]\n- [1] AXButton \"Cancel\"", selfPID)
+	c.op.reads.observe(json.RawMessage(fmt.Sprintf(`{"content":[{"type":"text","text":%q}],"structuredContent":{"snapshot_id":"s01"}}`, tree)))
+	c.snapshots.record(windowRead{PID: float64(selfPID), Window: 7, Snapshot: "s01", Tree: tree})
+
+	// 1. needsFocus returns true for click on overlay AXTextField and for type_text, false for ordinary AXButton click.
+	if !c.needsFocus(t.Context(), "click", json.RawMessage(fmt.Sprintf(`{"pid":%d,"window_id":7,"element_token":"s01:0"}`, selfPID))) {
+		t.Fatal("expected click on overlay AXTextField to acquire focusGate")
+	}
+	if !c.needsFocus(t.Context(), "type_text", json.RawMessage(fmt.Sprintf(`{"pid":%d,"window_id":7,"element_token":"s01:0","text":"ProjectAlpha"}`, selfPID))) {
+		t.Fatal("expected type_text to acquire focusGate")
+	}
+	if c.needsFocus(t.Context(), "click", json.RawMessage(fmt.Sprintf(`{"pid":%d,"window_id":7,"element_token":"s01:1"}`, selfPID))) {
+		t.Fatal("expected ordinary AXButton background click to stay off focusGate")
+	}
+
+	c.op.reads.observe(json.RawMessage(`{"content":[{"type":"text","text":"window_id=7 pid=42 snapshot_id=s01\n- [0] AXTextField = \"untitled folder\" [id=ShrinkToFit Text Field]\n- [1] AXButton \"Cancel\""}],"structuredContent":{"snapshot_id":"s01"}}`))
+	c.snapshots.record(windowRead{PID: 42, Window: 7, Snapshot: "s01", Tree: "- [0] AXTextField = \"untitled folder\" [id=ShrinkToFit Text Field]\n- [1] AXButton \"Cancel\""})
+
+	clientEnd, driverEnd := net.Pipe()
+	client := &mcpClient{stdin: clientEnd, stdout: clientEnd, done: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
+	go client.read()
+	t.Cleanup(func() { _ = driverEnd.Close(); _ = clientEnd.Close(); <-client.done })
+
+	type recordedCall struct {
+		name string
+		args map[string]any
+	}
+	var mu sync.Mutex
+	var calls []recordedCall
+	var keyRefusalEffect = "refused"
+	go func() {
+		dec, enc := json.NewDecoder(driverEnd), json.NewEncoder(driverEnd)
+		for {
+			var req struct {
+				ID     uint64
+				Params struct {
+					Name      string         `json:"name"`
+					Arguments map[string]any `json:"arguments"`
+				} `json:"params"`
+			}
+			if dec.Decode(&req) != nil {
+				return
+			}
+			mu.Lock()
+			calls = append(calls, recordedCall{name: req.Params.Name, args: req.Params.Arguments})
+			curEffect := keyRefusalEffect
+			mu.Unlock()
+			var reply any
+			switch req.Params.Name {
+			case "start_session":
+				active := true
+				reply = map[string]any{
+					"content":           []any{},
+					"structuredContent": map[string]any{"session": req.Params.Arguments["session"], "active": active},
+				}
+			case "list_windows":
+				reply = map[string]any{
+					"content": []any{},
+					"structuredContent": map[string]any{
+						"windows": []map[string]any{
+							{"window_id": 7, "pid": 42, "app_name": "Finder", "title": "Temp", "layer": 0, "is_on_screen": true, "z_index": 10},
+						},
+					},
+				}
+			case "type_text":
+				if req.Params.Arguments["element_token"] != nil {
+					reply = map[string]any{
+						"isError":           true,
+						"content":           []map[string]string{{"type": "text", "text": "Background input refused (element_outside_target_window)"}},
+						"structuredContent": map[string]any{"code": "element_outside_target_window", "effect": "refused"},
+					}
+				} else {
+					reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "Typed into focused inline field"}}}
+				}
+			case "click":
+				if req.Params.Arguments["delivery_mode"] != "foreground" {
+					reply = map[string]any{
+						"isError":           true,
+						"content":           []map[string]string{{"type": "text", "text": "Background input refused (element_outside_target_window)"}},
+						"structuredContent": map[string]any{"code": "element_outside_target_window", "effect": "refused"},
+					}
+				} else {
+					reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "Clicked overlay field in foreground"}}}
+				}
+			case "press_key":
+				if req.Params.Arguments["window_id"] != nil {
+					reply = map[string]any{
+						"isError":           true,
+						"content":           []map[string]string{{"type": "text", "text": "press_key delivery failed: exact target window did not become focused for foreground HID delivery"}},
+						"structuredContent": map[string]any{"code": "focus_mismatch", "effect": curEffect},
+					}
+				} else {
+					reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "Pressed return in desktop scope"}}}
+				}
+			default:
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "ok"}}}
+			}
+			if enc.Encode(map[string]any{"id": req.ID, "result": reply}) != nil {
+				return
+			}
+		}
+	}()
+
+	c.client = client
+	focusedCtx := context.WithValue(t.Context(), focusHeld{}, true)
+	stubFront(t, 42)
+
+	// 2. type_text on ShrinkToFit Text Field auto-falls back via focusApp -> sendKeys without element_token/window_id.
+	resType, activated, _, errType := c.sendInputDetailed(focusedCtx, "type_text", map[string]any{"pid": 42.0, "window_id": 7.0, "element_token": "s01:0", "text": "ProjectAlpha", "session": "s"}, false, false)
+	if errType != nil || failed(resType) || !activated || !strings.Contains(string(resType), "Typed into focused inline field") {
+		t.Fatalf("overlay type_text fallback failed: activated=%v res=%s err=%v", activated, resType, errType)
+	}
+	if !c.desktop {
+		t.Fatal("expected overlay type_text fallback to start desktop session before sendKeys")
+	}
+
+	// agentChrome=true must NEVER fall back to foreground for overlay type_text.
+	resChromeType, errChromeType := c.sendInput(focusedCtx, "type_text", map[string]any{"pid": 42.0, "window_id": 7.0, "element_token": "s01:0", "text": "ProjectAlpha", "session": "s"}, false, true)
+	if errChromeType != nil || !failed(resChromeType) {
+		t.Fatalf("agentChrome overlay type_text must stay refused, res=%s err=%v", resChromeType, errChromeType)
+	}
+
+	// 3. click on overlay AXTextField upgrades to foreground; ordinary AXButton stays refused.
+	resClick, errClick := c.sendInput(focusedCtx, "click", map[string]any{"pid": 42.0, "window_id": 7.0, "element_token": "s01:0", "session": "s"}, false, false)
+	if errClick != nil || failed(resClick) || !strings.Contains(string(resClick), "Clicked overlay field in foreground") {
+		t.Fatalf("overlay click fallback failed: res=%s err=%v", resClick, errClick)
+	}
+	resBtn, errBtn := c.sendInput(focusedCtx, "click", map[string]any{"pid": 42.0, "window_id": 7.0, "element_token": "s01:1", "session": "s"}, false, false)
+	if errBtn != nil || !failed(resBtn) {
+		t.Fatalf("ordinary AXButton outside-window refusal must remain failed: res=%s err=%v", resBtn, errBtn)
+	}
+
+	// 4. sendKeys retries once with scope="desktop" when exact target window did not become focused and front == pid.
+	mu.Lock()
+	calls = nil
+	keyRefusalEffect = "refused"
+	mu.Unlock()
+	stubFront(t, 42)
+	resKey, errKey := c.sendKeys(focusedCtx, "press_key", map[string]any{"pid": 42.0, "window_id": 7.0, "key": "return"}, 42)
+	if errKey != nil || failed(resKey) || !strings.Contains(string(resKey), "Pressed return in desktop scope") {
+		t.Fatalf("sendKeys desktop-scope fallback failed: res=%s err=%v", resKey, errKey)
+	}
+	mu.Lock()
+	var pressCalls []recordedCall
+	for _, rc := range calls {
+		if rc.name == "press_key" {
+			pressCalls = append(pressCalls, rc)
+		}
+	}
+	mu.Unlock()
+	if len(pressCalls) != 2 || pressCalls[0].args["window_id"] != 7.0 || pressCalls[1].args["window_id"] != nil || pressCalls[1].args["scope"] != "desktop" {
+		t.Fatalf("expected [window-bound, desktop-scope] press_key retries, got %+v", pressCalls)
+	}
+
+	// 5. sendKeys must NOT retry with desktop scope if target app lost frontmost (or user took over).
+	mu.Lock()
+	calls = nil
+	mu.Unlock()
+	c.leased = 42
+	stubFront(t, 42, 999)
+	_, errLostFront := c.sendKeys(focusedCtx, "press_key", map[string]any{"pid": 42.0, "window_id": 7.0, "key": "return"}, 42)
+	if errLostFront == nil || !strings.Contains(errLostFront.Error(), "COMPUTER_USER_TOOK_OVER") {
+		t.Fatalf("expected sendKeys desktop retry to abort on user takeover, got %v", errLostFront)
+	}
+	c.leased = 0
+
+	// 6. sendKeys must NOT retry if driver reported effect="unverifiable".
+	mu.Lock()
+	calls = nil
+	keyRefusalEffect = "unverifiable"
+	mu.Unlock()
+	stubFront(t, 42)
+	resUnvKey, errUnvKey := c.sendKeys(focusedCtx, "press_key", map[string]any{"pid": 42.0, "window_id": 7.0, "key": "return"}, 42)
+	if errUnvKey != nil || !failed(resUnvKey) {
+		t.Fatalf("expected unverifiable press_key to stay failed, res=%s err=%v", resUnvKey, errUnvKey)
+	}
+	mu.Lock()
+	pressCount := 0
+	for _, rc := range calls {
+		if rc.name == "press_key" {
+			pressCount++
+		}
+	}
+	mu.Unlock()
+	if pressCount != 1 {
+		t.Fatalf("unverifiable press_key must not retry in desktop scope, got %d calls", pressCount)
+	}
+}
+
+func TestMacMultiWindowAutoFillOwnedBrowserExemptionAndLeaseHygiene(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS focus and multi-window tests are darwin-only")
+	}
+
+	// 1. Multi-window bring_to_front({pid}) and locate({pid, role, name}) auto-fill window_id from c.named[pid] / focusedWindow.
+	clientEnd, driverEnd := net.Pipe()
+	client := &mcpClient{stdin: clientEnd, stdout: clientEnd, done: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
+	go client.read()
+	t.Cleanup(func() { _ = driverEnd.Close(); _ = clientEnd.Close(); <-client.done })
+
+	var mu sync.Mutex
+	var frontedWid, locateWid, invokeWid any
+	go func() {
+		dec, enc := json.NewDecoder(driverEnd), json.NewEncoder(driverEnd)
+		for {
+			var req struct {
+				ID     uint64
+				Params struct {
+					Name      string         `json:"name"`
+					Arguments map[string]any `json:"arguments"`
+				} `json:"params"`
+			}
+			if dec.Decode(&req) != nil {
+				return
+			}
+			var reply any
+			switch req.Params.Name {
+			case "list_windows":
+				reply = map[string]any{
+					"content": []any{},
+					"structuredContent": map[string]any{
+						"windows": []map[string]any{
+							{"window_id": 11291, "pid": 42, "app_name": "TextEdit", "title": "Doc.txt", "layer": 0, "is_on_screen": true, "z_index": 20},
+							{"window_id": 11289, "pid": 42, "app_name": "TextEdit", "title": "Untitled 10", "layer": 0, "is_on_screen": true, "z_index": 10},
+						},
+					},
+				}
+			case "bring_to_front":
+				mu.Lock()
+				frontedWid = req.Params.Arguments["window_id"]
+				mu.Unlock()
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "fronted"}}}
+			case "invoke_menu":
+				mu.Lock()
+				invokeWid = req.Params.Arguments["window_id"]
+				mu.Unlock()
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "invoked"}}}
+			case "get_window_state":
+				mu.Lock()
+				locateWid = req.Params.Arguments["window_id"]
+				mu.Unlock()
+				reply = map[string]any{
+					"content": []map[string]string{{"type": "text", "text": "ok"}},
+					"structuredContent": map[string]any{
+						"elements": []map[string]any{
+							{"element_token": "s01:8", "role": "AXMenuBarItem", "label": "File"},
+						},
+					},
+				}
+			default:
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "ok"}}}
+			}
+			if enc.Encode(map[string]any{"id": req.ID, "result": reply}) != nil {
+				return
+			}
+		}
+	}()
+
+	c := &cuaSession{
+		client:  client,
+		label:   "s",
+		started: true,
+		named:   map[int]float64{42: 11289},
+	}
+	// Before focus tracking starts (c.focus[42] unrecorded), bring_to_front({pid}) raises c.named[42].
+	resFront, errFront := c.sendInput(t.Context(), "bring_to_front", map[string]any{"pid": 42.0, "session": "s"}, false, false)
+	if errFront != nil || failed(resFront) {
+		t.Fatalf("multi-window bring_to_front({pid}) failed: res=%s err=%v", resFront, errFront)
+	}
+	mu.Lock()
+	gotFrontWid := frontedWid
+	mu.Unlock()
+	if gotFrontWid != 11289.0 {
+		t.Fatalf("expected bring_to_front before focus tracking to auto-fill c.named[42]=11289, got %v", gotFrontWid)
+	}
+
+	// Once focus is tracked on 11289 and a newer window/dialog 11291 opens on screen,
+	// invoke_menu, locate, and bring_to_front MUST resolve focusedWindow's top (11291),
+	// never stale c.named[42] (11289).
+	c.focus = map[int]focusRecord{42: {window: 11289, known: map[float64]bool{11289: true}}}
+	resInv, errInv := c.sendInput(t.Context(), "invoke_menu", map[string]any{"pid": 42.0, "path": []any{"File", "Save"}, "session": "s"}, false, false)
+	if errInv != nil || failed(resInv) {
+		t.Fatalf("invoke_menu({pid}) with newer focused window failed: res=%s err=%v", resInv, errInv)
+	}
+	mu.Lock()
+	gotInvokeWid := invokeWid
+	mu.Unlock()
+	if gotInvokeWid != 11291.0 {
+		t.Fatalf("expected invoke_menu to resolve newer focused window 11291 (not stale c.named 11289), got %v", gotInvokeWid)
+	}
+
+	locArgs := map[string]any{"pid": 42.0, "role": "AXMenuBarItem", "name": "File", "session": "s"}
+	if err := c.locate(t.Context(), "click", locArgs); err != nil {
+		t.Fatalf("locate({pid, role, name}) without window_id failed: %v", err)
+	}
+	mu.Lock()
+	gotLocateWid := locateWid
+	mu.Unlock()
+	if gotLocateWid != 11291.0 || locArgs["element_token"] != "s01:8" {
+		t.Fatalf("expected locate to resolve newer focused window 11291 (not stale c.named 11289): wid=%v args=%+v", gotLocateWid, locArgs)
+	}
+
+	resFrontNew, errFrontNew := c.sendInput(t.Context(), "bring_to_front", map[string]any{"pid": 42.0, "session": "s"}, false, false)
+	if errFrontNew != nil || failed(resFrontNew) {
+		t.Fatalf("bring_to_front({pid}) with newer focused window failed: res=%s err=%v", resFrontNew, errFrontNew)
+	}
+	mu.Lock()
+	gotFrontNewWid := frontedWid
+	mu.Unlock()
+	if gotFrontNewWid != 11291.0 {
+		t.Fatalf("expected bring_to_front after focus tracking to resolve newer focused window 11291, got %v", gotFrontNewWid)
+	}
+
+	// 2. Self-owned Playwright Chrome and owned isolated Agent Chrome PIDs are
+	//    exempt from false COMPUTER_USER_TOOK_OVER, while user's everyday Chrome
+	//    and other Agents' browsers still trigger COMPUTER_USER_TOOK_OVER.
+	origAgentChromePID := agentChromePID
+	origIsolated := isIsolatedAntiBotBrowserPID
+	t.Cleanup(func() {
+		agentChromePID = origAgentChromePID
+		isIsolatedAntiBotBrowserPID = origIsolated
+	})
+	stateDir := t.TempDir()
+	mgr := &Manager{
+		options:  Options{StateDirectory: stateDir},
+		browsers: map[string]*nativeBrowser{"agent-a": {endpoint: "http://127.0.0.1:9999"}},
+	}
+	opA := &operation{manager: mgr}
+	opA.spec.AgentID = "agent-a"
+	mgr.agentChromeOwner = opA
+
+	agentChromePID = func(_ context.Context, dir string) (int, string, error) {
+		if strings.Contains(dir, "browser-profiles") {
+			return 7001, "chrome --user-data-dir=" + dir, nil
+		}
+		return 0, "", nil
+	}
+	isIsolatedAntiBotBrowserPID = func(_ context.Context, _ *operation, pid int) bool {
+		return pid == 7002
+	}
+
+	cOwn := &cuaSession{op: opA, leased: 42}
+	stubFront(t, 7001)
+	if front, err := cOwn.checkFront(t.Context(), 42); err != nil || front != 7001 {
+		t.Fatalf("self-owned Playwright Chrome pid 7001 must not trigger COMPUTER_USER_TOOK_OVER: front=%d err=%v", front, err)
+	}
+	stubFront(t, 7002)
+	if front, err := cOwn.checkFront(t.Context(), 42); err != nil || front != 7002 {
+		t.Fatalf("self-owned isolated Agent Chrome pid 7002 must not trigger COMPUTER_USER_TOOK_OVER: front=%d err=%v", front, err)
+	}
+	// Everyday user Chrome (pid 8001) MUST still trigger COMPUTER_USER_TOOK_OVER with actionable bring_to_front hint.
+	stubFront(t, 8001)
+	if _, err := cOwn.checkFront(t.Context(), 42); err == nil || !strings.Contains(err.Error(), "COMPUTER_USER_TOOK_OVER") || !strings.Contains(err.Error(), "app.bring_to_front()") {
+		t.Fatalf("everyday user Chrome pid 8001 must trigger COMPUTER_USER_TOOK_OVER with bring_to_front hint, got %v", err)
+	}
+	// Another Operation belonging to agent-b MUST NOT be exempted by agent-a's Playwright Chrome or agentChromeOwner.
+	opB := &operation{manager: mgr}
+	opB.spec.AgentID = "agent-b"
+	cOther := &cuaSession{op: opB, leased: 42}
+	stubFront(t, 7001)
+	if _, err := cOther.checkFront(t.Context(), 42); err == nil || !strings.Contains(err.Error(), "COMPUTER_USER_TOOK_OVER") {
+		t.Fatalf("another agent's Playwright Chrome pid 7001 must trigger COMPUTER_USER_TOOK_OVER, got %v", err)
+	}
+	stubFront(t, 7002)
+	if _, err := cOther.checkFront(t.Context(), 42); err == nil || !strings.Contains(err.Error(), "COMPUTER_USER_TOOK_OVER") {
+		t.Fatalf("unowned isolated Agent Chrome pid 7002 must trigger COMPUTER_USER_TOOK_OVER, got %v", err)
+	}
+
+	// An exited managed browser (closed done channel) must NOT exempt its PID.
+	closedDone := make(chan struct{})
+	close(closedDone)
+	mgr.browsers["agent-a"].done = closedDone
+	stubFront(t, 7001)
+	if _, err := cOwn.checkFront(t.Context(), 42); err == nil || !strings.Contains(err.Error(), "COMPUTER_USER_TOOK_OVER") {
+		t.Fatalf("exited managed browser pid 7001 must trigger COMPUTER_USER_TOOK_OVER, got %v", err)
+	}
+	mgr.browsers["agent-a"].done = make(chan struct{})
+
+	// 3. restoreFocusIfStolenForOS does NOT push away an actively leased target
+	//    app behind our own managed browser or Linger host app, while STILL
+	//    restoring a genuine user app (e.g. pid 100) so background clicks never
+	//    hijack user focus or defeat COMPUTER_USER_TOOK_OVER.
+	origActivate := activateAppPID
+	t.Cleanup(func() { activateAppPID = origActivate })
+	restoredPID := 0
+	activateAppPID = func(_ context.Context, pid int) { restoredPID = pid }
+	stubFront(t, 42)
+	cOwn.restoreFocusIfStolenForOS(t.Context(), "darwin", 7001, 42)
+	if restoredPID != 0 || cOwn.leased != 42 {
+		t.Fatalf("restoreFocusIfStolen must not push actively leased pid 42 behind owned browser 7001: restored=%d leased=%d", restoredPID, cOwn.leased)
+	}
+	// When the user brought a genuine user app (pid 100) forward, a background
+	// focus steal by previously-leased pid 42 MUST restore pid 100 while
+	// keeping leased=42 so the next foreground action detects takeover.
+	cOwn.restoreFocusIfStolenForOS(t.Context(), "darwin", 100, 42)
+	if restoredPID != 100 || cOwn.leased != 42 {
+		t.Fatalf("restoreFocusIfStolen must restore user app 100 and keep leased=42: restored=%d leased=%d", restoredPID, cOwn.leased)
+	}
+	// When leased is a different app (e.g. 55), background focus steal by pid 42 IS restored while preserving c.leased.
+	restoredPID = 0
+	cOtherLease := &cuaSession{leased: 55}
+	cOtherLease.restoreFocusIfStolenForOS(t.Context(), "darwin", 100, 42)
+	if restoredPID != 100 || cOtherLease.leased != 55 {
+		t.Fatalf("restoreFocusIfStolen for unleased target 42 should restore 100 and keep leased=55: restored=%d leased=%d", restoredPID, cOtherLease.leased)
+	}
+}
+
+func TestMacIdempotentSetValueKeepsGenerationAndTruncatedSheetRetriesMaxDepth3(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS sheet retry and snapshot tests are darwin-only")
+	}
+	windowViewDelay = 0
+	t.Cleanup(func() { windowViewDelay = 100 * time.Millisecond })
+
+	// 1. Idempotent set_value keeps snapshot generation intact; real write increments it.
+	var gen atomic.Uint64
+	snaps := newSnapshotRows(&gen)
+	snaps.record(windowRead{Snapshot: "s01", PID: 42, Window: 7, Tree: "- [2] AXTextField = \"OLD\"\n- [7] AXTextField = \"Replace\""})
+
+	idempReply := json.RawMessage(`{"content":[{"type":"text","text":"Set [2] AXTextField. Value already matched; write was idempotent."}],"structuredContent":{"effect":"delivered"}}`)
+	if !isIdempotentSetValueResult(idempReply) {
+		t.Fatal("expected idempotent set_value reply to be detected")
+	}
+	spoofedReply := json.RawMessage(`{"content":[{"type":"text","text":"Set [2] AXTextField = \"Value already matched; write was idempotent.\" completed."}],"structuredContent":{"effect":"delivered"}}`)
+	if isIdempotentSetValueResult(spoofedReply) {
+		t.Fatal("spoofed middle text must not match idempotent suffix")
+	}
+	unverifiableReply := json.RawMessage(`{"content":[{"type":"text","text":"Value already matched; write was idempotent."}],"structuredContent":{"effect":"unverifiable"}}`)
+	if isIdempotentSetValueResult(unverifiableReply) {
+		t.Fatal("unverifiable set_value must not count as idempotent")
+	}
+
+	clientEnd, driverEnd := net.Pipe()
+	client := &mcpClient{stdin: clientEnd, stdout: clientEnd, done: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
+	go client.read()
+	t.Cleanup(func() { _ = driverEnd.Close(); _ = clientEnd.Close(); <-client.done })
+
+	var mu sync.Mutex
+	var stateRequests []map[string]any
+	var setCount int
+	go func() {
+		dec, enc := json.NewDecoder(driverEnd), json.NewEncoder(driverEnd)
+		for {
+			var req struct {
+				ID     uint64
+				Params struct {
+					Name      string         `json:"name"`
+					Arguments map[string]any `json:"arguments"`
+				} `json:"params"`
+			}
+			if dec.Decode(&req) != nil {
+				return
+			}
+			var reply any
+			switch req.Params.Name {
+			case "set_value":
+				mu.Lock()
+				setCount++
+				n := setCount
+				mu.Unlock()
+				if n == 1 {
+					reply = map[string]any{
+						"content":           []map[string]string{{"type": "text", "text": "Set [2] AXTextField. Value already matched; write was idempotent."}},
+						"structuredContent": map[string]any{"effect": "delivered"},
+					}
+				} else {
+					reply = map[string]any{
+						"content":           []map[string]string{{"type": "text", "text": "Set [7] AXTextField to NEW."}},
+						"structuredContent": map[string]any{"effect": "delivered"},
+					}
+				}
+			case "get_window_state":
+				mu.Lock()
+				stateRequests = append(stateRequests, req.Params.Arguments)
+				mu.Unlock()
+				if req.Params.Arguments["since"] == "latest" {
+					reply = map[string]any{
+						"content":           []map[string]string{{"type": "text", "text": "window_id=7 pid=42 snapshot_id=s02 since=s01 since_status=no_change"}},
+						"structuredContent": map[string]any{"snapshot_id": "s02", "pid": 42, "window_id": 7, "since": "s01", "since_status": "no_change"},
+					}
+				} else if req.Params.Arguments["max_depth"] == 3.0 {
+					reply = map[string]any{
+						"content":           []map[string]string{{"type": "text", "text": "window_id=7 pid=42 snapshot_id=s04\n- [1] AXSheet [id=save-panel]\n  - [2] AXButton \"Cancel\"\n  - [3] AXButton \"Save\""}},
+						"structuredContent": map[string]any{"snapshot_id": "s04", "pid": 42, "window_id": 7, "truncated": false},
+					}
+				} else {
+					reply = map[string]any{
+						"content":           []map[string]string{{"type": "text", "text": "window_id=7 pid=42 snapshot_id=s03\n- [1] AXSheet [id=save-panel]\n  - [2] AXOutline"}},
+						"structuredContent": map[string]any{"snapshot_id": "s03", "pid": 42, "window_id": 7, "truncated": true},
+					}
+				}
+			default:
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "ok"}}}
+			}
+			if enc.Encode(map[string]any{"id": req.ID, "result": reply}) != nil {
+				return
+			}
+		}
+	}()
+
+	journal, err := openJournal(filepath.Join(t.TempDir(), "action.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.setObserve(snaps.observe)
+	c := &cuaSession{
+		op:           &operation{manager: &Manager{journal: journal}},
+		client:       client,
+		label:        "s",
+		started:      true,
+		permitted:    true,
+		snapshots:    snaps,
+		desktopCheck: func() error { return nil },
+	}
+	stubFront(t, 42)
+
+	// First set_value is idempotent -> generation stays 0 -> second set_value with s01:7 succeeds!
+	if _, err := c.call(t.Context(), "set_value", json.RawMessage(`{"pid":42,"window_id":7,"element_token":"s01:2","value":"OLD"}`)); err != nil {
+		t.Fatalf("idempotent set_value failed: %v", err)
+	}
+	if gen.Load() != 0 {
+		t.Fatalf("idempotent set_value must not bump snapshot generation, got %d", gen.Load())
+	}
+	if _, err := c.call(t.Context(), "set_value", json.RawMessage(`{"pid":42,"window_id":7,"element_token":"s01:7","value":"NEW"}`)); err != nil {
+		t.Fatalf("sibling set_value after idempotent write should remain valid, got %v", err)
+	}
+	if gen.Load() != 1 {
+		t.Fatalf("mutating set_value must bump snapshot generation to 1, got %d", gen.Load())
+	}
+	// Now old s01:2 token IS stale after the real mutation.
+	if _, err := c.call(t.Context(), "set_value", json.RawMessage(`{"pid":42,"window_id":7,"element_token":"s01:2","value":"STALE"}`)); err == nil || !strings.Contains(err.Error(), "COMPUTER_STALE_SNAPSHOT") {
+		t.Fatalf("expected COMPUTER_STALE_SNAPSHOT after real set_value mutation, got %v", err)
+	}
+
+	// 2. Truncated AXSheet get_window_state (even with include_screenshot: true) auto-retries once with max_depth: 3.
+	mu.Lock()
+	stateRequests = nil
+	mu.Unlock()
+	sheetRes, errSheet := c.call(t.Context(), "get_window_state", json.RawMessage(`{"pid":42,"window_id":7,"include_screenshot":true}`))
+	if errSheet != nil || !strings.Contains(string(sheetRes), `AXButton \"Save\"`) || !strings.Contains(string(sheetRes), `AXButton \"Cancel\"`) {
+		t.Fatalf("expected truncated AXSheet retry with max_depth=3 to surface Save/Cancel, err=%v res=%s", errSheet, sheetRes)
+	}
+	mu.Lock()
+	gotReqs := append([]map[string]any(nil), stateRequests...)
+	mu.Unlock()
+	if len(gotReqs) != 2 || gotReqs[0]["max_depth"] != nil || gotReqs[1]["max_depth"] != 3.0 {
+		t.Fatalf("expected [default, max_depth=3] get_window_state sequence, got %+v", gotReqs)
+	}
+}
+
+func TestMacUnfilteredListWindowsMergesLayer3AndFocusedWindowSurfacesNewPanel(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS floating panels are darwin-only")
+	}
+
+	origAll := allFloatingPanels
+	origModal := modalPanels
+	t.Cleanup(func() {
+		allFloatingPanels = origAll
+		modalPanels = origModal
+	})
+	opaque := 1.0
+	allFloatingPanels = func(context.Context) ([]modalPanel, error) {
+		return []modalPanel{
+			{WindowID: 301, PID: 50, AppName: "Preview", Title: "Adjust Color", Layer: floatingPanelLayer, Width: 270, Height: 410, Alpha: &opaque},
+			{WindowID: 302, PID: 50, AppName: "Preview", Title: "", Layer: floatingPanelLayer, Width: 270, Height: 410, Alpha: &opaque},
+			{WindowID: 303, PID: 50, AppName: "Preview", Title: "Tiny", Layer: floatingPanelLayer, Width: 20, Height: 20, Alpha: &opaque},
+		}, nil
+	}
+
+	c := &cuaSession{
+		panelKnown: map[int]map[float64]bool{50: {999: true}},
+	}
+	unfilteredInput, _ := json.Marshal(map[string]any{
+		"content": []map[string]string{{"type": "text", "text": "Listed 1 window."}},
+		"structuredContent": map[string]any{
+			"windows": []map[string]any{
+				{"window_id": 100, "pid": 50, "app_name": "Preview", "title": "sample.png", "layer": 0, "z_index": 50, "is_on_screen": true, "bounds": map[string]any{"width": 900, "height": 700}},
+			},
+		},
+	})
+	out, err := c.finishInput(t.Context(), "list_windows", map[string]any{}, false, false, "", unfilteredInput, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), `"title":"Adjust Color"`) || !strings.Contains(string(out), `"layer":3`) {
+		t.Fatalf("expected unfiltered list_windows({}) to merge visible named Layer-3 panel, got %s", out)
+	}
+	if strings.Contains(string(out), `"window_id":302`) || strings.Contains(string(out), `"window_id":303`) {
+		t.Fatalf("untitled or tiny Layer-3 panels must be excluded, got %s", out)
+	}
+	if !c.panelKnown[50][999] {
+		t.Fatalf("unfiltered list_windows({}) must not erase existing panelKnown baseline: %+v", c.panelKnown)
+	}
+
+	// focusedWindow skips pre-existing Layer-3 panels and surfaces newly opened Layer-3 panels after stampInput.
+	clientEnd, driverEnd := net.Pipe()
+	client := &mcpClient{stdin: clientEnd, stdout: clientEnd, done: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
+	go client.read()
+	t.Cleanup(func() { _ = driverEnd.Close(); _ = clientEnd.Close(); <-client.done })
+
+	go func() {
+		dec, enc := json.NewDecoder(driverEnd), json.NewEncoder(driverEnd)
+		for {
+			var req struct {
+				ID uint64
+			}
+			if dec.Decode(&req) != nil {
+				return
+			}
+			reply := map[string]any{
+				"content": []any{},
+				"structuredContent": map[string]any{
+					"windows": []map[string]any{
+						{"window_id": 100, "pid": 50, "app_name": "Preview", "title": "sample.png", "layer": 0, "z_index": 10, "is_on_screen": true, "bounds": map[string]any{"width": 900, "height": 700}},
+						{"window_id": 301, "pid": 50, "app_name": "Preview", "title": "Adjust Color", "layer": 3, "z_index": 20, "is_on_screen": true, "bounds": map[string]any{"width": 270, "height": 410}},
+					},
+				},
+			}
+			if enc.Encode(map[string]any{"id": req.ID, "result": reply}) != nil {
+				return
+			}
+		}
+	}()
+
+	cFocus := &cuaSession{
+		client:  client,
+		label:   "s",
+		started: true,
+		focus:   map[int]focusRecord{50: {window: 100, known: map[float64]bool{100: true}}},
+	}
+	// Before any input is stamped, pre-existing/unprompted Layer-3 panel does not hijack main window 100.
+	_, topBefore, err := cFocus.focusedWindow(t.Context(), 50.0)
+	if err != nil || topBefore == nil || topBefore.WindowID != 100 {
+		t.Fatalf("expected main window 100 before input, got top=%+v err=%v", topBefore, err)
+	}
+	// After stampInput(50), newly opened Layer-3 panel 301 IS surfaced.
+	cFocus.stampInput(50.0)
+	_, topAfter, err := cFocus.focusedWindow(t.Context(), 50.0)
+	if err != nil || topAfter == nil || topAfter.WindowID != 301 {
+		t.Fatalf("expected newly opened Layer-3 panel 301 after input, got top=%+v err=%v", topAfter, err)
+	}
+	// Once 301 is recorded in focus.known, it no longer hijacks window 100.
+	cFocus.focus[50].known[301] = true
+	_, topKnown, err := cFocus.focusedWindow(t.Context(), 50.0)
+	if err != nil || topKnown == nil || topKnown.WindowID != 100 {
+		t.Fatalf("expected already-known Layer-3 panel 301 not to hijack window 100, got top=%+v err=%v", topKnown, err)
+	}
+}
+
+func TestSetValueCoercesNumericAndBoolValuesToString(t *testing.T) {
+	c := &cuaSession{}
+	for _, tc := range []struct {
+		name string
+		raw  any
+		want any
+	}{
+		{"int-like float", float64(150), "150"},
+		{"decimal float", float64(0.75), "0.75"},
+		{"bool true", true, "true"},
+		{"bool false", false, "false"},
+		{"string unchanged", "already", "already"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := map[string]any{"pid": float64(42), "window_id": float64(7), "element_token": "s01:6", "value": tc.raw}
+			if _, _, err := c.prepareInput(t.Context(), "set_value", args, false, nil); err != nil {
+				t.Fatalf("prepareInput failed: %v", err)
+			}
+			if args["value"] != tc.want {
+				t.Fatalf("prepareInput coerced value = %#v (%T), want %#v", args["value"], args["value"], tc.want)
+			}
+		})
+	}
+}
+
+func TestMacUnresolvedAXScreenshotRegistrationOpenPanelAndOffscreenBringToFront(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS unresolved-AX, open-panel, and off-screen bring_to_front behavior is darwin-only")
+	}
+
+	// 1. isTruncatedMacSheetRead matches standalone truncated Open/Save panels by AX id.
+	openPanelTruncated := json.RawMessage(`{"content":[{"type":"text","text":"window_id=12729 pid=28317 elements=182 snapshot_id=s01\n- [0] AXWindow \"Open\" [id=open-panel actions=[raise]]"}],"structuredContent":{"truncated":true}}`)
+	savePanelTruncated := json.RawMessage(`{"content":[{"type":"text","text":"window_id=12730 pid=28317 elements=182 snapshot_id=s02\n- [0] AXWindow \"Save\" [id=save-panel actions=[raise]]"}],"structuredContent":{"truncated":true}}`)
+	plainDocTruncated := json.RawMessage(`{"content":[{"type":"text","text":"window_id=12731 pid=28317 elements=182 snapshot_id=s03\n- [0] AXWindow \"Notes\" [id=main-window actions=[raise]]"}],"structuredContent":{"truncated":true}}`)
+	if !isTruncatedMacSheetRead(openPanelTruncated) || !isTruncatedMacSheetRead(savePanelTruncated) {
+		t.Fatal("expected truncated standalone open-panel and save-panel reads to match isTruncatedMacSheetRead")
+	}
+	if isTruncatedMacSheetRead(plainDocTruncated) {
+		t.Fatal("ordinary truncated window must not match isTruncatedMacSheetRead")
+	}
+
+	// 2. Live driver pipe verifying:
+	//    (a) explicit include_screenshot:true read hitting ax_window_unresolved registers pixel frame via include_accessibility_tree:false (no display_only)
+	//    (b) needsFocus returns true for pixel clicks on ax_window_unresolved windows
+	//    (c) click refused with off_space_or_ax_unresolved escalates to foreground when on-screen and holdsFocus
+	//    (d) resolveWindowID skips off-screen windows so bring_to_front({pid}) never injects an off-screen window_id
+	//    (e) finishInput emits structured _meta.window_offscreen:true for known off-screen windows
+	clientEnd, driverEnd := net.Pipe()
+	client := &mcpClient{stdin: clientEnd, stdout: clientEnd, done: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
+	go client.read()
+	t.Cleanup(func() { _ = driverEnd.Close(); _ = clientEnd.Close(); <-client.done })
+
+	type rec struct {
+		name string
+		args map[string]any
+	}
+	var mu sync.Mutex
+	var calls []rec
+	allOffscreen := false
+	axResolved := false
+	go func() {
+		dec, enc := json.NewDecoder(driverEnd), json.NewEncoder(driverEnd)
+		for {
+			var req struct {
+				ID     uint64
+				Params struct {
+					Name      string         `json:"name"`
+					Arguments map[string]any `json:"arguments"`
+				} `json:"params"`
+			}
+			if dec.Decode(&req) != nil {
+				return
+			}
+			mu.Lock()
+			calls = append(calls, rec{name: req.Params.Name, args: maps.Clone(req.Params.Arguments)})
+			off := allOffscreen
+			resolved := axResolved
+			mu.Unlock()
+			var reply any
+			switch req.Params.Name {
+			case "get_window_state":
+				if req.Params.Arguments["include_accessibility_tree"] == false {
+					reply = map[string]any{
+						"content": []map[string]string{
+							{"type": "image", "mimeType": "image/png", "data": visualFixturePNG},
+							{"type": "text", "text": "window_id=13033 pid=42 size=288x124"},
+						},
+						"structuredContent": map[string]any{
+							"window_bounds": map[string]any{"x": 100, "y": 100, "width": 288, "height": 124},
+						},
+					}
+				} else if resolved {
+					reply = map[string]any{
+						"content":           []map[string]string{{"type": "text", "text": "window_id=13033 pid=42 elements=2 snapshot_id=s05\n- [0] AXWindow \"Go to Date\""}},
+						"structuredContent": map[string]any{"snapshot_id": "s05"},
+					}
+				} else {
+					reply = map[string]any{
+						"content": []map[string]string{
+							{"type": "image", "mimeType": "image/png", "data": visualFixturePNG},
+							{"type": "text", "text": "window_id=13033 pid=42 size=288x124 elements=0"},
+						},
+						"structuredContent": map[string]any{"degraded_reason": "ax_window_unresolved"},
+					}
+				}
+			case "list_windows":
+				if off {
+					reply = map[string]any{
+						"content": []any{},
+						"structuredContent": map[string]any{
+							"windows": []map[string]any{
+								{"window_id": 12802, "pid": 42, "app_name": "TextEdit", "title": "Open", "layer": 0, "is_on_screen": false, "z_index": 10},
+							},
+						},
+					}
+				} else {
+					reply = map[string]any{
+						"content": []any{},
+						"structuredContent": map[string]any{
+							"windows": []map[string]any{
+								{"window_id": 13033, "pid": 42, "app_name": "Calendar", "title": "", "layer": 0, "is_on_screen": true, "z_index": 406},
+							},
+						},
+					}
+				}
+			case "click":
+				if req.Params.Arguments["delivery_mode"] != "foreground" {
+					reply = map[string]any{
+						"isError":           true,
+						"content":           []map[string]string{{"type": "text", "text": "window 13033 is not among AXWindows"}},
+						"structuredContent": map[string]any{"code": "off_space_or_ax_unresolved", "effect": "refused"},
+					}
+				} else {
+					reply = map[string]any{
+						"content": []map[string]string{{"type": "text", "text": "Clicked unresolved window in foreground"}},
+					}
+				}
+			default:
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "ok"}}}
+			}
+			if enc.Encode(map[string]any{"id": req.ID, "result": reply}) != nil {
+				return
+			}
+		}
+	}()
+
+	origPanels := modalPanels
+	modalPanels = func(context.Context, int) ([]modalPanel, error) { return nil, nil }
+	t.Cleanup(func() { modalPanels = origPanels })
+
+	selfPID := os.Getpid()
+	c := &cuaSession{
+		op:           &operation{manager: &Manager{}},
+		client:       client,
+		label:        "s",
+		started:      true,
+		desktopCheck: func() error { return nil },
+	}
+	stubFront(t, 42)
+
+	// (a) Explicit include_screenshot:true read on ax_window_unresolved triggers screenshot-only registration read.
+	initial := json.RawMessage(`{"content":[{"type":"image","mimeType":"image/png","data":"` + visualFixturePNG + `"},{"type":"text","text":"window_id=13033 pid=42 size=288x124 elements=0"}],"structuredContent":{"degraded_reason":"ax_window_unresolved"}}`)
+	readArgs := map[string]any{"pid": 42.0, "window_id": 13033.0, "include_screenshot": true, "session": "s"}
+	regResult, err := c.rereadWindow(t.Context(), "get_window_state", readArgs, initial, nil, nil, nil, false)
+	if err != nil || failed(regResult) || !strings.Contains(string(regResult), "window_id=13033 pid=42 size=288x124") {
+		t.Fatalf("expected screenshot-only registration result, res=%s err=%v", regResult, err)
+	}
+	if !c.isWindowAXUnresolved(13033.0) {
+		t.Fatal("expected window 13033 to be tracked as axUnresolved")
+	}
+	mu.Lock()
+	if len(calls) != 1 || calls[0].name != "get_window_state" || calls[0].args["include_accessibility_tree"] != false || calls[0].args["display_only"] != nil {
+		mu.Unlock()
+		t.Fatalf("expected single screenshot-only registration call without display_only, got %+v", calls)
+	}
+	calls = nil
+	mu.Unlock()
+
+	// (b) needsFocus returns true for pixel clicks on axUnresolved window 13033, false for unrelated window 999.
+	if !c.needsFocus(t.Context(), "click", json.RawMessage(fmt.Sprintf(`{"pid":%d,"window_id":13033,"x":100,"y":55}`, selfPID))) {
+		t.Fatal("expected needsFocus=true for pixel click on axUnresolved window 13033")
+	}
+	if c.needsFocus(t.Context(), "click", json.RawMessage(fmt.Sprintf(`{"pid":%d,"window_id":999,"x":100,"y":55}`, selfPID))) {
+		t.Fatal("expected needsFocus=false for pixel click on normal window 999")
+	}
+
+	// (c) Background click refused with off_space_or_ax_unresolved escalates to foreground when on-screen and holding focus.
+	focusedCtx := context.WithValue(t.Context(), focusHeld{}, true)
+	clickRes, activated, _, clickErr := c.sendInputDetailed(focusedCtx, "click", map[string]any{"pid": 42.0, "window_id": 13033.0, "x": 100.0, "y": 55.0, "session": "s"}, false, false)
+	if clickErr != nil || failed(clickRes) || !activated || !strings.Contains(string(clickRes), "Clicked unresolved window in foreground") {
+		t.Fatalf("expected foreground escalation on off_space_or_ax_unresolved, activated=%v res=%s err=%v", activated, clickRes, clickErr)
+	}
+	// Known off-screen window must NOT escalate to foreground.
+	c.recordOffscreenWindows(map[uint32]bool{13033: true})
+	offClickRes, offActivated, _, offClickErr := c.sendInputDetailed(focusedCtx, "click", map[string]any{"pid": 42.0, "window_id": 13033.0, "x": 100.0, "y": 55.0, "session": "s"}, false, false)
+	if offClickErr != nil || !failed(offClickRes) || offActivated {
+		t.Fatalf("off-screen window must not escalate to foreground: activated=%v res=%s err=%v", offActivated, offClickRes, offClickErr)
+	}
+
+	// (e) finishInput emits structured _meta.window_offscreen=true alongside warning note.
+	finOut, finErr := c.finishInput(t.Context(), "get_window_state", map[string]any{"pid": 42.0, "window_id": 13033.0, "include_accessibility_tree": false}, false, false, "", regResult, nil)
+	if finErr != nil || !strings.Contains(string(finOut), `"window_offscreen":true`) {
+		t.Fatalf("expected _meta.window_offscreen:true on off-screen window read, got %s err=%v", finOut, finErr)
+	}
+	c.recordOffscreenWindows(map[uint32]bool{13033: false})
+
+	// Once AX resolves on a subsequent read, axUnresolved is cleared.
+	mu.Lock()
+	axResolved = true
+	mu.Unlock()
+	cleanRes := json.RawMessage(`{"content":[{"type":"text","text":"window_id=13033 pid=42 elements=2 snapshot_id=s05"}],"structuredContent":{"snapshot_id":"s05"}}`)
+	if _, err := c.rereadWindow(t.Context(), "get_window_state", map[string]any{"pid": 42.0, "window_id": 13033.0, "session": "s"}, cleanRes, nil, nil, nil, false); err != nil {
+		t.Fatalf("rereadWindow clean failed: %v", err)
+	}
+	if c.isWindowAXUnresolved(13033.0) {
+		t.Fatal("expected axUnresolved to clear after resolved AX read")
+	}
+
+	// (d) resolveWindowID omits off-screen window_id so bring_to_front({pid}) never injects an off-screen ghost window.
+	mu.Lock()
+	allOffscreen = true
+	mu.Unlock()
+	c.named = map[int]float64{42: 12802}
+	if wid, ok := c.resolveWindowID(t.Context(), 42.0, true); ok || wid != 0 {
+		t.Fatalf("resolveWindowID must not inject off-screen window_id, got wid=%v ok=%v", wid, ok)
+	}
+}
+
+func TestMacOverlayPanelInvokeMenuAndBatchEscalationRegressions(t *testing.T) {
+	// 1. Cross-platform: isOverlayEditableRow matches ONLY confirmed inline
+	//    overlay editors (ShrinkToFit Text Field) and rejects ordinary text fields
+	//    or quoted values mentioning the identifier.
+	if !isOverlayEditableRow(`AXTextField = "draft" [id=ShrinkToFit Text Field]`) {
+		t.Fatal("expected ShrinkToFit Text Field to match isOverlayEditableRow")
+	}
+	if !isOverlayEditableRow(`AXTextField = "draft" [id="ShrinkToFit Text Field" focused]`) {
+		t.Fatal("expected quoted id=ShrinkToFit Text Field to match isOverlayEditableRow")
+	}
+	for _, ordinary := range []string{
+		`AXTextField "Search" [id=search-box]`,
+		`AXTextArea "Body"`,
+		`AXTextField = "id=ShrinkToFit Text Field" [id=ordinary]`,
+	} {
+		if isOverlayEditableRow(ordinary) {
+			t.Fatalf("ordinary editable row %q must NOT match isOverlayEditableRow", ordinary)
+		}
+	}
+
+	// 2. Cross-platform: isTruncatedMacSheetRead ignores document text mentioning
+	//    AXSheet / id=open-panel / id=save-panel while matching structured sheets/panels.
+	spoofDoc := json.RawMessage(`{"content":[{"type":"text","text":"window_id=9 pid=42 snapshot_id=s1\n- [0] AXWindow \"Docs\"\n  - [1] AXStaticText = \"AXSheet id=open-panel id=save-panel\""}],"structuredContent":{"truncated":true}}`)
+	if isTruncatedMacSheetRead(spoofDoc) {
+		t.Fatal("document text mentioning AXSheet/open-panel must NOT match isTruncatedMacSheetRead")
+	}
+	realSheet := json.RawMessage(`{"structuredContent":{"truncated":true,"elements":[{"element_index":0,"role":"AXWindow"},{"element_index":4,"role":"AXSheet"}]}}`)
+	if !isTruncatedMacSheetRead(realSheet) {
+		t.Fatal("structured AXSheet element must match isTruncatedMacSheetRead")
+	}
+
+	// 3. Cross-platform: guardedScript includes invoke_menu in keyOps and inputOps.
+	scriptSrc := guardedScript("cua.call('invoke_menu', {pid:1})", "", 0, 42, 0)
+	if !strings.Contains(scriptSrc, "invoke_menu: true") ||
+		!strings.Contains(scriptSrc, "keyOps = {__proto__: null, hotkey: true, type_text: true, press_key: true, invoke_menu: true}") ||
+		!strings.Contains(scriptSrc, "move_cursor: true, invoke_menu: true}") {
+		t.Fatal("guardedScript must include invoke_menu in both keyOps and inputOps")
+	}
+
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	shortenForTest(t, &windowViewDelay, 0)
+	shortenForTest(t, &windowQuickViewDelay, 0)
+	origPanels := modalPanels
+	origActivate := activateAppPID
+	t.Cleanup(func() {
+		modalPanels = origPanels
+		activateAppPID = origActivate
+	})
+
+	// 4. pickFocusedWindow surfaces a new layer-3 panel ONCE (updating panelKnown),
+	//    does NOT hijack a newly opened layer-0 document, and rereadWindow never
+	//    writes a layer-3 panel into c.focus[pid].window.
+	opaque := 1.0
+	modalPanels = func(context.Context, int) ([]modalPanel, error) {
+		return []modalPanel{
+			{WindowID: 301, PID: 50, AppName: "Preview", Title: "Adjust Color", Layer: floatingPanelLayer, Width: 270, Height: 410, Alpha: &opaque},
+		}, nil
+	}
+	clientEnd, driverEnd := net.Pipe()
+	client := &mcpClient{stdin: clientEnd, stdout: clientEnd, done: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
+	go client.read()
+	t.Cleanup(func() { _ = driverEnd.Close(); _ = clientEnd.Close(); <-client.done })
+	var docOpened atomic.Bool
+	go func() {
+		dec, enc := json.NewDecoder(driverEnd), json.NewEncoder(driverEnd)
+		for {
+			var req struct {
+				ID     uint64
+				Params struct {
+					Name      string         `json:"name"`
+					Arguments map[string]any `json:"arguments"`
+				} `json:"params"`
+			}
+			if dec.Decode(&req) != nil {
+				return
+			}
+			wins := []map[string]any{
+				{"window_id": 100, "pid": 50, "app_name": "Preview", "title": "sample.png", "layer": 0, "z_index": 10, "is_on_screen": true, "bounds": map[string]any{"width": 900, "height": 700}},
+			}
+			if docOpened.Load() {
+				wins = append(wins, map[string]any{
+					"window_id": 102, "pid": 50, "app_name": "Preview", "title": "new.png", "layer": 0, "z_index": 20, "is_on_screen": true, "bounds": map[string]any{"width": 900, "height": 700},
+				})
+			}
+			_ = enc.Encode(map[string]any{"id": req.ID, "result": map[string]any{"content": []any{}, "structuredContent": map[string]any{"windows": wins}}})
+		}
+	}()
+	cPanel := &cuaSession{
+		client:     client,
+		label:      "s",
+		started:    true,
+		focus:      map[int]focusRecord{50: {window: 100, known: map[float64]bool{100: true}}},
+		panelKnown: map[int]map[float64]bool{50: {}},
+		input:      map[int]time.Time{50: time.Now().Add(-time.Second)},
+	}
+	args1 := map[string]any{"pid": 50.0, "session": "s"}
+	owner1, picked1, _, err1 := cPanel.pickFocusedWindow(t.Context(), "get_window_state", args1)
+	if err1 != nil || args1["window_id"] != 301.0 || !cPanel.panelKnown[50][301] {
+		t.Fatalf("expected first pickFocusedWindow to surface panel 301 and record panelKnown, args=%v panelKnown=%v err=%v", args1, cPanel.panelKnown, err1)
+	}
+	// rereadWindow on picked layer-3 panel 301 must NOT overwrite c.focus[50].window.
+	panelRead := json.RawMessage(`{"content":[{"type":"text","text":"window_id=301 pid=50 snapshot_id=s1"}],"structuredContent":{"snapshot_id":"s1"}}`)
+	if _, err := cPanel.rereadWindow(t.Context(), "get_window_state", args1, panelRead, nil, owner1, picked1, false); err != nil {
+		t.Fatal(err)
+	}
+	if cPanel.focus[50].window != 100 {
+		t.Fatalf("rereadWindow must not overwrite c.focus[50].window with layer-3 panel, got %v", cPanel.focus[50].window)
+	}
+	// Second pickFocusedWindow returns main window 100 (not stuck hijacked to panel 301).
+	args2 := map[string]any{"pid": 50.0, "session": "s"}
+	if _, _, _, err := cPanel.pickFocusedWindow(t.Context(), "get_window_state", args2); err != nil || args2["window_id"] != 100.0 {
+		t.Fatalf("expected second pickFocusedWindow to return main window 100, args=%v err=%v", args2, err)
+	}
+	// When a new layer-0 document (102) opens even with an unknown panel, layer-0 doc wins.
+	cPanel.panelKnown[50] = map[float64]bool{}
+	docOpened.Store(true)
+	args3 := map[string]any{"pid": 50.0, "session": "s"}
+	if _, _, _, err := cPanel.pickFocusedWindow(t.Context(), "get_window_state", args3); err != nil || args3["window_id"] != 102.0 {
+		t.Fatalf("new layer-0 document 102 must win over unknown layer-3 panel, args=%v err=%v", args3, err)
+	}
+
+	// 5. Windowless invoke_menu({pid, path: ["File", "New"]}) resolves window_id
+	//    once and succeeds via focusApp(window == nil), AND runActions pixel click
+	//    escalating on off_space_or_ax_unresolved skips restoreFocusIfStolen.
+	var restored []int
+	activateAppPID = func(_ context.Context, pid int) { restored = append(restored, pid) }
+	var listCount atomic.Int32
+	clientEnd2, driverEnd2 := net.Pipe()
+	client2 := &mcpClient{stdin: clientEnd2, stdout: clientEnd2, done: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
+	go client2.read()
+	t.Cleanup(func() { _ = driverEnd2.Close(); _ = clientEnd2.Close(); <-client2.done })
+	var mode atomic.Value
+	mode.Store("windowless_menu")
+	go func() {
+		dec, enc := json.NewDecoder(driverEnd2), json.NewEncoder(driverEnd2)
+		invokeCalls := 0
+		for {
+			var req struct {
+				ID     uint64
+				Params struct {
+					Name      string         `json:"name"`
+					Arguments map[string]any `json:"arguments"`
+				} `json:"params"`
+			}
+			if dec.Decode(&req) != nil {
+				return
+			}
+			var reply any
+			switch req.Params.Name {
+			case "list_windows":
+				listCount.Add(1)
+				if mode.Load() == "windowless_menu" {
+					reply = map[string]any{"content": []any{}, "structuredContent": map[string]any{"windows": []any{}}}
+				} else {
+					reply = map[string]any{"content": []any{}, "structuredContent": map[string]any{"windows": []map[string]any{
+						{"window_id": 7, "pid": 42, "app_name": "Preview", "title": "Popover", "layer": 0, "is_on_screen": true, "z_index": 10},
+					}}}
+				}
+			case "invoke_menu":
+				invokeCalls++
+				if invokeCalls == 1 {
+					reply = map[string]any{"isError": true, "content": []map[string]string{{"type": "text", "text": "invoke_menu does not activate a background app"}}, "structuredContent": map[string]any{"code": "background_unavailable", "effect": "refused"}}
+				} else {
+					reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "Invoked File > New"}}}
+				}
+			case "click":
+				if req.Params.Arguments["delivery_mode"] != "foreground" {
+					reply = map[string]any{"isError": true, "content": []map[string]string{{"type": "text", "text": "Background input refused (off_space_or_ax_unresolved)"}}, "structuredContent": map[string]any{"code": "off_space_or_ax_unresolved", "effect": "refused"}}
+				} else {
+					reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "Clicked popover in foreground"}}}
+				}
+			default:
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "window_id=7 pid=42 snapshot_id=s2"}}}
+			}
+			if enc.Encode(map[string]any{"id": req.ID, "result": reply}) != nil {
+				return
+			}
+		}
+	}()
+	journal, err := openJournal(filepath.Join(t.TempDir(), "mac-review-journal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2 := &cuaSession{
+		op:           &operation{manager: &Manager{journal: journal}},
+		client:       client2,
+		label:        "s",
+		started:      true,
+		permitted:    true,
+		snapshots:    newSnapshotRows(new(atomic.Uint64)),
+		desktopCheck: func() error { return nil },
+	}
+	stubFront(t, 42)
+	focusedCtx := context.WithValue(t.Context(), focusHeld{}, true)
+	menuRes, menuErr := c2.call(focusedCtx, "invoke_menu", json.RawMessage(`{"pid":42,"path":["File","New"]}`))
+	if menuErr != nil || failed(menuRes) || !strings.Contains(string(menuRes), "Invoked File") {
+		t.Fatalf("windowless invoke_menu foreground retry failed: res=%s err=%v", menuRes, menuErr)
+	}
+	if listCount.Load() > 2 {
+		t.Fatalf("windowless invoke_menu issued redundant list_windows calls: %d", listCount.Load())
+	}
+
+	// Pixel click in run_actions where axUnresolved was false (e.g. screenshot-only):
+	// escalates to foreground and MUST skip deferred restoreFocusIfStolen.
+	mode.Store("batch_escalate")
+	restored = nil
+	stubFront(t, 100, 42, 42, 42)
+	batchRes, batchErr := c2.call(focusedCtx, "run_actions", json.RawMessage(`{"actions":[{"tool":"click","pid":42,"window_id":7,"x":40,"y":50}]}`))
+	if batchErr != nil || failed(batchRes) {
+		t.Fatalf("expected escalated pixel click batch to succeed, res=%s err=%v", batchRes, batchErr)
+	}
+	if len(restored) != 0 {
+		t.Fatalf("escalated run_actions pixel click must NOT call restoreFocusIfStolen, restored=%v", restored)
+	}
+
+	// Role/name set_value without explicit window_id auto-fills window_id via
+	// prepareInput -> locate; namedWindow must flip true so finishInput runs
+	// withWindowState readback and surfaces updated window state.
+	c3ClientEnd, c3Server := net.Pipe()
+	c3Client := &mcpClient{stdin: c3ClientEnd, stdout: c3ClientEnd, done: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
+	go c3Client.read()
+	t.Cleanup(func() { _ = c3Server.Close(); _ = c3ClientEnd.Close(); <-c3Client.done })
+	var stateReadCount atomic.Int32
+	var listMode atomic.Value
+	listMode.Store("single")
+	go func() {
+		dec := json.NewDecoder(c3Server)
+		enc := json.NewEncoder(c3Server)
+		for {
+			var req struct {
+				ID     any `json:"id"`
+				Params struct {
+					Name      string         `json:"name"`
+					Arguments map[string]any `json:"arguments"`
+				} `json:"params"`
+			}
+			if dec.Decode(&req) != nil {
+				return
+			}
+			var reply any
+			switch req.Params.Name {
+			case "list_windows":
+				switch listMode.Load() {
+				case "panel_only":
+					reply = map[string]any{"structuredContent": map[string]any{"windows": []map[string]any{
+						{"pid": 42, "window_id": 7, "title": "Doc", "is_on_screen": true, "z_index": 10, "layer": 0},
+						{"pid": 42, "window_id": 99, "title": "Inspector", "is_on_screen": true, "z_index": 90, "layer": 3, "bounds": map[string]any{"width": 320, "height": 420}},
+					}}}
+				case "panel_and_sheet":
+					reply = map[string]any{"structuredContent": map[string]any{"windows": []map[string]any{
+						{"pid": 42, "window_id": 7, "title": "Doc", "is_on_screen": true, "z_index": 10, "layer": 0},
+						{"pid": 42, "window_id": 99, "title": "Inspector", "is_on_screen": true, "z_index": 90, "layer": 3, "bounds": map[string]any{"width": 320, "height": 420}},
+						{"pid": 42, "window_id": 8, "title": "Save", "is_on_screen": true, "z_index": 20, "layer": 0},
+					}}}
+				case "panel_and_modal":
+					reply = map[string]any{"structuredContent": map[string]any{"windows": []map[string]any{
+						{"pid": 42, "window_id": 7, "title": "Doc", "is_on_screen": true, "z_index": 10, "layer": 0},
+						{"pid": 42, "window_id": 99, "title": "Inspector", "is_on_screen": true, "z_index": 90, "layer": 3, "bounds": map[string]any{"width": 320, "height": 420}},
+						{"pid": 42, "window_id": 30, "title": "Confirm", "is_on_screen": true, "z_index": 50, "layer": 8, "bounds": map[string]any{"width": 500, "height": 400}},
+					}}}
+				default:
+					reply = map[string]any{"structuredContent": map[string]any{"windows": []map[string]any{
+						{"pid": 42, "window_id": 7, "title": "Doc", "is_on_screen": true, "z_index": 10, "layer": 0},
+					}}}
+				}
+			case "get_window_state":
+				n := stateReadCount.Add(1)
+				if wid, _ := req.Params.Arguments["window_id"].(float64); wid == 99 {
+					reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "window_id=99 pid=42 snapshot_id=s9\n- [1] AXStaticText \"Inspector\""}}}
+				} else if wid == 30 {
+					reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "window_id=30 pid=42 snapshot_id=s10\n- [1] AXButton \"Confirm\""}}}
+				} else if req.Params.Arguments["tree_format"] == "elements" {
+					reply = map[string]any{"structuredContent": map[string]any{
+						"elements": []map[string]any{
+							{"element_token": "s1:1", "role": "AXTextField", "label": "Search"},
+						},
+					}}
+				} else if n == 1 {
+					reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "window_id=7 pid=42 snapshot_id=s1\n- [1] AXTextField \"Search\" val=\"old\""}}}
+				} else {
+					reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "window_id=7 pid=42 snapshot_id=s2\n- [1] AXTextField \"Search\" val=\"old\""}}}
+				}
+			case "set_value":
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "set_value ok"}}}
+			default:
+				reply = map[string]any{"content": []map[string]string{{"type": "text", "text": "ok"}}}
+			}
+			if enc.Encode(map[string]any{"id": req.ID, "result": reply}) != nil {
+				return
+			}
+		}
+	}()
+	c3 := &cuaSession{
+		op:           &operation{manager: &Manager{journal: journal}},
+		client:       c3Client,
+		label:        "s3",
+		started:      true,
+		permitted:    true,
+		snapshots:    newSnapshotRows(new(atomic.Uint64)),
+		desktopCheck: func() error { return nil },
+	}
+	stubFront(t, 42)
+	svRes, svErr := c3.call(focusedCtx, "set_value", json.RawMessage(`{"pid":42,"role":"AXTextField","name":"Search","value":"needle"}`))
+	if svErr != nil || failed(svRes) {
+		t.Fatalf("role/name set_value without window_id failed: res=%s err=%v", svRes, svErr)
+	}
+	if stateReadCount.Load() < 2 || !strings.Contains(string(svRes), "snapshot_id=s2") {
+		t.Fatalf("expected post-action withWindowState readback after locate-filled window_id, reads=%d res=%s", stateReadCount.Load(), svRes)
+	}
+
+	// Layer-3 floating panel surfaced via rereadWindow must be recorded as known
+	// without replacing layer-0 baseline, so a second read returns layer-0 window 7;
+	// and when both an unseen layer-0 window and unseen layer-3 panel appear, layer-0 wins.
+	c3.record(42, 7, []listedWindow{{PID: 42, WindowID: 7, Title: "Doc", IsOnScreen: true, ZIndex: 10, Layer: 0}})
+	c3.snapshots.sent("click")
+	listMode.Store("panel_only")
+	firstRead, err := c3.call(t.Context(), "get_window_state", json.RawMessage(`{"pid":42}`))
+	if err != nil || !strings.Contains(string(firstRead), "window_id=99") {
+		t.Fatalf("expected newly opened layer-3 panel 99 to surface once, res=%s err=%v", firstRead, err)
+	}
+	c3.mu.Lock()
+	recAfterPanel := c3.focus[42]
+	c3.mu.Unlock()
+	if recAfterPanel.window != 7 || !recAfterPanel.known[99] {
+		t.Fatalf("expected focus[42] to preserve baseline window 7 and mark panel 99 known, got %+v", recAfterPanel)
+	}
+	secondRead, err := c3.call(t.Context(), "get_window_state", json.RawMessage(`{"pid":42}`))
+	if err != nil || !strings.Contains(string(secondRead), "window_id=7") {
+		t.Fatalf("expected subsequent read to return to baseline window 7 instead of re-picking panel 99, res=%s err=%v", secondRead, err)
+	}
+	c3.record(42, 7, []listedWindow{{PID: 42, WindowID: 7, Title: "Doc", IsOnScreen: true, ZIndex: 10, Layer: 0}})
+	listMode.Store("panel_and_sheet")
+	_, pickedWin, err := c3.focusedWindow(t.Context(), float64(42))
+	if err != nil || pickedWin == nil || pickedWin.WindowID != 8 {
+		t.Fatalf("expected unseen layer-0 window 8 to win over unseen layer-3 panel 99, got %+v err=%v", pickedWin, err)
+	}
+	// Layer-8 modal dialog (30) must beat an unseen layer-3 floating panel (99)
+	// and remain recorded as c.focus[42].window across consecutive reads.
+	c3.record(42, 7, []listedWindow{{PID: 42, WindowID: 7, Title: "Doc", IsOnScreen: true, ZIndex: 10, Layer: 0}})
+	listMode.Store("panel_and_modal")
+	modalRead1, err := c3.call(t.Context(), "get_window_state", json.RawMessage(`{"pid":42}`))
+	if err != nil || !strings.Contains(string(modalRead1), "window_id=30") {
+		t.Fatalf("expected layer-8 modal 30 to beat layer-3 panel 99, res=%s err=%v", modalRead1, err)
+	}
+	c3.mu.Lock()
+	recAfterModal := c3.focus[42]
+	c3.mu.Unlock()
+	if recAfterModal.window != 30 {
+		t.Fatalf("expected layer-8 modal 30 recorded as focus[42].window, got %+v", recAfterModal)
+	}
+	modalRead2, err := c3.call(t.Context(), "get_window_state", json.RawMessage(`{"pid":42}`))
+	if err != nil || !strings.Contains(string(modalRead2), "window_id=30") {
+		t.Fatalf("expected layer-8 modal 30 to stay active on subsequent read, res=%s err=%v", modalRead2, err)
 	}
 }

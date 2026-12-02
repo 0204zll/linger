@@ -2714,6 +2714,191 @@ return { notesPid: notes.pid, notepadPid: notepad.pid, routingPid: routing.pid, 
 			t.Fatalf("expected real Linux error to propagate without fallback, got %v (calls=%v)", err, *calls4)
 		}
 	})
+
+	t.Run("invokeMenu and invoke_menu on view window and app handle", func(t *testing.T) {
+		var calls []string
+		r := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+			calls = append(calls, c.Method+":"+string(c.Arguments))
+			switch c.Method {
+			case "list_windows":
+				return json.RawMessage(`{"structuredContent":{"windows":[{"pid":55,"window_id":90,"app_name":"TextEdit","title":"Doc.txt","is_on_screen":true}]}}`), nil
+			case "get_window_state":
+				var args map[string]any
+				_ = json.Unmarshal(c.Arguments, &args)
+				wid := int(args["window_id"].(float64))
+				if wid == 91 {
+					return json.RawMessage(`{"content":[{"type":"text","text":"window_id=91 pid=55 snapshot_id=s30\n- [1] AXButton \"Save\""}]}`), nil
+				}
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=90 pid=55 snapshot_id=s10\n- [1] AXTextArea [id=First Text View]"}]}`), nil
+			case "invoke_menu":
+				var args struct {
+					Path []string `json:"path"`
+				}
+				_ = json.Unmarshal(c.Arguments, &args)
+				if len(args.Path) >= 2 && args.Path[1] == "Save" {
+					return json.RawMessage(`{"_meta":{"modal_window_ids":[91]},"content":[{"type":"text","text":"window_id=90 pid=55 snapshot_id=s20\n- [1] AXTextArea [id=First Text View]"}]}`), nil
+				}
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=90 pid=55 snapshot_id=s11\n- [2] AXTextField \"Find\""}]}`), nil
+			default:
+				return nil, errors.New("unexpected call: " + c.Method)
+			}
+		}, Limits{})
+
+		res := execute(t, r, `
+const app = await ui.app("TextEdit");
+let v = await app.invokeMenu(["Edit", "Find", "Find and Replace"]);
+const foundBar = v.text.includes("Find");
+v = await v.invoke_menu({path: ["File", "New"]});
+let badErr = "";
+try { await v.invokeMenu([]); } catch (e) { badErr = e.message; }
+await app.invoke_menu("File", "Save");
+const sheet = await app.observe();
+return { foundBar, badErr, sheetWid: app.window_id, hasSave: sheet.text.includes("Save") };
+`)
+		if !strings.Contains(string(res.Value), `"foundBar":true`) ||
+			!strings.Contains(string(res.Value), `invokeMenu requires a non-empty array`) ||
+			!strings.Contains(string(res.Value), `"sheetWid":91`) ||
+			!strings.Contains(string(res.Value), `"hasSave":true`) {
+			t.Fatalf("unexpected invokeMenu result: %s (calls=%v)", res.Value, calls)
+		}
+		joined := strings.Join(calls, "\n")
+		for _, want := range []string{
+			`invoke_menu:{"pid":55,"window_id":90,"path":["Edit","Find","Find and Replace"]}`,
+			`invoke_menu:{"pid":55,"window_id":90,"path":["File","New"]}`,
+			`invoke_menu:{"pid":55,"window_id":90,"path":["File","Save"]}`,
+		} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("missing invoke_menu call %s in:\n%s", want, joined)
+			}
+		}
+
+		// First-call app.invokeMenu opening a modal must NEVER replay invoke_menu on the new modal window.
+		if err := r.Reset(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		calls = nil
+		resFresh := execute(t, r, `
+const app = await ui.app("TextEdit");
+await app.invokeMenu(["File", "Save"]);
+const sheet = await app.observe();
+return { sheetWid: app.window_id, hasSave: sheet.text.includes("Save") };
+`)
+		if !strings.Contains(string(resFresh.Value), `"sheetWid":91`) || !strings.Contains(string(resFresh.Value), `"hasSave":true`) {
+			t.Fatalf("unexpected fresh invokeMenu modal result: %s (calls=%v)", resFresh.Value, calls)
+		}
+		invokeCount := 0
+		for _, call := range calls {
+			if strings.HasPrefix(call, "invoke_menu:") {
+				invokeCount++
+				if strings.Contains(call, `"window_id":91`) {
+					t.Fatalf("invokeMenu replayed mutating menu call on newly opened modal 91: %v", calls)
+				}
+			}
+		}
+		if invokeCount != 1 {
+			t.Fatalf("expected exactly 1 invoke_menu call on fresh app.invokeMenu, got %d (%v)", invokeCount, calls)
+		}
+
+		// Non-macOS platforms fail fast on invokeMenu without calling unavailable MCP methods.
+		for _, goos := range []string{"windows", "linux"} {
+			var nonMacCalls []string
+			nr := nodeRuntimeForPlatform(t, goos, func(_ context.Context, c Call) (json.RawMessage, error) {
+				nonMacCalls = append(nonMacCalls, c.Method)
+				switch c.Method {
+				case "list_windows":
+					return json.RawMessage(`{"structuredContent":{"windows":[{"pid":55,"window_id":90,"app_name":"Notepad","title":"Doc.txt","is_on_screen":true}]}}`), nil
+				case "get_window_state":
+					return json.RawMessage(`{"content":[{"type":"text","text":"window_id=90 pid=55 snapshot_id=s10\n- [1] Edit \"Editor\""}]}`), nil
+				default:
+					return nil, errors.New("unexpected call: " + c.Method)
+				}
+			}, Limits{})
+			out := execute(t, nr, `
+const app = await ui.app("Notepad");
+let appErr = "", winErr = "", viewErr = "";
+try { await app.invokeMenu(["File", "Save"]); } catch (e) { appErr = e.message; }
+try { await ui.window(55, 90).invokeMenu(["File", "Save"]); } catch (e) { winErr = e.message; }
+const v = await app.observe();
+try { await v.invokeMenu(["File", "Save"]); } catch (e) { viewErr = e.message; }
+return { appErr, winErr, viewErr };
+`)
+			for _, field := range []string{`"appErr":"invokeMenu is only supported on macOS`, `"winErr":"invokeMenu is only supported on macOS`, `"viewErr":"invokeMenu is only supported on macOS`} {
+				if !strings.Contains(string(out.Value), field) {
+					t.Fatalf("%s: expected explicit unsupported invokeMenu error %s, got %s", goos, field, out.Value)
+				}
+			}
+			for _, m := range nonMacCalls {
+				if m == "invoke_menu" {
+					t.Fatalf("%s: invokeMenu must not probe unavailable invoke_menu MCP method: %v", goos, nonMacCalls)
+				}
+			}
+			_, hintErr := nr.Exec(t.Context(), t.Context(), `const v = await ui.window(55, 90).observe(); await v.press_key("a");`)
+			if hintErr == nil || strings.Contains(hintErr.Error(), "v.invokeMenu") {
+				t.Fatalf("%s: annotateGuestError must not suggest v.invokeMenu on non-macOS, got %v", goos, hintErr)
+			}
+		}
+
+		// Cached handle on macOS must verify live window before dispatching invokeMenu
+		// (recovering from off-screen windows and app restarts without sending to stale targets).
+		var stage string
+		var cacheCalls []string
+		cr := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+			cacheCalls = append(cacheCalls, c.Method+":"+string(c.Arguments))
+			switch c.Method {
+			case "list_windows":
+				var args map[string]any
+				_ = json.Unmarshal(c.Arguments, &args)
+				pidVal, _ := args["pid"].(float64)
+				switch stage {
+				case "seed":
+					return json.RawMessage(`{"structuredContent":{"windows":[{"pid":55,"window_id":90,"app_name":"TextEdit","title":"Doc.txt","is_on_screen":true}]}}`), nil
+				case "offscreen":
+					return json.RawMessage(`{"structuredContent":{"windows":[{"pid":55,"window_id":90,"app_name":"TextEdit","title":"Old.txt","is_on_screen":false},{"pid":55,"window_id":95,"app_name":"TextEdit","title":"Live.txt","is_on_screen":true}]}}`), nil
+				case "restarted":
+					if int(pidVal) == 55 {
+						return json.RawMessage(`{"structuredContent":{"windows":[]}}`), nil
+					}
+					return json.RawMessage(`{"structuredContent":{"windows":[{"pid":77,"window_id":99,"app_name":"TextEdit","title":"New.txt","is_on_screen":true}]}}`), nil
+				case "fatal":
+					return nil, errors.New("COMPUTER_DESKTOP_LOCKED: screen is locked")
+				}
+			case "get_window_state":
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=90 pid=55 snapshot_id=s10\n- [1] AXTextArea \"Body\""}]}`), nil
+			case "invoke_menu":
+				var args map[string]any
+				_ = json.Unmarshal(c.Arguments, &args)
+				return json.RawMessage(fmt.Sprintf(`{"content":[{"type":"text","text":"window_id=%d pid=%d snapshot_id=s20\n- [1] AXTextArea \"Body\""}]}`, int(args["window_id"].(float64)), int(args["pid"].(float64)))), nil
+			}
+			return nil, errors.New("unexpected call: " + c.Method)
+		}, Limits{})
+		stage = "seed"
+		_ = execute(t, cr, `const app = await ui.app("TextEdit"); await app.observe();`)
+
+		// Off-screen cached window 90 -> switches to live visible window 95 before invoke_menu.
+		stage = "offscreen"
+		cacheCalls = nil
+		_ = execute(t, cr, `const app = await ui.app("TextEdit"); await app.invokeMenu(["File", "Save"]);`)
+		if !strings.Contains(strings.Join(cacheCalls, "\n"), `invoke_menu:{"pid":55,"window_id":95,"path":["File","Save"]}`) {
+			t.Fatalf("expected cached app.invokeMenu to switch to live window 95, got %v", cacheCalls)
+		}
+
+		// App restarted with new PID 77 -> evicts stale pid 55 cache and re-discovers pid 77 window 99.
+		stage = "restarted"
+		cacheCalls = nil
+		resRestart := execute(t, cr, `const app = await ui.app("TextEdit"); await app.invokeMenu(["File", "New"]); return { pid: app.pid, wid: app.window_id };`)
+		if !strings.Contains(string(resRestart.Value), `"pid":77`) || !strings.Contains(string(resRestart.Value), `"wid":99`) ||
+			!strings.Contains(strings.Join(cacheCalls, "\n"), `invoke_menu:{"pid":77,"window_id":99,"path":["File","New"]}`) {
+			t.Fatalf("expected cached app.invokeMenu to recover restarted app pid 77 window 99, val=%s calls=%v", resRestart.Value, cacheCalls)
+		}
+
+		// Fatal error during cached window verification propagates without calling discoverApp.
+		stage = "fatal"
+		cacheCalls = nil
+		_, fatalErr := cr.Exec(t.Context(), t.Context(), `const app = await ui.app("TextEdit"); await app.invokeMenu(["File", "Save"]);`)
+		if fatalErr == nil || !strings.Contains(fatalErr.Error(), "COMPUTER_DESKTOP_LOCKED") || len(cacheCalls) != 1 {
+			t.Fatalf("expected fatal error to propagate on first list_windows without fallback, err=%v calls=%v", fatalErr, cacheCalls)
+		}
+	})
 }
 
 func TestWindowPasteUsesClipboardForEmptyPlainTextAndRestores(t *testing.T) {
@@ -2881,15 +3066,18 @@ let wrongPressObjErr = "";
 try { await w.press({pid: 999, key: "Return"}); } catch (e) { wrongPressObjErr = e.message; }
 let wrongHotkeyErr = "";
 try { await w.hotkey({pid: 999, keys: ["cmd", "s"]}); } catch (e) { wrongHotkeyErr = e.message; }
+let wrongMenuErr = "";
+try { await w.invokeMenu({pid: 999, path: ["File", "Save"]}); } catch (e) { wrongMenuErr = e.message; }
 let badRepeatErr = "";
 try { await w.press({key: "Left", n: "bad"}); } catch (e) { badRepeatErr = e.message; }
-return { wrongPidErr, wrongPressPidErr, wrongPressWidErr, wrongPressObjErr, wrongHotkeyErr, badRepeatErr };
+return { wrongPidErr, wrongPressPidErr, wrongPressWidErr, wrongPressObjErr, wrongHotkeyErr, wrongMenuErr, badRepeatErr };
 `)
 	if !strings.Contains(string(res.Value), `"wrongPidErr":"Target pid 999 does not match window pid 55"`) ||
 		!strings.Contains(string(res.Value), `"wrongPressPidErr":"Target pid 999 does not match window pid 55"`) ||
 		!strings.Contains(string(res.Value), `"wrongPressWidErr":"Target window_id 999 does not match window 90"`) ||
 		!strings.Contains(string(res.Value), `"wrongPressObjErr":"Target pid 999 does not match window pid 55"`) ||
 		!strings.Contains(string(res.Value), `"wrongHotkeyErr":"Target pid 999 does not match window pid 55"`) ||
+		!strings.Contains(string(res.Value), `"wrongMenuErr":"Target pid 999 does not match window pid 55"`) ||
 		!strings.Contains(string(res.Value), "press repeat count must be a finite number") {
 		t.Fatalf("unexpected press/type validation result: %s", res.Value)
 	}
@@ -2958,13 +3146,19 @@ return { wrongPidErr, wrongPressPidErr, wrongPressWidErr, wrongPressObjErr, wron
 	}
 }
 
-func TestWindowNoChangeDeltaValueFallbackAndScreenshot(t *testing.T) {
+func TestWindowNoChangeDeltaValueFallbackScreenshotAndOffscreenCache(t *testing.T) {
 	var calls []string
 	seq := 0
+	var offscreenWin10 bool
+	var listStage int
 	r := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
 		calls = append(calls, c.Method+":"+string(c.Arguments))
 		switch c.Method {
 		case "list_windows":
+			listStage++
+			if offscreenWin10 {
+				return json.RawMessage(`{"structuredContent":{"windows":[{"pid":55,"window_id":10,"app_name":"Finder","title":"Old","is_on_screen":false,"z_index":50},{"pid":55,"window_id":20,"app_name":"Finder","title":"Live","is_on_screen":true,"z_index":40}]}}`), nil
+			}
 			return json.RawMessage(`{"structuredContent":{"windows":[{"pid":55,"window_id":10,"app_name":"Finder","title":"Inbox","is_on_screen":true,"z_index":50}]}}`), nil
 		case "get_window_state":
 			var args map[string]any
@@ -2974,6 +3168,13 @@ func TestWindowNoChangeDeltaValueFallbackAndScreenshot(t *testing.T) {
 					t.Errorf("screenshot() must not set display_only:true so pixel clicks stay grounded: %s", c.Arguments)
 				}
 				return json.RawMessage(`{"content":[{"type":"image","image_id":"shot-reg"},{"type":"text","text":"window_id=10 pid=55 size=600x400"}]}`), nil
+			}
+			wid := int(args["window_id"].(float64))
+			if wid == 10 && offscreenWin10 {
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 size=600x400 elements=0\n\nWARNING: off-screen"}],"_meta":{"window_offscreen":true}}`), nil
+			}
+			if wid == 20 {
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=20 pid=55 elements=2 snapshot_id=s00000020\n- [0] AXWindow \"Live\"\n- [1] AXButton \"OK\""}]}`), nil
 			}
 			seq++
 			switch seq {
@@ -3059,19 +3260,32 @@ return { staleErr };
 		t.Fatalf("expected stale token rejection after diff, got %s", res4.Value)
 	}
 
-	// Turn 5: after QuickJS reset clears windowRowCaches, an incoming "no change since ..."
+	// Turn 5: cached window 10 goes off-screen (_meta.window_offscreen:true) ->
+	// ui.app("Finder").observe() automatically evicts cache and switches to visible window 20.
+	offscreenWin10 = true
+	res5 := execute(t, r, `
+const app = await ui.app("Finder");
+const v = await app.observe();
+return { wid: app.window_id, hasOK: v.text.includes("OK") };
+`)
+	if !strings.Contains(string(res5.Value), `"wid":20`) || !strings.Contains(string(res5.Value), `"hasOK":true`) {
+		t.Fatalf("expected off-screen cache eviction to switch to window 20, got %s (calls=%v)", res5.Value, calls)
+	}
+
+	// Turn 6: after QuickJS reset clears windowRowCaches, an incoming "no change since ..."
 	// triggers baselineMismatch automatic full re-read so index/value lookups recover.
+	offscreenWin10 = false
 	if err := r.Reset(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	res5 := execute(t, r, `
+	res6 := execute(t, r, `
 const w = ui.window(55, 10);
 let v = await w.observe({since: "latest"});
 await v.click(55);
 return { ok: v.text.includes("draft_report.txt") };
 `)
-	if !strings.Contains(string(res5.Value), `"ok":true`) {
-		t.Fatalf("expected baselineMismatch full re-read after no-change without cache, got %s (calls=%v)", res5.Value, calls)
+	if !strings.Contains(string(res6.Value), `"ok":true`) {
+		t.Fatalf("expected baselineMismatch full re-read after no-change without cache, got %s (calls=%v)", res6.Value, calls)
 	}
 
 	joined := strings.Join(calls, "\n")
@@ -3087,7 +3301,7 @@ return { ok: v.text.includes("draft_report.txt") };
 	}
 }
 
-func TestWindowCacheDeliveryAndInputArgs(t *testing.T) {
+func TestWindowCacheDeliveryOffscreenEvictionAndInputArgs(t *testing.T) {
 	t.Run("canDeliverComplete prevents blind auto-diff and avoids snapshot_id prefix collision", func(t *testing.T) {
 		var observeCalls []string
 		step := 0
@@ -3137,6 +3351,65 @@ func TestWindowCacheDeliveryAndInputArgs(t *testing.T) {
 		execute(t, r, `return await ui.window(55, 11).observe();`)
 		if len(observeCalls) != 1 || strings.Contains(observeCalls[0], `"since":"latest"`) {
 			t.Fatalf("snapshot_id=s10 return must NOT prefix-match undelivered s1: %v", observeCalls)
+		}
+	})
+
+	t.Run("offscreen cache eviction propagates fatal errors and refreshes revision without replacement or on list error", func(t *testing.T) {
+		var mode string
+		r := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+			switch c.Method {
+			case "list_windows":
+				if mode == "list_nonfatal" {
+					return nil, errors.New("temporary list timeout")
+				}
+				if mode == "fatal_next" {
+					return json.RawMessage(`{"structuredContent":{"windows":[{"pid":55,"window_id":20,"app_name":"Notes","title":"Live","is_on_screen":true}]}}`), nil
+				}
+				return json.RawMessage(`{"structuredContent":{"windows":[{"pid":55,"window_id":10,"app_name":"Notes","title":"Min","is_on_screen":false}]}}`), nil
+			case "get_window_state":
+				var args map[string]any
+				_ = json.Unmarshal(c.Arguments, &args)
+				wid := int(args["window_id"].(float64))
+				if wid == 20 && mode == "fatal_next" {
+					return nil, errors.New("COMPUTER_DESKTOP_LOCKED: screen is locked")
+				}
+				if mode == "" {
+					return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 snapshot_id=s01\n- [1] AXButton \"OK\""}]}`), nil
+				}
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 snapshot_id=s02\n- [1] AXButton \"OK\""}],"_meta":{"window_offscreen":true}}`), nil
+			case "click":
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 snapshot_id=s03\n- [1] AXButton \"OK\""}]}`), nil
+			default:
+				return nil, errors.New("unexpected call: " + c.Method)
+			}
+		}, Limits{})
+
+		// Seed cached app handle on window 10.
+		execute(t, r, `const app = await ui.app("Notes"); await app.observe();`)
+
+		// Case 1: offscreen with NO visible replacement must refresh revision so next click works.
+		mode = "no_replacement"
+		res := execute(t, r, `const app = await ui.app("Notes"); const v = await app.observe(); await v.click(1); return true;`)
+		if string(res.Value) != "true" {
+			t.Fatalf("expected click after no-replacement offscreen re-observe to succeed, got %s", res.Value)
+		}
+
+		// Case 2: non-fatal list_windows failure during offscreen eviction must ALSO refresh revision.
+		mode = ""
+		execute(t, r, `const app = await ui.app("Notes"); await app.observe();`)
+		mode = "list_nonfatal"
+		resErrList := execute(t, r, `const app = await ui.app("Notes"); const v = await app.observe(); await v.click(1); return true;`)
+		if string(resErrList.Value) != "true" {
+			t.Fatalf("expected click after non-fatal list_windows error to succeed without expired revision, got %s", resErrList.Value)
+		}
+
+		// Case 3: fatal error on replacement window 20 must NOT be swallowed.
+		mode = ""
+		execute(t, r, `const app = await ui.app("Notes"); await app.observe();`)
+		mode = "fatal_next"
+		_, err := r.Exec(t.Context(), t.Context(), `const app = await ui.app("Notes"); await app.observe();`)
+		if err == nil || !strings.Contains(err.Error(), "COMPUTER_DESKTOP_LOCKED") {
+			t.Fatalf("expected COMPUTER_DESKTOP_LOCKED on replacement window to propagate, got %v", err)
 		}
 	})
 
@@ -3248,6 +3521,63 @@ return { mismatchErr };
 		_ = execute(t, r, `return await ui.window(55, 31).observe();`)
 		if len(observeArgs) != 1 || !strings.Contains(observeArgs[0], `"since":"latest"`) {
 			t.Fatalf("full return must promote deliveredToModel for next turn: args=%v", observeArgs)
+		}
+	})
+
+	t.Run("offscreen eviction from cached modal clears stale modalWindowId", func(t *testing.T) {
+		modalOffscreen := false
+		var calls []string
+		r := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+			calls = append(calls, c.Method+":"+string(c.Arguments))
+			switch c.Method {
+			case "list_windows":
+				if !modalOffscreen {
+					return json.RawMessage(`{"structuredContent":{"windows":[{"pid":55,"window_id":10,"app_name":"Notes","title":"Sheet","is_on_screen":true,"z_index":60},{"pid":55,"window_id":20,"app_name":"Notes","title":"Main","is_on_screen":true,"z_index":50}]}}`), nil
+				}
+				return json.RawMessage(`{"structuredContent":{"windows":[{"pid":55,"window_id":10,"app_name":"Notes","title":"Sheet","is_on_screen":false,"z_index":60},{"pid":55,"window_id":20,"app_name":"Notes","title":"Main","is_on_screen":true,"z_index":50}]}}`), nil
+			case "get_window_state":
+				var args map[string]any
+				_ = json.Unmarshal(c.Arguments, &args)
+				if wid, _ := args["window_id"].(float64); wid == 10 {
+					if !modalOffscreen {
+						return json.RawMessage(`{"_meta":{"modal_window_ids":[10]},"content":[{"type":"text","text":"window_id=10 pid=55 snapshot_id=s01\n- [1] AXButton \"Cancel\""}]}`), nil
+					}
+					return json.RawMessage(`{"_meta":{"window_offscreen":true},"content":[{"type":"text","text":"window_id=10 pid=55 snapshot_id=s02"}]}`), nil
+				}
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=20 pid=55 snapshot_id=s03\n- [1] AXButton \"OK\""}]}`), nil
+			case "click":
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=20 pid=55 snapshot_id=s04\n- [1] AXButton \"OK\""}]}`), nil
+			default:
+				return nil, errors.New("unexpected call: " + c.Method)
+			}
+		}, Limits{})
+
+		// Turn 1: cache modal window 10.
+		_ = execute(t, r, `const app = await ui.app("Notes"); return await app.observe();`)
+
+		// Turn 2: modal 10 goes off-screen; observe switches to non-modal window 20
+		// and immediate app.click("AXButton", "OK") must reuse lastView without extra RPCs.
+		modalOffscreen = true
+		calls = nil
+		_ = execute(t, r, `
+const app = await ui.app("Notes");
+await app.observe();
+await app.click("AXButton", "OK");
+`)
+		listCount, stateCount, clickCount := 0, 0, 0
+		for _, call := range calls {
+			switch {
+			case strings.HasPrefix(call, "list_windows:"):
+				listCount++
+			case strings.HasPrefix(call, "get_window_state:"):
+				stateCount++
+			case strings.HasPrefix(call, "click:"):
+				clickCount++
+			}
+		}
+		// Expect exactly 1 list_windows (eviction), 2 get_window_state (offscreen 10 + replacement 20), and 1 click on 20.
+		if listCount != 1 || stateCount != 2 || clickCount != 1 {
+			t.Fatalf("stale modalWindowId triggered extra RPCs after eviction: list=%d state=%d click=%d calls=%v", listCount, stateCount, clickCount, calls)
 		}
 	})
 }
