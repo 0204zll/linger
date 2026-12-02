@@ -144,10 +144,7 @@ func importedFeishuMail(message feishu.MailMessage, outbound bool) composio.Impo
 }
 
 func headerAddress(address feishu.MailAddress) string {
-	if address.Name == "" {
-		return address.MailAddress
-	}
-	return strings.ReplaceAll(address.Name, `"`, "") + " <" + address.MailAddress + ">"
+	return composio.FormatMailAddress(address.Name, address.MailAddress)
 }
 
 func headerAddresses(addresses []feishu.MailAddress) string {

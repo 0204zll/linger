@@ -480,14 +480,7 @@ type outlookRecipient struct {
 // String is the recipient as a mail header writes it: "Name <address>", or
 // the address alone without a name.
 func (r outlookRecipient) String() string {
-	name, address := strings.TrimSpace(r.EmailAddress.Name), strings.TrimSpace(r.EmailAddress.Address)
-	switch {
-	case name == "" || name == address:
-		return address
-	case address == "":
-		return name
-	}
-	return name + " <" + address + ">"
+	return FormatMailAddress(r.EmailAddress.Name, r.EmailAddress.Address)
 }
 
 // Google Calendar: events.list with updatedMin + showDeleted yields every

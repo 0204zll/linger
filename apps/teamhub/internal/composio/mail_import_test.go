@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/mail"
 	"strconv"
 	"strings"
 	"sync"
@@ -392,6 +393,142 @@ func TestOutlookMailImportRejectsCursorWithoutSentFolder(t *testing.T) {
 	if err == nil || err.Error() != "incomplete Outlook import cursor" {
 		t.Fatalf("err=%v", err)
 	}
+}
+
+func TestOutlookMailImportWithPunctuatedSenderName(t *testing.T) {
+	end := time.Date(2026, 10, 29, 12, 0, 0, 0, time.UTC)
+	message := func(id, address string) any {
+		return map[string]any{
+			"id": id, "receivedDateTime": end.Add(-time.Hour).Format(time.RFC3339),
+			"parentFolderId": "inbox", "inferenceClassification": "focused",
+			"from": map[string]any{"emailAddress": map[string]string{"name": "Avery, Notifications Team", "address": address}},
+			"body": map[string]string{"contentType": "text", "content": "Here are my review notes."},
+		}
+	}
+	client := outlookFolderClient(t, []any{message("person", "avery@example.test"), message("system", "notifications@example.test")})
+	page, err := client.FetchMailImportPage(context.Background(), "account", "outlook", MailImportPageOptions{Start: MailImportStart(end), End: end, Limit: 10})
+	if err != nil || page.Read != 2 || len(page.Documents) != 1 || page.Documents[0].RemoteID != "message:person" {
+		t.Fatalf("mail import returned %+v, err=%v", page, err)
+	}
+}
+
+func TestFormatMailAddress(t *testing.T) {
+	t.Run("exact forms and trivial cases", func(t *testing.T) {
+		for _, tc := range []struct {
+			label   string
+			name    string
+			address string
+			want    string
+		}{
+			{"plain ASCII", "Alice Smith", "alice@example.test", "Alice Smith <alice@example.test>"},
+			{"plain non-ASCII", "\u6797\u660e", "lin@example.test", "\u6797\u660e <lin@example.test>"},
+			{"empty name", "", "alice@example.test", "alice@example.test"},
+			{"control-only name", " \n\t ", "alice@example.test", "alice@example.test"},
+			{"empty address", "Alice Smith", "", "Alice Smith"},
+			{"name equals address", "alice@example.test", "alice@example.test", "alice@example.test"},
+			{"malformed address without at", "A, B", "not-an-email", `"A, B" <not-an-email>`},
+		} {
+			got := FormatMailAddress(tc.name, tc.address)
+			if got != tc.want {
+				t.Errorf("%s: FormatMailAddress(%q, %q) = %q, want %q", tc.label, tc.name, tc.address, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("non-ASCII with punctuation keeps readable UTF-8 quoted", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			address string
+		}{
+			{"\u6797, \u660e", "lin@example.test"},
+			{"Jos\u00e9 (Product)", "jose@example.test"},
+			{"M\u00fcller, Hans", "hans@example.test"},
+		}
+		formatted := make([]string, 0, len(cases))
+		for _, tc := range cases {
+			got := FormatMailAddress(tc.name, tc.address)
+			if !strings.HasPrefix(got, `"`) || !strings.Contains(got, tc.name) || strings.Contains(got, "=?") {
+				t.Fatalf("FormatMailAddress(%q, %q) = %q, want readable UTF-8 quoted without RFC 2047", tc.name, tc.address, got)
+			}
+			parsed, err := mail.ParseAddress(got)
+			if err != nil || parsed.Name != tc.name || parsed.Address != tc.address {
+				t.Fatalf("ParseAddress(%q) = %+v, err=%v; want name=%q address=%q", got, parsed, err, tc.name, tc.address)
+			}
+			list, err := mail.ParseAddressList(got)
+			if err != nil || len(list) != 1 || list[0].Name != tc.name || list[0].Address != tc.address {
+				t.Fatalf("ParseAddressList(%q) = %+v, err=%v; want single %q <%s>", got, list, err, tc.name, tc.address)
+			}
+			formatted = append(formatted, got)
+		}
+		joined := strings.Join(formatted, ", ")
+		list, err := mail.ParseAddressList(joined)
+		if err != nil || len(list) != len(cases) {
+			t.Fatalf("ParseAddressList(%q) = %+v, err=%v", joined, list, err)
+		}
+		for i, tc := range cases {
+			if list[i].Name != tc.name || list[i].Address != tc.address {
+				t.Fatalf("list[%d] = %+v, want %q <%s>", i, list[i], tc.name, tc.address)
+			}
+		}
+	})
+
+	t.Run("ASCII punctuation and special syntax round-trip", func(t *testing.T) {
+		cases := []struct {
+			label   string
+			name    string
+			address string
+		}{
+			{"comma", "Avery, Team", "avery@example.test"},
+			{"quotes", `Avery "AJ" Jones`, "aj@example.test"},
+			{"backslash", `A\B`, "ab@example.test"},
+			{"colon", "Team: Ops", "ops@example.test"},
+			{"multi-space", "Alice  Smith", "alice@example.test"},
+			{"literal RFC 2047 prefix", "=?utf-8?b?5p6X?=", "lin@example.test"},
+		}
+		formatted := make([]string, 0, len(cases))
+		for _, tc := range cases {
+			got := FormatMailAddress(tc.name, tc.address)
+			parsed, err := mail.ParseAddress(got)
+			if err != nil || parsed.Name != tc.name || parsed.Address != tc.address {
+				t.Fatalf("%s: ParseAddress(%q) = %+v, err=%v; want name=%q address=%q", tc.label, got, parsed, err, tc.name, tc.address)
+			}
+			list, err := mail.ParseAddressList(got)
+			if err != nil || len(list) != 1 || list[0].Name != tc.name || list[0].Address != tc.address {
+				t.Fatalf("%s: ParseAddressList(%q) = %+v, err=%v; want single %q <%s>", tc.label, got, list, err, tc.name, tc.address)
+			}
+			formatted = append(formatted, got)
+		}
+		joined := strings.Join(formatted, ", ")
+		list, err := mail.ParseAddressList(joined)
+		if err != nil || len(list) != len(cases) {
+			t.Fatalf("ParseAddressList(%q) = %+v, err=%v", joined, list, err)
+		}
+		for i, tc := range cases {
+			if list[i].Name != tc.name || list[i].Address != tc.address {
+				t.Fatalf("list[%d] = %+v, want %q <%s>", i, list[i], tc.name, tc.address)
+			}
+		}
+	})
+
+	t.Run("control characters normalize to single-line readable UTF-8", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			address  string
+			wantName string
+		}{
+			{"\u6797\n\u660e", "lin@example.test", "\u6797 \u660e"},
+			{"\u6797,\x7f\u660e", "lin@example.test", "\u6797, \u660e"},
+		} {
+			got := FormatMailAddress(tc.name, tc.address)
+			if strings.ContainsAny(got, "\r\n\x7f") || !strings.Contains(got, tc.wantName) || strings.Contains(got, "=?") {
+				t.Fatalf("FormatMailAddress(%q, %q) = %q, want clean single-line UTF-8 containing %q", tc.name, tc.address, got, tc.wantName)
+			}
+			parsed, err := mail.ParseAddress(got)
+			if err != nil || parsed.Name != tc.wantName || parsed.Address != tc.address {
+				t.Fatalf("ParseAddress(%q) = %+v, err=%v; want name=%q address=%q", got, parsed, err, tc.wantName, tc.address)
+			}
+		}
+	})
 }
 
 func TestIdentifyOutlookLabel(t *testing.T) {
