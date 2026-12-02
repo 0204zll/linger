@@ -1380,6 +1380,19 @@ export async function stopLocalmodels(
   const deadlineAt =
     options.deadlineAt ?? Date.now() + DEFAULT_STOP_DEADLINE_MS;
   const base = localmodelsBaseDirectory(home);
+  const stateDir = localmodelsStateDirectory(home);
+  // If an earlier stack-managed release left active run records behind (stored
+  // under state/stacks/*.run.json, or state/runs/*.run.json in older layouts),
+  // reserve budget for a best-effort `stack down` at the end.
+  const legacyRunEntries = await Promise.all(
+    ["stacks", "runs"].map((dir) =>
+      readdir(path.join(stateDir, dir)).catch(() => [] as string[]),
+    ),
+  );
+  const hasLegacyStacks = legacyRunEntries.some((entries) =>
+    entries.some((name) => name.endsWith(".run.json")),
+  );
+  const reserveMs = hasLegacyStacks ? STACK_DOWN_RESERVE_MS : 0;
   const failed: string[] = [];
   const step = async (
     args: string[],
@@ -1397,10 +1410,20 @@ export async function stopLocalmodels(
   ) => {
     options.signal.throwIfAborted();
     const remaining = deadlineAt - Date.now();
-    if (reserveForStackDown && remaining <= STACK_DOWN_RESERVE_MS) {
+    const effectiveReserveMs = reserveForStackDown ? reserveMs : 0;
+    const availableForPreStep = remaining - effectiveReserveMs;
+    if (
+      effectiveReserveMs > 0 &&
+      availableForPreStep < MIN_STOP_STEP_TIMEOUT_MS
+    ) {
       options.log?.(
         `Skipping localmodels ${name} to reserve stop budget for stack down.`,
       );
+      if (report) {
+        failed.push(
+          `localmodels ${name}: skipped to reserve budget for stack down`,
+        );
+      }
       return {
         code: 1,
         stdout: "",
@@ -1408,12 +1431,10 @@ export async function stopLocalmodels(
         skipped: true,
       };
     }
-    const timeoutMs = reserveForStackDown
-      ? Math.max(
-          MIN_STOP_STEP_TIMEOUT_MS,
-          Math.min(timeoutCapMs, remaining - STACK_DOWN_RESERVE_MS),
-        )
-      : Math.min(timeoutCapMs, Math.max(MIN_STOP_STEP_TIMEOUT_MS, remaining));
+    const timeoutMs =
+      effectiveReserveMs > 0
+        ? Math.min(timeoutCapMs, availableForPreStep)
+        : Math.min(timeoutCapMs, Math.max(MIN_STOP_STEP_TIMEOUT_MS, remaining));
     options.log?.(`Stopping the local models (localmodels ${name}).`);
     const startedAt = Date.now();
     const result = await run(home, args, {
@@ -1444,7 +1465,8 @@ export async function stopLocalmodels(
     { timeoutCapMs: STOP_PROBE_TIMEOUT_MS },
   );
   const unloadAll = async (models: string[]) => {
-    for (const model of models) {
+    for (let i = 0; i < models.length; i++) {
+      const model = models[i]!;
       const result = await step(
         ["library", "unload", model, "--base-dir", base, "--json"],
         {
@@ -1452,7 +1474,14 @@ export async function stopLocalmodels(
           timeoutCapMs: STOP_UNLOAD_TIMEOUT_MS,
         },
       );
-      if (result.skipped) break;
+      if (result.skipped) {
+        for (const remainingModel of models.slice(i + 1)) {
+          failed.push(
+            `localmodels library unload ${remainingModel}: skipped to reserve budget for stack down`,
+          );
+        }
+        break;
+      }
     }
   };
   if (status.code === 0) {
@@ -1532,7 +1561,6 @@ export async function stopLocalmodels(
     }
     await unloadAll(unloadableLibraryModels(last) ?? []);
   }
-  const stateDir = localmodelsStateDirectory(home);
   if (existsSync(path.join(stateDir, "speech"))) {
     const speechStatus = await step(
       ["speech", "status", "--base-dir", base, "--json"],
@@ -1566,20 +1594,9 @@ export async function stopLocalmodels(
   if (!options.keepController) {
     await retireLegacyFoundationsController(home, options.signal);
   }
-  // If an earlier stack-managed release left active run records behind (stored
-  // under state/stacks/*.run.json, or state/runs/*.run.json in older layouts),
-  // ask localmodels to bring them down best-effort so upgraded installs never
-  // leak legacy stack engines.
-  const legacyRunEntries = await Promise.all(
-    ["stacks", "runs"].map((dir) =>
-      readdir(path.join(stateDir, dir)).catch(() => [] as string[]),
-    ),
-  );
-  if (
-    legacyRunEntries.some((entries) =>
-      entries.some((name) => name.endsWith(".run.json")),
-    )
-  ) {
+  // Ask localmodels to bring down legacy stack run records best-effort so
+  // upgraded installs never leak legacy stack engines.
+  if (hasLegacyStacks) {
     await step(["stack", "down", "--json"], {
       name: "stack down",
       report: false,
