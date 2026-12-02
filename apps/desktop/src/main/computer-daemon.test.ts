@@ -90,11 +90,12 @@ const setup = (
     createEmbeddedDriver?: ComputerDaemonOptions["createEmbeddedDriver"];
     enrolled?: boolean;
     credential?: boolean;
-    env?: Promise<Record<string, string>>;
+    env?: Record<string, string> | Promise<Record<string, string>>;
     permissions?: ComputerDaemonOptions["permissions"];
     relaunch?: () => void;
     protect?: ComputerDaemonOptions["protect"];
     devLocalmodels?: ComputerDaemonOptions["devLocalmodels"];
+    resolveProxy?: ComputerDaemonOptions["resolveProxy"];
   } = {},
 ) => {
   const directory = mkdtempSync(path.join(os.tmpdir(), "computer-daemon-"));
@@ -151,6 +152,7 @@ const setup = (
     ...(options.devLocalmodels
       ? { devLocalmodels: options.devLocalmodels }
       : {}),
+    ...(options.resolveProxy ? { resolveProxy: options.resolveProxy } : {}),
   });
   return { daemon, ctx, bus, config, children, credentials, directory, spawn };
 };
@@ -1166,6 +1168,24 @@ describe("ComputerDaemonModule Computer Use tracking", () => {
     expect(events).toHaveLength(2);
     expect(events[1]).toEqual([]);
 
+    await daemon.stop();
+  });
+
+  it("propagates OS system proxy to the spawned daemon with loopback NO_PROXY", async () => {
+    const resolveProxy = vi.fn(async () => "PROXY 127.0.0.1:7890");
+    const { daemon, ctx, children } = setup({
+      env: { PATH: "/usr/bin", No_Proxy: "corp.internal" },
+      resolveProxy,
+    });
+    await daemon.start(ctx);
+    await vi.waitFor(() => expect(children).toHaveLength(1));
+    expect(resolveProxy).toHaveBeenCalledTimes(1);
+    expect(children[0]!.env.HTTPS_PROXY).toBe("http://127.0.0.1:7890");
+    expect(children[0]!.env.HTTP_PROXY).toBe("http://127.0.0.1:7890");
+    expect(children[0]!.env.No_Proxy).toBe(
+      "corp.internal,localhost,127.0.0.1,::1",
+    );
+    expect(children[0]!.env.NO_PROXY).toBeUndefined();
     await daemon.stop();
   });
 });

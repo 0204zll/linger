@@ -1919,7 +1919,11 @@ export class LocalServerModule implements Module {
   ): Promise<Record<string, unknown>> {
     const home = this.#location ?? this.#home;
     try {
-      const daemonEnv = await this.#daemonEnv();
+      const targetUrl = byokProxyTargetUrl(input.baseUrl);
+      const [daemonEnv, proxyEnv] = await Promise.all([
+        this.#daemonEnv(),
+        this.#systemProxyEnv(targetUrl),
+      ]);
       const output = await new Promise<string>((resolve, reject) => {
         const child = spawn(
           process.execPath,
@@ -1935,6 +1939,7 @@ export class LocalServerModule implements Module {
             windowsHide: true,
             env: {
               ...daemonEnv,
+              ...proxyEnv,
               ELECTRON_RUN_AS_NODE: "1",
               LINGER_HOME: home,
             },
@@ -4611,12 +4616,14 @@ export class LocalServerModule implements Module {
     });
   }
 
-  // The system proxy for the installer runs that start the services, which
-  // pass it to TeamHub and node-services only. Logged without its address.
-  async #systemProxyEnv(): Promise<Record<string, string>> {
+  // The system proxy for the installer runs that start the services or check
+  // BYOK endpoints, passed under LINGER_SYSTEM_HTTPS_PROXY. Logged without its
+  // address.
+  async #systemProxyEnv(targetUrl?: string): Promise<Record<string, string>> {
     const startedAt = Date.now();
     const proxy = await systemProxy(process.env, this.#options.resolveProxy, {
       loginShellEnv: this.#options.loginShellEnv,
+      ...(targetUrl ? { targetUrl } : {}),
     });
     this.#ctx?.log.info("local_server.system_proxy", {
       source: proxy.source,
@@ -7224,6 +7231,18 @@ const startRefusal = (output: string): WindowsPrivateRefusal | undefined => {
 // localmodels names the address and HTTP status there.
 const byokFailure = (out: Record<string, unknown>, fallback: string): string =>
   typeof out.message === "string" && out.message ? out.message : fallback;
+
+function byokProxyTargetUrl(baseUrl: string | undefined): string | undefined {
+  if (!baseUrl) return undefined;
+  try {
+    const parsed = new URL(baseUrl.trim());
+    return parsed.protocol === "http:" || parsed.protocol === "https:"
+      ? parsed.href
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 const setupRuntime = (choice: string | undefined): LocalRuntime | undefined =>
   choice === "local-models"

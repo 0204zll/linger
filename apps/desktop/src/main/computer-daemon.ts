@@ -31,6 +31,7 @@ import {
   SYSTEM_PERMISSION_IDS,
   type SystemPermissions,
 } from "./system-permissions.js";
+import { processProxyEnv } from "./system-proxy.js";
 
 // The child process seam; tests use a fake child.
 export interface DaemonChild {
@@ -88,6 +89,10 @@ export interface ComputerDaemonOptions {
   // Development override pointing the daemon's localmodels runner at a local
   // llm-inference-lab checkout, even when connecting directly to `pnpm dev`.
   readonly devLocalmodels?: LocalmodelsComputerTool;
+  // Resolves OS system proxy settings (fixed or PAC, e.g. Windows WinINET)
+  // into standard HTTP_PROXY / HTTPS_PROXY / NO_PROXY when the environment has
+  // no explicit HTTPS_PROXY.
+  readonly resolveProxy?: (url: string) => Promise<string>;
 }
 
 // One desktop application currently controlled by an active Computer Use task.
@@ -219,6 +224,21 @@ export const daemonEnvironment = (
     ...Object.fromEntries(own),
   };
 };
+
+function mergeProcessEnv(
+  base: Readonly<Record<string, string>>,
+  overrides: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const entries = Object.entries(overrides);
+  if (entries.length === 0) return { ...base };
+  const names = new Set(entries.map(([key]) => key.toUpperCase()));
+  return {
+    ...Object.fromEntries(
+      Object.entries(base).filter(([key]) => !names.has(key.toUpperCase())),
+    ),
+    ...overrides,
+  };
+}
 
 // The Go daemon config (computerconfig.Load). Owners come from the
 // credential's claims.
@@ -560,7 +580,23 @@ export class ComputerDaemonModule implements Module {
         this.#setState("stopped");
         return;
       }
-      const env = this.#launchEnvironment(this.#env, config);
+      let env = this.#launchEnvironment(this.#env, config);
+      if (this.#options.resolveProxy) {
+        const startedAt = Date.now();
+        const proxy = await processProxyEnv(env, this.#options.resolveProxy);
+        if (
+          this.#stopping ||
+          this.#child ||
+          this.#driver ||
+          generation !== this.#launchGeneration
+        )
+          return;
+        ctx.log.info("computer_daemon.system_proxy", {
+          source: proxy.source,
+          ms: Date.now() - startedAt,
+        });
+        env = mergeProcessEnv(env, proxy.env);
+      }
       if (this.#options.devLocalmodels) {
         await ensureDevLocalmodelsDirectories(env);
         if (

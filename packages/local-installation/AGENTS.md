@@ -107,9 +107,12 @@ The desktop passes the HTTP(S) proxy it resolved from the login shell or OS
 system proxy as `LINGER_SYSTEM_HTTPS_PROXY` and any login-shell `NO_PROXY`
 entries as `LINGER_SYSTEM_NO_PROXY` (`service-proxy.ts`). When the person set
 no `HTTPS_PROXY` themselves and `LINGER_SYSTEM_HTTPS_PROXY` is a valid
-`http://`/`https://` URL, Native gives only TeamHub and node-services
+`http://`/`https://` URL, Native gives TeamHub and node-services
 `HTTPS_PROXY` with `LINGER_SYSTEM_NO_PROXY` and loopback merged into `NO_PROXY`
-(under the existing `NO_PROXY`/`no_proxy` casing). TeamHub then sends every
+(under the existing `NO_PROXY`/`no_proxy` casing), and `runDaemonModelSource`
+(`daemon-model-source.ts`) forwards the same `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY`
+to `linger-computer-daemon model-source` commands so BYOK checks, model listing,
+and setup apply honor OS proxies. TeamHub then sends every
 https call to the outside through it (voice key checks and file
 transcription, Composio, web search, connected-app file transfers), and the
 node-services voice workers tunnel Soniox and xAI through it. Native records

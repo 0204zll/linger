@@ -77,3 +77,40 @@ it("preserves structured JSON errors returned by a compatible daemon", async () 
     stderr: "requires --config",
   });
 });
+
+it("maps LINGER_SYSTEM_HTTPS_PROXY into standard proxy env with loopback NO_PROXY", async () => {
+  const seenEnvs: NodeJS.ProcessEnv[] = [];
+  const run = vi.fn(async (_exe, _args, options) => {
+    seenEnvs.push(options?.env ?? {});
+    return { code: 0, stdout: "{}", stderr: "" };
+  });
+
+  await runDaemonModelSource(["check", "--json"], {
+    daemonExecutable: "/mock/linger-computer-daemon",
+    env: {
+      LINGER_SYSTEM_HTTPS_PROXY: "http://127.0.0.1:7890",
+      LINGER_SYSTEM_NO_PROXY: "corp.example",
+    },
+    run,
+  });
+  expect(seenEnvs[0]).toMatchObject({
+    HTTP_PROXY: "http://127.0.0.1:7890",
+    HTTPS_PROXY: "http://127.0.0.1:7890",
+    NO_PROXY: "corp.example,localhost,127.0.0.1,::1",
+  });
+
+  // Existing HTTP_PROXY is preserved rather than overwritten.
+  await runDaemonModelSource(["check", "--json"], {
+    daemonExecutable: "/mock/linger-computer-daemon",
+    env: {
+      HTTP_PROXY: "http://127.0.0.1:8888",
+      LINGER_SYSTEM_HTTPS_PROXY: "http://127.0.0.1:7890",
+    },
+    run,
+  });
+  expect(seenEnvs[1]).toMatchObject({
+    HTTP_PROXY: "http://127.0.0.1:8888",
+    HTTPS_PROXY: "http://127.0.0.1:7890",
+    NO_PROXY: "localhost,127.0.0.1,::1",
+  });
+});

@@ -204,6 +204,7 @@ if (args.includes("--check-byok")) {
       NODE_OPTIONS: process.env.NODE_OPTIONS,
       PGHOST: process.env.PGHOST,
       LINGER_COMPUTER_DAEMON: process.env.LINGER_COMPUTER_DAEMON,
+      LINGER_SYSTEM_HTTPS_PROXY: process.env.LINGER_SYSTEM_HTTPS_PROXY,
     }),
   );
   process.stdout.write(JSON.stringify({ ok: true, protocol: "openai-responses", url: "https://byok.example/v1/responses", modelId: "m" }) + "\n");
@@ -259,6 +260,7 @@ if (args.includes("--prefetch-bifrost")) {
       NODE_OPTIONS: process.env.NODE_OPTIONS,
       PGHOST: process.env.PGHOST,
       LINGER_COMPUTER_DAEMON: process.env.LINGER_COMPUTER_DAEMON,
+      LINGER_SYSTEM_HTTPS_PROXY: process.env.LINGER_SYSTEM_HTTPS_PROXY,
     }),
   );
   const hardware = { totalMemoryBytes: 64 * 1024 ** 3, diskFreeBytes: 200 * 1024 ** 3, gpus: [{ name: "RTX 4090" }] };
@@ -354,6 +356,7 @@ if (args.includes("--resume")) {
       NODE_OPTIONS: process.env.NODE_OPTIONS,
       PGHOST: process.env.PGHOST,
       LINGER_COMPUTER_DAEMON: process.env.LINGER_COMPUTER_DAEMON,
+      LINGER_SYSTEM_HTTPS_PROXY: process.env.LINGER_SYSTEM_HTTPS_PROXY,
     }),
   );
   const code = fs.existsSync(path.join(home, "resume-fails")) ? 1 : 0;
@@ -2778,6 +2781,69 @@ describe("LocalServerModule", () => {
     expect(seenServer.XAI_API_KEY).not.toBe("shell-xai-secret");
     expect(seenServer.NODE_OPTIONS).not.toBe("--max-old-space-size=9999");
     expect(seenServer.PGHOST).not.toBe("shell-pg.invalid");
+
+    // 2. --check-byok resolves OS system proxy against input.baseUrl.
+    const resolvedProxyUrls: string[] = [];
+    const proxyFixture = fixture(
+      (home) => ({
+        ...withCheckout(home),
+        daemonExecutable: daemonPath,
+        resolveProxy: async (url) => {
+          resolvedProxyUrls.push(url);
+          return url.startsWith("http://127.0.0.1")
+            ? "DIRECT"
+            : "PROXY 127.0.0.1:7890";
+        },
+      }),
+      {},
+      checkout,
+      installerApi(),
+    );
+    await proxyFixture.host.start();
+    vi.stubEnv("HTTPS_PROXY", "");
+    vi.stubEnv("https_proxy", "");
+    try {
+      await proxyFixture.module.checkByok({
+        runtime: "pi",
+        baseUrl: "https://byok.example",
+        path: "/v1",
+        endpoint: "/chat/completions",
+        apiKey: "test-key",
+        modelId: "m",
+        protocol: "openai-chat",
+      });
+      const remoteByokEnv = JSON.parse(
+        readFileSync(
+          path.join(proxyFixture.home, "installer", "byok-env.json"),
+          "utf8",
+        ),
+      ) as Record<string, string | undefined>;
+      expect(remoteByokEnv.LINGER_SYSTEM_HTTPS_PROXY).toBe(
+        "http://127.0.0.1:7890",
+      );
+
+      await proxyFixture.module.checkByok({
+        runtime: "pi",
+        baseUrl: "http://127.0.0.1:11434",
+        path: "/v1",
+        endpoint: "/chat/completions",
+        modelId: "m",
+        protocol: "openai-chat",
+      });
+      const localByokEnv = JSON.parse(
+        readFileSync(
+          path.join(proxyFixture.home, "installer", "byok-env.json"),
+          "utf8",
+        ),
+      ) as Record<string, string | undefined>;
+      expect(localByokEnv.LINGER_SYSTEM_HTTPS_PROXY).toBeUndefined();
+      expect(resolvedProxyUrls).toEqual([
+        "https://byok.example/",
+        "http://127.0.0.1:11434/",
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
     expect(seenServer.ANTHROPIC_BASE_URL).not.toBe(
       "https://shell-profile.example",
     );

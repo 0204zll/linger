@@ -431,8 +431,14 @@ Gateway and runs Agents. The daemon exits with the app.
   for the Soniox websocket URL (`system`, at most 1.5 s, taking the first
   choice of a fixed or PAC setting). It passes the resolved HTTP proxy as
   `LINGER_SYSTEM_HTTPS_PROXY` and any login-shell `NO_PROXY`/`no_proxy` as
-  `LINGER_SYSTEM_NO_PROXY`; the installer gives them to TeamHub and
-  node-services only. `DIRECT`, SOCKS, a failure or a timeout pass none. It logs
+  `LINGER_SYSTEM_NO_PROXY`; the installer gives them to TeamHub, node-services,
+  and daemon `model-source` commands (including `#byokCommand`, which resolves
+  against the BYOK endpoint URL so local/bypassed hosts stay direct).
+  `ComputerDaemonModule` resolves the same OS proxy via `processProxyEnv` on
+  launch (when the daemon environment has no explicit `HTTPS_PROXY`), setting
+  `HTTP_PROXY`, `HTTPS_PROXY`, and loopback-merged `NO_PROXY` for the daemon
+  and its runtimes, logging `computer_daemon.system_proxy` (`source`, `ms`)
+  without the address. `DIRECT`, SOCKS, a failure or a timeout pass none. It logs
   `local_server.system_proxy` (`source`, `ms`), never the address. A
   system proxy changed while the app runs applies at the next launch. A
   launch whose resolution fails (a PAC or WPAD lookup past the timeout, or a

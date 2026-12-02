@@ -495,6 +495,7 @@ async function main(): Promise<void> {
     teamhubCliDirectory: initialDaemon.teamhubCliDirectory,
     defaultDisplayName,
     env: daemonEnv(loginShell, initialDaemon.toolsNodePath),
+    resolveProxy: (url) => session.defaultSession.resolveProxy(url),
     ...(devLocalmodels ? { devLocalmodels } : {}),
     ...(process.platform === "win32"
       ? { protect: protectWithDaemon(initialDaemon.daemonPath) }

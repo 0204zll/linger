@@ -84,14 +84,25 @@ export function systemProxyEnvironment(
   // Read by their literal names: the env inventory check finds only literal reads.
   const proxy = httpProxyUrl(env.LINGER_SYSTEM_HTTPS_PROXY);
   const inheritedNoProxy = env.LINGER_SYSTEM_NO_PROXY;
-  if (!proxy || env.HTTPS_PROXY?.trim() || env.https_proxy?.trim()) return {};
-  // Windows treats the two spellings as one variable; never set both.
-  const noProxyName =
-    env.NO_PROXY === undefined && env.no_proxy !== undefined
-      ? "no_proxy"
-      : "NO_PROXY";
+  if (
+    !proxy ||
+    Object.entries(env).some(
+      ([key, value]) =>
+        key.toUpperCase() === "HTTPS_PROXY" && Boolean(value?.trim()),
+    )
+  )
+    return {};
+  // Windows treats differing-case names as one variable; preserve existing casing
+  // and never emit duplicate spellings.
+  const existingNoProxyKey =
+    env.NO_PROXY !== undefined
+      ? "NO_PROXY"
+      : env.no_proxy !== undefined
+        ? "no_proxy"
+        : Object.keys(env).find((key) => key.toUpperCase() === "NO_PROXY");
+  const noProxyName = existingNoProxyKey ?? "NO_PROXY";
   const entries = [
-    ...noProxyEntries(env[noProxyName]),
+    ...noProxyEntries(existingNoProxyKey ? env[existingNoProxyKey] : undefined),
     ...noProxyEntries(inheritedNoProxy),
     ...LOOPBACK,
   ];

@@ -7,6 +7,7 @@ import {
   noProxyEntries,
   normalizeNoProxy,
   parseProxyUrl,
+  systemProxyEnvironment,
 } from "@linger/local-installation/service-proxy";
 
 // The voice websocket the services open; a PAC script is evaluated for it.
@@ -91,15 +92,27 @@ export interface SystemProxyOptions {
   readonly loginShellEnv?: Promise<
     Readonly<Record<string, string>> | undefined
   >;
+  /** Target URL evaluated against system proxy / PAC rules (defaults to Soniox). */
+  readonly targetUrl?: string;
   /** Maximum wait for Chromium's `resolveProxy`. */
   readonly timeoutMs?: number;
   /** Maximum wait for `loginShellEnv` before falling back to Chromium. */
   readonly loginShellTimeoutMs?: number;
 }
 
+function hasEnvValue(
+  env: Readonly<Record<string, string | undefined>>,
+  upperName: string,
+): boolean {
+  return Object.entries(env).some(
+    ([key, value]) => key.toUpperCase() === upperName && Boolean(value?.trim()),
+  );
+}
+
 /**
  * The proxy for the installer, as `LINGER_SYSTEM_HTTPS_PROXY` (and optional
- * `LINGER_SYSTEM_NO_PROXY`), which passes it only to TeamHub and node-services.
+ * `LINGER_SYSTEM_NO_PROXY`), which passes it only to TeamHub, node-services,
+ * and daemon model-source calls.
  * Precedence: app environment (`process.env`) -> login shell HTTP(S) proxy ->
  * Chromium system proxy -> none.
  */
@@ -108,7 +121,7 @@ export async function systemProxy(
   resolveProxy: ((url: string) => Promise<string>) | undefined,
   options?: SystemProxyOptions,
 ): Promise<SystemProxy> {
-  if (env.HTTPS_PROXY?.trim() || env.https_proxy?.trim())
+  if (hasEnvValue(env, "HTTPS_PROXY"))
     return { env: {}, source: "environment" };
 
   const timeoutMs = options?.timeoutMs ?? RESOLVE_TIMEOUT_MS;
@@ -141,7 +154,7 @@ export async function systemProxy(
   if (!resolveProxy) return { env: {}, source: "none" };
   let resolutionPromise: Promise<string>;
   try {
-    resolutionPromise = resolveProxy(SONIOX_URL);
+    resolutionPromise = resolveProxy(options?.targetUrl ?? SONIOX_URL);
   } catch {
     return { env: {}, source: "unavailable" };
   }
@@ -158,6 +171,31 @@ export async function systemProxy(
         source: "system",
       }
     : { env: {}, source: "none" };
+}
+
+/**
+ * Resolves standard `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` overrides for a
+ * child process (such as `linger-computer-daemon`) from the OS system proxy
+ * when the process environment does not already configure an HTTPS proxy.
+ * Loopback addresses are always merged into `NO_PROXY`.
+ */
+export async function processProxyEnv(
+  env: Readonly<Record<string, string | undefined>>,
+  resolveProxy: ((url: string) => Promise<string>) | undefined,
+  options?: SystemProxyOptions,
+): Promise<SystemProxy> {
+  const resolved = await systemProxy(env, resolveProxy, options);
+  const mapped = systemProxyEnvironment({ ...env, ...resolved.env });
+  if (!mapped.HTTPS_PROXY) return { env: {}, source: resolved.source };
+  return {
+    env: {
+      ...(!hasEnvValue(env, "HTTP_PROXY")
+        ? { HTTP_PROXY: mapped.HTTPS_PROXY }
+        : {}),
+      ...mapped,
+    },
+    source: resolved.source,
+  };
 }
 
 function chromiumProxyServer(value: string | undefined): string | undefined {
