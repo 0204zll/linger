@@ -5032,6 +5032,7 @@ export class LocalServerModule implements Module {
   }
 
   async #resumeInner(record: LocalRecord, signal: AbortSignal): Promise<void> {
+    const retryingFromFailed = this.#phase === "failed";
     this.#cancelBackgroundReconcile();
     let currentRecord = record;
     this.#origin = record.origin;
@@ -5159,6 +5160,11 @@ export class LocalServerModule implements Module {
                 return;
               }
             }
+          }
+          // Fast-ready did not return, so foreground resume will run next;
+          // replace the start-failed page with Starting before #ensureSource / #runResume.
+          if (retryingFromFailed) {
+            windows?.showStarting();
           }
         }
       }

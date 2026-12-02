@@ -112,6 +112,58 @@ describe("window policy", () => {
     ).toBe(false);
   });
 
+  it("grants only clipboard-sanitized-write to app://offline", () => {
+    expect(
+      permissionAllowed(
+        "clipboard-sanitized-write",
+        { requestingUrl: "app://offline/?failed=boom" },
+        server,
+      ),
+    ).toBe(true);
+    expect(
+      permissionAllowed(
+        "clipboard-sanitized-write",
+        { requestingUrl: "app://offline" },
+        undefined,
+      ),
+    ).toBe(true);
+    expect(
+      permissionAllowed(
+        "clipboard-sanitized-write",
+        { requestingUrl: "app://shell/titlebar" },
+        server,
+      ),
+    ).toBe(false);
+    expect(
+      permissionAllowed(
+        "clipboard-sanitized-write",
+        { requestingUrl: "app://offline.evil.com/" },
+        server,
+      ),
+    ).toBe(false);
+    expect(
+      permissionAllowed(
+        "clipboard-sanitized-write",
+        { requestingUrl: "foo://bar" },
+        server,
+      ),
+    ).toBe(false);
+    expect(
+      permissionAllowed(
+        "notifications",
+        { requestingUrl: "app://offline/?failed=boom" },
+        server,
+      ),
+    ).toBe(false);
+    expect(
+      permissionAllowed(
+        "media",
+        { requestingUrl: "app://offline/?failed=boom", mediaTypes: ["audio"] },
+        server,
+      ),
+    ).toBe(false);
+  });
+
   it("accepts only plain http(s) server addresses", () => {
     expect(parseServerUrl(" https://linger.example.com/path ")).toBe(server);
     expect(parseServerUrl("javascript:alert(1)")).toBeUndefined();

@@ -149,13 +149,34 @@ export const navigationDecision = (
   }
 };
 
+const isOfflineOrigin = (url: string): boolean => {
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.protocol === "app:" &&
+      parsed.hostname === "offline" &&
+      parsed.port === "" &&
+      parsed.username === "" &&
+      parsed.password === ""
+    );
+  } catch {
+    return false;
+  }
+};
+
 export const permissionAllowed = (
   permission: string,
   details: { mediaTypes?: readonly string[]; requestingUrl?: string },
   serverUrl: string | undefined,
 ): boolean => {
-  if (!serverUrl || !details.requestingUrl) return false;
-  if (!sameOrigin(details.requestingUrl, serverUrl)) return false;
+  if (!details.requestingUrl) return false;
+  // The start failure page copies raw diagnostic text from app://offline/.
+  if (
+    permission === "clipboard-sanitized-write" &&
+    isOfflineOrigin(details.requestingUrl)
+  )
+    return true;
+  if (!serverUrl || !sameOrigin(details.requestingUrl, serverUrl)) return false;
   // clipboard-sanitized-write backs navigator.clipboard.writeText, which the
   // SPA's copy buttons (such as the phone pairing link) use.
   if (

@@ -6111,6 +6111,31 @@ describe("LocalServerModule after a restart", () => {
     await f.host.stop("quit");
   });
 
+  it("shows Starting when retrying from failed even if the saved origin still answers", async () => {
+    const f = fixture(
+      {
+        fetch: (async () =>
+          new Response(null, { status: 200 })) as typeof fetch,
+      },
+      enrolled,
+      (home) => {
+        record(home);
+        writeFileSync(path.join(home, "resume-fails"), "");
+      },
+    );
+    await f.host.start();
+    await waitForInstaller(() =>
+      expect(f.module.status().phase).toBe("failed"),
+    );
+    expect(f.showStarting).not.toHaveBeenCalled();
+
+    rmSync(path.join(f.home, "resume-fails"));
+    f.bus.emit("local-server.retry");
+    await waitForInstaller(() => expect(f.module.status().phase).toBe("ready"));
+    expect(f.showStarting).toHaveBeenCalledOnce();
+    await f.host.stop("quit");
+  });
+
   it("shows setup instead of resuming a Quick Install that stopped before this computer connected", async () => {
     // The record is written once the server runs, before this computer
     // connects; the app quit or the computer went off in between.

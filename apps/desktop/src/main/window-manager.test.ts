@@ -231,6 +231,12 @@ vi.mock("electron", () => ({
 vi.mock("../../resources/icon.png", () => ({
   default: new Uint8Array([1, 2]),
 }));
+vi.mock(
+  "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2",
+  () => ({
+    default: new Uint8Array([1, 2]),
+  }),
+);
 vi.mock("../shell/offline.html", () => ({
   default: '<html lang="en"><script>/* offline */</script></html>',
 }));
@@ -821,6 +827,11 @@ describe("WindowManagerModule", () => {
       expect(await page("app://offline/")).toContain(
         zhCN.offline.unreachableTitle,
       );
+      const fontResponse = await serve(
+        new Request("app://offline/geist.woff2") as never,
+      );
+      expect(fontResponse.status).toBe(200);
+      expect(fontResponse.headers.get("content-type")).toBe("font/woff2");
       await host.stop("quit");
     } finally {
       Object.defineProperty(process, "platform", platform);

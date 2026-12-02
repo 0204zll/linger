@@ -2,72 +2,831 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src app:; form-action app:"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src app:; font-src app:; form-action app:"
     />
     <title>Linger</title>
     <style>
-      :root {
-        --canvas: #f6f6f6;
-        --surface: #ffffff;
-        --ink: #202020;
-        --body: #404040;
-        --muted: #737373;
-        --border: #e5e5e5;
-        --border-strong: #d4d4d4;
-        --action: #202020;
-        --action-hover: #303030;
-        --danger: #d92d20;
-        color-scheme: light;
+      @font-face {
+        font-family: "Geist Variable";
+        font-style: normal;
+        font-display: swap;
+        font-weight: 100 900;
+        src: url("app://offline/geist.woff2") format("woff2");
       }
+
+      :root {
+        color-scheme: light;
+        --town-background: 60 20% 99%;
+        --town-foreground: 60 8% 9.4%;
+        --town-card: 0 0% 100%;
+        --town-primary: 60 8% 9.4%;
+        --town-primary-foreground: 0 0% 100%;
+        --town-secondary: 240 4.8% 95.9%;
+        --town-secondary-foreground: 53 7% 23.7%;
+        --town-muted: 60 16% 95%;
+        --town-muted-foreground: 55 6% 42.5%;
+        --town-destructive: 14 89% 41%;
+        --town-border: 72 9% 92%;
+        --town-border-hover: 72 9% 85%;
+
+        --town-shadow-outline: 0 0 0 1px #1a191a0d;
+        --town-shadow-sm:
+          0 0 0 1px #1a191a0d, 0 1px 3px #0000000a, 0 0 1px #0000000a;
+        --town-shadow-md:
+          0 0 0 1px #1a191a0d, 0 2px 8px #0000000f, 0 0 2px #0000000a;
+        --town-shadow-lg:
+          0 0 0 1px #1a191a0d, 0 4px 16px #00000012, 0 2px 6px -2px #0000000a;
+        --town-shadow-button:
+          0 1px 2px rgba(26, 25, 23, 0.14),
+          0 6px 18px -6px rgba(26, 25, 23, 0.22);
+
+        --app-canvas: hsl(var(--town-background));
+        --app-surface: hsl(var(--town-card));
+        --app-surface-soft: hsl(var(--town-muted));
+        --app-ink: hsl(var(--town-foreground));
+        --app-secondary-ink: hsl(var(--town-secondary-foreground));
+        --app-muted: hsl(var(--town-muted-foreground));
+        --app-line: hsl(var(--town-border));
+        --app-line-hover: hsl(var(--town-border-hover));
+        --app-danger: hsl(var(--town-destructive));
+        --brand-amber: #f5a64b;
+
+        --sans:
+          "Geist Variable", "Geist", "PingFang SC", "Microsoft YaHei",
+          "Noto Sans CJK SC", "Noto Sans SC", system-ui, -apple-system,
+          "Segoe UI", sans-serif;
+        --mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+        --ease-town: cubic-bezier(0.4, 0, 0.2, 1);
+        --ease-town-out: cubic-bezier(0, 0, 0.2, 1);
+        --ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
+      }
+
       * {
         box-sizing: border-box;
       }
+
+      [hidden] {
+        display: none !important;
+      }
+
+      html {
+        height: 100%;
+        font-synthesis-weight: none;
+      }
+
       body {
         margin: 0;
-        min-height: 100vh;
-        display: grid;
-        place-items: center;
-        padding: 24px;
-        background: var(--canvas);
-        color: var(--body);
-        font:
-          14px/1.55 Inter,
-          -apple-system,
-          BlinkMacSystemFont,
-          "PingFang SC",
-          "Microsoft YaHei",
-          "Noto Sans CJK SC",
-          system-ui,
-          sans-serif;
+        min-height: 100%;
+        background: var(--app-canvas);
+        color: var(--app-ink);
+        font: 400 14px/1.5 var(--sans);
+        letter-spacing: 0.02em;
+        -webkit-font-smoothing: antialiased;
+        user-select: none;
+        -webkit-user-select: none;
       }
-      main {
-        width: min(420px, 100%);
-        padding: 36px 32px 28px;
-        background: var(--surface);
-        border: 1px solid var(--border);
-        border-radius: 12px;
-        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.04);
+
+      button {
+        font: inherit;
+        color: inherit;
       }
-      .mark {
+
+      :focus-visible {
+        outline: 2px solid hsl(var(--town-primary) / 0.38);
+        outline-offset: 2px;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          transition-duration: 0.01ms !important;
+          animation-duration: 0.01ms !important;
+          animation-iteration-count: 1 !important;
+        }
+        button:active {
+          transform: none !important;
+        }
+      }
+
+      /* macOS inset window chrome: keep a top drag strip and clear traffic lights. */
+      :root[data-desktop-chrome="inset"] body::before {
+        content: "";
+        position: fixed;
+        inset: 0 0 auto;
+        z-index: 40;
+        height: 44px;
+        pointer-events: none;
+        -webkit-app-region: drag;
+      }
+
+      :root[data-desktop-chrome="inset"]
+        :is(button, input, textarea, pre, a, .backdrop) {
+        -webkit-app-region: no-drag;
+      }
+
+      :root[data-desktop-chrome="inset"] .brand-top {
+        top: 12px;
+        left: 84px;
+      }
+
+      /* Full-bleed serene stage aligned with v2 visual language. */
+      .stage {
         position: relative;
-        width: 52px;
-        height: 52px;
+        min-height: 100vh;
+        min-height: 100dvh;
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 56px 24px 64px;
+        overflow-x: hidden;
+        background: var(--app-canvas);
+      }
+
+      /* Top-left Linger wordmark */
+      .brand-top {
+        position: absolute;
+        top: 20px;
+        left: 24px;
+        display: inline-flex;
+        align-items: center;
+        gap: 0;
+        user-select: none;
+        z-index: 5;
+      }
+
+      .brand-top span {
+        font-size: 18px;
+        font-weight: 640;
+        letter-spacing: -0.04em;
+        line-height: 1;
+        color: var(--app-ink);
+        margin-left: -1px;
+      }
+
+      /* Subtle warm radial halo */
+      .halo {
+        position: absolute;
+        width: min(640px, 92vw);
+        height: min(640px, 92vw);
+        top: 43%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        border-radius: 999px;
+        pointer-events: none;
+        background: radial-gradient(
+          circle,
+          rgba(238, 228, 210, 0.42) 0%,
+          rgba(246, 241, 231, 0.16) 42%,
+          rgba(252, 252, 250, 0) 70%
+        );
+        transition: background 400ms var(--ease-town);
+      }
+
+      .stage[data-state="retrying"] .halo {
+        background: radial-gradient(
+          circle,
+          rgba(245, 166, 75, 0.14) 0%,
+          rgba(242, 232, 214, 0.22) 40%,
+          rgba(252, 252, 250, 0) 70%
+        );
+        animation: halo-breathe 2.6s ease-in-out infinite;
+      }
+
+      @keyframes halo-breathe {
+        0%,
+        100% {
+          transform: translate(-50%, -50%) scale(0.97);
+          opacity: 0.85;
+        }
+        50% {
+          transform: translate(-50%, -50%) scale(1.04);
+          opacity: 1;
+        }
+      }
+
+      /* Centerpiece column */
+      .centerpiece {
+        position: relative;
+        z-index: 2;
+        width: min(440px, 100%);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+      }
+
+      .centerpiece.is-shake {
+        animation: gentle-shake 280ms var(--ease-town);
+      }
+
+      @keyframes gentle-shake {
+        0%,
+        100% {
+          transform: translateX(0);
+        }
+        25% {
+          transform: translateX(-4px);
+        }
+        60% {
+          transform: translateX(3px);
+        }
+        85% {
+          transform: translateX(-1px);
+        }
+      }
+
+      /* Updating-mode app icon mark (hidden in other modes where sculptural mark leads). */
+      .mark {
+        display: none;
+        position: relative;
+        width: 64px;
+        height: 64px;
         margin-bottom: 20px;
       }
+
       .mark img {
-        width: 52px;
-        height: 52px;
+        width: 64px;
+        height: 64px;
+        display: block;
       }
+
+      /* Sculptural Linger hairline brand mark (shared with v2). */
+      .mark-wrap {
+        width: 118px;
+        height: 118px;
+        margin-bottom: 16px;
+        display: grid;
+        place-items: center;
+      }
+
+      .linger-sculpt {
+        width: 116px;
+        height: 116px;
+        overflow: visible;
+      }
+
+      .sculpt-body {
+        fill: rgba(26, 25, 23, 0);
+        stroke: url(#stone-stroke);
+        stroke-width: 1.55;
+        stroke-linejoin: round;
+        stroke-linecap: round;
+        transition:
+          fill 360ms var(--ease-spring),
+          stroke 360ms var(--ease-town);
+      }
+
+      .sculpt-orb {
+        fill: rgba(245, 166, 75, 0.1);
+        stroke: rgba(217, 146, 59, 0.72);
+        stroke-width: 1.55;
+        transform-origin: 78px 46px;
+        transition:
+          fill 360ms var(--ease-spring),
+          stroke 360ms var(--ease-town),
+          transform 360ms var(--ease-spring);
+      }
+
+      .sculpt-trace {
+        fill: none;
+        stroke: var(--app-ink);
+        stroke-width: 1.55;
+        stroke-linecap: round;
+        stroke-dasharray: 48 220;
+        opacity: 0;
+        transition: opacity 240ms var(--ease-town);
+      }
+
+      .stage[data-state="retrying"] .sculpt-orb {
+        fill: rgba(245, 166, 75, 0.85);
+        stroke: rgba(245, 166, 75, 0.92);
+        animation: orb-breathe 2s ease-in-out infinite;
+      }
+
+      .stage[data-state="retrying"] .sculpt-trace {
+        opacity: 0.42;
+        animation: trace-glide 2.2s linear infinite;
+      }
+
+      @keyframes orb-breathe {
+        0%,
+        100% {
+          opacity: 0.45;
+          transform: scale(0.95);
+        }
+        50% {
+          opacity: 1;
+          transform: scale(1.05);
+        }
+      }
+
+      @keyframes trace-glide {
+        from {
+          stroke-dashoffset: 268;
+        }
+        to {
+          stroke-dashoffset: 0;
+        }
+      }
+
+      /* Typography */
+      .hero-title {
+        margin: 0 0 8px;
+        font-size: 24px;
+        line-height: 1.35;
+        font-weight: 580;
+        letter-spacing: -0.6px;
+        color: var(--app-ink);
+        text-wrap: balance;
+      }
+
+      .hero-desc {
+        margin: 0 0 26px;
+        font-size: 14px;
+        line-height: 1.6;
+        color: var(--app-muted);
+        max-width: 38ch;
+        text-wrap: pretty;
+      }
+
+      .host {
+        color: var(--app-ink);
+        font-weight: 500;
+        word-break: break-all;
+      }
+
+      .code {
+        display: inline-block;
+        margin: -14px 0 22px;
+        padding: 3px 10px;
+        border-radius: 999px;
+        background: var(--app-surface-soft);
+        color: var(--app-muted);
+        font: 12px/1.5 var(--mono);
+        letter-spacing: 0;
+        user-select: text;
+        -webkit-user-select: text;
+      }
+
+      .code:empty {
+        display: none;
+      }
+
+      /* Main CTA row: strictly 1 primary + 1 porcelain secondary */
+      .actions {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+
+      .cta-primary {
+        min-width: 132px;
+        height: 40px;
+        padding: 0 22px;
+        border: 0;
+        border-radius: 12px;
+        background: var(--app-ink);
+        color: #ffffff;
+        font-size: 14px;
+        font-weight: 470;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        cursor: pointer;
+        white-space: nowrap;
+        box-shadow: var(--town-shadow-button);
+        transition:
+          background-color 150ms var(--ease-town),
+          transform 150ms var(--ease-town),
+          opacity 150ms var(--ease-town);
+      }
+
+      .cta-primary:hover:not(:disabled) {
+        background: #2c2b28;
+      }
+
+      .cta-primary:active:not(:disabled) {
+        transform: scale(0.97);
+      }
+
+      .cta-primary:disabled {
+        cursor: default;
+        opacity: 0.88;
+      }
+
+      .cta-porcelain {
+        min-width: 128px;
+        height: 40px;
+        padding: 0 18px;
+        border: 0;
+        border-radius: 12px;
+        background: var(--app-surface);
+        color: var(--app-ink);
+        font-size: 14px;
+        font-weight: 470;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        cursor: pointer;
+        white-space: nowrap;
+        box-shadow: var(--town-shadow-sm);
+        transition:
+          background-color 150ms var(--ease-town),
+          box-shadow 150ms var(--ease-town),
+          transform 150ms var(--ease-town),
+          opacity 150ms var(--ease-town);
+      }
+
+      .cta-porcelain:hover:not(:disabled) {
+        background: #ffffff;
+        box-shadow: var(--town-shadow-md);
+      }
+
+      .cta-porcelain:active:not(:disabled) {
+        transform: scale(0.97);
+      }
+
+      .cta-porcelain:disabled {
+        cursor: default;
+        opacity: 0.72;
+      }
+
+      .keycap {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 18px;
+        height: 18px;
+        border-radius: 5px;
+        border: 1px solid rgba(255, 255, 255, 0.24);
+        font-size: 10px;
+        color: rgba(255, 255, 255, 0.78);
+      }
+
+      /* Linger 12-spoke spinner */
+      .spinner {
+        position: relative;
+        display: inline-block;
+        width: 14px;
+        height: 14px;
+        color: currentColor;
+        flex-shrink: 0;
+      }
+
+      .spinner span {
+        position: absolute;
+        top: 4%;
+        left: 45%;
+        width: 10%;
+        height: 26%;
+        border-radius: 2px;
+        background: currentColor;
+        transform-origin: 50% 180%;
+        animation: spinfade 1.2s linear infinite;
+      }
+
+      .spinner span:nth-child(1) {
+        transform: rotate(0deg);
+        animation-delay: -1.2s;
+      }
+      .spinner span:nth-child(2) {
+        transform: rotate(30deg);
+        animation-delay: -1.1s;
+      }
+      .spinner span:nth-child(3) {
+        transform: rotate(60deg);
+        animation-delay: -1s;
+      }
+      .spinner span:nth-child(4) {
+        transform: rotate(90deg);
+        animation-delay: -0.9s;
+      }
+      .spinner span:nth-child(5) {
+        transform: rotate(120deg);
+        animation-delay: -0.8s;
+      }
+      .spinner span:nth-child(6) {
+        transform: rotate(150deg);
+        animation-delay: -0.7s;
+      }
+      .spinner span:nth-child(7) {
+        transform: rotate(180deg);
+        animation-delay: -0.6s;
+      }
+      .spinner span:nth-child(8) {
+        transform: rotate(210deg);
+        animation-delay: -0.5s;
+      }
+      .spinner span:nth-child(9) {
+        transform: rotate(240deg);
+        animation-delay: -0.4s;
+      }
+      .spinner span:nth-child(10) {
+        transform: rotate(270deg);
+        animation-delay: -0.3s;
+      }
+      .spinner span:nth-child(11) {
+        transform: rotate(300deg);
+        animation-delay: -0.2s;
+      }
+      .spinner span:nth-child(12) {
+        transform: rotate(330deg);
+        animation-delay: -0.1s;
+      }
+
+      @keyframes spinfade {
+        0% {
+          opacity: 1;
+        }
+        to {
+          opacity: 0.15;
+        }
+      }
+
+      .countdown {
+        margin-top: 14px;
+        color: var(--app-muted);
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .countdown:empty {
+        display: none;
+      }
+
+      /* Progressive disclosure drawer (failed mode only) */
+      .disclosure-wrap {
+        width: 100%;
+        margin-top: 18px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+      }
+
+      .disclosure-trigger {
+        height: 28px;
+        padding: 0 10px;
+        border: 0;
+        border-radius: 999px;
+        background: transparent;
+        color: hsl(var(--town-muted-foreground) / 0.88);
+        font-size: 12px;
+        font-weight: 470;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        cursor: pointer;
+        transition:
+          color 150ms var(--ease-town),
+          background-color 150ms var(--ease-town);
+      }
+
+      .disclosure-trigger:hover {
+        color: var(--app-ink);
+        background: hsl(var(--town-muted) / 0.85);
+      }
+
+      .chev {
+        transition: transform 200ms var(--ease-town);
+      }
+
+      .disclosure-wrap[data-open="true"] .chev {
+        transform: rotate(180deg);
+      }
+
+      .drawer {
+        width: 100%;
+        display: grid;
+        grid-template-rows: 0fr;
+        transition: grid-template-rows 280ms var(--ease-town);
+      }
+
+      .disclosure-wrap[data-open="true"] .drawer {
+        grid-template-rows: 1fr;
+      }
+
+      .drawer-inner {
+        overflow: hidden;
+        visibility: hidden;
+        transition: visibility 0s linear 280ms;
+      }
+
+      .disclosure-wrap[data-open="true"] .drawer-inner {
+        visibility: visible;
+        transition: visibility 0s linear 0s;
+      }
+
+      .diag-card {
+        margin: 12px 1px 1px;
+        border-radius: 12px;
+        background: var(--app-surface);
+        box-shadow: var(--town-shadow-outline);
+        text-align: left;
+        overflow: hidden;
+      }
+
+      .diag-log-block {
+        padding: 12px 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      .diag-log-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 12px;
+        color: var(--app-muted);
+      }
+
+      .diag-pre {
+        margin: 0;
+        padding: 9px 11px;
+        border-radius: 8px;
+        background: var(--app-surface-soft);
+        font-family: var(--mono);
+        font-size: 11.5px;
+        line-height: 1.55;
+        letter-spacing: 0;
+        color: var(--app-secondary-ink);
+        max-height: 96px;
+        overflow: auto;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        word-break: break-word;
+        user-select: text;
+        -webkit-user-select: text;
+      }
+
+      .diag-footer {
+        padding: 8px 10px;
+        border-top: 1px solid var(--app-line);
+        background: var(--app-canvas);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+
+      .diag-log-block[hidden] + .diag-footer {
+        border-top: 0;
+      }
+
+      .diag-footer-left {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        flex-wrap: wrap;
+      }
+
+      .mini-btn {
+        height: 28px;
+        padding: 0 10px;
+        border: 0;
+        border-radius: 999px;
+        background: transparent;
+        color: var(--app-secondary-ink);
+        font-size: 12px;
+        font-weight: 470;
+        cursor: pointer;
+        white-space: nowrap;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        transition:
+          background-color 150ms var(--ease-town),
+          color 150ms var(--ease-town);
+      }
+
+      .mini-btn-copy {
+        height: 24px;
+        padding: 0 8px;
+      }
+
+      .mini-btn:hover {
+        background: var(--app-surface-soft);
+        color: var(--app-ink);
+      }
+
+      .mini-btn.danger {
+        color: var(--app-muted);
+      }
+
+      .mini-btn.danger:hover {
+        background: hsl(var(--town-destructive) / 0.08);
+        color: var(--app-danger);
+      }
+
+      /* Server address form (setup & offline edit modes) */
+      form {
+        display: none;
+        width: 100%;
+        margin-top: 4px;
+        padding: 18px 20px;
+        border-radius: 12px;
+        background: var(--app-surface);
+        box-shadow: var(--town-shadow-sm);
+        text-align: left;
+      }
+
+      [data-mode="setup"] form,
+      .editing form {
+        display: block;
+      }
+
+      .editing .actions,
+      .editing .code,
+      .editing .countdown,
+      [data-mode="setup"] .actions,
+      [data-mode="setup"] .countdown {
+        display: none;
+      }
+
+      label {
+        display: block;
+        margin-bottom: 6px;
+        color: var(--app-secondary-ink);
+        font-size: 13px;
+        font-weight: 500;
+      }
+
+      input {
+        width: 100%;
+        height: 38px;
+        padding: 0 12px;
+        border: 1px solid var(--app-line-hover);
+        border-radius: 8px;
+        background: var(--app-surface);
+        color: var(--app-ink);
+        font: inherit;
+        outline: none;
+        transition:
+          border-color 150ms var(--ease-town),
+          box-shadow 150ms var(--ease-town);
+      }
+
+      input:focus {
+        border-color: var(--app-ink);
+        box-shadow: 0 0 0 3px rgba(26, 25, 23, 0.08);
+      }
+
+      form .row {
+        display: flex;
+        gap: 8px;
+        margin-top: 16px;
+      }
+
+      form .row .cta-primary,
+      form .row .cta-porcelain {
+        height: 36px;
+        min-width: 0;
+        padding: 0 16px;
+        border-radius: 10px;
+        font-size: 13px;
+      }
+
+      .hint {
+        margin: 8px 0 0;
+        color: var(--app-muted);
+        font-size: 12px;
+      }
+
+      .invalid {
+        color: var(--app-danger);
+      }
+
+      /* Mode visibility rules */
       [data-mode="updating"] .actions,
       [data-mode="updating"] #reason,
       [data-mode="updating"] .code,
+      [data-mode="updating"] .countdown,
       [data-mode="starting"] .actions,
+      [data-mode="starting"] .code,
+      [data-mode="starting"] .countdown,
       [data-mode="failed"] #edit,
+      [data-mode="failed"] .code,
       [data-mode="failed"] .countdown {
         display: none;
       }
+
+      body:not([data-mode="failed"]) .failed-only {
+        display: none;
+      }
+
       /* Minimal centered updating layout: pure light radial canvas, no card chrome. */
       body[data-mode="updating"] {
         background: radial-gradient(
@@ -77,21 +836,26 @@
           #f5f5f3 100%
         );
       }
-      body[data-mode="updating"] main {
+
+      body[data-mode="updating"] .stage {
+        background: transparent;
+        padding: 24px;
+      }
+
+      body[data-mode="updating"] .brand-top,
+      body[data-mode="updating"] .halo,
+      body[data-mode="updating"] .mark-wrap {
+        display: none;
+      }
+
+      body[data-mode="updating"] .centerpiece {
         width: auto;
         max-width: 420px;
-        padding: 0;
-        background: transparent;
-        border: 0;
-        border-radius: 0;
-        box-shadow: none;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        text-align: center;
         transform: translateY(-18px);
       }
+
       body[data-mode="updating"] .mark {
+        display: block;
         width: 64px;
         height: 64px;
         margin-bottom: 20px;
@@ -101,11 +865,13 @@
           0 14px 32px rgba(20, 20, 16, 0.11),
           0 2px 6px rgba(20, 20, 16, 0.06);
       }
+
       body[data-mode="updating"] .mark img {
         width: 64px;
         height: 64px;
         display: block;
       }
+
       body[data-mode="updating"] h1 {
         margin: 0 0 18px;
         color: #1a1a16;
@@ -113,15 +879,18 @@
         font-weight: 560;
         letter-spacing: -0.01em;
       }
+
       .update-progress {
         display: none;
       }
+
       body[data-mode="updating"] .update-progress {
         display: flex;
         flex-direction: column;
         align-items: center;
         gap: 12px;
       }
+
       .progress-track {
         position: relative;
         width: 248px;
@@ -130,6 +899,7 @@
         background: #e9e9e5;
         overflow: hidden;
       }
+
       .progress-fill {
         position: relative;
         height: 100%;
@@ -141,6 +911,7 @@
           background-color 200ms ease;
         overflow: hidden;
       }
+
       .progress-fill::after {
         content: "";
         position: absolute;
@@ -154,12 +925,15 @@
         transform: translateX(-100%);
         animation: update-shimmer 1.6s ease-in-out infinite;
       }
+
       body[data-mode="updating"][data-tone="rollback"] .progress-fill {
         background: #b5320a;
       }
+
       body[data-mode="updating"][data-tone="rollback"] .progress-fill::after {
         animation: none;
       }
+
       @keyframes update-shimmer {
         0% {
           transform: translateX(-100%);
@@ -168,6 +942,7 @@
           transform: translateX(100%);
         }
       }
+
       .progress-status {
         margin: 0;
         color: #78776e;
@@ -175,237 +950,435 @@
         line-height: 1.5;
         font-variant-numeric: tabular-nums;
       }
+
       body[data-mode="updating"][data-tone="rollback"] .progress-status {
         color: #b5320a;
       }
-      /* Show Logs and Save Diagnostics belong to the start failure only. */
-      body:not([data-mode="failed"]) .failed-only {
-        display: none;
-      }
-      [data-mode="failed"] #reason {
-        max-height: 40vh;
-        overflow: auto;
-        white-space: pre-wrap;
-        overflow-wrap: anywhere;
-        user-select: text;
-        -webkit-user-select: text;
-      }
-      h1 {
-        margin: 0 0 6px;
-        color: var(--ink);
-        font-size: 18px;
-        font-weight: 600;
-        letter-spacing: -0.01em;
-      }
-      p {
-        margin: 0;
-        color: var(--muted);
-      }
-      .host {
-        color: var(--body);
-        font-weight: 500;
-        word-break: break-all;
-      }
-      .code {
-        display: inline-block;
-        margin-top: 14px;
-        padding: 2px 8px;
-        border-radius: 6px;
-        background: #f3f3f3;
-        color: var(--muted);
-        font:
-          12px/1.6 ui-monospace,
-          SFMono-Regular,
-          Menlo,
-          monospace;
-      }
-      .code:empty {
-        display: none;
-      }
-      .actions {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 4px 12px;
-        margin-top: 24px;
-      }
-      button,
-      .link {
-        height: 36px;
-        white-space: nowrap;
-        padding: 0 16px;
-        border-radius: 8px;
-        font: inherit;
-        font-weight: 500;
-        cursor: pointer;
-      }
-      button.primary {
-        border: 0;
-        background: var(--action);
-        color: #fff;
-      }
-      button.primary:hover {
-        background: var(--action-hover);
-      }
-      .link {
-        padding: 0 4px;
-        border: 0;
-        background: none;
-        color: var(--body);
-      }
-      .link:hover {
-        color: var(--ink);
-        text-decoration: underline;
-        text-underline-offset: 3px;
-      }
-      .countdown {
-        margin-left: auto;
-        color: var(--muted);
-        font-size: 12px;
-      }
-      form {
-        display: none;
-        margin-top: 24px;
-      }
-      [data-mode="setup"] form,
-      .editing form {
-        display: block;
-      }
-      .editing .actions,
-      [data-mode="setup"] .actions {
-        display: none;
-      }
-      label {
-        display: block;
-        margin-bottom: 6px;
-        color: var(--body);
+
+      /* Toast */
+      .toast {
+        position: fixed;
+        top: 18px;
+        left: 50%;
+        transform: translateX(-50%) translateY(-6px) scale(0.96);
+        z-index: 60;
+        padding: 9px 16px;
+        border-radius: 12px;
+        background: var(--app-surface);
+        box-shadow: var(--town-shadow-lg);
         font-size: 13px;
-        font-weight: 500;
+        color: var(--app-ink);
+        white-space: nowrap;
+        opacity: 0;
+        pointer-events: none;
+        transition:
+          opacity 150ms var(--ease-town-out),
+          transform 150ms var(--ease-town-out);
       }
-      input {
-        width: 100%;
-        height: 38px;
-        padding: 0 12px;
-        border: 1px solid var(--border-strong);
-        border-radius: 8px;
-        color: var(--ink);
-        font: inherit;
-        outline: none;
+
+      .toast.show {
+        opacity: 1;
+        transform: translateX(-50%) translateY(0) scale(1);
       }
-      input:focus {
-        border-color: var(--ink);
-        box-shadow: 0 0 0 3px rgba(32, 32, 32, 0.08);
+
+      /* Linger ModalDialog (reset setup confirmation) */
+      .backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 50;
+        background: hsl(var(--town-background) / 0.3);
+        backdrop-filter: blur(8px);
+        -webkit-backdrop-filter: blur(8px);
+        display: none;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
       }
-      form .row {
+
+      .backdrop.open {
         display: flex;
-        gap: 8px;
-        margin-top: 16px;
       }
-      form .row button {
-        flex: none;
+
+      .dialog {
+        width: min(400px, 100%);
+        max-height: calc(100vh - 32px);
+        border-radius: 12px;
+        background: var(--app-surface);
+        box-shadow: var(--town-shadow-lg);
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        animation: dlg-in 100ms var(--ease-town-out);
       }
-      .hint {
-        margin-top: 8px;
+
+      @keyframes dlg-in {
+        from {
+          opacity: 0;
+          transform: scale(0.95);
+        }
+        to {
+          opacity: 1;
+          transform: scale(1);
+        }
+      }
+
+      .dlg-h {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 16px 16px 12px 20px;
+        border-bottom: 1px solid var(--app-line);
+      }
+
+      .dlg-h b {
+        display: block;
+        font-size: 16px;
+        font-weight: 580;
+        color: var(--app-ink);
+      }
+
+      .dlg-h span {
+        display: block;
         font-size: 12px;
+        color: var(--app-muted);
+        margin-top: 2px;
       }
-      .invalid {
-        color: var(--danger);
+
+      .dlg-x {
+        width: 28px;
+        height: 28px;
+        border: 0;
+        border-radius: 8px;
+        background: transparent;
+        color: var(--app-muted);
+        display: grid;
+        place-items: center;
+        cursor: pointer;
+        flex-shrink: 0;
+        transition:
+          background-color 150ms var(--ease-town),
+          color 150ms var(--ease-town);
       }
-      button:focus-visible,
-      .link:focus-visible {
-        outline: 2px solid var(--ink);
-        outline-offset: 2px;
+
+      .dlg-x:hover {
+        background: var(--app-surface-soft);
+        color: var(--app-ink);
+      }
+
+      .dlg-bd {
+        padding: 16px 20px;
+        overflow-y: auto;
+        font-size: 13px;
+        line-height: 1.6;
+        color: var(--app-secondary-ink);
+      }
+
+      .dlg-bd p {
+        margin: 0;
+      }
+
+      .dlg-ft {
+        padding: 12px 20px 16px;
+        border-top: 1px solid var(--app-line);
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+      }
+
+      .dlg-btn {
+        height: 32px;
+        padding: 0 12px;
+        border-radius: 8px;
+        border: 1px solid transparent;
+        font-size: 12px;
+        font-weight: 470;
+        cursor: pointer;
+        transition:
+          background-color 150ms var(--ease-town),
+          border-color 150ms var(--ease-town),
+          color 150ms var(--ease-town);
+      }
+
+      .dlg-btn-sec {
+        background: var(--app-surface);
+        border-color: var(--app-line);
+        color: var(--app-ink);
+      }
+
+      .dlg-btn-sec:hover {
+        background: var(--app-surface-soft);
+      }
+
+      .dlg-btn-danger {
+        background: var(--app-surface);
+        border-color: hsl(var(--town-destructive) / 0.4);
+        color: var(--app-danger);
+      }
+
+      .dlg-btn-danger:hover {
+        background: hsl(var(--town-destructive) / 0.08);
       }
     </style>
   </head>
   <body data-mode="offline">
-    <main>
-      <div class="mark">
-        <img src="app://offline/logo.png" alt="" />
-      </div>
-      <h1 id="title" data-t="unreachableTitle"></h1>
-      <p id="reason"></p>
-      <div class="update-progress" id="update-progress">
-        <div
-          class="progress-track"
-          id="progress-track"
-          role="progressbar"
-          aria-valuemin="0"
-          aria-valuemax="100"
-          aria-valuenow="0"
+    <main class="stage" id="stage" data-state="idle">
+      <div class="halo" aria-hidden="true"></div>
+
+      <div class="brand-top" aria-label="Linger">
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 36 36"
+          fill="none"
+          aria-hidden="true"
         >
-          <div class="progress-fill" id="progress-fill"></div>
+          <path
+            d="M5 6.5C5 4.8 6.3 3.5 8 3.5C9.7 3.5 11 4.8 11 6.5V9C11 17.8 18.2 25 27 25H29C30.7 25 32 26.3 32 28C32 29.7 30.7 31 29 31H10.5C7.5 31 5 28.5 5 25.5V6.5Z"
+            fill="#1A1917"
+          />
+          <circle cx="24" cy="13.5" r="5" fill="#F5A64B" />
+        </svg>
+        <span>inger</span>
+      </div>
+
+      <section class="centerpiece" id="centerpiece">
+        <div class="mark">
+          <img src="app://offline/logo.png" alt="" />
         </div>
-        <p class="progress-status" id="progress-status"></p>
-      </div>
-      <span class="code" id="code"></span>
-      <div class="actions">
-        <button
-          class="primary"
-          id="retry"
-          type="button"
-          data-t="tryAgain"
-        ></button>
-        <button
-          class="link"
-          id="edit"
-          type="button"
-          data-t="changeServer"
-        ></button>
-        <button
-          class="link failed-only"
-          id="logs"
-          type="button"
-          data-t="showLogs"
-        ></button>
-        <button
-          class="link failed-only"
-          id="diagnostics"
-          type="button"
-          data-t="saveDiagnostics"
-        ></button>
-        <button
-          class="link failed-only"
-          id="send"
-          type="button"
-          data-t="sendDiagnostics"
-          hidden
-        ></button>
-        <button
-          class="link failed-only"
-          id="reset"
-          type="button"
-          data-t="setUpAgain"
-        ></button>
-        <span class="countdown" id="countdown"></span>
-      </div>
-      <form action="app://offline/connect" method="get" id="form">
-        <label for="server" data-t="serverAddress"></label>
-        <input
-          id="server"
-          name="server"
-          placeholder="https://linger.example.com"
-          autocomplete="url"
-          spellcheck="false"
-          required
-        />
-        <p class="hint" id="hint" data-t="serverHint"></p>
-        <div class="row">
-          <button class="primary" type="submit" data-t="connect"></button>
+
+        <div class="mark-wrap" aria-hidden="true">
+          <svg class="linger-sculpt" viewBox="0 0 120 120" fill="none">
+            <defs>
+              <linearGradient
+                id="stone-stroke"
+                x1="20"
+                y1="16"
+                x2="104"
+                y2="104"
+                gradientUnits="userSpaceOnUse"
+              >
+                <stop offset="0%" stop-color="#B0ADA3" />
+                <stop offset="52%" stop-color="#C8C4BA" />
+                <stop offset="100%" stop-color="#E2DFD6" />
+              </linearGradient>
+            </defs>
+            <path
+              class="sculpt-body"
+              d="M22 26 C22 20 26.8 15.5 32.5 15.5 C38.2 15.5 42.5 20 42.5 26 L42.5 30 C42.5 58.5 64 79.5 92.5 79.5 L94.5 79.5 C99.8 79.5 104 83.7 104 89 C104 94.3 99.8 98.5 94.5 98.5 L34 98.5 C27.4 98.5 22 93.1 22 86.5 Z"
+            />
+            <path
+              class="sculpt-trace"
+              d="M42.5 30 C42.5 58.5 64 79.5 92.5 79.5 L94.5 79.5"
+            />
+            <circle class="sculpt-orb" cx="78" cy="46" r="16.5" />
+          </svg>
+        </div>
+
+        <h1 class="hero-title" id="title" data-t="unreachableTitle"></h1>
+        <p class="hero-desc" id="reason"></p>
+
+        <div class="update-progress" id="update-progress">
+          <div
+            class="progress-track"
+            id="progress-track"
+            role="progressbar"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="0"
+          >
+            <div class="progress-fill" id="progress-fill"></div>
+          </div>
+          <p class="progress-status" id="progress-status"></p>
+        </div>
+
+        <span class="code" id="code"></span>
+
+        <div class="actions" id="cta-row">
+          <button class="cta-primary" id="retry" type="button">
+            <span class="spinner" id="retry-spinner" aria-hidden="true" hidden>
+              <span></span><span></span><span></span><span></span> <span></span
+              ><span></span><span></span><span></span> <span></span><span></span
+              ><span></span><span></span>
+            </span>
+            <span id="retry-label" data-t="tryAgain"></span>
+            <span class="keycap" id="retry-keycap" aria-hidden="true">↵</span>
+          </button>
           <button
-            class="link"
-            id="cancel"
+            class="cta-porcelain"
+            id="edit"
             type="button"
-            data-t="cancel"
+            data-t="changeServer"
+          ></button>
+          <button
+            class="cta-porcelain failed-only"
+            id="send"
+            type="button"
+            data-t="sendDiagnostics"
+            hidden
           ></button>
         </div>
-      </form>
+
+        <span class="countdown" id="countdown" aria-live="off"></span>
+
+        <div
+          class="disclosure-wrap failed-only"
+          id="disclosure"
+          data-open="false"
+        >
+          <button
+            type="button"
+            class="disclosure-trigger"
+            id="disclosure-btn"
+            aria-expanded="false"
+            aria-controls="diag-drawer"
+          >
+            <span data-t="errorDetailsToggle"></span>
+            <svg
+              class="chev"
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </button>
+          <div class="drawer" id="diag-drawer" inert>
+            <div class="drawer-inner">
+              <div class="diag-card">
+                <div class="diag-log-block" id="err-block">
+                  <div class="diag-log-head">
+                    <span data-t="errorDetailsHeading"></span>
+                    <button
+                      type="button"
+                      class="mini-btn mini-btn-copy"
+                      id="copy-details"
+                      data-t="copyDetails"
+                    ></button>
+                  </div>
+                  <pre class="diag-pre" id="err-pre"></pre>
+                </div>
+                <div class="diag-footer">
+                  <div class="diag-footer-left">
+                    <button
+                      type="button"
+                      class="mini-btn"
+                      id="logs"
+                      data-t="showLogs"
+                    ></button>
+                    <button
+                      type="button"
+                      class="mini-btn"
+                      id="diagnostics"
+                      data-t="saveDiagnostics"
+                    ></button>
+                  </div>
+                  <button
+                    type="button"
+                    class="mini-btn danger"
+                    id="reset"
+                    data-t="setUpAgain"
+                  ></button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <form action="app://offline/connect" method="get" id="form">
+          <label for="server" data-t="serverAddress"></label>
+          <input
+            id="server"
+            name="server"
+            placeholder="https://linger.example.com"
+            autocomplete="url"
+            spellcheck="false"
+            required
+          />
+          <p class="hint" id="hint" data-t="serverHint"></p>
+          <div class="row">
+            <button class="cta-primary" type="submit" data-t="connect"></button>
+            <button
+              class="cta-porcelain"
+              id="cancel"
+              type="button"
+              data-t="cancel"
+            ></button>
+          </div>
+        </form>
+      </section>
     </main>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+    <div class="backdrop" id="reset-backdrop" role="presentation">
+      <div
+        class="dialog"
+        id="reset-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="reset-dlg-title"
+        aria-describedby="reset-dlg-body"
+      >
+        <div class="dlg-h">
+          <div>
+            <b id="reset-dlg-title" data-t="resetConfirmTitle"></b>
+            <span data-t="resetConfirmSubtitle"></span>
+          </div>
+          <button
+            type="button"
+            class="dlg-x"
+            id="reset-close"
+            data-t-aria-label="closeDialog"
+          >
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              aria-hidden="true"
+            >
+              <path d="M6 6l12 12M18 6L6 18" />
+            </svg>
+          </button>
+        </div>
+        <div class="dlg-bd">
+          <p id="reset-dlg-body" data-t="resetConfirmBody"></p>
+        </div>
+        <div class="dlg-ft">
+          <button
+            type="button"
+            class="dlg-btn dlg-btn-sec"
+            id="reset-cancel"
+            data-t="cancel"
+          ></button>
+          <button
+            type="button"
+            class="dlg-btn dlg-btn-danger"
+            id="reset-confirm"
+            data-t="resetConfirmAction"
+          ></button>
+        </div>
+      </div>
+    </div>
+
     <script>
       const $ = (id) => document.getElementById(id);
       const params = new URLSearchParams(location.search);
       const server = params.get("server") ?? "";
       const error = params.get("error") ?? "";
+      const RETRY_MARKER_KEY = "linger.offline.retryAt";
+      const RETRY_MARKER_TTL_MS = 120_000;
+
       const connect = (value) => {
         location.href =
           "app://offline/connect?server=" + encodeURIComponent(value);
@@ -414,7 +1387,116 @@
       const local = ["updating", "starting", "failed"].find((mode) =>
         params.has(mode),
       );
+
       let shellProgressTimer;
+      let toastTimer;
+      let retrying = false;
+
+      const showToast = (message) => {
+        const el = $("toast");
+        el.textContent = message;
+        el.classList.add("show");
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => el.classList.remove("show"), 2200);
+      };
+
+      const setDisclosureOpen = (open) => {
+        $("disclosure").dataset.open = open ? "true" : "false";
+        $("disclosure-btn").setAttribute("aria-expanded", String(open));
+        const drawer = $("diag-drawer");
+        drawer.inert = !open;
+        if (open) drawer.removeAttribute("inert");
+        else drawer.setAttribute("inert", "");
+      };
+
+      const setRetryingUi = (active) => {
+        retrying = active;
+        $("stage").dataset.state = active ? "retrying" : "idle";
+        const retryBtn = $("retry");
+        retryBtn.disabled = active;
+        retryBtn.setAttribute("aria-busy", String(active));
+        $("retry-spinner").hidden = !active;
+        $("retry-keycap").hidden = active;
+        $("retry-label").textContent = active
+          ? t("retryingNow")
+          : t("tryAgain");
+        $("send").hidden = active || !params.has("send");
+      };
+
+      const consumeRecentRetry = () => {
+        try {
+          const raw = sessionStorage.getItem(RETRY_MARKER_KEY);
+          if (!raw) return false;
+          sessionStorage.removeItem(RETRY_MARKER_KEY);
+          const at = Number(raw);
+          return Number.isFinite(at) && Date.now() - at < RETRY_MARKER_TTL_MS;
+        } catch {
+          return false;
+        }
+      };
+
+      const markRetryStarted = () => {
+        try {
+          sessionStorage.setItem(RETRY_MARKER_KEY, String(Date.now()));
+        } catch {}
+      };
+
+      const copyText = async (text) => {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          try {
+            await navigator.clipboard.writeText(text);
+            return true;
+          } catch {}
+        }
+        const previousFocus =
+          document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : null;
+        const area = document.createElement("textarea");
+        area.value = text;
+        area.setAttribute("readonly", "");
+        area.style.position = "fixed";
+        area.style.top = "0";
+        area.style.left = "-9999px";
+        area.style.opacity = "0";
+        area.style.pointerEvents = "none";
+        area.style.userSelect = "text";
+        area.style.webkitUserSelect = "text";
+        document.body.appendChild(area);
+        area.focus({ preventScroll: true });
+        area.select();
+        let copied = false;
+        try {
+          copied = document.execCommand("copy");
+        } catch {
+          copied = false;
+        }
+        area.remove();
+        if (previousFocus && previousFocus.isConnected) {
+          previousFocus.focus({ preventScroll: true });
+        }
+        return copied;
+      };
+
+      const openResetModal = () => {
+        const stage = $("stage");
+        stage.inert = true;
+        stage.setAttribute("inert", "");
+        stage.setAttribute("aria-hidden", "true");
+        $("reset-backdrop").classList.add("open");
+        $("reset-cancel").focus();
+      };
+
+      const closeResetModal = (restoreFocus = true) => {
+        if (!$("reset-backdrop").classList.contains("open")) return;
+        $("reset-backdrop").classList.remove("open");
+        const stage = $("stage");
+        stage.inert = false;
+        stage.removeAttribute("inert");
+        stage.removeAttribute("aria-hidden");
+        if (restoreFocus) $("reset").focus();
+      };
+
       const setUpdateProgress = ({ title, detail, percent, tone } = {}) => {
         if (shellProgressTimer) {
           clearInterval(shellProgressTimer);
@@ -485,12 +1567,20 @@
         }
       } else if (local === "starting") {
         document.body.dataset.mode = "starting";
+        $("stage").dataset.state = "retrying";
         $("title").textContent = t("startingTitle");
         $("reason").textContent = t("starting");
       } else if (local === "failed") {
         document.body.dataset.mode = "failed";
         $("title").textContent = t("failedTitle");
-        $("reason").textContent = params.get("failed");
+        $("reason").textContent = t("failedDescription");
+        const failedDetail = params.get("failed") ?? "";
+        $("err-pre").textContent = failedDetail;
+        $("err-block").hidden = failedDetail.trim().length === 0;
+        if (consumeRecentRetry()) {
+          setDisclosureOpen(true);
+          $("centerpiece").classList.add("is-shake");
+        }
       } else if (!server) {
         document.body.dataset.mode = "setup";
         $("title").textContent = t("setupTitle");
@@ -499,11 +1589,14 @@
         $("cancel").textContent = t("backToSetup");
         $("server").focus();
       } else {
-        $("reason").replaceChildren(
-          ...tSpans("unreachable", { host: new URL(server).host }),
-        );
+        let host = server;
+        try {
+          host = new URL(server).host || server;
+        } catch {}
+        $("reason").replaceChildren(...tSpans("unreachable", { host }));
         $("code").textContent = error;
       }
+
       // An address that is not one comes as a code, worded here; any other
       // text that is not a network error code shows as it is.
       if (error && !error.startsWith("ERR_")) {
@@ -512,10 +1605,30 @@
         $("hint").classList.add("invalid");
         if (server) document.body.classList.add("editing");
       }
-      $("retry").addEventListener("click", () => {
-        if (local === "failed") location.href = "app://offline/restart";
-        else connect(server);
+
+      const triggerRetry = () => {
+        if (retrying) return;
+        if (local === "failed") {
+          setDisclosureOpen(false);
+          setRetryingUi(true);
+          markRetryStarted();
+          location.href = "app://offline/restart";
+        } else {
+          connect(server);
+        }
+      };
+
+      $("retry").addEventListener("click", triggerRetry);
+
+      $("disclosure-btn").addEventListener("click", () => {
+        setDisclosureOpen($("disclosure").dataset.open !== "true");
       });
+
+      $("copy-details").addEventListener("click", async () => {
+        const copied = await copyText($("err-pre").textContent ?? "");
+        showToast(copied ? t("detailsCopied") : t("copyFailed"));
+      });
+
       // Opens the log folder or saves the diagnostics zip and shows it.
       $("logs").addEventListener("click", () => {
         location.href = "app://offline/logs";
@@ -523,23 +1636,95 @@
       $("diagnostics").addEventListener("click", () => {
         location.href = "app://offline/diagnostics";
       });
+
       // Asks before sending, in a dialog of the main process.
       $("send").hidden = !params.has("send");
       $("send").addEventListener("click", () => {
         location.href = "app://offline/send";
       });
+
       $("edit").addEventListener("click", () => {
         document.body.classList.add("editing");
         $("server").select();
       });
-      $("reset").addEventListener("click", () => {
+
+      $("reset").addEventListener("click", openResetModal);
+      $("reset-close").addEventListener("click", () => closeResetModal(true));
+      $("reset-cancel").addEventListener("click", () => closeResetModal(true));
+      $("reset-backdrop").addEventListener("click", (event) => {
+        if (event.target === $("reset-backdrop")) closeResetModal(true);
+      });
+      $("reset-confirm").addEventListener("click", () => {
+        closeResetModal(false);
         location.href = "app://offline/reset";
       });
+
       $("cancel").addEventListener("click", () => {
         if (document.body.dataset.mode === "setup")
           location.href = "app://offline/setup";
         else document.body.classList.remove("editing");
       });
+
+      const isInteractiveTarget = (target) => {
+        if (!(target instanceof HTMLElement)) return false;
+        if (target.isContentEditable) return true;
+        const tag = target.tagName;
+        return (
+          tag === "BUTTON" ||
+          tag === "INPUT" ||
+          tag === "TEXTAREA" ||
+          tag === "SELECT" ||
+          tag === "A"
+        );
+      };
+
+      window.addEventListener("keydown", (event) => {
+        if (event.isComposing) return;
+        const modalOpen = $("reset-backdrop").classList.contains("open");
+        if (modalOpen) {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            closeResetModal(true);
+            return;
+          }
+          if (event.key === "Tab") {
+            const dialog = $("reset-dialog");
+            const focusables = [
+              ...dialog.querySelectorAll(
+                'button:not([disabled]):not([hidden]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+              ),
+            ];
+            if (focusables.length === 0) return;
+            const first = focusables[0];
+            const last = focusables[focusables.length - 1];
+            const active = document.activeElement;
+            if (event.shiftKey) {
+              if (active === first || !dialog.contains(active)) {
+                event.preventDefault();
+                last.focus();
+              }
+            } else if (active === last || !dialog.contains(active)) {
+              event.preventDefault();
+              first.focus();
+            }
+          }
+          return;
+        }
+        if (
+          event.key === "Enter" &&
+          !event.metaKey &&
+          !event.ctrlKey &&
+          !event.altKey &&
+          !event.shiftKey &&
+          !isInteractiveTarget(event.target) &&
+          !document.body.classList.contains("editing") &&
+          (local === "failed" || (Boolean(server) && !local))
+        ) {
+          event.preventDefault();
+          triggerRetry();
+        }
+      });
+
       // Retry on its own while the user is not editing.
       if (server && !local) {
         let left = 15;
