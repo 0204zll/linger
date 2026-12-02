@@ -584,13 +584,15 @@ func ProbeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 	switch endpoint.Protocol {
 	case "openai-responses":
 		body["input"] = "Reply with OK."
-		body["max_output_tokens"] = 16
 		body["stream"] = false
 	case "openai-chat":
+		// Output token limits are optional on Chat Completions; newer OpenAI
+		// models reject max_tokens while older compatible gateways reject
+		// max_completion_tokens, so omit both on the minimal probe.
 		body["messages"] = []map[string]string{{"role": "user", "content": "Reply with OK."}}
-		body["max_tokens"] = 16
 		body["stream"] = false
 	case "anthropic":
+		// Anthropic Messages requires max_tokens on every request.
 		body["messages"] = []map[string]string{{"role": "user", "content": "Reply with OK."}}
 		body["max_tokens"] = 16
 	default:

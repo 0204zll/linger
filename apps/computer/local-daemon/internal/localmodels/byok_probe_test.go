@@ -124,8 +124,17 @@ func TestByokCredentialsV1MigrationAndSummaryRedaction(t *testing.T) {
 }
 
 func TestProbeByokUpstreamAndListModelsProtocols(t *testing.T) {
+	receivedBodies := make(map[string]map[string]any)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost {
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			receivedBodies[r.URL.Path] = body
+		}
 		switch r.URL.Path {
 		case "/v1/chat/completions":
 			if r.Header.Get("Authorization") != "Bearer sk-good" {
@@ -177,6 +186,35 @@ func TestProbeByokUpstreamAndListModelsProtocols(t *testing.T) {
 		if creds.ContextWindow != tc.wantWindow {
 			t.Fatalf("%s ContextWindow = %d, want %d", tc.protocol, creds.ContextWindow, tc.wantWindow)
 		}
+	}
+
+	if chatBody := receivedBodies["/v1/chat/completions"]; chatBody == nil {
+		t.Fatal("missing /v1/chat/completions probe body")
+	} else {
+		if _, has := chatBody["max_tokens"]; has {
+			t.Fatalf("openai-chat probe must omit max_tokens, got %v", chatBody)
+		}
+		if _, has := chatBody["max_completion_tokens"]; has {
+			t.Fatalf("openai-chat probe must omit max_completion_tokens, got %v", chatBody)
+		}
+		if stream, ok := chatBody["stream"].(bool); !ok || stream {
+			t.Fatalf("openai-chat probe stream = %v, want false", chatBody["stream"])
+		}
+	}
+	if respBody := receivedBodies["/v1/responses"]; respBody == nil {
+		t.Fatal("missing /v1/responses probe body")
+	} else {
+		if _, has := respBody["max_output_tokens"]; has {
+			t.Fatalf("openai-responses probe must omit max_output_tokens, got %v", respBody)
+		}
+		if stream, ok := respBody["stream"].(bool); !ok || stream {
+			t.Fatalf("openai-responses probe stream = %v, want false", respBody["stream"])
+		}
+	}
+	if antBody := receivedBodies["/v1/messages"]; antBody == nil {
+		t.Fatal("missing /v1/messages probe body")
+	} else if got, ok := antBody["max_tokens"].(float64); !ok || got != 16 {
+		t.Fatalf("anthropic probe max_tokens = %v, want 16", antBody["max_tokens"])
 	}
 
 	// Auth failure -> BYOK_AUTH_FAILED without leaking key.
