@@ -313,6 +313,37 @@ describe("ArtifactPreviewSurface trust boundary", () => {
     );
     expect(screen.getByText("Product V0")).toBeVisible();
   });
+
+  it("places sidebar floating actions below the download error banner", async () => {
+    const { node, runtime } = await previewFixture("markdown");
+    vi.spyOn(runtime.client, "downloadLatestDocument").mockRejectedValueOnce(
+      new Error("Download interrupted."),
+    );
+
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <ArtifactPreviewSurface node={node} variant="sidebar" />
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("Product V0")).toBeVisible();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: `Download ${node.title}` }),
+    );
+    const alert = await screen.findByRole("alert");
+    const retryAction = screen.getByRole("button", {
+      name: `Retry downloading ${node.title}`,
+    });
+    expect(alert.compareDocumentPosition(retryAction)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(alert.contains(retryAction)).toBe(false);
+    expect(
+      alert.querySelector("button")?.textContent?.includes("Retry download"),
+    ).toBe(true);
+  });
 });
 
 async function previewFixture(format = "markdown") {

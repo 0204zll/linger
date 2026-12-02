@@ -6,11 +6,42 @@ import {
 } from "@hugeicons/core-free-icons";
 
 import { Icon } from "@/components/ui/icon";
+import type { Translate } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
+import { formatBytes } from "@/lib/format-bytes";
 
 import { filePreviewMessages } from "./file-preview.messages";
 import type { FileDownloadState } from "./use-file-download";
+
+/** Formats active download progress copy shared across cards and preview fallbacks. */
+export function formatFileDownloadProgressText(
+  state: FileDownloadState,
+  t: Translate,
+): string {
+  if (state.status === "preparing") {
+    return t(filePreviewMessages.preparingDownload);
+  }
+  if (
+    state.status === "downloading" &&
+    state.loadedBytes > 0 &&
+    state.totalBytes !== undefined &&
+    state.totalBytes > 0 &&
+    state.percent !== undefined
+  ) {
+    return t(filePreviewMessages.downloadingProgress, {
+      loaded: formatBytes(state.loadedBytes),
+      percent: state.percent,
+      total: formatBytes(state.totalBytes),
+    });
+  }
+  if (state.status === "downloading" && state.loadedBytes > 0) {
+    return t(filePreviewMessages.downloadingLoaded, {
+      loaded: formatBytes(state.loadedBytes),
+    });
+  }
+  return t(filePreviewMessages.downloading);
+}
 
 /**
  * Interactive download action control mirroring mainstream chat/file surfaces:

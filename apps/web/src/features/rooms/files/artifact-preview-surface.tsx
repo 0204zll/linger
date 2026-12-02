@@ -38,6 +38,7 @@ import {
 import {
   FileDownloadActionButton,
   FileDownloadProgressBar,
+  formatFileDownloadProgressText,
 } from "./file-download-control";
 import { PreviewSessionExpiryNotice } from "./preview-session-expiry-notice";
 import { resolveArtifactPreviewMediaType } from "./artifact-renderer-policy";
@@ -173,22 +174,12 @@ export function ArtifactPreviewSurface({
   return (
     <section className="group/artifact relative flex h-full w-full flex-col overflow-hidden bg-app-surface">
       {variant === "sidebar" ? (
-        <>
-          <ArtifactPreviewSidebarActions
-            displayName={displayName}
-            downloadState={download.state}
-            onCancelDownload={download.cancel}
-            onDownload={download.start}
-            openDocumentHref={openDocumentHref}
-            preview={preview}
+        <div className="pointer-events-none absolute inset-x-0 top-0 z-10">
+          <FileDownloadProgressBar
+            filename={displayName}
+            state={download.state}
           />
-          <div className="pointer-events-none absolute inset-x-0 top-0 z-10">
-            <FileDownloadProgressBar
-              filename={displayName}
-              state={download.state}
-            />
-          </div>
-        </>
+        </div>
       ) : (
         <ArtifactPreviewHeader
           documentActions={documentActions}
@@ -228,62 +219,74 @@ export function ArtifactPreviewSurface({
           onRefresh={() => setLoadAttempt((attempt) => attempt + 1)}
         />
       ) : null}
-      <ArtifactReadingViewport
-        position={
-          preview && ["text", "markdown"].includes(preview.decision.kind)
-            ? preview.readingPosition
-            : undefined
-        }
-      >
-        {error ? (
-          <PreviewFallback
-            description={error}
-            downloadError={downloadError}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        {variant === "sidebar" ? (
+          <ArtifactPreviewSidebarActions
+            displayName={displayName}
             downloadState={download.state}
-            filename={displayName}
-            onCancelDownload={download.cancel}
-            onDownload={preview ? download.start : undefined}
-            onRetry={
-              versionId
-                ? () => setLoadAttempt((attempt) => attempt + 1)
-                : undefined
-            }
-          />
-        ) : !preview ? (
-          <div
-            className="flex h-full items-center justify-center gap-2 text-sm text-app-muted"
-            role="status"
-          >
-            <Spinner size={16} />
-            {t(m.loadingPreview)}
-          </div>
-        ) : preview.decision.kind === "download" ? (
-          <PreviewFallback
-            description={preview.decision.reason ?? t(m.previewUnavailable)}
-            downloadError={downloadError}
-            downloadState={download.state}
-            filename={preview.version.filename}
             onCancelDownload={download.cancel}
             onDownload={download.start}
+            openDocumentHref={openDocumentHref}
+            preview={preview}
           />
-        ) : (
-          <ArtifactContentRendererLoader
-            blob={preview.blob}
-            filename={preview.version.filename}
-            kind={preview.decision.kind}
-            mediaType={resolveArtifactPreviewMediaType(
-              preview.version.filename,
-              preview.version.media_type,
-            )}
-            objectUrl={preview.objectUrl}
-            onError={setError}
-            previewUrl={preview.previewUrl}
-            sourceSizeBytes={preview.sourceSizeBytes}
-            readingPosition={preview.readingPosition}
-            textContent={preview.textContent}
-          />
-        )}
-      </ArtifactReadingViewport>
+        ) : null}
+        <ArtifactReadingViewport
+          position={
+            preview && ["text", "markdown"].includes(preview.decision.kind)
+              ? preview.readingPosition
+              : undefined
+          }
+        >
+          {error ? (
+            <PreviewFallback
+              description={error}
+              downloadError={downloadError}
+              downloadState={download.state}
+              filename={displayName}
+              onCancelDownload={download.cancel}
+              onDownload={preview ? download.start : undefined}
+              onRetry={
+                versionId
+                  ? () => setLoadAttempt((attempt) => attempt + 1)
+                  : undefined
+              }
+            />
+          ) : !preview ? (
+            <div
+              className="flex h-full items-center justify-center gap-2 text-sm text-app-muted"
+              role="status"
+            >
+              <Spinner size={16} />
+              {t(m.loadingPreview)}
+            </div>
+          ) : preview.decision.kind === "download" ? (
+            <PreviewFallback
+              description={preview.decision.reason ?? t(m.previewUnavailable)}
+              downloadError={downloadError}
+              downloadState={download.state}
+              filename={preview.version.filename}
+              onCancelDownload={download.cancel}
+              onDownload={download.start}
+            />
+          ) : (
+            <ArtifactContentRendererLoader
+              blob={preview.blob}
+              filename={preview.version.filename}
+              kind={preview.decision.kind}
+              mediaType={resolveArtifactPreviewMediaType(
+                preview.version.filename,
+                preview.version.media_type,
+              )}
+              objectUrl={preview.objectUrl}
+              onError={setError}
+              previewUrl={preview.previewUrl}
+              sourceSizeBytes={preview.sourceSizeBytes}
+              readingPosition={preview.readingPosition}
+              textContent={preview.textContent}
+            />
+          )}
+        </ArtifactReadingViewport>
+      </div>
     </section>
   );
 }
@@ -453,24 +456,7 @@ function PreviewFallback({
     downloadState.status === "preparing" ||
     downloadState.status === "downloading";
   const isDone = downloadState.status === "done";
-  const progressText =
-    downloadState.status === "preparing"
-      ? t(m.preparingDownload)
-      : downloadState.status === "downloading" &&
-          downloadState.loadedBytes > 0 &&
-          downloadState.totalBytes &&
-          downloadState.percent !== undefined
-        ? t(m.downloadingProgress, {
-            loaded: formatBytes(downloadState.loadedBytes),
-            percent: downloadState.percent,
-            total: formatBytes(downloadState.totalBytes),
-          })
-        : downloadState.status === "downloading" &&
-            downloadState.loadedBytes > 0
-          ? t(m.downloadingLoaded, {
-              loaded: formatBytes(downloadState.loadedBytes),
-            })
-          : t(m.downloading);
+  const progressText = formatFileDownloadProgressText(downloadState, t);
 
   return (
     <div className="flex h-full items-center justify-center p-6 text-center">

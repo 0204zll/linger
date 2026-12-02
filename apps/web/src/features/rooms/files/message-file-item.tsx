@@ -10,6 +10,7 @@ import { chatMessages } from "../chat/chat.messages";
 import {
   FileDownloadActionButton,
   FileDownloadProgressBar,
+  formatFileDownloadProgressText,
 } from "./file-download-control";
 import { filePreviewMessages } from "./file-preview.messages";
 import {
@@ -60,7 +61,6 @@ export function MessageFileItem({
   const detailLine = renderDetailLine({
     detail,
     downloadState,
-    name,
     t,
   });
 
@@ -71,16 +71,7 @@ export function MessageFileItem({
       </span>
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sm text-app-ink">{name}</span>
-        <span
-          aria-live={
-            downloadState.status === "preparing" ||
-            downloadState.status === "downloading" ||
-            downloadState.status === "done"
-              ? "polite"
-              : undefined
-          }
-          className="mt-0.5 block truncate text-xs text-app-muted"
-        >
+        <span className="mt-0.5 block truncate text-xs text-app-muted">
           {detailLine}
         </span>
       </span>
@@ -143,6 +134,25 @@ export function MessageFileItem({
           <FileDownloadProgressBar filename={name} state={downloadState} />
         </div>
       ) : null}
+      {download && downloadState.status === "error" ? (
+        <span
+          aria-label={t(chatMessages.downloadFileFailed, { name })}
+          className="sr-only"
+          role="alert"
+        >
+          {t(filePreviewMessages.downloadFailedShort)}
+        </span>
+      ) : download &&
+        (downloadState.status === "preparing" ||
+          downloadState.status === "done") ? (
+        <span className="sr-only" role="status">
+          {t(
+            downloadState.status === "done"
+              ? filePreviewMessages.downloaded
+              : filePreviewMessages.preparingDownload,
+          )}
+        </span>
+      ) : null}
     </div>
   );
 }
@@ -150,44 +160,21 @@ export function MessageFileItem({
 function renderDetailLine({
   detail,
   downloadState,
-  name,
   t,
 }: {
   detail: string;
   downloadState: FileDownloadState;
-  name: string;
   t: Translate;
 }) {
-  if (downloadState.status === "preparing") {
-    return t(filePreviewMessages.preparingDownload);
-  }
-  if (downloadState.status === "downloading") {
-    if (
-      downloadState.loadedBytes > 0 &&
-      downloadState.totalBytes !== undefined &&
-      downloadState.totalBytes > 0 &&
-      downloadState.percent !== undefined
-    ) {
-      return (
-        <span className="tabular-nums">
-          {t(filePreviewMessages.downloadingProgress, {
-            loaded: formatBytes(downloadState.loadedBytes),
-            percent: downloadState.percent,
-            total: formatBytes(downloadState.totalBytes),
-          })}
-        </span>
-      );
-    }
-    if (downloadState.loadedBytes > 0) {
-      return (
-        <span className="tabular-nums">
-          {t(filePreviewMessages.downloadingLoaded, {
-            loaded: formatBytes(downloadState.loadedBytes),
-          })}
-        </span>
-      );
-    }
-    return t(filePreviewMessages.downloading);
+  if (
+    downloadState.status === "preparing" ||
+    downloadState.status === "downloading"
+  ) {
+    return (
+      <span className="tabular-nums">
+        {formatFileDownloadProgressText(downloadState, t)}
+      </span>
+    );
   }
   if (downloadState.status === "done") {
     const size =
@@ -206,9 +193,7 @@ function renderDetailLine({
   if (downloadState.status === "error") {
     return (
       <span
-        aria-label={t(chatMessages.downloadFileFailed, { name })}
         className="font-medium text-destructive"
-        role="alert"
         title={downloadState.errorMessage}
       >
         {t(filePreviewMessages.downloadFailedShort)}

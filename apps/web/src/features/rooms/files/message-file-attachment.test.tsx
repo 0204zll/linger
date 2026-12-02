@@ -119,7 +119,8 @@ describe("MessageFileAttachment", () => {
         signal: expect.any(AbortSignal),
       }),
     );
-    expect(screen.getByText("Downloaded")).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("Downloaded");
+    expect(screen.getByRole("status").closest("button")).toBeNull();
     expect(
       screen.getByRole("button", { name: "Download Q3 report again" }),
     ).toBeVisible();
@@ -170,7 +171,9 @@ describe("MessageFileAttachment", () => {
         totalBytes: 100 * 1024,
       });
     });
-    expect(screen.getByText("Preparing download...")).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Preparing download...",
+    );
 
     act(() => {
       capturedOnProgress?.({
@@ -219,9 +222,9 @@ describe("MessageFileAttachment", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Download source.m4a" }),
     );
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Download failed",
-    );
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Download failed");
+    expect(alert.closest("button")).toBeNull();
 
     fireEvent.click(
       screen.getByRole("button", { name: "Retry downloading source.m4a" }),
@@ -229,7 +232,7 @@ describe("MessageFileAttachment", () => {
     await waitFor(() =>
       expect(save).toHaveBeenCalledExactlyOnceWith(blob, "source.m4a"),
     );
-    expect(screen.getByText("Downloaded")).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("Downloaded");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
@@ -284,7 +287,7 @@ describe("MessageFileAttachment", () => {
     // Retry with an empty 0-byte export: completed status must not inherit stale 12 B.
     fireEvent.click(downloadButton);
     await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
-    expect(screen.getByText("Downloaded")).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("Downloaded");
     expect(screen.queryByText(/12 B/)).not.toBeInTheDocument();
 
     // Switching to another document resets to idle immediately on first render.

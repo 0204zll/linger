@@ -41,12 +41,12 @@ export function downloadTeamHubArtifactContent({
         signal,
       });
       if (!retryAccepted || response.status !== 202) break;
+      await response.body?.cancel().catch(() => undefined);
       options?.onProgress?.({
         loadedBytes: 0,
         phase: "preparing",
         totalBytes: options?.expectedSizeBytes,
       });
-      await response.body?.cancel();
       await waitForArtifactRetry(response.headers.get("retry-after"), signal);
     }
 

@@ -482,4 +482,23 @@ describe("TeamHub Artifact download", () => {
     expect(cancel).toHaveBeenCalledOnce();
     expect(response.body?.locked).toBe(false);
   });
+
+  it("cancels a 202 preparing response body before calling onProgress", async () => {
+    const cancel = vi.fn();
+    const fetchRequest = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(new ReadableStream({ cancel }), {
+        headers: { "retry-after": "0.1" },
+        status: 202,
+      }),
+    );
+    const client = createHttpTeamHubClient({ fetchRequest });
+    await expect(
+      client.downloadLatestDocument("doc-202", {
+        onProgress: () => {
+          throw new Error("preparing callback failed");
+        },
+      }),
+    ).rejects.toThrow("preparing callback failed");
+    expect(cancel).toHaveBeenCalledOnce();
+  });
 });
