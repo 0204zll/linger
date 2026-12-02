@@ -1958,10 +1958,18 @@ async function runNativeSource(
         // The desktop puts the TeamHub binaries it ships into the checkout,
         // and unpacks the services it built into the checkout.
         let checked = "";
+        let binariesRejection = "";
+        let runtimeRejection = "";
         const [binaries, bundled] = await Promise.all([
           timed(
             "Checking the bundled TeamHub binaries",
-            () => checkTeamhubBinaries(current.source!.repo),
+            () =>
+              checkTeamhubBinaries(current.source!.repo, {
+                signal,
+                rejected: (reason) => {
+                  binariesRejection = reason;
+                },
+              }),
             { detail: (state) => ` (${state})` },
           ),
           options.externalComputer
@@ -1973,12 +1981,27 @@ async function runNativeSource(
                     checked: (how, files) => {
                       checked = `, ${files} files by ${how === "sizes" ? "size" : "sha256"}`;
                     },
+                    rejected: (reason) => {
+                      runtimeRejection = reason;
+                    },
                   }),
                 { detail: (state) => ` (${state}${checked})` },
               )
             : Promise.resolve(false as const),
         ]);
         signal.throwIfAborted();
+        if (binariesRejection)
+          emit({
+            kind: "log",
+            stage,
+            message: `Could not verify the bundled TeamHub binaries. ${binariesRejection}\n`,
+          });
+        if (runtimeRejection)
+          emit({
+            kind: "log",
+            stage,
+            message: `Could not verify the bundled Native services. ${runtimeRejection}\n`,
+          });
         const offline = bundled === "verified";
         if (
           binaries !== "verified" &&
@@ -1986,7 +2009,7 @@ async function runNativeSource(
         ) {
           throw new Error(
             binaries === "removed"
-              ? "The bundled TeamHub binaries are damaged and could not be verified. Reinstall Linger to restore them."
+              ? `The bundled TeamHub binaries are damaged and could not be verified.${binariesRejection ? ` ${binariesRejection}` : ""} Reinstall Linger to restore them.`
               : "The bundled TeamHub binaries are missing and this release does not include Go source files to compile them. Reinstall Linger to restore them.",
           );
         }
@@ -1997,7 +2020,7 @@ async function runNativeSource(
         ) {
           throw new Error(
             bundled === "removed"
-              ? "The bundled offline Linger services are damaged and could not be verified. Reinstall Linger to restore them."
+              ? `The bundled offline Linger services are damaged and could not be verified.${runtimeRejection ? ` ${runtimeRejection}` : ""} Reinstall Linger to restore them.`
               : "The bundled offline Linger services are unavailable (for example due to an incomplete install or Linux older than glibc 2.35) and this release does not include source files to build them. Reinstall Linger to restore them.",
           );
         }

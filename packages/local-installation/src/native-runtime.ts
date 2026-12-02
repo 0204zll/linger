@@ -21,6 +21,12 @@ export const NATIVE_RUNTIME_VERIFIED = "verified.json";
 // Files hashed or checked at once.
 const CONCURRENCY = 16;
 
+class NativeRuntimeVerificationError extends Error {}
+
+function runtimeFileLabel(file: string): string {
+  return `Native runtime file ${JSON.stringify(file)}`;
+}
+
 export interface NativeRuntimeFile {
   bytes: number;
   sha256: string;
@@ -290,12 +296,25 @@ export async function verifyNativeRuntime(
       const [file, item] = entries[next++]!;
       const location = path.join(directory, ...file.split("/"));
       const info = await stat(location).catch(() => undefined);
-      if (
-        !info?.isFile() ||
-        info.size !== item.bytes ||
-        (!sizesOnly && (await digest(location)) !== item.sha256)
-      )
-        throw new Error(`${file} does not match its Native runtime manifest.`);
+      if (!info?.isFile())
+        throw new NativeRuntimeVerificationError(
+          `${runtimeFileLabel(file)} is missing, unreadable or not a regular file.`,
+        );
+      if (info.size !== item.bytes)
+        throw new NativeRuntimeVerificationError(
+          `${runtimeFileLabel(file)} has ${info.size} bytes, expected ${item.bytes}.`,
+        );
+      if (!sizesOnly) {
+        const actual = await digest(location).catch(() => undefined);
+        if (actual === undefined)
+          throw new NativeRuntimeVerificationError(
+            `${runtimeFileLabel(file)} could not be read.`,
+          );
+        if (actual !== item.sha256)
+          throw new NativeRuntimeVerificationError(
+            `${runtimeFileLabel(file)} has SHA-256 ${actual}, expected ${item.sha256}.`,
+          );
+      }
     }
   };
   // Stop assigning files after a mismatch, then drain the active reads before
@@ -323,6 +342,8 @@ export async function checkNativeRuntime(
     signal?: AbortSignal;
     // How the runtime was checked, for the install log.
     checked?: (how: "sizes" | "hashes", files: number) => void;
+    // A safe diagnostic for a runtime that failed verification and was removed.
+    rejected?: (reason: string) => void;
   } = {},
 ): Promise<"absent" | "verified" | "removed"> {
   const directory = path.join(repo, NATIVE_RUNTIME_DIRECTORY);
@@ -331,7 +352,10 @@ export async function checkNativeRuntime(
     const current = await readManifest(directory);
     if (!current) return "absent";
     const { manifest, sha256 } = current;
-    if (manifest.target !== target) throw new Error("another target");
+    if (manifest.target !== target)
+      throw new NativeRuntimeVerificationError(
+        "The Native runtime was built for another platform.",
+      );
     const recorded = (await verifiedFor(directory)) === sha256;
     await verifyNativeRuntime(directory, manifest, expected.signal, recorded);
     if (!recorded)
@@ -341,9 +365,14 @@ export async function checkNativeRuntime(
       Object.keys(manifest.files).length,
     );
     return "verified";
-  } catch {
+  } catch (error) {
     expected.signal?.throwIfAborted();
     await rm(directory, { recursive: true, force: true });
+    expected.rejected?.(
+      error instanceof NativeRuntimeVerificationError
+        ? error.message
+        : "The Native runtime manifest or its files could not be read or validated.",
+    );
     return "removed";
   }
 }
