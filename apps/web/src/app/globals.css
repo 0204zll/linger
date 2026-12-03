@@ -4672,7 +4672,8 @@ button.question-choice:focus-visible {
 }
 /* The quick-access row names each entry; the header toolbar stays icons. */
 .xs-nav-quick .xs-nav-btn {
-  flex: 1 1 auto;
+  flex: 1 1 0;
+  min-width: 0;
   gap: 6px;
   width: auto;
   height: 36px;
@@ -4696,6 +4697,74 @@ button.question-choice:focus-visible {
 }
 .xs-nav-btn:disabled {
   cursor: default;
+}
+
+/* While Meetings records, a warm light circles its edge. The ring and its
+   blurred glow are pseudo-elements under the button's isolated content, so the
+   glow needs no stacking context from the sidebar around it. */
+@property --xs-nav-orbit {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+@keyframes xs-nav-orbit {
+  to {
+    --xs-nav-orbit: 360deg;
+  }
+}
+
+.xs-nav-btn.is-recording {
+  --xs-nav-ring:
+    hsl(38 95% 50% / 0.14) 0 50%, hsl(45 100% 60%) 70%, hsl(22 95% 55%) 88%,
+    hsl(38 95% 50% / 0.14) 100%;
+  isolation: isolate;
+  color: hsl(28 90% 45%);
+}
+.xs-nav-btn.is-recording::before,
+.xs-nav-btn.is-recording::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  animation: xs-nav-orbit 3s linear infinite;
+}
+.xs-nav-quick .xs-nav-btn.is-recording::before,
+.xs-nav-quick .xs-nav-btn.is-recording::after {
+  inset: -1px;
+}
+.xs-nav-btn.is-recording::before {
+  background: conic-gradient(from var(--xs-nav-orbit), var(--xs-nav-ring));
+  filter: blur(6px);
+  opacity: 0.45;
+}
+.xs-nav-btn.is-recording::after {
+  border: 1px solid transparent;
+  background:
+    linear-gradient(var(--app-surface), var(--app-surface)) padding-box,
+    conic-gradient(from var(--xs-nav-orbit), var(--xs-nav-ring)) border-box;
+}
+.xs-nav-btn.is-recording:hover::after {
+  background:
+    linear-gradient(var(--app-hover), var(--app-hover)) padding-box,
+    linear-gradient(var(--app-surface), var(--app-surface)) padding-box,
+    conic-gradient(from var(--xs-nav-orbit), var(--xs-nav-ring)) border-box;
+}
+.xs-nav-quick .xs-nav-btn.is-recording {
+  color: var(--app-ink);
+}
+.xs-nav-quick .xs-nav-btn.is-recording svg {
+  color: hsl(28 90% 45%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .xs-nav-btn.is-recording::before,
+  .xs-nav-btn.is-recording::after {
+    animation: none;
+    --xs-nav-orbit: 300deg;
+  }
 }
 .xs-nav-btn svg,
 .xs-nav-search svg {
