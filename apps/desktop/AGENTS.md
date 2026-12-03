@@ -42,7 +42,13 @@ Gateway and runs Agents. The daemon exits with the app.
 - `python3 packaging/win/package.py`: build
   `out/Linger-<version>-x64-setup.exe` (per-user NSIS installer) and
   `out/Linger-<version>-x64.zip` on Linux after `node build.mjs` with the
-  `win32-x64` daemon target. Needs the
+  `win32-x64` daemon target. Interactive runs show a 1-step confirmation
+  `MUI_PAGE_WELCOME` page (auto-detecting fresh install, upgrade including
+  legacy `Simplex`, and same-version reinstall; showing read-only `$INSTDIR`,
+  Install/Update/Reinstall primary verbs, 24-bit Linger sidebar/header bitmaps
+  with `AspectFitHeight` scaling, and English / `src/i18n/locales/win-installer-zh-CN.nsh`
+  bilingual `LangString`s), which `SkipWhenUpdating` skips on `/update /relaunch`
+  and NSIS skips on `/S`. Needs the
   `wintool` image from `packaging/win/Dockerfile`. Neither is
   Authenticode-signed. Installed Windows builds prefer the signed
   `win32-x64-archive` portable zip for background pre-staged self-updates (via

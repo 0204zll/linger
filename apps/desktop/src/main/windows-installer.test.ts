@@ -19,9 +19,15 @@ const block = (start: string, end: string) => {
   return script.slice(from, script.indexOf(end, from));
 };
 const order = (text: string, ...steps: string[]) => {
-  const at = steps.map((step) => text.indexOf(step));
-  expect(at.every((index) => index >= 0)).toBe(true);
-  expect(at).toEqual([...at].sort((a, b) => a - b));
+  let cursor = 0;
+  for (const step of steps) {
+    const at = text.indexOf(step, cursor);
+    expect(
+      at,
+      `expected "${step}" at or after offset ${cursor}`,
+    ).toBeGreaterThanOrEqual(0);
+    cursor = at + step.length;
+  }
 };
 const expandUn = (text: string, un: "" | "un.") => {
   const out: string[] = [];
@@ -170,15 +176,23 @@ it("starts Linger after an install only when asked to relaunch", () => {
   );
 });
 
-it("shows an update only its progress page", () => {
+it("shows an update only its progress page while gating welcome and finish behind SkipWhenUpdating", () => {
   order(
     script,
+    "!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipWhenUpdating",
+    "!define MUI_PAGE_CUSTOMFUNCTION_SHOW ShowWelcome",
+    "!insertmacro MUI_PAGE_WELCOME",
     "!define MUI_PAGE_CUSTOMFUNCTION_SHOW ShowProgress",
     "!insertmacro MUI_PAGE_INSTFILES",
     "!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipWhenUpdating",
+    "!define MUI_PAGE_CUSTOMFUNCTION_SHOW ShowFinish",
     "!insertmacro MUI_PAGE_FINISH",
   );
-  expect(script.match(/!insertmacro MUI_PAGE_/g)).toHaveLength(2);
+  expect(script.match(/!insertmacro MUI_PAGE_/g)).toHaveLength(3);
+  expect(script).not.toContain("MUI_PAGE_DIRECTORY");
+  expect(
+    script.match(/!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipWhenUpdating/g),
+  ).toHaveLength(2);
   order(
     block("Function SkipWhenUpdating", "FunctionEnd"),
     "$Updating",
@@ -187,7 +201,10 @@ it("shows an update only its progress page", () => {
   order(
     block("Function ShowProgress", "FunctionEnd"),
     "$Updating",
-    "Updating Linger to ${VERSION}",
+    'MUI_HEADER_TEXT "$(PROGRESS_TITLE_UPDATING)" "$(PROGRESS_SUB_UPDATING)"',
+  );
+  expect(script).toContain(
+    'LangString PROGRESS_SUB_UPDATING ${LANG_ENGLISH} "Updating Linger to ${VERSION}..."',
   );
   // A custom folder from /D= stays where it is.
   expect(script).toContain(
@@ -347,4 +364,148 @@ it("always runs --stop for manual overwrite installs and uninstalls", () => {
     "Goto wait",
     "done:",
   );
+});
+
+it("detects fresh, upgrade, legacy, and same-version reinstall modes in .onInit", () => {
+  const init = block("Function .onInit", "FunctionEnd");
+  order(
+    init,
+    'StrCpy $InstallMode "fresh"',
+    'IfFileExists "$INSTDIR\\Linger.exe" detect_current',
+    'IfFileExists "${LEGACY_INSTDIR}\\Linger.exe" detect_legacy',
+    "detect_current:",
+    'ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"',
+    'StrCmp $0 "$INSTDIR" 0 mark_upgrade_unknown',
+    'ReadRegStr $InstalledVersion HKCU "${UNINSTALL_KEY}" "DisplayVersion"',
+    'StrCmp $InstalledVersion "${VERSION}" mark_reinstall',
+    'StrCpy $InstallMode "upgrade"',
+    "mark_reinstall:",
+    'StrCpy $InstallMode "reinstall"',
+    "detect_legacy:",
+    "mark_upgrade_unknown:",
+    'StrCpy $InstalledVersion ""',
+    'StrCpy $InstallMode "upgrade"',
+  );
+});
+
+it("customizes welcome copy, read-only install path, and Install/Update/Reinstall CTA verbs", () => {
+  const welcome = block("Function ShowWelcome", "FunctionEnd");
+  order(
+    welcome,
+    "GetDlgItem $0 $HWNDPARENT 1",
+    'StrCmp $InstallMode "reinstall" mode_reinstall',
+    'StrCmp $InstallMode "upgrade" mode_upgrade',
+    'SendMessage $mui.WelcomePage.Title ${WM_SETTEXT} 0 "STR:$(WELCOME_TITLE_FRESH)"',
+    'SendMessage $mui.WelcomePage.Text ${WM_SETTEXT} 0 "STR:$(WELCOME_TEXT_FRESH)"',
+    'SendMessage $0 ${WM_SETTEXT} 0 "STR:$(WELCOME_BTN_FRESH)"',
+    "mode_upgrade:",
+    'SendMessage $mui.WelcomePage.Title ${WM_SETTEXT} 0 "STR:$(WELCOME_TITLE_UPGRADE)"',
+    'SendMessage $0 ${WM_SETTEXT} 0 "STR:$(WELCOME_BTN_UPGRADE)"',
+    'StrCmp $InstalledVersion "" upgrade_unknown',
+    'SendMessage $mui.WelcomePage.Text ${WM_SETTEXT} 0 "STR:$(WELCOME_TEXT_UPGRADE)"',
+    "upgrade_unknown:",
+    'SendMessage $mui.WelcomePage.Text ${WM_SETTEXT} 0 "STR:$(WELCOME_TEXT_UPGRADE_UNKNOWN)"',
+    "mode_reinstall:",
+    'SendMessage $mui.WelcomePage.Title ${WM_SETTEXT} 0 "STR:$(WELCOME_TITLE_REINSTALL)"',
+    'SendMessage $mui.WelcomePage.Text ${WM_SETTEXT} 0 "STR:$(WELCOME_TEXT_REINSTALL)"',
+    'SendMessage $0 ${WM_SETTEXT} 0 "STR:$(WELCOME_BTN_REINSTALL)"',
+  );
+
+  // Every welcome text variant displays the read-only $INSTDIR path.
+  for (const key of [
+    "WELCOME_TEXT_FRESH",
+    "WELCOME_TEXT_UPGRADE",
+    "WELCOME_TEXT_UPGRADE_UNKNOWN",
+    "WELCOME_TEXT_REINSTALL",
+  ]) {
+    const match = script.match(
+      new RegExp(`LangString ${key} \\$\\{LANG_ENGLISH\\} "([^"]+)"`),
+    );
+    expect(match?.[1]).toContain("$INSTDIR");
+  }
+});
+
+it("bundles valid 24-bit Linger NSIS bitmaps and stages them with UTF-8 locale includes", () => {
+  const winDir = path.join(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "../../packaging/win",
+  );
+  const readBmpInfo = (filename: string) => {
+    const buf = readFileSync(path.join(winDir, filename));
+    expect(buf.subarray(0, 2).toString("ascii")).toBe("BM");
+    expect(buf.readUInt32LE(14)).toBe(40); // Windows 3.x BITMAPINFOHEADER
+    return {
+      width: buf.readInt32LE(18),
+      height: Math.abs(buf.readInt32LE(22)),
+      bpp: buf.readUInt16LE(28),
+      compression: buf.readUInt32LE(30),
+    };
+  };
+
+  expect(readBmpInfo("linger-nsis-sidebar-164x314.bmp")).toEqual({
+    width: 164,
+    height: 314,
+    bpp: 24,
+    compression: 0,
+  });
+  expect(readBmpInfo("linger-nsis-header-150x57.bmp")).toEqual({
+    width: 150,
+    height: 57,
+    bpp: 24,
+    compression: 0,
+  });
+
+  expect(script).toContain(
+    '!define MUI_WELCOMEFINISHPAGE_BITMAP "linger-nsis-sidebar-164x314.bmp"',
+  );
+  expect(script).toContain(
+    '!define MUI_WELCOMEFINISHPAGE_BITMAP_STRETCH "AspectFitHeight"',
+  );
+  expect(script).toContain("!define MUI_HEADERIMAGE");
+  expect(script).toContain("!define MUI_HEADERIMAGE_RIGHT");
+  expect(script).toContain(
+    '!define MUI_HEADERIMAGE_BITMAP "linger-nsis-header-150x57.bmp"',
+  );
+  expect(script).toContain(
+    '!define MUI_HEADERIMAGE_BITMAP_STRETCH "AspectFitHeight"',
+  );
+
+  const packager = readFileSync(path.join(winDir, "package.py"), "utf8");
+  expect(packager).toContain("linger-nsis-sidebar-164x314.bmp");
+  expect(packager).toContain("linger-nsis-header-150x57.bmp");
+  expect(packager).toContain("win-installer-zh-CN.nsh");
+  expect(packager).toContain('"-INPUTCHARSET", "UTF8"');
+});
+
+it("keeps English and SimpChinese NSIS LangStrings and placeholders in 1-to-1 parity", () => {
+  const zhPath = path.join(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "../i18n/locales/win-installer-zh-CN.nsh",
+  );
+  const zhScript = readFileSync(zhPath, "utf8");
+  const parseLangStrings = (source: string, lang: string) => {
+    const entries = new Map<string, string>();
+    const re = new RegExp(
+      `^LangString\\s+(\\w+)\\s+\\$\\{${lang}\\}\\s+"(.*)"$`,
+      "gm",
+    );
+    for (const match of source.matchAll(re)) {
+      entries.set(match[1]!, match[2]!);
+    }
+    return entries;
+  };
+  const placeholders = (text: string) =>
+    [...text.matchAll(/\$\{VERSION\}|\$INSTDIR|\$InstalledVersion/g)]
+      .map((match) => match[0])
+      .sort();
+
+  const en = parseLangStrings(script, "LANG_ENGLISH");
+  const zh = parseLangStrings(zhScript, "LANG_SIMPCHINESE");
+  expect(en.size).toBeGreaterThanOrEqual(20);
+  expect([...zh.keys()].sort()).toEqual([...en.keys()].sort());
+  for (const [key, enText] of en) {
+    expect(placeholders(zh.get(key)!), `placeholders for ${key}`).toEqual(
+      placeholders(enText),
+    );
+  }
 });

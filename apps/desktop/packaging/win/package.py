@@ -186,11 +186,23 @@ def stage_app(version, electron_version, workdir, cache):
     return stage
 
 
+NSIS_ASSETS = (
+    "installer.nsi",
+    "linger-nsis-sidebar-164x314.bmp",
+    "linger-nsis-header-150x57.bmp",
+)
+NSIS_ZH_LOCALE = os.path.join(
+    DESKTOP, "src", "i18n", "locales", "win-installer-zh-CN.nsh"
+)
+
+
 def build_setup(workdir, version, output):
-    shutil.copy(os.path.join(HERE, "installer.nsi"), workdir)
-    wintool(workdir, "makensis", "-V2", f"-DVERSION={version}",
-            f"-DNUMERIC_VERSION={version.split('-')[0]}", "-DSTAGE=Linger",
-            "-DOUTPUT=Linger-setup.exe", "installer.nsi")
+    for name in NSIS_ASSETS:
+        shutil.copy(os.path.join(HERE, name), workdir)
+    shutil.copy(NSIS_ZH_LOCALE, workdir)
+    wintool(workdir, "makensis", "-INPUTCHARSET", "UTF8", "-V2",
+            f"-DVERSION={version}", f"-DNUMERIC_VERSION={version.split('-')[0]}",
+            "-DSTAGE=Linger", "-DOUTPUT=Linger-setup.exe", "installer.nsi")
     shutil.move(os.path.join(workdir, "Linger-setup.exe"), output)
 
 
