@@ -6392,7 +6392,11 @@
                 needed: size(priced.diskBytes ?? 0),
                 free: size(priced.diskFreeBytes ?? 0),
               })
-            : t("modelCantPlan");
+            : priced.code === "PORTS_IN_USE"
+              ? t("modelPortsInUse")
+              : priced.code === "PORT_PROBE_FAILED"
+                ? t("modelPortCheckFailed")
+                : t("modelCantPlan");
       // The subline: who makes it.
       const cardSub = (option) => option.publisher ?? "";
       // Sets a text only when it changed, so a cross-fade is not restarted.
@@ -6644,16 +6648,23 @@
         if (refocus) $("model-change").focus({ preventScroll: true });
       };
       // A pick closes the picker, the card changes to it, and the model is
-      // priced again for this computer's memory and disk.
+      // priced again for this computer's memory and disk. Picking a model
+      // whose check refused it prices it again, so the person can retry
+      // after closing the programs that held its memory or ports.
       const pickModel = (library) => {
         const models = state.localServer.localModels;
         const option = (models.models ?? []).find((o) => o.library === library);
         if (!option?.fits) return;
         const changed = chosenModel(models)?.library !== library;
+        const priced = state.localServer.modelCheck;
+        const refused =
+          priced?.library === library &&
+          priced.state === "checked" &&
+          !priced.fits;
         pickedModel = library;
         render();
         setTimeout(() => closeSheet(), REDUCE ? 0 : 160);
-        if (!changed) return;
+        if (!changed && !refused) return;
         anim(
           $("local-row"),
           [

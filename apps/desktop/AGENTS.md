@@ -319,7 +319,9 @@ Gateway and runs Agents. The daemon exits with the app.
   may use three quarters). Setup's words name no operating system except
   where a step is truly specific to one (the macOS permissions). A pick other than the kit's is priced again for
   this computer (`local.model.check`, the answer as state's `modelCheck`);
-  Install waits for it and passes `model` only when one was picked. BYOK
+  Install waits for it and passes `model` only when one was picked. A check
+  refused for its ports (`PORTS_IN_USE`, `PORT_PROBE_FAILED`) says so, and
+  picking a refused model again checks it again. BYOK
   asks only for the URL, API key and Model ID and always runs on Pi
   (`runtime: "pi"`); the URL picks the format (a path ending in a format's
   endpoint such as `/messages` or `/chat/completions` uses that format, a

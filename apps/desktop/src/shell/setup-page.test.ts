@@ -858,10 +858,15 @@ describe("setup page two-step welcome", () => {
         expect(run).toHaveBeenCalledWith({ op: "local.recheck" }),
       );
       expect(document.body.textContent).not.toContain(TOOL_WORDS);
+      // Not held, only the reason itself offers Check again.
+      const { blockedNow: _held, ...unavailable } = blockedWithoutPlan;
+      await openPage(welcome(unavailable), "welcome");
+      expect($("plan-why").textContent).toBe(expectWhy);
+      expect($("local-recheck").hidden).toBe(false);
     }
   });
 
-  it("words a port reason that follows another blocker and offers Check again", async () => {
+  it("offers Check again for a port reason that follows another blocker", async () => {
     for (const [code, portWhy] of [
       [
         "ports-in-use",
@@ -872,18 +877,19 @@ describe("setup page two-step welcome", () => {
         "Couldn't check whether the ports local models need are free.",
       ],
     ] as const) {
-      const blockedWithoutPlan: SetupLocalModelsCheck = {
+      // Not held: gpu-sharing-required alone offers no Check again, so the
+      // button comes from the second reason.
+      const unavailable: SetupLocalModelsCheck = {
         state: "checked",
         eligible: false,
-        blockedNow: true,
         memoryBytes: 64 * GB,
         diskFreeBytes: 400 * GB,
         reasons: [reason({ code: "gpu-sharing-required" }), reason({ code })],
         recommendation: "codex",
       };
-      const { run } = await openPage(welcome(blockedWithoutPlan), "welcome");
+      const { run } = await openPage(welcome(unavailable), "welcome");
       expect($("plan-why").textContent).toBe(
-        `On hold: Another app is using the GPU. ${portWhy}`,
+        `Another app is using the GPU. ${portWhy}`,
       );
       expect($("local-recheck").hidden).toBe(false);
       $("local-recheck").click();
@@ -2912,6 +2918,45 @@ describe("setup page model picker", () => {
         model: "spark-x2.6-4b-q4km:Q4_K_M",
       }),
     );
+  });
+
+  it("words a picked model refused for its ports and checks it again when picked again", async () => {
+    const library = "spark-x2.6-4b-q4km:Q4_K_M";
+    for (const [code, expectWhy] of [
+      [
+        "PORTS_IN_USE",
+        "Some local ports that local models need are in use. Close the programs using them, then pick this model again.",
+      ],
+      [
+        "PORT_PROBE_FAILED",
+        "Couldn't check whether the ports local models need are free. Wait a moment, then pick this model again.",
+      ],
+    ] as const) {
+      const { run, push } = await openPage(onMac(), "welcome");
+      open("local");
+      $("model-change").click();
+      rowFor(library).click();
+      await vi.waitFor(() => expect($("model-sheet").hidden).toBe(true));
+      const base = onMac();
+      push({
+        ...base,
+        localServer: {
+          ...base.localServer,
+          modelCheck: { library, state: "checked", fits: false, code },
+        },
+      });
+      expect($("local-model-why").textContent).toBe(expectWhy);
+      expect(button("local-install").disabled).toBe(true);
+      run.mockClear();
+      $("model-change").click();
+      rowFor(library).click();
+      await vi.waitFor(() =>
+        expect(run).toHaveBeenCalledWith({
+          op: "local.model.check",
+          model: library,
+        }),
+      );
+    }
   });
 
   it("installs the kit's pick without a model when none was picked", async () => {

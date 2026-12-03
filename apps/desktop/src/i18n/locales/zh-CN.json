@@ -340,6 +340,8 @@
     "modelNoMemory": "需要 {needed} 可用内存。",
     "modelNoDisk": "需要 {needed} 磁盘空间，当前可用 {free}。",
     "modelCantPlan": "无法在这里安装这个模型，请换一个。",
+    "modelPortsInUse": "本地模型所需的部分本地端口已被其他程序占用。请关闭这些程序，然后重新选择这个模型。",
+    "modelPortCheckFailed": "暂时无法确认本地模型所需的端口是否空闲。请稍等片刻，然后重新选择这个模型。",
     "byokModelId": "模型 ID",
     "byokModelPlaceholder": "例如 gpt-5.4",
     "showKey": "显示密钥",
