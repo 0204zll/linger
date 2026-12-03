@@ -1396,13 +1396,18 @@ with a random token prefix and realpath containment) and rewrites the URL, while
 rejecting out-of-workspace `file://` URLs with `FILE_URL_OUTSIDE_WORKSPACE`.
 Structured URL and iframe bot-wall detection (11 challenge families: Cloudflare,
 Google Sorry, DataDome, PerimeterX, Akamai, GeeTest, Tencent Captcha, NetEase
-YiDun, Taobao Verify, Aliyun WAF, and Xiaohongshu Verify) attaches
-`_meta.bot_wall` (`detected`, `family`, `channel`, `recommended_route`,
-`recommended_action`, and `upgrade_available`) plus a `COMPUTER_BOT_WALL` text
-hint to successful `browser_navigate`/`browser_snapshot` results on both local
-CDP (`agent_cdp`) and connected Chrome (`user_chrome_extension`, recommending
-in-place `report_blocker` or user-approved upgrade without auto-persisting a
-route). Per-owner Domain Route Memory persists remembered `humanlike_browse`
+YiDun, Taobao Verify, Aliyun WAF, and Xiaohongshu Verify including
+`/website-login/error`, `/website-login/security`, and `verifyType`/`verifyUuid`
+redirects) attaches `_meta.bot_wall` (`detected`, `family`, `channel`,
+`recommended_route`, `recommended_action`, and `upgrade_available`) plus a
+`COMPUTER_BOT_WALL` text hint to successful `browser_navigate`/`browser_snapshot`
+results on both local CDP (`agent_cdp`) and connected Chrome
+(`user_chrome_extension`, recommending in-place `report_blocker` or
+user-approved upgrade without auto-persisting a route), as well as to held
+zero-CDP `agent_browser` window reads and post-action readbacks (inspecting only
+browser chrome address-bar values, never web page content, and immediately
+halting further task inputs with `COMPUTER_SITE_BLOCKED` so a blind `ui_exec`
+loop cannot keep clicking into a challenge or risk-control wall). Per-owner Domain Route Memory persists remembered `humanlike_browse`
 registrable domains under `computer-tools/domain-routes-<owner>.json` with a
 14-day TTL (bounded to 256 entries per owner; loopback, `.local`, and raw IP
 hosts are never stored). After resolving Chrome connection readiness, subsequent
@@ -1463,8 +1468,11 @@ installed of Chrome, Edge, Firefox and Safari.
 It opens a site only at its home page and refuses any other web address with
 `COMPUTER_HOME_PAGE_ONLY`: the Agent reaches a search, listing or item through
 the site's own search box, menus and links, as a person does.
-Input to that browser is paced: 150 to 400 ms between inputs (100 to 250 ms inside a script; typed text 8 ms per character; one script `cua.sleep` at most 1.5 s), at most 300
-inputs per task and 1500 per day, and at most 20 inputs per `run_script`.
+Input to that browser is paced after each action completes: 650 to 1800 ms
+between inputs (plus an automatic 3 to 6 s reading breather once 10 inputs land
+within 60 s; 600 to 1500 ms inside a script; typed text 45 ms per character;
+one script `cua.sleep` at most 1.5 s), at most 120 inputs per task and 600 per
+day, and at most 10 inputs per `run_script`.
 `report_blocker` with the page URL stops
 the task; `rate_limited` also puts the site (its registrable domain) in a
 60-minute cooldown. The record lives in `computer-tools/agent-chrome-pace.json`.
@@ -1582,9 +1590,10 @@ On macOS, Windows, and Linux, `launch_app` with `agent_browser: true` opens one
 site's home page in the user's browser without a remote debugging port (Chrome,
 Edge, Firefox, or Safari on macOS; Chrome, Edge, or Firefox on Windows; Chrome,
 Chromium, or Firefox on Linux — suited for unattended/Xvfb displays) and routes
-subsequent inputs through the shared pacing, budget (`300`/task, `1500`/day),
-site-lock, and `report_blocker` (60-minute domain cooldown) guardrails. The
-`humanlike-browse` built-in Skill (`1.2.0`) documents this cross-platform route.
+subsequent inputs through the shared pacing, burst breather, budget (`120`/task,
+`600`/day), site-lock, address-bar bot-wall circuit breaker, and
+`report_blocker` (60-minute domain cooldown) guardrails. The
+`humanlike-browse` built-in Skill (`1.2.2`) documents this cross-platform route.
 
 `ui_exec` exposes a concise OS-scoped tool description and lazily injects the
 full OS- and surface-scoped playbook (`ui_guide`) once on the first `ui_exec`

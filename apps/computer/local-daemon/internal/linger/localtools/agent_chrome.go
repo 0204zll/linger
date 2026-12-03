@@ -715,9 +715,10 @@ func (c *cuaSession) agentChromeWindowTitle(ctx context.Context, pid int, window
 // marks a window whose change of tabs refused an input and that the Agent
 // has not read since: until it does, every input there is refused.
 type heldTabs struct {
-	count  int
-	title  string
-	unread bool
+	count   int
+	title   string
+	unread  bool
+	addrIdx string
 }
 
 // holdAgentChromeWindow makes window, in the browser that runs as pid, the
@@ -730,8 +731,24 @@ func (c *cuaSession) holdAgentChromeWindow(pid int, window float64, tabs int, ti
 	if c.op.chromePID != pid || c.op.chromeHeld == nil {
 		c.op.chromeHeld = map[float64]heldTabs{}
 	}
-	c.op.chromeHeld[window] = heldTabs{count: tabs, title: title}
+	prev := c.op.chromeHeld[window]
+	c.op.chromeHeld[window] = heldTabs{count: tabs, title: title, addrIdx: prev.addrIdx}
 	c.op.chromePID, c.op.chromeWindow = pid, window
+}
+
+// setAgentChromeAddrIdx records or clears the browser chrome address-bar index
+// learned from a full accessibility read of a held agent_browser window.
+func (c *cuaSession) setAgentChromeAddrIdx(pid, window any, idx string) {
+	_, id, held, ok := c.agentChromeTabWindow(pid, window)
+	if !ok || held.addrIdx == idx {
+		return
+	}
+	c.op.mu.Lock()
+	if current, exists := c.op.chromeHeld[id]; exists {
+		current.addrIdx = idx
+		c.op.chromeHeld[id] = current
+	}
+	c.op.mu.Unlock()
 }
 
 // agentChromeTabWindow names the window whose tabs hold the task: one it
@@ -780,7 +797,8 @@ func (c *cuaSession) checkAgentChromeTabs(ctx context.Context, pid, window any) 
 	if got == 0 || got == want {
 		if got > 0 {
 			c.op.mu.Lock()
-			c.op.chromeHeld[id] = heldTabs{count: want, title: front}
+			prev := c.op.chromeHeld[id]
+			c.op.chromeHeld[id] = heldTabs{count: want, title: front, addrIdx: prev.addrIdx}
 			c.op.mu.Unlock()
 		}
 		return nil
@@ -790,7 +808,8 @@ func (c *cuaSession) checkAgentChromeTabs(ctx context.Context, pid, window any) 
 	// not the task: once the Agent has read the window and judged the front
 	// tab, its next input is held to what the window shows now.
 	c.op.mu.Lock()
-	c.op.chromeHeld[id] = heldTabs{count: got, title: front, unread: true}
+	prev := c.op.chromeHeld[id]
+	c.op.chromeHeld[id] = heldTabs{count: got, title: front, unread: true, addrIdx: prev.addrIdx}
 	c.op.mu.Unlock()
 	return fmt.Errorf("COMPUTER_TAB_CHANGED: the Computer's own browser had %d tab(s) after this task's last input and has %d now, with %q in front; a tab may have opened late after that input, or someone else changed the tabs. Nothing was sent. Read the window with get_window_state: go on only if the tab in front is this task's page, otherwise report what was done and end the task: %w", want, got, front, errNotSent)
 }
@@ -829,7 +848,8 @@ func (c *cuaSession) recordAgentChromeTabs(ctx context.Context, pid, window any,
 		return ""
 	}
 	c.op.mu.Lock()
-	c.op.chromeHeld[id] = heldTabs{count: got, title: front}
+	prev := c.op.chromeHeld[id]
+	c.op.chromeHeld[id] = heldTabs{count: got, title: front, addrIdx: prev.addrIdx}
 	c.op.mu.Unlock()
 	switch {
 	case got != before && front == title:

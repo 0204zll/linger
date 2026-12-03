@@ -165,39 +165,157 @@ func TestAgentChromePaceWaitsAfterFinishAndAppliesBurstBreather(t *testing.T) {
 	}
 }
 
+func TestAgentChromePaceDoesNotHoldPaceMutexAcrossSleep(t *testing.T) {
+	m, c := paceFixture(t)
+	agentChromePause = func() time.Duration { return 250 * time.Millisecond }
+
+	if _, err := c.paceAgentChrome(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.paceAgentChrome(context.Background(), 1)
+		done <- err
+	}()
+	// Give the goroutine a moment to enter sleepContext, then verify a
+	// concurrent coolingSite check does not block behind the 250ms sleep.
+	time.Sleep(30 * time.Millisecond)
+	checkStart := time.Now()
+	if err := m.coolingSite([]string{"example.com"}); err != nil {
+		t.Fatalf("unexpected coolingSite error: %v", err)
+	}
+	if elapsed := time.Since(checkStart); elapsed >= 100*time.Millisecond {
+		t.Fatalf("concurrent coolingSite blocked for %v while paceAgentChrome slept", elapsed)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("paced call failed: %v", err)
+	}
+}
+
 func TestAnnotateAgentBrowserBotWallHaltsBlindLoopAndIgnoresWebContent(t *testing.T) {
 	_, c := paceFixture(t)
+	c.holdAgentChromeWindow(74756, 14135, 1, "Explore")
 
-	// 1. Challenge URL inside web page content must NOT trigger.
-	pageContentOnly, _ := json.Marshal(map[string]any{
+	// 1a. Structured elements with ONLY in_web_content=true challenge URL and
+	//     flat tree_markdown (no preceding chrome address bar) must NOT fall
+	//     through to markdown and must NOT trigger.
+	elementsInWebOnly, _ := json.Marshal(map[string]any{
 		"structuredContent": map[string]any{
 			"elements": []map[string]any{
-				{"role": "AXTextField", "value": "www.xiaohongshu.com/explore", "in_web_content": false},
-				{"role": "AXTextField", "value": "https://www.xiaohongshu.com/website-login/error?httpStatus=461", "in_web_content": true},
+				{"element_index": 5, "role": "AXTextField", "value": "https://www.xiaohongshu.com/website-login/error?httpStatus=461", "in_web_content": true},
 			},
-			"tree_markdown": "- [1] AXTextField \"Address and search bar\" = \"www.xiaohongshu.com/explore\"\n- [2] AXWebArea\n  - [3] AXTextField \"Example\" = \"https://www.xiaohongshu.com/website-login/captcha\"",
+			"tree_markdown": "- [5] AXTextField \"Search\" = \"https://www.xiaohongshu.com/website-login/error?httpStatus=461\"",
+		},
+		"content": []map[string]string{{"type": "text", "text": "- [5] AXTextField \"Search\" = \"https://www.xiaohongshu.com/website-login/error?httpStatus=461\""}},
+	})
+	if got := c.annotateAgentBrowserBotWall(float64(74756), float64(14135), elementsInWebOnly, true); string(got) != string(elementsInWebOnly) {
+		t.Fatalf("in_web_content elements fell through to flat markdown: %s", got)
+	}
+
+	// 1b. Query-filtered markdown-only read (no elements, no AXWebArea parent)
+	//     must NOT trigger on matching in-page fields.
+	queryMarkdownOnly, _ := json.Marshal(map[string]any{
+		"content": []map[string]string{{
+			"type": "text",
+			"text": "window snapshot\n- [9] Edit \"URL\" = \"https://www.xiaohongshu.com/website-login/captcha\"",
+		}},
+	})
+	if got := c.annotateAgentBrowserBotWall(float64(74756), float64(14135), queryMarkdownOnly, true); string(got) != string(queryMarkdownOnly) {
+		t.Fatalf("query-filtered markdown-only read falsely triggered bot wall: %s", got)
+	}
+
+	// 1c. Full markdown-only tree with AXWebArea and NO preceding address bar
+	//     must NOT trigger on an in-page AXTextField inside AXWebArea.
+	webAreaOnly, _ := json.Marshal(map[string]any{
+		"content": []map[string]string{{
+			"type": "text",
+			"text": "- [1] AXWebArea\n  - [2] AXTextField \"Quote\" = \"https://www.xiaohongshu.com/website-login/captcha\"",
+		}},
+	})
+	if got := c.annotateAgentBrowserBotWall(float64(74756), float64(14135), webAreaOnly, false); string(got) != string(webAreaOnly) {
+		t.Fatalf("AXWebArea descendant falsely triggered bot wall: %s", got)
+	}
+
+	// 2. Full read learns chrome address-bar index [1] on /explore without
+	//    blocking, then delta diffs honor only +/~ rows matching index [1].
+	fullExplore, _ := json.Marshal(map[string]any{
+		"structuredContent": map[string]any{
+			"elements": []map[string]any{
+				{"element_index": 1, "role": "AXTextField", "value": "www.xiaohongshu.com/explore", "in_web_content": false},
+				{"element_index": 42, "role": "AXTextField", "value": "https://www.xiaohongshu.com/website-login/captcha", "in_web_content": true},
+			},
 		},
 		"content": []map[string]string{{"type": "text", "text": "window tree"}},
 	})
-	if got := c.annotateAgentBrowserBotWall(pageContentOnly); string(got) != string(pageContentOnly) {
-		t.Fatalf("web content falsely triggered agent browser bot wall: %s", got)
-	}
-	if _, err := c.paceAgentChrome(context.Background(), 1); err != nil {
-		t.Fatalf("normal explore page should not block inputs: %v", err)
+	if got := c.annotateAgentBrowserBotWall(float64(74756), float64(14135), fullExplore, false); string(got) != string(fullExplore) {
+		t.Fatalf("normal explore page triggered bot wall: %s", got)
 	}
 
-	// 2. Risk-control error URL in browser chrome address bar annotates
-	//    _meta.bot_wall, recommends rate_limited, and immediately halts further
-	//    inputs in this task.
-	riskErrorRead, _ := json.Marshal(map[string]any{
+	// 2a. Leaving a solved challenge in a diff (- [1] captcha, + [1] explore)
+	//     must ignore the removed row and NOT falsely halt.
+	diffLeavingChallenge, _ := json.Marshal(map[string]any{
 		"structuredContent": map[string]any{
-			"elements": []map[string]any{
-				{"role": "AXTextField", "value": "www.xiaohongshu.com/website-login/error?httpStatus=461&errorCode=300012", "in_web_content": false},
-			},
+			"since_status": "diff",
+			"tree_diff": "since s00000001:\n" +
+				"- [1] AXTextField \"Address and search bar\" = \"https://www.xiaohongshu.com/website-login/captcha\"\n" +
+				"+ [1] AXTextField \"Address and search bar\" = \"https://www.xiaohongshu.com/explore\"",
 		},
-		"content": []map[string]string{{"type": "text", "text": "window tree"}},
+		"content": []map[string]string{{"type": "text", "text": "since s00000001:\n- [1] AXTextField \"Address and search bar\" = \"https://www.xiaohongshu.com/website-login/captcha\"\n+ [1] AXTextField \"Address and search bar\" = \"https://www.xiaohongshu.com/explore\""}},
 	})
-	annotated := c.annotateAgentBrowserBotWall(riskErrorRead)
+	if got := c.annotateAgentBrowserBotWall(float64(74756), float64(14135), diffLeavingChallenge, false); string(got) != string(diffLeavingChallenge) {
+		t.Fatalf("removed challenge row in diff falsely halted task: %s", got)
+	}
+
+	// 2b. Flat in-page + [42] row in a diff whose index != chrome addrIdx [1]
+	//     must NOT trigger even though AXWebArea parent is absent from diffs.
+	diffInPageAdded, _ := json.Marshal(map[string]any{
+		"structuredContent": map[string]any{
+			"since_status": "diff",
+			"tree_diff":    "since s00000002:\n+ [42] AXTextField \"Note\" = \"https://www.xiaohongshu.com/website-login/captcha\"",
+		},
+		"content": []map[string]string{{"type": "text", "text": "since s00000002:\n+ [42] AXTextField \"Note\" = \"https://www.xiaohongshu.com/website-login/captcha\""}},
+	})
+	if got := c.annotateAgentBrowserBotWall(float64(74756), float64(14135), diffInPageAdded, false); string(got) != string(diffInPageAdded) {
+		t.Fatalf("in-page diff row with non-chrome index falsely halted task: %s", got)
+	}
+
+	// 2c. Reindexed diff clears recorded addrIdx so a subsequent flat diff + [1]
+	//     does not guess until a fresh full read records the new index.
+	diffReindexed, _ := json.Marshal(map[string]any{
+		"structuredContent": map[string]any{
+			"since_status": "reindexed",
+			"tree_diff":    "reindexed: + [1] AXTextField \"InPage\" = \"https://www.xiaohongshu.com/website-login/captcha\"",
+		},
+		"content": []map[string]string{{"type": "text", "text": "reindexed: + [1] AXTextField \"InPage\" = \"https://www.xiaohongshu.com/website-login/captcha\""}},
+	})
+	if got := c.annotateAgentBrowserBotWall(float64(74756), float64(14135), diffReindexed, false); string(got) != string(diffReindexed) {
+		t.Fatalf("reindexed diff falsely triggered bot wall: %s", got)
+	}
+	diffAfterReindex, _ := json.Marshal(map[string]any{
+		"structuredContent": map[string]any{
+			"since_status": "diff",
+			"tree_diff":    "since s00000003:\n+ [1] AXTextField \"InPage\" = \"https://www.xiaohongshu.com/website-login/captcha\"",
+		},
+		"content": []map[string]string{{"type": "text", "text": "since s00000003:\n+ [1] AXTextField \"InPage\" = \"https://www.xiaohongshu.com/website-login/captcha\""}},
+	})
+	if got := c.annotateAgentBrowserBotWall(float64(74756), float64(14135), diffAfterReindex, false); string(got) != string(diffAfterReindex) {
+		t.Fatalf("diff after reindex used stale addrIdx: %s", got)
+	}
+
+	// 2d. Re-learn addrIdx [1] from a full read, then redirect via diff
+	//     (- [1] /explore, + [1] /website-login/error?httpStatus=461&errorCode=300012):
+	//     must ignore removed - [1], detect + [1], recommend rate_limited, and halt.
+	_ = c.annotateAgentBrowserBotWall(float64(74756), float64(14135), fullExplore, false)
+	diffRedirectError, _ := json.Marshal(map[string]any{
+		"structuredContent": map[string]any{
+			"since_status": "diff",
+			"tree_diff": "since s00000004:\n" +
+				"- [1] AXTextField \"Address and search bar\" = \"www.xiaohongshu.com/explore\"\n" +
+				"+ [1] AXTextField \"Address and search bar\" = \"www.xiaohongshu.com/website-login/error?httpStatus=461&errorCode=300012\"",
+		},
+		"content": []map[string]string{{"type": "text", "text": "since s00000004:\n- [1] AXTextField \"Address and search bar\" = \"www.xiaohongshu.com/explore\"\n+ [1] AXTextField \"Address and search bar\" = \"www.xiaohongshu.com/website-login/error?httpStatus=461&errorCode=300012\""}},
+	})
+	annotated := c.annotateAgentBrowserBotWall(float64(74756), float64(14135), diffRedirectError, false)
 	var reply struct {
 		Meta struct {
 			BotWall *botWallSignal `json:"bot_wall"`
@@ -214,7 +332,7 @@ func TestAnnotateAgentBrowserBotWallHaltsBlindLoopAndIgnoresWebContent(t *testin
 		reply.Meta.BotWall.Family != "xiaohongshu_verify" ||
 		reply.Meta.BotWall.Channel != botWallChannelAgentBrowser ||
 		reply.Meta.BotWall.RecommendedAction != "report_blocker" {
-		t.Fatalf("unexpected agent_browser bot_wall meta: %+v", reply.Meta.BotWall)
+		t.Fatalf("unexpected agent_browser bot_wall meta on diff redirect: %+v", reply.Meta.BotWall)
 	}
 	if len(reply.Content) != 2 ||
 		!strings.Contains(reply.Content[1].Text, "COMPUTER_BOT_WALL") ||
@@ -225,16 +343,17 @@ func TestAnnotateAgentBrowserBotWallHaltsBlindLoopAndIgnoresWebContent(t *testin
 		t.Fatalf("expected subsequent blind input to be blocked with COMPUTER_SITE_BLOCKED, got %v", err)
 	}
 
-	// 3. Markdown-only readback (without elements array) still catches captcha
-	//    in address bar outside AXWebArea.
+	// 3. Full markdown-only readback (without elements array) still catches
+	//    captcha in chrome address bar outside AXWebArea.
 	_, c2 := paceFixture(t)
+	c2.holdAgentChromeWindow(74756, 14135, 1, "Verify")
 	markdownOnly, _ := json.Marshal(map[string]any{
 		"content": []map[string]string{{
 			"type": "text",
 			"text": "window snapshot\n- [1] AXTextField \"Address and search bar\" = \"https://www.xiaohongshu.com/website-login/captcha?redirectPath=https://www.xiaohongshu.com/explore\"\n- [2] AXWebArea",
 		}},
 	})
-	annotated2 := c2.annotateAgentBrowserBotWall(markdownOnly)
+	annotated2 := c2.annotateAgentBrowserBotWall(float64(74756), float64(14135), markdownOnly, false)
 	var reply2 struct {
 		Content []struct {
 			Text string `json:"text"`

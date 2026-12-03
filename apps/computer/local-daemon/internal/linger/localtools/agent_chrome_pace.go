@@ -204,26 +204,35 @@ func (op *operation) claimAgentChrome() error {
 // reserves none up front; countScriptInputs adds what it sent.
 func (op *operation) paceAgentChrome(ctx context.Context, reserve int) (int, error) {
 	m := op.manager
-	op.mu.Lock()
-	blocked, sent, sites := op.chromeBlocked, op.chromeInputs, slices.Collect(maps.Keys(op.chromeSites))
-	op.mu.Unlock()
-	if blocked != "" {
-		return 0, fmt.Errorf("COMPUTER_SITE_BLOCKED: this task reported %s in the Computer's own browser, so it sends that browser no more input; tell the user what the page asks for and end the task: %w", blocked, errNotSent)
+	checkBlocked := func() (int, []string, error) {
+		op.mu.Lock()
+		blocked, sent, sites := op.chromeBlocked, op.chromeInputs, slices.Collect(maps.Keys(op.chromeSites))
+		op.mu.Unlock()
+		if blocked != "" {
+			return 0, nil, fmt.Errorf("COMPUTER_SITE_BLOCKED: this task reported %s in the Computer's own browser, so it sends that browser no more input; tell the user what the page asks for and end the task: %w", blocked, errNotSent)
+		}
+		return sent, sites, nil
+	}
+	sent, sites, err := checkBlocked()
+	if err != nil {
+		return 0, err
 	}
 	m.paceMu.Lock()
-	defer m.paceMu.Unlock()
 	now := time.Now()
 	record := m.loadPace(now)
-	if len(sites) == 0 {
+	checkSites := sites
+	if len(checkSites) == 0 {
 		// A task that opened no URL may be on any page of that browser, so
 		// every cooldown holds it.
-		sites = slices.Collect(maps.Keys(record.Cooldowns))
+		checkSites = slices.Collect(maps.Keys(record.Cooldowns))
 	}
-	if err := record.coolingError(sites, now); err != nil {
+	if err := record.coolingError(checkSites, now); err != nil {
+		m.paceMu.Unlock()
 		return 0, err
 	}
 	left := min(agentChromeTaskInputs-sent, agentChromeDailyInputs-record.Inputs)
 	if left < max(reserve, 1) {
+		m.paceMu.Unlock()
 		return 0, fmt.Errorf("COMPUTER_INPUT_BUDGET: the Computer's own browser has had its %d inputs for this task or %d for today; report what was done and end the task: %w", agentChromeTaskInputs, agentChromeDailyInputs, errNotSent)
 	}
 	cutoff := now.Add(-agentChromeBurstWindow)
@@ -232,12 +241,34 @@ func (op *operation) paceAgentChrome(ctx context.Context, reserve int) (int, err
 	if gap > 0 && len(m.paceWindow) >= agentChromeBurstInputs {
 		gap += agentChromeBurstPause()
 	}
+	var wait time.Duration
 	if !m.paceLast.IsZero() && gap > 0 {
-		if wait := time.Until(m.paceLast.Add(gap)); wait > 0 {
-			if err := sleepContext(ctx, wait); err != nil {
-				return 0, err
-			}
+		wait = time.Until(m.paceLast.Add(gap))
+	}
+	m.paceMu.Unlock()
+	if wait > 0 {
+		if err := sleepContext(ctx, wait); err != nil {
+			return 0, err
 		}
+		sent, sites, err = checkBlocked()
+		if err != nil {
+			return 0, err
+		}
+	}
+	m.paceMu.Lock()
+	defer m.paceMu.Unlock()
+	now = time.Now()
+	record = m.loadPace(now)
+	checkSites = sites
+	if len(checkSites) == 0 {
+		checkSites = slices.Collect(maps.Keys(record.Cooldowns))
+	}
+	if err := record.coolingError(checkSites, now); err != nil {
+		return 0, err
+	}
+	left = min(agentChromeTaskInputs-sent, agentChromeDailyInputs-record.Inputs)
+	if left < max(reserve, 1) {
+		return 0, fmt.Errorf("COMPUTER_INPUT_BUDGET: the Computer's own browser has had its %d inputs for this task or %d for today; report what was done and end the task: %w", agentChromeTaskInputs, agentChromeDailyInputs, errNotSent)
 	}
 	if reserve > 0 {
 		record.Inputs += reserve
@@ -249,6 +280,8 @@ func (op *operation) paceAgentChrome(ctx context.Context, reserve int) (int, err
 		op.mu.Unlock()
 		stamp := time.Now()
 		m.paceLast = stamp
+		cutoff = stamp.Add(-agentChromeBurstWindow)
+		m.paceWindow = slices.DeleteFunc(m.paceWindow, func(ts time.Time) bool { return ts.Before(cutoff) })
 		for range reserve {
 			m.paceWindow = append(m.paceWindow, stamp)
 		}

@@ -2724,7 +2724,8 @@ func (c *cuaSession) finishInput(ctx context.Context, name string, arguments map
 		result = cleanWindowStateResult(result, runtime.GOOS == "darwin")
 		result = compactDiffResult(result)
 		if _, _, _, held := c.agentChromeTabWindow(arguments["pid"], arguments["window_id"]); held {
-			result = c.annotateAgentBrowserBotWall(result)
+			queryText, _ := arguments["query"].(string)
+			result = c.annotateAgentBrowserBotWall(arguments["pid"], arguments["window_id"], result, strings.TrimSpace(queryText) != "")
 		}
 		if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
 			var scale windowCoordScale
@@ -2792,11 +2793,6 @@ func (c *cuaSession) finishInput(ctx context.Context, name string, arguments map
 			panelState = probed
 			if p, ok := asFloat64(arguments["pid"]); ok && p > 0 {
 				panelsAttemptedPID = int(p)
-			}
-		}
-		if !failed(result) {
-			if _, _, _, held := c.agentChromeTabWindow(arguments["pid"], arguments["window_id"]); held {
-				result = c.annotateAgentBrowserBotWall(result)
 			}
 		}
 	}
@@ -3484,6 +3480,9 @@ func (c *cuaSession) withWindowState(ctx context.Context, toolName string, argum
 	if sleepContext(ctx, viewDelayForTool(toolName)) != nil && visual == "" {
 		return result, nil, panelProbeResult{}
 	}
+	_, _, _, heldAgentBrowser := c.agentChromeTabWindow(pid, window)
+	var detectedBotWall *botWallSignal
+	var detectedBotWallHint string
 	type readOutcome struct {
 		content     []json.RawMessage
 		sinceStatus string
@@ -3518,6 +3517,12 @@ func (c *cuaSession) withWindowState(ctx context.Context, toolName string, argum
 		}
 		if err != nil || json.Unmarshal(data, &view) != nil || view.IsError || (visual == "" && view.Structured.Degraded != "") {
 			return readOutcome{}
+		}
+		if heldAgentBrowser && args["include_accessibility_tree"] != false {
+			if sig, hint := c.inspectAgentBrowserBotWall(pid, window, data, false); sig != nil {
+				detectedBotWall = sig
+				detectedBotWallHint = hint
+			}
 		}
 		if visual != "" && view.Structured.ScreenshotFrameValid != nil && !*view.Structured.ScreenshotFrameValid {
 			view.Content = slices.DeleteFunc(view.Content, isImagePart)
@@ -3636,6 +3641,22 @@ func (c *cuaSession) withWindowState(ctx context.Context, toolName string, argum
 			if note, err := json.Marshal(map[string]string{"type": "text", "text": noteText}); err == nil {
 				added = append(added, note)
 			}
+		}
+	}
+	if detectedBotWall != nil {
+		if note, err := json.Marshal(map[string]string{"type": "text", "text": detectedBotWallHint}); err == nil {
+			added = append(added, note)
+		}
+		var meta map[string]any
+		if rawMeta, ok := merged["_meta"]; ok {
+			_ = json.Unmarshal(rawMeta, &meta)
+		}
+		if meta == nil {
+			meta = map[string]any{}
+		}
+		meta["bot_wall"] = detectedBotWall
+		if encodedMeta, err := json.Marshal(meta); err == nil {
+			merged["_meta"] = encodedMeta
 		}
 	}
 	merged["content"], _ = json.Marshal(append(reply.Content, added...))
