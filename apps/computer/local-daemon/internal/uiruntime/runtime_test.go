@@ -5008,3 +5008,230 @@ return p.url;
 		t.Fatalf("expected ui.page.reportBlocker to invoke computer.report_blocker with current page URL:\n%s", strings.Join(pageCalls, "\n"))
 	}
 }
+
+func TestPageComboboxFastPathDisabledFastFailAndErgonomicAliases(t *testing.T) {
+	var calls []string
+	phase := 0
+	waited := false
+	waitMode := "ok" // "ok" | "unavail" | "fatal"
+	snapWithURL := func(url, body string) json.RawMessage {
+		header := "### Page\n"
+		if url != "" {
+			header += "- Page URL: " + url + "\n"
+		}
+		header += "- Page Title: Search\n"
+		txt := header + "### Snapshot\n```yaml\n" + body + "\n```"
+		b, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": txt}}})
+		return b
+	}
+	snapWith := func(body string) json.RawMessage {
+		return snapWithURL("https://app.example.com/search", body)
+	}
+	// Include a spoofed "### Snapshot" inside Modal state BEFORE the real Snapshot
+	// to verify findPageRefMetaFromText inspects only the last Snapshot block.
+	spoofPrefix := "### Modal state\n- Alert:\n### Snapshot\n```yaml\n- button \"Submit\" [ref=e4]\n```\n"
+	baseSnap := `- heading "Editable Title" [level=1] [ref=e1]
+- separator [ref=e13]
+- combobox "City" [ref=e2]
+- combobox "Already Open" [expanded] [ref=e7]
+- button "Submit" [disabled] [ref=e4]
+- button "Show [disabled] items" [ref=e5]
+- searchbox "Plain Search" [ref=e6]
+- generic [ref=e8]: Rich Editor
+- combobox "SyncCity" [ref=e9]
+- 'combobox "City: US" [ref=e12]'` + "\r"
+	r := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		calls = append(calls, c.Namespace+"."+c.Method+":"+string(c.Arguments))
+		switch c.Namespace + "." + c.Method {
+		case "browser.navigate":
+			return json.RawMessage(`{"content":[{"type":"text","text":"navigated"}]}`), nil
+		case "browser.snapshot":
+			switch phase {
+			case 1:
+				if waited {
+					return snapWith(baseSnap + "\n- listbox [ref=e10]:\n  - option \"San Francisco\" [ref=e11]"), nil
+				}
+				return snapWith(baseSnap), nil
+			case 2:
+				if waited {
+					return snapWith(`- combobox "City" [expanded] [ref=e2]
+- listbox [ref=e20]:
+  - option "Seattle" [ref=e21]`), nil
+				}
+				return snapWith(baseSnap), nil
+			case 3:
+				if waited {
+					return snapWith(`- 'combobox "City: US" [expanded] [ref=e12]'
+- option "Boston" [ref=e31]`), nil
+				}
+				return snapWith(baseSnap), nil
+			default:
+				txt := spoofPrefix + "### Page\n- Page URL: https://app.example.com/search\n- Page Title: Search\n### Snapshot\n```yaml\n" + baseSnap + "\n```"
+				b, _ := json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": txt}}})
+				return b, nil
+			}
+		case "browser.type":
+			var args map[string]any
+			_ = json.Unmarshal(c.Arguments, &args)
+			switch args["target"] {
+			case "e2":
+				phase = 1
+				waited = false
+				// Omit "- Page URL:" on the action snapshot to verify empty URL still triggers settle.
+				return snapWithURL("", baseSnap), nil
+			case "e9":
+				// Immediate return WITH option already rendered -> MUST NOT wait_for (0ms).
+				return snapWith(baseSnap + "\n- option \"Austin\" [ref=e19]"), nil
+			case "e12":
+				// Delivery-only receipt (!resultHasSnapshot) on single-quoted CRLF combobox.
+				phase = 3
+				waited = false
+				return json.RawMessage(`{"content":[{"type":"text","text":"Typed"}]}`), nil
+			default:
+				// Editable heading (e1), plain searchbox (e6), generic contenteditable (e8) -> 0 wait_for.
+				return snapWith(baseSnap), nil
+			}
+		case "browser.click":
+			var args map[string]any
+			_ = json.Unmarshal(c.Arguments, &args)
+			switch args["target"] {
+			case "e2":
+				phase = 2
+				waited = false
+				return snapWith(baseSnap), nil
+			case "e7":
+				// Collapsing an already-[expanded] combobox -> MUST NOT wait_for.
+				return snapWith(`- combobox "Already Open" [ref=e7]`), nil
+			default:
+				return snapWith(baseSnap), nil
+			}
+		case "browser.wait_for":
+			switch waitMode {
+			case "unavail":
+				return nil, errors.New("UI method is unavailable: browser.wait_for")
+			case "fatal":
+				return nil, errors.New("COMPUTER_USER_TOOK_OVER: user interacted with browser")
+			default:
+				waited = true
+				return json.RawMessage(`{"content":[{"type":"text","text":"waited"}]}`), nil
+			}
+		default:
+			return nil, fmt.Errorf("unexpected method %s.%s", c.Namespace, c.Method)
+		}
+	}, Limits{})
+
+	// Turn 1: frozen ui.page/ui.page.open, spoof-resistant [disabled] fast-fail for click & fill,
+	// separator non-editable fast-fail, editable heading + searchbox + generic allowed with 0 wait_for,
+	// sync combobox & collapse of already-[expanded] combobox skip wait_for.
+	out1 := execute(t, r, `
+const frozenPage = Object.isFrozen(ui.page) && Object.isFrozen(ui.page.open);
+let v = await ui.page.open("https://app.example.com/search");
+v = await v.snapshot();
+
+let disabledErr = "";
+try { await v.click("e4"); } catch (e) { disabledErr = String(e.message || e); }
+let fillDisabledErr = "";
+try { await v.fill([{type: "button", name: "Submit", value: "x"}]); } catch (e) { fillDisabledErr = String(e.message || e); }
+let nonEditErr = "";
+try { await v.type("e13", "abc"); } catch (e) { nonEditErr = String(e.message || e); }
+
+// None of these should fast-fail or trigger wait_for:
+v = await v.type("e1", "New Heading Title");
+v = await v.type("e6", "plain search");
+v = await v.type("e8", "hello");
+v = await v.click("e5");
+v = await v.type("e9", "Aus");
+const hasSyncOpt = v.text.includes('option "Austin"');
+v = await v.click("e7");
+return { frozenPage, disabledErr, fillDisabledErr, nonEditErr, hasSyncOpt, collapsedOk: !v.text.includes('[expanded]') };
+`)
+	if !strings.Contains(string(out1.Value), `"frozenPage":true`) ||
+		!strings.Contains(string(out1.Value), `"disabledErr":"Ref e4 (button) is disabled`) ||
+		!strings.Contains(string(out1.Value), `"fillDisabledErr":"Ref e4 (button) is disabled`) ||
+		!strings.Contains(string(out1.Value), `"nonEditErr":"Ref e13 has non-editable role`) ||
+		!strings.Contains(string(out1.Value), `"hasSyncOpt":true`) ||
+		!strings.Contains(string(out1.Value), `"collapsedOk":true`) {
+		t.Fatalf("unexpected Turn 1 result: %s\ncalls:\n%s", out1.Value, strings.Join(calls, "\n"))
+	}
+	joined1 := strings.Join(calls, "\n")
+	if strings.Contains(joined1, `"target":"e4"`) || strings.Contains(joined1, `"target":"e13"`) {
+		t.Fatalf("disabled/non-editable fast-fail must send 0 browser RPCs:\n%s", joined1)
+	}
+	if strings.Contains(joined1, "browser.wait_for:") {
+		t.Fatalf("ordinary actions, searchbox, sync combobox, and collapsing trigger must send 0 wait_for calls:\n%s", joined1)
+	}
+
+	// Turn 2: async combobox type (with empty action URL) triggers ONE 0.2s wait_for and surfaces option in both text & content.
+	calls = nil
+	phase = 0
+	waited = false
+	out2 := execute(t, r, `
+let v = await ui.page();
+v = await v.type("e2", "San");
+return {
+  hasOption: v.text.includes('option "San Francisco"'),
+  refOk: ui.ref(v, "option", "San Francisco") === "e11",
+};
+`)
+	if !strings.Contains(string(out2.Value), `"hasOption":true`) || !strings.Contains(string(out2.Value), `"refOk":true`) {
+		t.Fatalf("expected async combobox type to surface option in both text and content: %s\ncalls:\n%s", out2.Value, strings.Join(calls, "\n"))
+	}
+	if strings.Count(strings.Join(calls, "\n"), `browser.wait_for:{"time":0.2}`) != 1 {
+		t.Fatalf("expected exactly 1 wait_for(0.2) for async combobox type:\n%s", strings.Join(calls, "\n"))
+	}
+
+	// Turn 3: async unexpanded combobox click triggers ONE 0.2s wait_for and surfaces listbox/option.
+	calls = nil
+	phase = 0
+	waited = false
+	out3 := execute(t, r, `
+let v = await ui.page();
+v = await v.click("e2");
+return { hasOption: v.text.includes('option "Seattle"') };
+`)
+	if !strings.Contains(string(out3.Value), `"hasOption":true`) {
+		t.Fatalf("expected async combobox click to surface option: %s\ncalls:\n%s", out3.Value, strings.Join(calls, "\n"))
+	}
+	if strings.Count(strings.Join(calls, "\n"), `browser.wait_for:{"time":0.2}`) != 1 {
+		t.Fatalf("expected exactly 1 wait_for(0.2) for async combobox click:\n%s", strings.Join(calls, "\n"))
+	}
+
+	// Turn 4: delivery-only (!resultHasSnapshot) single-quoted CRLF combobox settles cleanly with consistent v.content & ui.ref.
+	calls = nil
+	phase = 0
+	waited = false
+	out4 := execute(t, r, `
+let v = await ui.page();
+v = await v.type("e12", "Bos");
+return { hasBoston: v.text.includes('option "Boston"'), refOk: ui.ref(v, "option", "Boston") === "e31" };
+`)
+	if !strings.Contains(string(out4.Value), `"hasBoston":true`) || !strings.Contains(string(out4.Value), `"refOk":true`) {
+		t.Fatalf("expected delivery-only CRLF single-quoted combobox to settle with consistent content: %s\ncalls:\n%s", out4.Value, strings.Join(calls, "\n"))
+	}
+
+	// Turn 5: unavailable browser.wait_for recovers with fresh non-stale view; fatal wait_for error propagates (never swallowed).
+	calls = nil
+	phase = 0
+	waited = false
+	waitMode = "unavail"
+	out5 := execute(t, r, `
+let v = await ui.page();
+v = await v.type("e2", "San");
+// Subsequent action on v MUST NOT fail with "This page view is stale".
+v = await v.click("e5");
+return { stillUsable: v.text.includes('Show [disabled] items') };
+`)
+	if !strings.Contains(string(out5.Value), `"stillUsable":true`) {
+		t.Fatalf("unavailable wait_for must recover with non-stale view: %s\ncalls:\n%s", out5.Value, strings.Join(calls, "\n"))
+	}
+
+	waitMode = "fatal"
+	phase = 0
+	if _, err := r.Exec(t.Context(), t.Context(), `
+let v = await ui.page();
+return await v.type("e2", "San");
+`); err == nil || !strings.Contains(err.Error(), "COMPUTER_USER_TOOK_OVER") {
+		t.Fatalf("fatal wait_for error must propagate rather than being swallowed, got %v", err)
+	}
+	waitMode = "ok"
+}

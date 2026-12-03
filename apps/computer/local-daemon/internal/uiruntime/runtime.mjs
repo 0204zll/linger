@@ -433,21 +433,24 @@ const bridgeBytecode = compiler.compile(`(() => {
   };
   const isUnavailableMethodError = error => /UI method is unavailable|not available on Windows|unknown (?:tool|method)/i.test(errorText(error));
   const extractSnapshotLines = text => {
-    const raw = text.split('\\n');
-    if (!/^### Snapshot\\n\`\`\`yaml\\n/m.test(text)) return raw;
-    const out = [];
+    const normalized = String(text || '').replace(/\\r\\n/g, '\\n');
+    const raw = normalized.split('\\n');
+    if (!/^### Snapshot\\n\`\`\`yaml\\n/m.test(normalized)) return raw;
+    let lastBlock = [];
+    let current = [];
     let sawHeader = false, inYaml = false;
     for (const line of raw) {
       if (!inYaml) {
         if (line === '### Snapshot') { sawHeader = true; continue; }
-        if (sawHeader && line === '\`\`\`yaml') { inYaml = true; sawHeader = false; continue; }
+        if (sawHeader && line === '\`\`\`yaml') { inYaml = true; sawHeader = false; current = []; continue; }
         sawHeader = false;
         continue;
       }
-      if (line === '\`\`\`') { inYaml = false; continue; }
-      out.push(line);
+      if (line === '\`\`\`') { inYaml = false; lastBlock = current; continue; }
+      current.push(line);
     }
-    return out;
+    if (inYaml) lastBlock = current;
+    return lastBlock;
   };
   const countSnapshotElementLines = text => extractSnapshotLines(text).filter(line => line.trim().length > 0).length;
   const hasInteractiveSnapshotControl = text => extractSnapshotLines(text).some(line => {
@@ -841,6 +844,69 @@ const bridgeBytecode = compiler.compile(`(() => {
     const b = namespace(owner, 'browser');
     const c = namespace(owner, 'computer');
     const textOf = result => result.content.filter(part => part.type === 'text').map(part => part.text).join('\\n');
+    const NON_EDITABLE_PAGE_ROLES = new Set(['separator', 'img', 'progressbar']);
+    const POPUP_ITEM_ROLES = new Set([
+      'option', 'listbox', 'menu', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'treeitem',
+    ]);
+    const parsePageLineAttrs = rawLine => {
+      let row = String(rawLine || '').trim();
+      if (row.startsWith("- '")) {
+        const quoted = /^- '((?:[^']|'')*)'(?=:|$)/.exec(row);
+        if (quoted) row = '- ' + quoted[1].replace(/''/g, "'") + row.slice(quoted[0].length);
+      }
+      const m = /^- ([^\\s"[:]+)(?:\\s+"(?:[^"\\\\]|\\\\.)*")?/.exec(row);
+      if (!m) return null;
+      const role = m[1].toLowerCase();
+      const rest = row.slice(m[0].length);
+      const attrs = [];
+      let ref = '';
+      let i = 0;
+      while (i < rest.length) {
+        while (i < rest.length && (rest[i] === ' ' || rest[i] === '\\t')) i++;
+        if (i >= rest.length || rest[i] === ':') break;
+        if (rest[i] !== '[') break;
+        const close = rest.indexOf(']', i + 1);
+        if (close < 0) break;
+        const tok = rest.slice(i + 1, close).trim();
+        if (tok.startsWith('ref=')) ref = tok.slice(4);
+        else if (tok) attrs.push(tok.toLowerCase());
+        i = close + 1;
+      }
+      return { role, ref, attrs };
+    };
+    const findPageRefMetaFromText = (snapText, inlineRows, targetRef) => {
+      if (!targetRef) return null;
+      const needle = '[ref=' + targetRef + ']';
+      const checkLines = lines => {
+        for (const line of lines) {
+          if (!line.includes(needle)) continue;
+          const parsed = parsePageLineAttrs(line);
+          if (!parsed || parsed.ref !== targetRef) continue;
+          const isDisabled = parsed.attrs.includes('disabled') || parsed.attrs.includes('disabled=true');
+          const isExpanded = parsed.attrs.includes('expanded') || parsed.attrs.includes('expanded=true');
+          const isPopupTrigger = parsed.role === 'combobox';
+          return {
+            role: parsed.role,
+            ref: parsed.ref,
+            attrs: parsed.attrs,
+            isDisabled,
+            isExpanded,
+            isNonEditable: NON_EDITABLE_PAGE_ROLES.has(parsed.role),
+            isPopupTrigger,
+          };
+        }
+        return null;
+      };
+      return checkLines(extractSnapshotLines(snapText)) || (Array.isArray(inlineRows) ? checkLines(inlineRows) : null);
+    };
+    const countPopupItemsInText = snapText => {
+      let count = 0;
+      for (const line of extractSnapshotLines(snapText)) {
+        const parsed = parsePageLineAttrs(line);
+        if (parsed && POPUP_ITEM_ROLES.has(parsed.role)) count++;
+      }
+      return count;
+    };
     const verifyPageRef = (snapshot, ref) => {
       const normalized = normalizePageRef(ref);
       if (!normalized) throw new Error('Expected a ref such as "e4" from v.text');
@@ -906,9 +972,34 @@ const bridgeBytecode = compiler.compile(`(() => {
         }
         return Object.freeze({...receipt, text: next.text, visual_status: 'unavailable'});
       };
+      const assertActionableTarget = (target, method) => {
+        const meta = findPageRefMetaFromText(snapshotText, snapshot._meta?.inlineGenericRows, target);
+        if (!meta) return null;
+        if (meta.isDisabled) {
+          throw new Error('Ref ' + target + ' (' + meta.role + ') is disabled in the current snapshot; wait for it to become enabled or satisfy prerequisites before acting.');
+        }
+        if (method === 'type' && meta.isNonEditable) {
+          throw new Error('Ref ' + target + ' has non-editable role "' + meta.role + '"; target a textbox, searchbox, or combobox instead.');
+        }
+        return meta;
+      };
       const act = async (method, argumentsForView) => {
         checkRevision();
-        const pending = b[method](argumentsForView());
+        const callArgs = argumentsForView();
+        let targetMeta = null;
+        if ((method === 'click' || method === 'type' || method === 'select_option') && typeof callArgs?.target === 'string') {
+          targetMeta = assertActionableTarget(callArgs.target, method);
+        } else if (method === 'fill_form' && Array.isArray(callArgs?.fields)) {
+          for (const f of callArgs.fields) {
+            if (typeof f?.target === 'string') assertActionableTarget(f.target, 'fill_form');
+          }
+        }
+        const trackPopup = Boolean(
+          (method === 'type' && targetMeta?.isPopupTrigger) ||
+          (method === 'click' && targetMeta?.isPopupTrigger && !targetMeta.isExpanded)
+        );
+        const prePopupCount = trackPopup ? countPopupItemsInText(snapshotText) : 0;
+        const pending = b[method](callArgs);
         const nextRevision = revisions.browser;
         let result;
         try {
@@ -922,9 +1013,45 @@ const bridgeBytecode = compiler.compile(`(() => {
         }
         if (nextRevision !== revisions.browser) throw new Error('Page changed during action; observe again');
         // Some Playwright actions return delivery only. Read once, without replaying the input.
-        const next = result.content?.some(p => p.type === 'text' && /^### Snapshot\\n\`\`\`yaml\\n/m.test(p.text))
-          ? buildPageView(result, nextRevision, ui) : await read();
-        return Object.freeze({...result, ...next});
+        const resultHasSnapshot = Boolean(result.content?.some(p => p.type === 'text' && /^### Snapshot\\n\`\`\`yaml\\n/m.test(p.text)));
+        let finalResult = result;
+        let currentSnap = result;
+        let next;
+        if (resultHasSnapshot) {
+          next = buildPageView(result, nextRevision, ui);
+        } else {
+          const snapPending = b.snapshot({});
+          const snapRev = revisions.browser;
+          currentSnap = await snapPending;
+          if (snapRev !== revisions.browser) throw new Error('Page changed during action; observe again');
+          next = buildPageView(currentSnap, snapRev, ui);
+        }
+        // Event-aware <=200ms micro-wait for async combobox dropdowns when the
+        // post-action snapshot did not already surface updated popup items or [expanded].
+        if (trackPopup && !next._meta?.bot_wall?.detected && (!next.url || !pageURL || next.url === pageURL)) {
+          const postPopupCount = countPopupItemsInText(next.text);
+          const postMeta = findPageRefMetaFromText(next.text, currentSnap._meta?.inlineGenericRows, callArgs.target);
+          const popupChanged = method === 'type'
+            ? (postPopupCount !== prePopupCount || Boolean(postMeta?.isExpanded && !targetMeta?.isExpanded))
+            : (postPopupCount > prePopupCount || Boolean(postMeta?.isExpanded));
+          if (!popupChanged) {
+            const waitPending = b.wait_for({time: 0.2});
+            const waitRev = revisions.browser;
+            try {
+              await waitPending;
+            } catch (waitErr) {
+              if (!isUnavailableMethodError(waitErr)) throw waitErr;
+            }
+            if (waitRev !== revisions.browser) throw new Error('Page changed during action; observe again');
+            const settledPending = b.snapshot({});
+            const settledRev = revisions.browser;
+            const settledSnap = await settledPending;
+            if (settledRev !== revisions.browser) throw new Error('Page changed during action; observe again');
+            finalResult = settledSnap;
+            next = buildPageView(settledSnap, settledRev, ui);
+          }
+        }
+        return Object.freeze({...finalResult, ...next});
       };
       const reportBlocker = (kind, blockerUrl) => c.report_blocker({
         kind: String(kind || '').trim(),
@@ -936,6 +1063,7 @@ const bridgeBytecode = compiler.compile(`(() => {
         url: pageURL,
         title: pageTitle,
         observe: read,
+        snapshot: read,
         capture,
         clickAt,
         screenshot: opts => b.take_screenshot({type: 'jpeg', ...(opts && typeof opts === 'object' ? opts : {})}),
@@ -987,7 +1115,56 @@ const bridgeBytecode = compiler.compile(`(() => {
         report_blocker: reportBlocker,
       });
     };
-    return Object.freeze({
+    let ui;
+    const pageFn = (url, opts) => {
+      // Resume coordinate input from a delivered frame without replacing it with a snapshot.
+      // Attach clickAt to both the returned Promise and resolved handle so both
+      // await ui.page({viewportObservation}).clickAt(...) and
+      // (await ui.page({viewportObservation})).clickAt(...) work.
+      if (url && typeof url === 'object' && 'viewportObservation' in url) {
+        const meta = typeof url.viewportObservation === 'string' && url.viewportObservation ? {viewportObservation: url.viewportObservation} : {};
+        const saved = buildPageView({_meta: meta, content: []}, revisions.browser, ui);
+        const handle = Object.freeze({clickAt: saved.clickAt});
+        const promise = Promise.resolve(handle);
+        promise.clickAt = saved.clickAt;
+        return promise;
+      }
+      return (async () => {
+        const read = async () => {
+          const pending = b.snapshot({});
+          const revision = revisions.browser;
+          return buildPageView(await pending, revision, ui);
+        };
+        let didNavigateHTTP = false;
+        if (typeof url === 'string') {
+          const target = url.trim();
+          const forceReload = Boolean(opts && typeof opts === 'object' && opts.reload === true);
+          const isHTTP = /^https?:\\/\\//i.test(target);
+          if (!forceReload && isHTTP && target && lastPageURL && lastPageURL === target) {
+            const current = await read();
+            if (!current._meta?.bot_wall?.detected && current.url === target) return current;
+          }
+          const navResult = await b.navigate({url: target});
+          didNavigateHTTP = isHTTP;
+          lastPageURL = (isHTTP && !navResult?._meta?.bot_wall?.detected) ? target : '';
+        } else if (url !== undefined) {
+          await b.navigate({url});
+        }
+        // Return the observed page itself: scripts read v.text right after
+        // navigating, and every view can observe again.
+        let view = await read();
+        if (didNavigateHTTP && !view._meta?.bot_wall?.detected && needsSPAHydrationRetry(view.text)) {
+          try {
+            await b.wait_for({time: 0.2});
+          } catch {}
+          view = await read();
+        }
+        return view;
+      })();
+    };
+    pageFn.open = Object.freeze((url, opts) => pageFn(url, opts));
+    Object.freeze(pageFn);
+    ui = Object.freeze({
     computer: c, browser: b,
     text(result) {
       return textOf(result);
@@ -1056,53 +1233,7 @@ const bridgeBytecode = compiler.compile(`(() => {
       const saved = buildPageView({_meta: {}, content: []}, revisions.browser, this);
       return saved.clickAt(x, y, opts);
     },
-    page(url, opts) {
-      const ui = this;
-      // Resume coordinate input from a delivered frame without replacing it with a snapshot.
-      // Attach clickAt to both the returned Promise and resolved handle so both
-      // await ui.page({viewportObservation}).clickAt(...) and
-      // (await ui.page({viewportObservation})).clickAt(...) work.
-      if (url && typeof url === 'object' && 'viewportObservation' in url) {
-        const meta = typeof url.viewportObservation === 'string' && url.viewportObservation ? {viewportObservation: url.viewportObservation} : {};
-        const saved = buildPageView({_meta: meta, content: []}, revisions.browser, ui);
-        const handle = Object.freeze({clickAt: saved.clickAt});
-        const promise = Promise.resolve(handle);
-        promise.clickAt = saved.clickAt;
-        return promise;
-      }
-      return (async () => {
-        const read = async () => {
-          const pending = b.snapshot({});
-          const revision = revisions.browser;
-          return buildPageView(await pending, revision, ui);
-        };
-        let didNavigateHTTP = false;
-        if (typeof url === 'string') {
-          const target = url.trim();
-          const forceReload = Boolean(opts && typeof opts === 'object' && opts.reload === true);
-          const isHTTP = /^https?:\\/\\//i.test(target);
-          if (!forceReload && isHTTP && target && lastPageURL && lastPageURL === target) {
-            const current = await read();
-            if (!current._meta?.bot_wall?.detected && current.url === target) return current;
-          }
-          const navResult = await b.navigate({url: target});
-          didNavigateHTTP = isHTTP;
-          lastPageURL = (isHTTP && !navResult?._meta?.bot_wall?.detected) ? target : '';
-        } else if (url !== undefined) {
-          await b.navigate({url});
-        }
-        // Return the observed page itself: scripts read v.text right after
-        // navigating, and every view can observe again.
-        let view = await read();
-        if (didNavigateHTTP && !view._meta?.bot_wall?.detected && needsSPAHydrationRetry(view.text)) {
-          try {
-            await b.wait_for({time: 0.2});
-          } catch {}
-          view = await read();
-        }
-        return view;
-      })();
-    },
+    page: pageFn,
     async humanPage(homeURL, opts) {
       const ui = this;
       let rawURL = homeURL;
@@ -3088,6 +3219,7 @@ const bridgeBytecode = compiler.compile(`(() => {
       outputSize += size; outputs.push(copy);
     }
     });
+    return ui;
   };
   Object.defineProperty(globalThis, 'state', { value: Object.create(null) });
   // Scripts habitually log. Console lines join this execution's output within

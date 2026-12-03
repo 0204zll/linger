@@ -969,9 +969,13 @@ window and check its title (on macOS, tiny `<=40px` helper overlays are stripped
 alongside driver/ScreenCaptureKit helpers, and filtered `list_windows({pid|app})`
 calls also include visible named layer-3 floating utility panels such as
 `Adjust Color` while `ui.app()` keeps preferring ordinary layer-0 windows).
-`await ui.page(url)` navigates and returns the observation itself (supporting
-`text`, `url`, `title`, `observe()`, `click`, `type`, `select`, `fill`, and
-`screenshot()`); `await ui.humanPage(homeURL, opts?)` provides an isomorphic
+`await ui.page(url)` (and alias `await ui.page.open(url)`) navigates and returns
+the observation itself (supporting `text`, `url`, `title`, `observe()`, `snapshot()`,
+`click`, `type`, `select`, `fill`, and `screenshot()`), fast-failing immediately on
+`[disabled]` targets or strictly non-editable `type` roles (`separator`/`img`/
+`progressbar`) before calling Playwright, and performing a single event-aware
+`<=200ms` settle wait after `combobox` actions when popup options or `[expanded]`
+state have not yet rendered; `await ui.humanPage(homeURL, opts?)` provides an isomorphic
 cross-OS zero-CDP entry for watched/signed-in sites (`humanlike-browse` `1.3.0`),
 reusing the opened `{pid, window_id}` session across turns per origin
 (preserving the active session across error-triggered runtime resets unless
