@@ -340,6 +340,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v0/account/email": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Change the authenticated Account login email while keeping the current Session active.
+     * @description Requires the current password and an active Session cookie. Account and Session identity come only from authentication. The current Session and its expiry are preserved. Invalid fields or an invalid email return INVALID_REQUEST (400); submitting the current email returns EMAIL_UNCHANGED (400); an incorrect current password returns INVALID_CURRENT_PASSWORD (400); an email already assigned to another Account returns EMAIL_ALREADY_IN_USE (409). Shares the Account's five-attempts-per-ten-minute password verification limit and bounded password-hash slots with POST /v0/account/password.
+     */
+    post: operations["changeEmail"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v0/tenants": {
     parameters: {
       query?: never;
@@ -4621,6 +4641,15 @@ export interface components {
       current_password: string;
       /** @description 8-1024 UTF-8 bytes. TeamHub counts bytes; minLength and maxLength count characters, so they bound the byte rule only loosely. */
       new_password: string;
+    };
+    EmailChangeRequest: {
+      current_password: string;
+      /** @description New login email address. TeamHub trims whitespace, lowercases the address, and validates syntax and local-part length before saving. */
+      new_email: string;
+    };
+    EmailChangeResponse: {
+      /** @description Normalized login email address now assigned to the Account. */
+      email: string;
     };
     /** @description The deployment's Space. It has no row of its own; its name follows the Human's display name. */
     Tenant: {
@@ -10269,6 +10298,35 @@ export interface operations {
       };
       400: components["responses"]["BadRequest"];
       401: components["responses"]["Unauthenticated"];
+      429: components["responses"]["TooManyRequests"];
+      500: components["responses"]["InternalError"];
+    };
+  };
+  changeEmail: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["EmailChangeRequest"];
+      };
+    };
+    responses: {
+      /** @description Login email replaced while preserving the current Session. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["EmailChangeResponse"];
+        };
+      };
+      400: components["responses"]["BadRequest"];
+      401: components["responses"]["Unauthenticated"];
+      409: components["responses"]["Conflict"];
       429: components["responses"]["TooManyRequests"];
       500: components["responses"]["InternalError"];
     };

@@ -6,12 +6,17 @@ export const accountSettingsMessages = defineMessages("accountSettings", {
   loadingAccountProfile: "Loading Account profile",
   loadingAccountProfileStatus: "Loading Account profile...",
 
-  // Profile card: photo, cover and display name
+  // Profile card: photo, cover, display name and credentials
   profileAppearance: "Profile appearance",
   changeCover: "Change cover",
   uploadProfilePhoto: "Upload profile photo",
-  profileDisplayName: "Profile display name",
-  editDisplayName: "Edit display name",
+  profileDisplayName: "Display name",
+  editName: "Edit name",
+  defaultTag: "Default",
+  displayNameCaption: "Display name shown in chats, rooms, and @mentions",
+  displayNameRules: "Up to 120 characters.",
+  displayNameEmpty: "Enter a display name.",
+  displayNameUpdated: "Display name updated",
   profilePhotoFile: "Profile photo file",
   profileCoverFile: "Profile cover file",
   savingProfile: "Saving profile…",
@@ -120,7 +125,26 @@ export const accountSettingsMessages = defineMessages("accountSettings", {
     "{account}. Agent access and source cleanup stay on Apps.",
   disconnect: "Disconnect",
 
-  // Security page
+  // Credentials: sign-in account and password
+  loginAccount: "Sign-in",
+  copySignInAccount: "Copy sign-in account",
+  changeAccount: "Change account",
+  changeAccountTitle: "Change sign-in account",
+  changeAccountDescription: "Replace the generated email with one you prefer.",
+  changeAccountCustomDescription:
+    "Change the email address used to sign in to this Linger.",
+  newSignInEmail: "New sign-in email",
+  newSignInEmailPlaceholder: "name@example.com",
+  showPassword: "Show password",
+  hidePassword: "Hide password",
+  changeAccountNote:
+    "You stay signed in on this device and keep all local data. Use the new account next time you sign in elsewhere.",
+  saveAccount: "Save account",
+  enterValidEmail: "Enter a valid email address.",
+  emailMatchesCurrent: "This matches your current sign-in account.",
+  emailAlreadyInUse: "This account is already in use.",
+  invalidCurrentPassword: "Current password is incorrect.",
+  accountUpdated: "Sign-in account updated to {email}",
   password: "Password",
   changePassword: "Change password",
   passwordChanged: "Password changed",

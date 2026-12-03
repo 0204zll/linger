@@ -235,9 +235,17 @@ Gateway and runs Agents. The daemon exits with the app.
   the server and then posts a fresh nonce, Unix timestamp and domain-separated
   HMAC-SHA256 proof to `POST /v0/local/session` on TeamHub's port to mint a
   long-lived local owner session without reading `local-account.json`
-  (surviving password changes); if an older TeamHub answers 404, it falls back
+  (surviving password and email changes, and refreshing the saved email in
+  `local-account.json` from the verified `identity.account.email` payload);
+  if an older TeamHub answers 404, it falls back
   to reading `local-account.json` in the main process and signing in with
-  `signInWithPassword`. On a 401 from TeamHub, the SPA silently calls
+  `signInWithPassword`. After the SPA changes the login email in Settings
+  (`POST /v0/account/email`), it calls `window.lingerDesktop.localAccount.syncEmail()`
+  (`local-account.sync-email`), which uses `fetchLocalOwnerEmail` (verifying
+  the server, probing `POST /v0/local/session` for `identity.account.email`,
+  and immediately logging that probe session out) to update `local-account.json`
+  through `writeLocalLoginEmail` without trusting any renderer-supplied email
+  and logs `local_server.account_email_synced`. On a 401 from TeamHub, the SPA silently calls
   `localAccount.signIn()` (with a 30 s failure cooldown and concurrent
   deduplication) unless the person explicitly logged out (persisted in
   `localStorage` across app restarts and new windows until the user signs back

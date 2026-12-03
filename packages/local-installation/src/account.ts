@@ -74,6 +74,29 @@ export async function writeLocalLoginPassword(
     JSON.stringify({ email, password, provisioned: true }, null, 2) + "\n",
   );
 }
+// Replaces the owner's email in local-account.json once TeamHub took it,
+// keeping local-account metadata and reinstall checks aligned with the server.
+export async function writeLocalLoginEmail(
+  instance: Pick<Instance, "root">,
+  email: string,
+): Promise<void> {
+  const normalized = email.trim().toLowerCase();
+  validateLocalCredentials({ email: normalized });
+  const {
+    email: currentEmail,
+    password,
+    file,
+  } = await readLocalLogin(instance);
+  if (currentEmail.toLowerCase() === normalized) return;
+  await atomicPrivate(
+    file,
+    JSON.stringify(
+      { email: normalized, password, provisioned: true },
+      null,
+      2,
+    ) + "\n",
+  );
+}
 // How the desktop app checks that the server it sends the owner password to
 // is this instance's TeamHub: TeamHub's own loopback address and the key
 // only TeamHub's process and this file's owner hold (see TeamHub's /v0/local/identity).
@@ -234,14 +257,18 @@ const serviceUnavailable = () =>
 // The password goes only to a server that proves, through the origin, that
 // it is this instance's TeamHub: another program can answer on `localhost`,
 // which macOS tries on ::1 first.
-async function proveOrigin(instance: Instance, signal: AbortSignal) {
+async function proveOrigin(
+  instance: Instance,
+  signal: AbortSignal,
+): Promise<Buffer> {
   const key = await readLocalIdentityKey(instance.root);
   if (!key) throw new Error("The instance has no server identity key.");
+  const decodedKey = Buffer.from(key, "base64");
   try {
     await proveLocalIdentity({
       url: `${instance.origin}/v0/local/identity`,
       origin: instance.origin,
-      key: Buffer.from(key, "base64"),
+      key: decodedKey,
       signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
     });
   } catch (error) {
@@ -252,6 +279,80 @@ async function proveOrigin(instance: Instance, signal: AbortSignal) {
       `Another program is answering at ${instance.origin}, so Linger cannot use port ${new URL(instance.origin).port}. Quit that program, then reopen Linger to retry; account credentials are preserved.`,
       { cause: error },
     );
+  }
+  return decodedKey;
+}
+
+async function resolveLocalOwnerEmail(
+  instance: Instance,
+  identityKey: Buffer,
+  signal: AbortSignal,
+): Promise<string | undefined> {
+  const nonce = randomBytes(32).toString("base64url");
+  const timestamp = Math.floor(Date.now() / 1000);
+  const proof = localSessionProof(
+    identityKey,
+    nonce,
+    timestamp,
+    instance.origin,
+  ).toString("base64url");
+  let response: Response;
+  try {
+    response = await fetch(`${instance.origin}/v0/local/session`, {
+      method: "POST",
+      redirect: "error",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        Origin: instance.origin,
+      },
+      body: JSON.stringify({ nonce, timestamp, proof }),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+    });
+  } catch {
+    signal.throwIfAborted();
+    return undefined;
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    return undefined;
+  }
+  const rawCookies =
+    typeof response.headers.getSetCookie === "function"
+      ? response.headers.getSetCookie()
+      : [];
+  const cookie =
+    rawCookies
+      .map((header) => header.split(";")[0]?.trim() ?? "")
+      .filter(Boolean)
+      .join("; ") || response.headers.get("set-cookie")?.split(";")[0];
+  try {
+    const payload = (await response.json()) as {
+      identity?: { account?: { email?: unknown } };
+    } | null;
+    const candidate = payload?.identity?.account?.email;
+    if (typeof candidate !== "string") return undefined;
+    const normalized = candidate.trim().toLowerCase();
+    validateLocalCredentials({ email: normalized });
+    return normalized;
+  } catch {
+    return undefined;
+  } finally {
+    if (cookie) {
+      await fetch(`${instance.origin}/v0/auth/logout`, {
+        method: "POST",
+        redirect: "error",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: instance.origin,
+          Cookie: cookie,
+        },
+        body: "{}",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+      })
+        .then((res) => res.body?.cancel())
+        .catch(() => {});
+    }
   }
 }
 
@@ -353,7 +454,7 @@ export async function ensureLocalAccount(
   const { file, account } = await loadOrInitLocalAccount(instance, options);
   const email = account.email;
   signal.throwIfAborted();
-  await proveOrigin(instance, signal);
+  const identityKey = await proveOrigin(instance, signal);
   async function post(route: string, body: unknown, cookie?: string) {
     let response: Response;
     try {
@@ -409,6 +510,22 @@ export async function ensureLocalAccount(
   if (account.provisioned && ownerConfirmed && confirmed.status === 401) {
     signal.throwIfAborted();
     return { email, file, password: account.password };
+  }
+  // An existing owner may have changed their login email before
+  // local-account.json was refreshed, causing both password login and
+  // provisionOwner(staleEmail) to fail. Confirm the owner through the verified
+  // local-identity session endpoint and reconcile local-account.json on disk.
+  if (account.provisioned && !ownerConfirmed && confirmed.status === 401) {
+    const resolvedEmail = await resolveLocalOwnerEmail(
+      instance,
+      identityKey,
+      signal,
+    );
+    signal.throwIfAborted();
+    if (resolvedEmail) {
+      await writeLocalLoginEmail(instance, resolvedEmail);
+      return { email: resolvedEmail, file, password: account.password };
+    }
   }
   throw new Error(
     `Local account sign-in failed after creation (HTTP ${confirmed.status}). Credentials are preserved; existing accounts will not be reset.`,

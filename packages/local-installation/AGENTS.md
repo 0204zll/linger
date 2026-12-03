@@ -410,7 +410,14 @@ a generated password unless the caller names others; `ensureLocalAccount` leaves
 an existing `local-account.json` as it is, so an upgrade keeps its sign-in.
 `writeLocalLoginPassword` replaces only the password there after TeamHub
 accepted a change (same checks as a read, written beside the file and renamed
-over it, owner-only). A plan whose model names a quantization carries
+over it, owner-only), and `writeLocalLoginEmail` replaces only the normalized
+email under the same owner-only invariants. If `ensureLocalAccount` hits 401
+for a provisioned `local-account.json` and `provisionOwner` cannot confirm the
+stale saved email (for example after an email change in Settings or another
+browser), it confirms the owner through the verified `POST /v0/local/session`
+endpoint, immediately logs that probe session out, and reconciles
+`local-account.json` with `writeLocalLoginEmail` so startup, resume, and
+upgrades keep working. A plan whose model names a quantization carries
 `libraryModel` (`<id>:<quant>`, `LIBRARY_MODEL_ID`), which setup downloads on in
 the background when the person leaves the local model's installation for another
 source. `inspectSetup` also lists every model the kit's catalog offers there

@@ -279,6 +279,16 @@ export class DesktopIpcModule implements Module {
         return { ok: false, message };
       }
     });
+    handle(IPC.localAccountSyncEmail, async (): Promise<void> => {
+      try {
+        await localServer.syncAccountEmail();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        ctx.log.warn("local_server.account_email_sync_failed", {
+          error: message,
+        });
+      }
+    });
 
     // The language picked in the page's Settings, for the shell's own text.
     handle(IPC.languageSet, (tag) => {

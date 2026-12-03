@@ -35,6 +35,7 @@ import {
   proveLocalIdentity,
   readLocalIdentity,
   readLocalLogin,
+  writeLocalLoginEmail,
   writeLocalLoginPassword,
 } from "@linger/local-installation/account";
 import {
@@ -489,7 +490,9 @@ export interface LocalServerOptions {
   ) => Promise<void>;
   // Signs the app's web session in to the local server using the installation
   // identity key without a password (signInWithLocalIdentity).
-  readonly signInLocal?: (server: LocalServerIdentity) => Promise<void>;
+  readonly signInLocal?: (
+    server: LocalServerIdentity,
+  ) => Promise<{ readonly email?: string } | void>;
   // The installed server's identity; read from its private files by default.
   readonly serverIdentity?: (
     home: string,
@@ -2612,11 +2615,17 @@ export class LocalServerModule implements Module {
       const signInOwner = async (): Promise<void> => {
         if (this.#options.signInLocal) {
           try {
-            await this.#timed("sign_in_as", async () => {
-              await this.#options.signInLocal!(
+            const signedIn = await this.#timed("sign_in_as", async () =>
+              this.#options.signInLocal!(
                 await this.#serverIdentity(home, job.origin),
-              );
-            });
+              ),
+            );
+            if (signedIn?.email) {
+              await writeLocalLoginEmail(
+                { root: path.join(home, "instances", LOCAL_INSTANCE) },
+                signedIn.email,
+              ).catch(() => undefined);
+            }
             return;
           } catch (error) {
             if (error instanceof LocalServerUnverifiedError) {
@@ -3250,9 +3259,15 @@ export class LocalServerModule implements Module {
       );
     if (this.#options.signInLocal) {
       try {
-        await this.#options.signInLocal(
+        const signedIn = await this.#options.signInLocal(
           await this.#serverIdentity(record.home, record.origin),
         );
+        if (signedIn?.email) {
+          await writeLocalLoginEmail(
+            { root: path.join(record.home, "instances", LOCAL_INSTANCE) },
+            signedIn.email,
+          ).catch(() => undefined);
+        }
         return;
       } catch (error) {
         if (error instanceof LocalServerUnverifiedError) {
@@ -3327,6 +3342,23 @@ export class LocalServerModule implements Module {
         { cause: error },
       );
     }
+  }
+
+  // Refreshes local-account.json with the owner email verified directly from
+  // this installation's TeamHub server (never trusts an email from the page).
+  async syncAccountEmail(): Promise<void> {
+    const record = await this.#windowRecord();
+    if (!record) return;
+    const email = await fetchLocalOwnerEmail(
+      await this.#serverIdentity(record.home, record.origin),
+      this.#options.fetch,
+    );
+    if (!email) return;
+    await writeLocalLoginEmail(
+      { root: path.join(record.home, "instances", LOCAL_INSTANCE) },
+      email,
+    );
+    this.#ctx?.log.info("local_server.account_email_synced");
   }
 
   // The installation the window shows while its services run.
@@ -7493,13 +7525,16 @@ export const proveLocalServer = async (
   }
 };
 
-// Signs in to the local server using the installation's shared identity key
-// (POST /v0/local/session) without reading or transmitting the owner password.
-export async function signInWithLocalIdentity(
+interface LocalSessionResponse {
+  readonly cookies: readonly SetCookie[];
+  readonly cookieHeader: string;
+  readonly email?: string;
+}
+
+async function requestLocalSession(
   server: LocalServerIdentity,
-  setCookie: (cookie: SetCookie) => Promise<void>,
   fetcher: typeof fetch = fetch,
-): Promise<void> {
+): Promise<LocalSessionResponse> {
   await proveLocalServer(server, fetcher);
   const nonce = randomBytes(32).toString("base64url");
   const timestamp = Math.floor(Date.now() / 1000);
@@ -7520,14 +7555,75 @@ export async function signInWithLocalIdentity(
     redirect: "error",
     signal: AbortSignal.timeout(30_000),
   });
-  await response.body?.cancel();
-  if (!response.ok) throw new SignInRejectedError(response.status);
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new SignInRejectedError(response.status);
+  }
   const cookies = response.headers
     .getSetCookie()
     .map(parseSetCookie)
     .filter((cookie) => cookie !== undefined);
+  const cookieHeader = cookies
+    .flatMap((entry) => (entry.value ? [`${entry.name}=${entry.value}`] : []))
+    .join("; ");
+  let email: string | undefined;
+  try {
+    const payload = (await response.json()) as {
+      identity?: { account?: { email?: unknown } };
+    } | null;
+    const candidate = payload?.identity?.account?.email;
+    if (typeof candidate === "string" && candidate) {
+      email = candidate;
+    }
+  } catch {
+    // Older or minimal test fixtures may return an empty body.
+  }
+  return { cookies, cookieHeader, email };
+}
+
+// Signs in to the local server using the installation's shared identity key
+// (POST /v0/local/session) without reading or transmitting the owner password.
+export async function signInWithLocalIdentity(
+  server: LocalServerIdentity,
+  setCookie: (cookie: SetCookie) => Promise<void>,
+  fetcher: typeof fetch = fetch,
+): Promise<{ readonly email?: string }> {
+  const { cookies, email } = await requestLocalSession(server, fetcher);
   if (!cookies.length) throw new Error("Signing in to Linger failed");
   for (const cookie of cookies) await setCookie(cookie);
+  return { email };
+}
+
+// Queries the verified local TeamHub server for its current owner email using
+// a short-lived local-identity session and immediately revokes that session.
+export async function fetchLocalOwnerEmail(
+  server: LocalServerIdentity,
+  fetcher: typeof fetch = fetch,
+): Promise<string | undefined> {
+  let session: LocalSessionResponse;
+  try {
+    session = await requestLocalSession(server, fetcher);
+  } catch (error) {
+    if (error instanceof SignInRejectedError && error.status === 404) {
+      return undefined;
+    }
+    throw error;
+  }
+  if (session.cookieHeader) {
+    await fetcher(new URL("/v0/auth/logout", server.teamhub), {
+      method: "POST",
+      headers: {
+        accept: "application/json",
+        origin: server.origin,
+        cookie: session.cookieHeader,
+      },
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
+    })
+      .then((res) => res.body?.cancel())
+      .catch(() => undefined);
+  }
+  return session.email;
 }
 
 // Signs in to the local server with its owner and hands the session cookies

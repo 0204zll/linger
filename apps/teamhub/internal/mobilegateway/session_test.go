@@ -316,7 +316,7 @@ func TestRoutesOutsideTheMobileAPIAreUnreachable(t *testing.T) {
 	g := newTestGateway(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }),
 		&fakePhones{known: map[string]Phone{}, invites: map[string]bool{"i": true}})
 	phone, _ := startSession(t, g, helloPayload{Type: "pair", Invite: "i"}, phoneKey(t))
-	for i, path := range []string{"/v0/auth/login", "/v0/account/password", "/v0/local/identity", "/api/agent/v1/x", "/internal/v1/voice/provider-keys", "/v0/agent-runtime/x"} {
+	for i, path := range []string{"/v0/auth/login", "/v0/account/email", "/v0/account/password", "/v0/local/identity", "/api/agent/v1/x", "/internal/v1/voice/provider-keys", "/v0/agent-runtime/x"} {
 		stream := uint32(2*i + 1)
 		head, _ := json.Marshal(requestHead{Method: "POST", Path: path})
 		phone.write(frameRequest, stream, head)

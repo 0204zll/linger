@@ -1,0 +1,28 @@
+components:
+  schemas:
+    EmailChangeRequest:
+      type: object
+      additionalProperties: false
+      required: [current_password, new_email]
+      properties:
+        current_password:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          writeOnly: true
+        new_email:
+          type: string
+          description: >-
+            New login email address. TeamHub trims whitespace, lowercases the address,
+            and validates syntax and local-part length before saving.
+          minLength: 3
+          maxLength: 320
+    EmailChangeResponse:
+      type: object
+      additionalProperties: false
+      required: [email]
+      properties:
+        email:
+          type: string
+          maxLength: 320
+          description: Normalized login email address now assigned to the Account.

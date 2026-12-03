@@ -229,6 +229,9 @@ export interface LingerDesktopApi {
     // Whether the window shows that Linger; false for any other server.
     available(): Promise<boolean>;
     signIn(): Promise<LocalAccountSignIn>;
+    // Refreshes local-account.json with the owner email verified directly from
+    // the installed TeamHub server (never accepts an email from the renderer).
+    syncEmail?(): Promise<void>;
   };
   // Whether the window is pointed at this app's own local installation,
   // independent of startup/resume readiness.
@@ -392,6 +395,7 @@ export const IPC = {
   piRuntimePrewarm: "pi-runtime.prewarm",
   localAccountAvailable: "local-account.available",
   localAccountSignIn: "local-account.sign-in",
+  localAccountSyncEmail: "local-account.sync-email",
   localServerOwned: "local-server.owned",
   updateState: "update.state",
   updateStateEvent: "update.state.event",

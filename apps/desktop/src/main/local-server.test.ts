@@ -52,6 +52,7 @@ import {
   checkLocation,
   computerNotOnline,
   followHttps,
+  fetchLocalOwnerEmail,
   formatInstallJobFailure,
   freeDiskBytes,
   hasNativePostgres,
@@ -9267,6 +9268,118 @@ describe("signInWithLocalIdentity", () => {
       ),
     ).rejects.toEqual(new SignInRejectedError(401));
   });
+
+  it("extracts the verified owner email from the local session response", async () => {
+    const set = vi.fn(async () => {});
+    const fetcher = vi.fn(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(String(input));
+        const body = init?.body ? (JSON.parse(String(init.body)) as never) : {};
+        if (url.pathname === "/v0/local/identity") {
+          const { nonce } = body as { nonce: string };
+          return Response.json({
+            proof: localIdentityProof(KEY, nonce, WEB_ORIGIN).toString(
+              "base64url",
+            ),
+          });
+        }
+        return Response.json(
+          {
+            id: "session_1",
+            account_id: "account_1",
+            identity: {
+              account: { id: "account_1", email: "alice@example.com" },
+            },
+          },
+          {
+            headers: {
+              "set-cookie": "linger_session=v; Path=/; HttpOnly; SameSite=Lax",
+            },
+          },
+        );
+      },
+    );
+    const result = await signInWithLocalIdentity(
+      server(WEB_ORIGIN),
+      set,
+      fetcher as typeof fetch,
+    );
+    expect(result).toEqual({ email: "alice@example.com" });
+  });
+});
+
+describe("fetchLocalOwnerEmail", () => {
+  it("reads the owner email from the verified local server and logs out the probe session", async () => {
+    const seenPaths: string[] = [];
+    let logoutCookie: string | undefined;
+    const fetcher = vi.fn(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(String(input));
+        seenPaths.push(url.pathname);
+        if (url.pathname === "/v0/local/identity") {
+          const { nonce } = JSON.parse(String(init?.body)) as { nonce: string };
+          return Response.json({
+            proof: localIdentityProof(KEY, nonce, WEB_ORIGIN).toString(
+              "base64url",
+            ),
+          });
+        }
+        if (url.pathname === "/v0/local/session") {
+          return Response.json(
+            {
+              id: "session_2",
+              account_id: "account_1",
+              identity: {
+                account: { id: "account_1", email: "yunhe@linger.ai" },
+              },
+            },
+            {
+              headers: {
+                "set-cookie":
+                  "linger_session=probe-token; Path=/; HttpOnly; SameSite=Lax",
+              },
+            },
+          );
+        }
+        if (url.pathname === "/v0/auth/logout") {
+          logoutCookie = (init?.headers as Record<string, string>)?.cookie;
+          return new Response(null, { status: 204 });
+        }
+        return new Response(null, { status: 404 });
+      },
+    );
+    const email = await fetchLocalOwnerEmail(
+      server(WEB_ORIGIN),
+      fetcher as typeof fetch,
+    );
+    expect(email).toBe("yunhe@linger.ai");
+    expect(seenPaths).toEqual([
+      "/v0/local/identity",
+      "/v0/local/session",
+      "/v0/auth/logout",
+    ]);
+    expect(logoutCookie).toBe("linger_session=probe-token");
+  });
+
+  it("returns undefined on 404 for older TeamHub builds", async () => {
+    const fetcher = vi.fn(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (url.pathname === "/v0/local/identity") {
+          const { nonce } = JSON.parse(String(init?.body)) as { nonce: string };
+          return Response.json({
+            proof: localIdentityProof(KEY, nonce, WEB_ORIGIN).toString(
+              "base64url",
+            ),
+          });
+        }
+        return new Response(null, { status: 404 });
+      },
+    );
+    expect(
+      await fetchLocalOwnerEmail(server(WEB_ORIGIN), fetcher as typeof fetch),
+    ).toBeUndefined();
+  });
 });
 
 // A TeamHub with KEY whose owner signs in with `current`; the password
@@ -9973,6 +10086,78 @@ describe("LocalServerModule owner account", () => {
     } finally {
       info.mockRestore();
       warn.mockRestore();
+      await f.host.stop("quit");
+    }
+  });
+
+  it("syncs local-account.json email from the verified local server", async () => {
+    const seenPaths: string[] = [];
+    const fetcher = vi.fn(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(String(input));
+        seenPaths.push(url.pathname);
+        if (url.pathname === "/v0/local/identity") {
+          const { nonce } = JSON.parse(String(init?.body)) as { nonce: string };
+          return Response.json({
+            proof: localIdentityProof(KEY, nonce, ORIGIN).toString("base64url"),
+          });
+        }
+        if (url.pathname === "/v0/local/session") {
+          return Response.json(
+            {
+              id: "session_sync",
+              account_id: "account_owner",
+              identity: {
+                account: { id: "account_owner", email: "Yunhe@Linger.ai" },
+              },
+            },
+            {
+              headers: {
+                "set-cookie":
+                  "linger_session=sync-probe; Path=/; HttpOnly; SameSite=Lax",
+              },
+            },
+          );
+        }
+        if (url.pathname === "/v0/auth/logout") {
+          return new Response(null, { status: 204 });
+        }
+        return new Response(null, { status: 404 });
+      },
+    );
+    const f = fixture(
+      { fetch: fetcher as typeof fetch },
+      enrolled,
+      installed(OWNER),
+    );
+    const info = vi.spyOn(silentLog, "info");
+    await f.host.start();
+    try {
+      await waitForInstaller(() =>
+        expect(f.module.status().phase).toBe("ready"),
+      );
+      seenPaths.length = 0;
+      await f.module.syncAccountEmail();
+      const file = path.join(
+        f.home,
+        "instances",
+        LOCAL_INSTANCE,
+        "local-account.json",
+      );
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+        ...OWNER,
+        email: "yunhe@linger.ai",
+      });
+      if (process.platform !== "win32")
+        expect(statSync(file).mode & 0o777).toBe(0o600);
+      expect(seenPaths).toEqual([
+        "/v0/local/identity",
+        "/v0/local/session",
+        "/v0/auth/logout",
+      ]);
+      expect(info).toHaveBeenCalledWith("local_server.account_email_synced");
+    } finally {
+      info.mockRestore();
       await f.host.stop("quit");
     }
   });

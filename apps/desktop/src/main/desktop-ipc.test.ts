@@ -37,6 +37,7 @@ const fixture = async (
     ownsWindow?: () => Promise<boolean>;
     servesWindow?: () => Promise<boolean>;
     signInWithAccount?: () => Promise<void>;
+    syncAccountEmail?: () => Promise<void>;
   } = {},
   options: {
     config?: Partial<DesktopConfig>;
@@ -69,6 +70,7 @@ const fixture = async (
     ownsWindow: vi.fn(localServer.ownsWindow ?? (async () => true)),
     servesWindow: vi.fn(localServer.servesWindow ?? (async () => true)),
     signInWithAccount: vi.fn(localServer.signInWithAccount ?? (async () => {})),
+    syncAccountEmail: vi.fn(localServer.syncAccountEmail ?? (async () => {})),
   };
   let updateState: UpdateState = { kind: "idle" };
   const updater = {
@@ -263,7 +265,20 @@ describe("DesktopIpcModule local account", () => {
     expect(() =>
       f.invoke(IPC.localAccountAvailable, "https://evil.example.com"),
     ).toThrow("Not allowed");
+    expect(() =>
+      f.invoke(IPC.localAccountSyncEmail, "https://evil.example.com"),
+    ).toThrow("Not allowed");
     expect(f.local.signInWithAccount).not.toHaveBeenCalled();
+    expect(f.local.syncAccountEmail).not.toHaveBeenCalled();
+    await f.host.stop("quit");
+  });
+
+  it("syncs local account email without exposing credentials and swallows sync errors", async () => {
+    const f = await fixture();
+    expect(await f.invoke(IPC.localAccountSyncEmail)).toBeUndefined();
+    expect(f.local.syncAccountEmail).toHaveBeenCalledOnce();
+    f.local.syncAccountEmail.mockRejectedValueOnce(new Error("offline"));
+    expect(await f.invoke(IPC.localAccountSyncEmail)).toBeUndefined();
     await f.host.stop("quit");
   });
 

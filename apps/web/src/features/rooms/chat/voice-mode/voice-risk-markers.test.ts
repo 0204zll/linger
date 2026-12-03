@@ -35,6 +35,8 @@ for (const exports of Object.values(messageModules))
 const notActions: Record<string, string> = {
   "/src/features/auth/teamhub-login-page.tsx: auth.hidePassword":
     "shows or hides the password in place; it closes nothing",
+  "/src/features/settings/change-account-dialog.tsx: accountSettings.hidePassword":
+    "shows or hides the password in place; it closes nothing",
   "/src/features/apps/provider-key-form.tsx: connectors.hideApiKey":
     "shows or hides the API key in place; it closes nothing",
   "/src/features/rooms/chat/room-notice-row.tsx: chat.hideChanges":

@@ -11,6 +11,7 @@ export type DesktopLocalAccountSignIn =
 export interface DesktopLocalAccount {
   available(): Promise<boolean>;
   signIn(): Promise<DesktopLocalAccountSignIn>;
+  syncEmail?(): Promise<void>;
 }
 
 function desktopLocalAccount(): DesktopLocalAccount | undefined {
@@ -18,6 +19,12 @@ function desktopLocalAccount(): DesktopLocalAccount | undefined {
     ? undefined
     : (window as { lingerDesktop?: { localAccount?: DesktopLocalAccount } })
         .lingerDesktop?.localAccount;
+}
+
+export async function syncDesktopLocalAccountEmail(): Promise<void> {
+  const api = desktopLocalAccount();
+  if (!api?.syncEmail) return;
+  await api.syncEmail().catch(() => undefined);
 }
 
 // How often the page asks again whether the desktop can still sign it in:

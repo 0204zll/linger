@@ -13,7 +13,11 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { readLocalLogin, writeLocalLoginPassword } from "./account.js";
+import {
+  readLocalLogin,
+  writeLocalLoginEmail,
+  writeLocalLoginPassword,
+} from "./account.js";
 import type { Instance } from "./instance.js";
 import {
   inspectLinkedRuntimeDescriptors,
@@ -243,5 +247,66 @@ it.skipIf(process.platform === "win32")(
         "my new pass 2",
       ),
     ).rejects.toThrow();
+  },
+);
+
+it("replaces the owner email in local-account.json while keeping password and mode 0600", async () => {
+  const root = await scratch("owner-email-");
+  const file = path.join(root, "local-account.json");
+  const account = {
+    email: "admin@gmail.com",
+    password: "generated pass 1",
+    provisioned: true,
+  };
+  await writeFile(file, JSON.stringify(account), { mode: 0o600 });
+
+  await writeLocalLoginEmail({ root }, "  Alice.Lin@Example.COM ");
+  expect(JSON.parse(await readFile(file, "utf8"))).toEqual({
+    ...account,
+    email: "alice.lin@example.com",
+  });
+  expect(await readLocalLogin({ root })).toMatchObject({
+    email: "alice.lin@example.com",
+    password: "generated pass 1",
+  });
+  if (process.platform !== "win32")
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+
+  for (const invalid of ["", "not-an-email", "alice@localhost"]) {
+    await expect(writeLocalLoginEmail({ root }, invalid)).rejects.toThrow(
+      "valid login email",
+    );
+  }
+  expect(JSON.parse(await readFile(file, "utf8")).email).toBe(
+    "alice.lin@example.com",
+  );
+});
+
+it.skipIf(process.platform === "win32")(
+  "refuses to replace email in a non-private or symlinked account file",
+  async () => {
+    const home = await scratch("owner-email-private-");
+    const open = path.join(home, "open");
+    await mkdir(open);
+    const account = JSON.stringify({
+      email: "admin@gmail.com",
+      password: "generated pass 1",
+      provisioned: true,
+    });
+    await writeFile(path.join(open, "local-account.json"), account, {
+      mode: 0o644,
+    });
+    await expect(
+      writeLocalLoginEmail({ root: open }, "alice@example.com"),
+    ).rejects.toThrow(/private/);
+
+    const linked = path.join(home, "linked");
+    await mkdir(linked);
+    const target = path.join(home, "target.json");
+    await writeFile(target, account, { mode: 0o600 });
+    await symlink(target, path.join(linked, "local-account.json"));
+    await expect(
+      writeLocalLoginEmail({ root: linked }, "alice@example.com"),
+    ).rejects.toThrow(/private/);
   },
 );

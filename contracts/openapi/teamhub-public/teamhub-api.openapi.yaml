@@ -343,6 +343,42 @@ paths:
           $ref: '../components/common.yaml#/components/responses/TooManyRequests'
         '500':
           $ref: '../components/common.yaml#/components/responses/InternalError'
+  /v0/account/email:
+    post:
+      tags: [Authentication]
+      operationId: changeEmail
+      summary: Change the authenticated Account login email while keeping the current Session active.
+      description: >-
+        Requires the current password and an active Session cookie. Account and Session identity
+        come only from authentication. The current Session and its expiry are preserved.
+        Invalid fields or an invalid email return INVALID_REQUEST (400); submitting the current
+        email returns EMAIL_UNCHANGED (400); an incorrect current password returns
+        INVALID_CURRENT_PASSWORD (400); an email already assigned to another Account returns
+        EMAIL_ALREADY_IN_USE (409). Shares the Account's five-attempts-per-ten-minute password
+        verification limit and bounded password-hash slots with POST /v0/account/password.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '../components/account-email.yaml#/components/schemas/EmailChangeRequest'
+      responses:
+        '200':
+          description: Login email replaced while preserving the current Session.
+          content:
+            application/json:
+              schema:
+                $ref: '../components/account-email.yaml#/components/schemas/EmailChangeResponse'
+        '400':
+          $ref: '../components/common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: '../components/common.yaml#/components/responses/Unauthenticated'
+        '409':
+          $ref: '../components/common.yaml#/components/responses/Conflict'
+        '429':
+          $ref: '../components/common.yaml#/components/responses/TooManyRequests'
+        '500':
+          $ref: '../components/common.yaml#/components/responses/InternalError'
   /v0/tenants:
     get:
       tags: [Tenants]

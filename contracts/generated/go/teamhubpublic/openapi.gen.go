@@ -7462,6 +7462,20 @@ type DocumentVersionUploadRequest struct {
 	RepresentationFormat     string  `json:"representation_format"`
 }
 
+// EmailChangeRequest defines model for EmailChangeRequest.
+type EmailChangeRequest struct {
+	CurrentPassword *string `json:"current_password,omitempty"`
+
+	// NewEmail New login email address. TeamHub trims whitespace, lowercases the address, and validates syntax and local-part length before saving.
+	NewEmail string `json:"new_email"`
+}
+
+// EmailChangeResponse defines model for EmailChangeResponse.
+type EmailChangeResponse struct {
+	// Email Normalized login email address now assigned to the Account.
+	Email string `json:"email"`
+}
+
 // Error defines model for Error.
 type Error struct {
 	Code    string         `json:"code"`
@@ -12480,6 +12494,9 @@ type UnarchiveWorkItemParams struct {
 	// IdempotencyKey Reusing the same key with the same canonical request returns the original result. Reusing it with different input returns 409 IDEMPOTENCY_KEY_REUSED.
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
+
+// ChangeEmailJSONRequestBody defines body for ChangeEmail for application/json ContentType.
+type ChangeEmailJSONRequestBody = EmailChangeRequest
 
 // ChangePasswordJSONRequestBody defines body for ChangePassword for application/json ContentType.
 type ChangePasswordJSONRequestBody = PasswordChangeRequest

@@ -391,6 +391,84 @@ it("keeps an existing provisioned owner ready after the user changes their passw
   expect(fetch).toHaveBeenCalledTimes(3);
   expect(await readFile(f.file, "utf8")).toBe(saved);
 });
+it("recovers and updates local-account.json after the owner changes their login email", async () => {
+  const f = await fixture();
+  const saved = JSON.stringify({
+    email: "admin@gmail.com",
+    password: "saved-private-password",
+    provisioned: true,
+  });
+  await writeFile(f.file, saved, { mode: 0o600 });
+  const requests: string[] = [];
+  let logoutCookie: string | undefined;
+  stubFetch(
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const pathname = new URL(url).pathname;
+      requests.push(pathname);
+      if (pathname === "/v0/local/session") {
+        const body = JSON.parse(init?.body as string) as {
+          nonce: string;
+          timestamp: number;
+          proof: string;
+        };
+        expect(body.proof).toBe(
+          localSessionProof(
+            identityKey,
+            body.nonce,
+            body.timestamp,
+            f.instance.origin,
+          ).toString("base64url"),
+        );
+        return Response.json(
+          {
+            id: "session_recovery",
+            account_id: "account_owner",
+            identity: {
+              account: {
+                id: "account_owner",
+                email: "Yunhe@Linger.ai",
+              },
+            },
+          },
+          {
+            headers: {
+              "set-cookie":
+                "linger_session=probe-1; Path=/; HttpOnly; SameSite=Lax",
+            },
+          },
+        );
+      }
+      if (pathname === "/v0/auth/logout") {
+        logoutCookie = (init?.headers as Record<string, string>)?.Cookie;
+        return new Response(null, { status: 204 });
+      }
+      return new Response(null, { status: 401 });
+    }),
+  );
+  provisionOwner.mockRejectedValue(
+    new Error("existing owner uses another email"),
+  );
+  await expect(
+    ensureLocalAccount(f.instance, f.signal, owner),
+  ).resolves.toEqual({
+    email: "yunhe@linger.ai",
+    password: "saved-private-password",
+    file: f.file,
+  });
+  expect(requests).toEqual([
+    "/v0/auth/login",
+    "/v0/auth/login",
+    "/v0/local/session",
+    "/v0/auth/logout",
+  ]);
+  expect(logoutCookie).toBe("linger_session=probe-1");
+  expect(JSON.parse(await readFile(f.file, "utf8"))).toEqual({
+    email: "yunhe@linger.ai",
+    password: "saved-private-password",
+    provisioned: true,
+  });
+  await expectPrivateFixtureFile(f.file);
+});
 it("does not provision an already marked account when its login service fails", async () => {
   const f = await fixture();
   const saved = JSON.stringify({
