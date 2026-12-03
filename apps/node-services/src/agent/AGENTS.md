@@ -98,7 +98,9 @@ take precedence.
   so the model can still send a visible reply in the same turn. A Run woken
   only by a Task report is blocked once too when it sent no visible message,
   since the report is private. TeamHub does not count a message sent with
-  `--continuing` as the reply. When the Stop
+  `--continuing` as the reply, unless the Run also delegated or messaged a
+  background Task for this Context (so a visible handoff message satisfies the
+  check instead of failing with `reply_not_sent`). When the Stop
   hook confirms delivery (`replyConfirmed`), the Run loop skips both
   `reply_undelivered` and `reply_not_sent` and avoids a redundant post-hoc check.
   Otherwise (for instance, when a Stop hook blocked once, its check failed, or

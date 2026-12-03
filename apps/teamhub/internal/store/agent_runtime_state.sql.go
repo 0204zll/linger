@@ -764,7 +764,7 @@ func (q *Queries) GetAgentLocalRunContextKey(ctx context.Context, runID string) 
 
 const getAgentLocalRunReplyDelivered = `-- name: GetAgentLocalRunReplyDelivered :one
 WITH target_run AS (
-    SELECT run.run_id, run.started_at, run.finished_at,
+    SELECT run.context_key, run.run_id, run.started_at, run.finished_at,
            context.tenant_id, context.agent_actor_id, context.room_id
     FROM agent_local_runs run
     JOIN agent_execution_contexts context ON context.context_key=run.context_key
@@ -839,6 +839,47 @@ SELECT (
               AND reaction.room_id IN (SELECT id FROM room_scope)
         )
     )
+    OR (
+        target_run.started_at IS NOT NULL
+        AND (
+            EXISTS (
+                SELECT 1
+                FROM messages message
+                WHERE message.local_run_id=target_run.run_id
+                  AND message.message_kind='conversation'
+                  AND message.continues
+            )
+            OR (
+                target_run.room_id IS NOT NULL
+                AND EXISTS (
+                    SELECT 1
+                    FROM messages message
+                    WHERE message.tenant_id=target_run.tenant_id
+                      AND message.author_actor_id=target_run.agent_actor_id
+                      AND message.message_kind='conversation'
+                      AND message.continues
+                      AND message.local_run_id IS NULL
+                      AND message.created_at>=target_run.started_at
+                      AND (target_run.finished_at IS NULL OR message.created_at<=target_run.finished_at)
+                      AND message.room_id IN (SELECT id FROM room_scope)
+                )
+            )
+        )
+        AND EXISTS (
+            SELECT 1
+            FROM task_execution_generations generation
+            JOIN task_meta_messages task_msg
+              ON task_msg.tenant_id=generation.tenant_id
+             AND task_msg.task_id=generation.task_id
+             AND task_msg.agent_actor_id=generation.result_agent_actor_id
+            WHERE generation.tenant_id=target_run.tenant_id
+              AND generation.coordinator_context_key=target_run.context_key
+              AND task_msg.author_actor_id=target_run.agent_actor_id
+              AND task_msg.source='message'
+              AND task_msg.created_at>=target_run.started_at
+              AND (target_run.finished_at IS NULL OR task_msg.created_at<=target_run.finished_at)
+        )
+    )
 )::boolean AS replied
 FROM target_run
 `
@@ -853,11 +894,12 @@ type GetAgentLocalRunReplyDeliveredParams struct {
 // presentation sequence attributed to the Run, or an unattributed conversation
 // Message, presentation sequence, or emoji Reaction written by the Agent in
 // the Room or its Threads during the Run. A Message the Agent sent with
-// --continuing is an acknowledgement, not the reply. Excluding rows attributed to another
-// Run prevents delayed bubbles from an earlier sequence from satisfying this
-// Run. The unattributed sequence and reaction branches have no (room_id,
-// created_at) index; this query runs only on the suspected-missing-reply path
-// and exits early on the indexed local_run_id checks for attributed replies.
+// --continuing is an acknowledgement, not the reply, unless the Run also
+// delegated or messaged a background Task for this Context, in which case the
+// visible handoff message counts. Excluding rows attributed to another Run
+// prevents delayed bubbles from an earlier sequence from satisfying this Run.
+// Non-continuing attributed replies exit early on the indexed local_run_id
+// branch without touching the unattributed or delegated-task branches.
 func (q *Queries) GetAgentLocalRunReplyDelivered(ctx context.Context, arg GetAgentLocalRunReplyDeliveredParams) (bool, error) {
 	row := q.db.QueryRow(ctx, getAgentLocalRunReplyDelivered, arg.ContextKey, arg.RunID)
 	var replied bool
@@ -2289,7 +2331,7 @@ func (q *Queries) ListAgentLocalRunInputs(ctx context.Context, runID string) ([]
 
 const listAgentLocalRunReplyInboxes = `-- name: ListAgentLocalRunReplyInboxes :many
 WITH target_run AS (
-    SELECT run.run_id, run.started_at, run.finished_at,
+    SELECT run.context_key, run.run_id, run.started_at, run.finished_at,
            context.tenant_id, context.agent_actor_id, context.room_id
     FROM agent_local_runs run
     JOIN agent_execution_contexts context ON context.context_key=run.context_key
@@ -2307,7 +2349,7 @@ room_scope AS (
       ON thread.parent_room_id=target_run.room_id
      AND thread.deleted_at IS NULL
 ),
-reply_room AS (
+direct_reply_room AS (
     SELECT message.room_id
     FROM target_run
     JOIN messages message ON message.local_run_id=target_run.run_id
@@ -2351,6 +2393,53 @@ reply_room AS (
       AND reaction.created_at>=target_run.started_at
       AND (target_run.finished_at IS NULL OR reaction.created_at<=target_run.finished_at)
       AND reaction.room_id IN (SELECT id FROM room_scope)
+),
+continuing_reply_room AS MATERIALIZED (
+    SELECT message.room_id
+    FROM target_run
+    JOIN messages message ON message.local_run_id=target_run.run_id
+    WHERE message.message_kind='conversation'
+      AND message.continues
+      AND message.room_id NOT IN (SELECT room_id FROM direct_reply_room)
+    UNION
+    SELECT message.room_id
+    FROM target_run
+    JOIN messages message
+      ON message.tenant_id=target_run.tenant_id
+     AND message.author_actor_id=target_run.agent_actor_id
+    WHERE target_run.started_at IS NOT NULL
+      AND message.message_kind='conversation'
+      AND message.continues
+      AND message.local_run_id IS NULL
+      AND message.created_at>=target_run.started_at
+      AND (target_run.finished_at IS NULL OR message.created_at<=target_run.finished_at)
+      AND message.room_id IN (SELECT id FROM room_scope)
+      AND message.room_id NOT IN (SELECT room_id FROM direct_reply_room)
+),
+reply_room AS (
+    SELECT room_id FROM direct_reply_room
+    UNION
+    SELECT continuing.room_id
+    FROM continuing_reply_room continuing
+    WHERE CASE
+        WHEN EXISTS (SELECT 1 FROM continuing_reply_room) THEN EXISTS (
+            SELECT 1
+            FROM target_run
+            JOIN task_execution_generations generation
+              ON generation.tenant_id=target_run.tenant_id
+             AND generation.coordinator_context_key=target_run.context_key
+            JOIN task_meta_messages task_msg
+              ON task_msg.tenant_id=generation.tenant_id
+             AND task_msg.task_id=generation.task_id
+             AND task_msg.agent_actor_id=generation.result_agent_actor_id
+            WHERE target_run.started_at IS NOT NULL
+              AND task_msg.author_actor_id=target_run.agent_actor_id
+              AND task_msg.source='message'
+              AND task_msg.created_at>=target_run.started_at
+              AND (target_run.finished_at IS NULL OR task_msg.created_at<=target_run.finished_at)
+        )
+        ELSE false
+    END
 )
 SELECT (CASE WHEN room.parent_room_id IS NULL THEN 'room:' ELSE 'thread:' END||room.id)::text AS inbox_id
 FROM target_run
@@ -2375,7 +2464,9 @@ type ListAgentLocalRunReplyInboxesParams struct {
 // GetAgentLocalRunReplyDelivered. A reply answers the Inbox of the Room or
 // Thread it is in and the Inbox of each Task whose work Room that is, the
 // inverse of agent_inbox_resource_room. A Run that took up mentions from
-// several Inboxes must answer in each of them.
+// several Inboxes must answer in each of them. Continuing handoff rooms only
+// check for a delegated Task when they are not already covered by a direct
+// reply, so normal multi-step turns skip task-table scans.
 func (q *Queries) ListAgentLocalRunReplyInboxes(ctx context.Context, arg ListAgentLocalRunReplyInboxesParams) ([]string, error) {
 	rows, err := q.db.Query(ctx, listAgentLocalRunReplyInboxes, arg.ContextKey, arg.RunID)
 	if err != nil {

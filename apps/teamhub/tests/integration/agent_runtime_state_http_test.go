@@ -502,6 +502,83 @@ func TestAgentLocalRunReplyStatus(t *testing.T) {
 	insertRuntimeRunMessageFixture(t, pool, roomID, "msg-run6-room-reply", run6, "Room reply")
 	assertReplied(run6, true, "room:"+roomID, "task:"+taskID, "thread:"+threadID)
 	finishRun(run6)
+
+	// Run 7: a Run that delegates or messages a background Task for this
+	// Context still needs a visible Room message, and a --continuing handoff
+	// message counts in the Inbox where it landed.
+	const delegatedTaskID = "http-reply-status-delegated"
+	run7 := startRun("reply-run-7")
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin delegated Task seed tx: %v", err)
+	}
+	for _, step := range []struct {
+		name string
+		sql  string
+		args []any
+	}{
+		{
+			name: "work_item",
+			sql: `INSERT INTO work_items(id,tenant_id,number,kind,title,created_by_actor_id,updated_by_actor_id,state,task_execution_generation,task_execution_status,task_execution_revision,task_desired_control,task_control_revision,task_control_settled_revision,task_execution_updated_at,task_next_reconcile_at,task_lease_generation)
+			      VALUES($1,'tenant_acme',98767,'task','delegated reply status task','actor_acme_official','actor_acme_official','in_progress',1,'running',1,'run',0,0,now(),now(),0)`,
+			args: []any{delegatedTaskID},
+		},
+		{
+			name: "generation",
+			sql: `INSERT INTO task_execution_generations(task_id,tenant_id,generation,result_agent_actor_id,spec,spec_hash,coordinator_actor_id,coordinator_context_key)
+			      VALUES($1,'tenant_acme',1,'actor_acme_official','{}',decode(repeat('00',32),'hex'),'actor_acme_official',$2)`,
+			args: []any{delegatedTaskID, contextKey},
+		},
+		{
+			name: "participant",
+			sql: `INSERT INTO task_execution_participants(task_id,tenant_id,generation,actor_id,agent_management_id,execution_context_ref)
+			      VALUES($1,'tenant_acme',1,'actor_acme_official',$2,jsonb_build_object('kind','alter_ego','agentId',$2::text,'taskId',$1::text))`,
+			args: []any{delegatedTaskID, testRuntimeAgentID},
+		},
+		{
+			name: "meta_inbox",
+			sql: `INSERT INTO task_meta_inboxes(task_id,tenant_id,agent_actor_id,through_seq)
+			      VALUES($1,'tenant_acme','actor_acme_official',1)`,
+			args: []any{delegatedTaskID},
+		},
+		{
+			name: "meta_message",
+			sql: `INSERT INTO task_meta_messages(id,tenant_id,task_id,agent_actor_id,meta_seq,author_actor_id,body,segments,source,created_at)
+			      VALUES('task-meta-msg-run7','tenant_acme',$1,'actor_acme_official',1,'actor_acme_official','Look this up','[{"type":"text","content":"Look this up"}]'::jsonb,'message',clock_timestamp())`,
+			args: []any{delegatedTaskID},
+		},
+	} {
+		if _, err := tx.Exec(t.Context(), step.sql, step.args...); err != nil {
+			_ = tx.Rollback(t.Context())
+			t.Fatalf("seed delegated Task %s during Run 7: %v", step.name, err)
+		}
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatalf("commit delegated Task seed tx: %v", err)
+	}
+	assertReplied(run7, false)
+	insertRuntimeRunMessageFixture(t, pool, roomID, "msg-run7-handoff", run7, "Checking in background")
+	if _, err := pool.Exec(t.Context(), `UPDATE messages SET continues=true WHERE id='msg-run7-handoff'`); err != nil {
+		t.Fatalf("mark run7 handoff continuing: %v", err)
+	}
+	assertReplied(run7, true, "room:"+roomID, "task:"+taskID)
+	finishRun(run7)
+
+	// Run 8: a system notice on a previously delegated Task does not make a
+	// --continuing acknowledgement count as a reply.
+	run8 := startRun("reply-run-8")
+	if _, err := pool.Exec(t.Context(), `
+		INSERT INTO task_meta_messages(id,tenant_id,task_id,agent_actor_id,meta_seq,author_actor_id,body,segments,source,created_at)
+		VALUES('task-meta-msg-run8-sys','tenant_acme',$1,'actor_acme_official',2,'actor_acme_official','Approval expired','[{"type":"text","content":"Approval expired"}]'::jsonb,'system',clock_timestamp())`,
+		delegatedTaskID); err != nil {
+		t.Fatalf("seed system task message during Run 8: %v", err)
+	}
+	insertRuntimeRunMessageFixture(t, pool, roomID, "msg-run8-ack", run8, "On it")
+	if _, err := pool.Exec(t.Context(), `UPDATE messages SET continues=true WHERE id='msg-run8-ack'`); err != nil {
+		t.Fatalf("mark run8 ack continuing: %v", err)
+	}
+	assertReplied(run8, false)
+	finishRun(run8)
 }
 
 func agentRuntimeStateRequest(
