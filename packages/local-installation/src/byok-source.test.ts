@@ -1384,6 +1384,82 @@ describe("runtime_paths persistence across model-source apply", () => {
     expect(bundledOutcome.state).toBe("ready");
     const bundledPersisted = await readModelSourceJson(home);
     expect(bundledPersisted.runtime_paths).toBeUndefined();
+
+    // Windows app-bundled pi.exe outside <home>/runtime/bundled-pi is also
+    // stripped (matched case-insensitively via injected resolveBundledPi + platform).
+    const appBundledPi = await writeExecutable(
+      path.join(
+        home,
+        "app",
+        "resources",
+        "cli",
+        "computer-tools",
+        "bin",
+        "pi.exe",
+      ),
+    );
+    const appBundledOutcome = await prepareByokRuntime(
+      {
+        baseUrl: "https://api.example.com",
+        path: "/v1",
+        endpoint: "/chat/completions",
+        protocol: "openai-chat",
+        apiKey: "sk-test",
+        modelId: "gpt-4o",
+        runtime: "pi",
+      },
+      {
+        home,
+        signal: new AbortController().signal,
+        onEvent: () => {},
+      },
+      {
+        platform: "win32",
+        resolveBundledPi: async () => ({
+          binDir: path.dirname(appBundledPi),
+          executable: appBundledPi.toUpperCase(),
+          version: "1.5.2",
+        }),
+        prepareNative: async (_rt, opts) => {
+          opts.onDescriptor?.({
+            runtime: "pi",
+            executable: appBundledPi,
+            argvPrefix: [],
+            installed: true,
+            authenticated: false,
+            authMode: null,
+            loginCommand: null,
+          });
+          return { code: 0, state: "ready", message: "ok" };
+        },
+        runDaemon: async () => {
+          await atomicPrivate(
+            path.join(stateDir, "model-source.json"),
+            JSON.stringify({
+              schema: "localmodels.model-source/v1",
+              mode: "byok",
+              runtime: "pi",
+              runtime_model: "localmodels-byok/gpt-4o",
+              model_label: "gpt-4o",
+              gateway_url: null,
+              environment: {},
+            }),
+          );
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              schema: "localmodels.model-source-status/v1",
+              mode: "byok",
+              runtime: "pi",
+            }),
+            stderr: "",
+          };
+        },
+      },
+    );
+    expect(appBundledOutcome.state).toBe("ready");
+    const appBundledPersisted = await readModelSourceJson(home);
+    expect(appBundledPersisted.runtime_paths).toBeUndefined();
   });
 
   it("preserves non-harness runtime_paths across restoreByokSource remount and drops harness paths", async () => {

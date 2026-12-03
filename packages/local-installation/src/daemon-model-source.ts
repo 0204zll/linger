@@ -1,27 +1,9 @@
 import { resolveDaemonExecutable } from "./daemon-executable.js";
 import { runProcess } from "./process.js";
-import { systemProxyEnvironment } from "./service-proxy.js";
-
-function withSystemProxyEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const proxyEnv = systemProxyEnvironment(env);
-  if (!proxyEnv.HTTPS_PROXY) return env;
-  const hasHttpProxy = Object.entries(env).some(
-    ([key, value]) =>
-      key.toUpperCase() === "HTTP_PROXY" && Boolean(value?.trim()),
-  );
-  const additions: Record<string, string> = {
-    ...(!hasHttpProxy ? { HTTP_PROXY: proxyEnv.HTTPS_PROXY } : {}),
-    ...proxyEnv,
-  };
-  const addedKeys = new Set(
-    Object.keys(additions).map((key) => key.toUpperCase()),
-  );
-  const merged: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(env)) {
-    if (!addedKeys.has(key.toUpperCase())) merged[key] = value;
-  }
-  return { ...merged, ...additions };
-}
+import {
+  childProcessProxyEnv,
+  mergeCaseInsensitiveEnv,
+} from "./service-proxy.js";
 
 export interface DaemonModelSourceOptions {
   readonly daemonExecutable?: string;
@@ -58,8 +40,12 @@ export async function runDaemonModelSource(
   if (!daemon) return null;
 
   const run = options.run ?? runProcess;
+  const proxyEnv = childProcessProxyEnv(env);
   const result = await run(daemon, ["model-source", ...args], {
-    env: withSystemProxyEnv(env),
+    env:
+      Object.keys(proxyEnv).length > 0
+        ? mergeCaseInsensitiveEnv(env, proxyEnv)
+        : env,
     signal: options.signal,
     ...(options.timeoutMs === undefined
       ? {}

@@ -126,7 +126,11 @@ import { connectComputer, stopComputer } from "./computer.js";
 import { prepareLocalEnrollment } from "./local-enrollment.js";
 import { excerptLine, lineRedactor, redact } from "./redaction.js";
 import { runProcess } from "./process.js";
-import { DEFAULT_NO_PROXY, systemProxyEnvironment } from "./service-proxy.js";
+import {
+  DEFAULT_NO_PROXY,
+  noProxyValue,
+  systemProxyEnvironment,
+} from "./service-proxy.js";
 import {
   installAppleDeveloperTools,
   needsAppleDeveloperTools,
@@ -2383,7 +2387,7 @@ async function runNativeSource(
         // them. Without one their settings stay as they were, so nothing
         // restarts for it.
         const proxyEnv = systemProxyEnvironment(env);
-        const noProxy = proxyEnv.NO_PROXY ?? proxyEnv.no_proxy;
+        const noProxy = noProxyValue(proxyEnv);
         const proxied = proxyEnv.HTTPS_PROXY
           ? {
               proxy: proxyEnv.HTTPS_PROXY,

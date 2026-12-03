@@ -1171,19 +1171,28 @@ describe("ComputerDaemonModule Computer Use tracking", () => {
     await daemon.stop();
   });
 
-  it("propagates OS system proxy to the spawned daemon with loopback NO_PROXY", async () => {
-    const resolveProxy = vi.fn(async () => "PROXY 127.0.0.1:7890");
-    const { daemon, ctx, children } = setup({
+  it("propagates OS system proxy to the spawned daemon and bypasses OS-DIRECT LAN gateway/server hosts", async () => {
+    const resolveProxy = vi.fn(async (url: string) =>
+      url.includes("192.168.1.2") || url.includes("linger.corp.internal")
+        ? "DIRECT"
+        : "PROXY 127.0.0.1:7890",
+    );
+    const { daemon, ctx, config, credentials, children } = setup({
       env: { PATH: "/usr/bin", No_Proxy: "corp.internal" },
       resolveProxy,
     });
+    config.update({ serverUrl: "https://linger.corp.internal" });
+    credentials.write({
+      computerId: "computer-1",
+      gatewayUrl: "ws://192.168.1.2:3000/v1/runner-gateway",
+      token: TOKEN,
+    });
     await daemon.start(ctx);
     await vi.waitFor(() => expect(children).toHaveLength(1));
-    expect(resolveProxy).toHaveBeenCalledTimes(1);
     expect(children[0]!.env.HTTPS_PROXY).toBe("http://127.0.0.1:7890");
     expect(children[0]!.env.HTTP_PROXY).toBe("http://127.0.0.1:7890");
     expect(children[0]!.env.No_Proxy).toBe(
-      "corp.internal,localhost,127.0.0.1,::1",
+      "corp.internal,localhost,127.0.0.1,::1,192.168.1.2,linger.corp.internal",
     );
     expect(children[0]!.env.NO_PROXY).toBeUndefined();
     await daemon.stop();

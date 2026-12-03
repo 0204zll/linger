@@ -489,10 +489,14 @@ function bundledPiRootDirectory(home: string): string {
   return path.join(path.resolve(home), "runtime", "bundled-pi");
 }
 
-async function sameExecutablePath(a: string, b: string): Promise<boolean> {
+async function sameExecutablePath(
+  a: string,
+  b: string,
+  platform: NodeJS.Platform = process.platform,
+): Promise<boolean> {
   const normalize = (value: string) => {
     const resolved = path.resolve(value);
-    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+    return platform === "win32" ? resolved.toLowerCase() : resolved;
   };
   if (normalize(a) === normalize(b)) return true;
   const [realA, realB] = await Promise.all([
@@ -584,6 +588,10 @@ async function persistAppliedRuntimePaths(
   stdout: string,
   previousPaths: Partial<Record<NativeRuntime, string>>,
   descriptor?: RuntimeDescriptor,
+  options?: {
+    resolveBundledPi?: typeof resolveBundledPi;
+    platform?: NodeJS.Platform;
+  },
 ): Promise<void> {
   let raw: string | undefined;
   try {
@@ -600,9 +608,12 @@ async function persistAppliedRuntimePaths(
   } catch {
     return;
   }
+  const platform = options?.platform ?? process.platform;
   const harnessRoot = harnessRootDirectory(home);
   const bundledRoot = bundledPiRootDirectory(home);
-  const bundledPiExe = (await resolveBundledPi())?.executable;
+  const bundledPiExe = (
+    await (options?.resolveBundledPi ?? resolveBundledPi)({ platform })
+  )?.executable;
   const shouldPersistPath = async (
     rt: NativeRuntime,
     exe: string | undefined,
@@ -610,7 +621,10 @@ async function persistAppliedRuntimePaths(
     if (!exe || isPathWithin(harnessRoot, exe)) return undefined;
     if (rt === "pi") {
       if (isPathWithin(bundledRoot, exe)) return undefined;
-      if (bundledPiExe && (await sameExecutablePath(exe, bundledPiExe))) {
+      if (
+        bundledPiExe &&
+        (await sameExecutablePath(exe, bundledPiExe, platform))
+      ) {
         return undefined;
       }
     }
@@ -674,6 +688,7 @@ async function applySource(
     runDaemon?: typeof runDaemonModelSource;
     daemonExecutable?: string;
     platform?: NodeJS.Platform;
+    resolveBundledPi?: typeof resolveBundledPi;
   } = {},
 ) {
   const effectiveRuntime: NativeRuntime = mode === "byok" ? "pi" : runtime;
@@ -742,6 +757,10 @@ async function applySource(
       result.stdout,
       previousPaths,
       options.descriptor,
+      {
+        resolveBundledPi: dependencies.resolveBundledPi,
+        platform: dependencies.platform,
+      },
     );
   }
   return result;
@@ -917,6 +936,7 @@ export async function prepareByokRuntime(
         runDaemon: dependencies.runDaemon,
         daemonExecutable: dependencies.daemonExecutable,
         platform: dependencies.platform,
+        resolveBundledPi: dependencies.resolveBundledPi,
       },
     );
   } finally {
@@ -966,6 +986,7 @@ export async function applyNativeSource(
     runDaemon?: typeof runDaemonModelSource;
     daemonExecutable?: string;
     platform?: NodeJS.Platform;
+    resolveBundledPi?: typeof resolveBundledPi;
   } = {},
 ): Promise<InstallOutcome | undefined> {
   const result = await applySource(
@@ -1116,6 +1137,7 @@ export async function mountSavedByokSource(
     runDaemon?: typeof runDaemonModelSource;
     daemonExecutable?: string;
     platform?: NodeJS.Platform;
+    resolveBundledPi?: typeof resolveBundledPi;
   } = {},
 ): Promise<ByokGatewayFailure | undefined> {
   options.signal.throwIfAborted();
@@ -1143,6 +1165,7 @@ export async function mountSavedByokSource(
         runDaemon: dependencies.runDaemon,
         daemonExecutable: dependencies.daemonExecutable,
         platform: dependencies.platform,
+        resolveBundledPi: dependencies.resolveBundledPi,
       },
     );
     if (result.code !== 0)

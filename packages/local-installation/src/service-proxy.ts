@@ -71,6 +71,38 @@ export function normalizeNoProxy(
   return entries.length > 0 ? entries.join(",") : undefined;
 }
 
+/** Reads NO_PROXY case-insensitively (preferring exact NO_PROXY / no_proxy). */
+export function noProxyValue(
+  env: Readonly<Record<string, string | undefined>>,
+): string | undefined {
+  if (env.NO_PROXY !== undefined) return env.NO_PROXY;
+  if (env.no_proxy !== undefined) return env.no_proxy;
+  return Object.entries(env).find(
+    ([key]) => key.toUpperCase() === "NO_PROXY",
+  )?.[1];
+}
+
+/**
+ * Merges `overrides` over `base`, removing differing-case copies of overridden
+ * keys so Windows child environments never receive duplicate variable spellings.
+ */
+export function mergeCaseInsensitiveEnv<
+  T extends Readonly<Record<string, string | undefined>>,
+>(
+  base: T,
+  overrides: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const entries = Object.entries(overrides);
+  const overridden = new Set(entries.map(([key]) => key.toUpperCase()));
+  const merged: Record<string, string> = {};
+  for (const [key, value] of Object.entries(base)) {
+    if (value !== undefined && !overridden.has(key.toUpperCase())) {
+      merged[key] = value;
+    }
+  }
+  return entries.length === 0 ? merged : { ...merged, ...overrides };
+}
+
 /**
  * The variables TeamHub and node-services add to `env` for the system or login
  * shell proxy: none when the person set HTTPS_PROXY themselves (the services
@@ -80,6 +112,7 @@ export function normalizeNoProxy(
  */
 export function systemProxyEnvironment(
   env: NodeJS.ProcessEnv,
+  extraNoProxy?: readonly string[],
 ): Record<string, string> {
   // Read by their literal names: the env inventory check finds only literal reads.
   const proxy = httpProxyUrl(env.LINGER_SYSTEM_HTTPS_PROXY);
@@ -105,9 +138,32 @@ export function systemProxyEnvironment(
     ...noProxyEntries(existingNoProxyKey ? env[existingNoProxyKey] : undefined),
     ...noProxyEntries(inheritedNoProxy),
     ...LOOPBACK,
+    ...(extraNoProxy ?? []).flatMap((item) => noProxyEntries(item)),
   ];
   return {
     HTTPS_PROXY: proxy,
     [noProxyName]: [...new Set(entries)].join(","),
+  };
+}
+
+/**
+ * Derives standard `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` overrides for a
+ * child process (such as `linger-computer-daemon`) from `LINGER_SYSTEM_HTTPS_PROXY`
+ * and optional extra `NO_PROXY` hosts. Preserves any existing `HTTP_PROXY` and
+ * returns `{}` when no system proxy applies.
+ */
+export function childProcessProxyEnv(
+  env: NodeJS.ProcessEnv,
+  extraNoProxy?: readonly string[],
+): Record<string, string> {
+  const mapped = systemProxyEnvironment(env, extraNoProxy);
+  if (!mapped.HTTPS_PROXY) return {};
+  const hasHttpProxy = Object.entries(env).some(
+    ([key, value]) =>
+      key.toUpperCase() === "HTTP_PROXY" && Boolean(value?.trim()),
+  );
+  return {
+    ...(!hasHttpProxy ? { HTTP_PROXY: mapped.HTTPS_PROXY } : {}),
+    ...mapped,
   };
 }

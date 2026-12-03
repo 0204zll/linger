@@ -435,10 +435,12 @@ Gateway and runs Agents. The daemon exits with the app.
   and daemon `model-source` commands (including `#byokCommand`, which resolves
   against the BYOK endpoint URL so local/bypassed hosts stay direct).
   `ComputerDaemonModule` resolves the same OS proxy via `processProxyEnv` on
-  launch (when the daemon environment has no explicit `HTTPS_PROXY`), setting
-  `HTTP_PROXY`, `HTTPS_PROXY`, and loopback-merged `NO_PROXY` for the daemon
-  and its runtimes, logging `computer_daemon.system_proxy` (`source`, `ms`)
-  without the address. `DIRECT`, SOCKS, a failure or a timeout pass none. It logs
+  launch (after reading the computer credential, when the daemon environment
+  has no explicit `HTTPS_PROXY`), setting `HTTP_PROXY`, `HTTPS_PROXY`, and
+  `NO_PROXY` merged with loopback plus any non-loopback `gatewayUrl`/`serverUrl`
+  host that the OS proxy resolves to `DIRECT`, logging
+  `computer_daemon.system_proxy` (`source`, `ms`) without the address. `DIRECT`,
+  SOCKS, a failure or a timeout pass none. It logs
   `local_server.system_proxy` (`source`, `ms`), never the address. A
   system proxy changed while the app runs applies at the next launch. A
   launch whose resolution fails (a PAC or WPAD lookup past the timeout, or a

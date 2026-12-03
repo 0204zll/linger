@@ -15,6 +15,7 @@ import {
   localmodelsToolFromEnvironment,
   type LocalmodelsComputerTool,
 } from "@linger/local-installation/localmodels-computer";
+import { mergeCaseInsensitiveEnv } from "@linger/local-installation/service-proxy";
 
 import type { RuntimeState } from "../shared/api.js";
 import type {
@@ -224,21 +225,6 @@ export const daemonEnvironment = (
     ...Object.fromEntries(own),
   };
 };
-
-function mergeProcessEnv(
-  base: Readonly<Record<string, string>>,
-  overrides: Readonly<Record<string, string>>,
-): Record<string, string> {
-  const entries = Object.entries(overrides);
-  if (entries.length === 0) return { ...base };
-  const names = new Set(entries.map(([key]) => key.toUpperCase()));
-  return {
-    ...Object.fromEntries(
-      Object.entries(base).filter(([key]) => !names.has(key.toUpperCase())),
-    ),
-    ...overrides,
-  };
-}
 
 // The Go daemon config (computerconfig.Load). Owners come from the
 // credential's claims.
@@ -580,10 +566,24 @@ export class ComputerDaemonModule implements Module {
         this.#setState("stopped");
         return;
       }
+      const credential = this.#options.credentials.read();
+      if (credential?.computerId !== config.computerId) {
+        // Reconnecting this computer stores a new credential.
+        ctx.log.warn("computer_daemon.no_credential");
+        this.#setConnection("auth_failed");
+        this.#setState("stopped");
+        return;
+      }
       let env = this.#launchEnvironment(this.#env, config);
       if (this.#options.resolveProxy) {
         const startedAt = Date.now();
-        const proxy = await processProxyEnv(env, this.#options.resolveProxy);
+        const directUrls = [
+          credential.gatewayUrl,
+          ...(config.serverUrl ? [config.serverUrl] : []),
+        ];
+        const proxy = await processProxyEnv(env, this.#options.resolveProxy, {
+          directUrls,
+        });
         if (
           this.#stopping ||
           this.#child ||
@@ -595,7 +595,7 @@ export class ComputerDaemonModule implements Module {
           source: proxy.source,
           ms: Date.now() - startedAt,
         });
-        env = mergeProcessEnv(env, proxy.env);
+        env = mergeCaseInsensitiveEnv(env, proxy.env);
       }
       if (this.#options.devLocalmodels) {
         await ensureDevLocalmodelsDirectories(env);
@@ -606,14 +606,6 @@ export class ComputerDaemonModule implements Module {
           generation !== this.#launchGeneration
         )
           return;
-      }
-      const credential = this.#options.credentials.read();
-      if (credential?.computerId !== config.computerId) {
-        // Reconnecting this computer stores a new credential.
-        ctx.log.warn("computer_daemon.no_credential");
-        this.#setConnection("auth_failed");
-        this.#setState("stopped");
-        return;
       }
       if (this.#options.createEmbeddedDriver) {
         const selected = (): boolean => {
