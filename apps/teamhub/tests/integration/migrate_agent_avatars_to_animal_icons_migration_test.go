@@ -95,19 +95,28 @@ func TestMigrateAgentAvatarsToAnimalIcons(t *testing.T) {
 			}
 		}
 	}
-	if _, err := pool.Exec(t.Context(), `UPDATE agent_registrations SET avatar_key='figure:hamster:112233' WHERE actor_id='actor_avatar_kept'`); err != nil {
+	if _, err := pool.Exec(t.Context(), `
+		UPDATE agent_registrations SET avatar_key = 'figure:hamster:112233' WHERE actor_id = 'actor_avatar_kept';
+		UPDATE agent_registrations SET avatar_key = 'figure:dog:112233' WHERE actor_id = 'actor_avatar_colored';
+	`); err != nil {
 		t.Fatal(err)
 	}
 	repair, err := migrations.Files.ReadFile("00907_mobile_preview_handoff_repair.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
-	up, _, _ := strings.Cut(string(repair), "-- +goose Down")
+	up, _, found := strings.Cut(string(repair), "-- +goose Down")
+	if !found {
+		t.Fatal("preview repair migration has no Down boundary")
+	}
 	if _, err := pool.Exec(t.Context(), up); err != nil {
 		t.Fatal(err)
 	}
-	var kept string
+	var kept, remapped string
 	if err := pool.QueryRow(t.Context(), `SELECT avatar_key FROM agent_registrations WHERE actor_id='actor_avatar_kept'`).Scan(&kept); err != nil || kept != "figure:hamster:112233" {
 		t.Fatalf("preview repair changed a current avatar: %q, err=%v", kept, err)
+	}
+	if err := pool.QueryRow(t.Context(), `SELECT avatar_key FROM agent_registrations WHERE actor_id='actor_avatar_colored'`).Scan(&remapped); err != nil || remapped != "figure:fox:112233" {
+		t.Fatalf("preview repair did not remap retired avatar: %q, err=%v", remapped, err)
 	}
 }

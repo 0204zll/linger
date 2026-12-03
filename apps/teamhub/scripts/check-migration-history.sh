@@ -114,14 +114,18 @@ published_files = tree_migrations(published_ref)
 # version skips it. Those published files may be deleted only together with
 # the baseline; rewriting one, or deleting any later published SQL, still
 # fails closed.
-# A published migration whose original body failed inside its transaction on
-# every database left no database at its version, so each database applies a
-# corrected body instead. Each entry pins the corrected blob: a candidate may
-# carry exactly those bytes, or keep the file as it was at merge-base and take
-# the correction from the merge.
+# A published migration is editable only when pinned here: either its original
+# body failed inside its transaction on every database (leaving no database at
+# its version), or it is an idempotent repair migration whose schema is
+# unchanged and whose in-place fix prevents a lossy data rewrite on databases
+# that have not yet applied it. Each entry pins the corrected blob: a
+# candidate may carry exactly those bytes, or keep the file as it was at
+# merge-base and take the correction from the merge.
 corrected_migrations = {
     # The original referenced public.tenants, which no migration creates.
     f"{migration_directory}/00898_voice_settings.sql": "ff49031d69b5f55ea9cb21a6fcd4d626ad9b2a26",
+    # Keep figures reintroduced to the gallery so upgrades avoid a lossy rewrite.
+    f"{migration_directory}/00907_mobile_preview_handoff_repair.sql": "01ddd5240d4434d600e8da6b5ee2d31599a339a7",
 }
 
 
