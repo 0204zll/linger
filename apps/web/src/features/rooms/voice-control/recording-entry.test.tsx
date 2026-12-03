@@ -156,6 +156,31 @@ describe("RecordingEntry saving and recovery", () => {
     );
   });
 
+  it("returns to a running Meeting after its Computer drops instead of asking for a key", async () => {
+    const recording = { ...capture, status: "recording" } as const;
+    const voice = {
+      captureState: { capture: recording, status: "recording" },
+      listenerStatus: "disabled",
+      composerMicrophoneActive: false,
+      selectTargetRoom: async () => undefined,
+    } as unknown as VoiceControlContextValue;
+    render(
+      <VoiceCapabilitiesContext
+        value={{ voiceAvailable: true, voiceMedia: false }}
+      >
+        <VoiceControlContext value={voice}>
+          <RecordingEntry
+            anotherMeRoomId="another-me"
+            tenantId="tenant-northstar"
+          />
+        </VoiceControlContext>
+      </VoiceCapabilitiesContext>,
+    );
+    fireEvent.click(screen.getByRole("button"));
+    await waitFor(() => expect(recordingWindow.open).toHaveBeenCalledOnce());
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("spins while saving and stops once Stop gave up", async () => {
     const recording = { ...capture, status: "recording" } as const;
     const { unmount } = renderWithVoice({

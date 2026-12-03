@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -186,13 +187,161 @@ describe("Recording without a Soniox key", () => {
     expect(selectTargetRoom).toHaveBeenCalledWith("another-me");
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(saves).toBe(1);
-    // One fresh read after the save; nothing polls.
+    // One fresh read on the click and one after the save; nothing polls.
     expect(
       runtime.server.requestsTo(
         "GET",
         "/v0/tenants/{tenantId}/voice-media-policy",
       ),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
+  });
+});
+
+describe("Recording right after Linger starts", () => {
+  afterEach(() => vi.useRealTimers());
+  // The policy read before the Computer reconnects and reports local speech.
+  const notYetReported: TeamHubVoiceMediaPolicy = {
+    ...noKeys,
+    local_speech_enabled: true,
+    local_speech_available: false,
+    local_speech_ready: false,
+    active_speech_provider: "none",
+  };
+  const localReady: TeamHubVoiceMediaPolicy = {
+    ...notYetReported,
+    voice_media_supported: true,
+    local_speech_available: true,
+    local_speech_ready: true,
+    active_speech_provider: "local",
+  };
+  const savedLocalChoice = {
+    keep_loaded_seconds: 900,
+    language: "auto",
+    local_computer_id: null,
+    local_model_id: "qwen3-asr-0.6b",
+    silence_timeout_seconds: 0,
+    speech_provider: "auto" as const,
+    use_gpu: true,
+  };
+  const closed = {
+    open: false,
+    minimized: false,
+    autoStart: false,
+    ending: false,
+  };
+
+  it("records with the saved local speech model instead of asking for a Soniox key", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const runtime = createTestTeamHubRuntime();
+    let reported = false;
+    runtime.server
+      .on("GET", "/v0/tenants/{tenantId}/voice-media-policy", () =>
+        reported ? localReady : notYetReported,
+      )
+      .on(
+        "GET",
+        "/v0/tenants/{tenantId}/voice-settings",
+        () => savedLocalChoice,
+      );
+    const selectTargetRoom = vi.fn(async () => undefined);
+    const recordingWindow: RecordingWindowState[] = [];
+    renderWithRuntime(
+      runtime,
+      <VoiceWorkspace
+        initial={notYetReported}
+        selectTargetRoom={selectTargetRoom}
+      >
+        <RecordingEntry
+          anotherMeRoomId="another-me"
+          tenantId="tenant-northstar"
+        />
+        <RecordingWindowProbe seen={recordingWindow} />
+      </VoiceWorkspace>,
+    );
+    const entry = screen.getByRole("button", { name: "Meetings" });
+    fireEvent.click(entry);
+    await waitFor(() =>
+      expect(entry).toHaveAttribute(
+        "title",
+        "Waiting for speech recognition on this computer…",
+      ),
+    );
+    // The Computer reconnects and reports its local speech.
+    reported = true;
+    await vi.advanceTimersByTimeAsync(1_000);
+    await waitFor(() =>
+      expect(recordingWindow).toEqual([
+        closed,
+        { ...closed, open: true, autoStart: true },
+      ]),
+    );
+    expect(selectTargetRoom).toHaveBeenCalledWith("another-me");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("waits up to 15 seconds for local speech before asking for a Soniox key", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const runtime = createTestTeamHubRuntime();
+    runtime.server
+      .on(
+        "GET",
+        "/v0/tenants/{tenantId}/voice-media-policy",
+        () => notYetReported,
+      )
+      .on(
+        "GET",
+        "/v0/tenants/{tenantId}/voice-settings",
+        () => savedLocalChoice,
+      );
+    renderWithRuntime(
+      runtime,
+      <VoiceWorkspace
+        initial={notYetReported}
+        selectTargetRoom={vi.fn(async () => undefined)}
+      >
+        <RecordingEntry
+          anotherMeRoomId="another-me"
+          tenantId="tenant-northstar"
+        />
+      </VoiceWorkspace>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Meetings" }));
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "Meetings" })).toHaveAttribute(
+      "title",
+      "Waiting for speech recognition on this computer\u2026",
+    );
+    await act(() => vi.advanceTimersByTimeAsync(6_000));
+    await screen.findByRole("dialog", { name: "Soniox key" });
+  });
+
+  it("asks for a Soniox key at once when the saved choice is not local speech", async () => {
+    const runtime = createTestTeamHubRuntime();
+    runtime.server
+      .on(
+        "GET",
+        "/v0/tenants/{tenantId}/voice-media-policy",
+        () => notYetReported,
+      )
+      .on("GET", "/v0/tenants/{tenantId}/voice-settings", () => ({
+        ...savedLocalChoice,
+        local_model_id: null,
+      }));
+    renderWithRuntime(
+      runtime,
+      <VoiceWorkspace
+        initial={notYetReported}
+        selectTargetRoom={vi.fn(async () => undefined)}
+      >
+        <RecordingEntry
+          anotherMeRoomId="another-me"
+          tenantId="tenant-northstar"
+        />
+      </VoiceWorkspace>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Meetings" }));
+    await screen.findByRole("dialog", { name: "Soniox key" });
   });
 });
 

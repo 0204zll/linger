@@ -44,8 +44,10 @@ import {
   storeTodayPocketNote,
 } from "./pocket-note-queries";
 import { LazyVoiceKeyDialog } from "@/features/rooms/voice-control/lazy-voice-key-dialog";
+import { useTranscriptionClick } from "@/features/rooms/voice-control/use-transcription-click";
 import { VoiceLocalSpeechCtaButton } from "@/features/rooms/voice-control/voice-local-speech-cta";
 import { canOfferSwitchToLocalSpeech } from "@/features/rooms/voice-control/voice-speech-switch";
+import { voiceModeMessages } from "../chat/voice-mode/voice-mode.messages";
 import { pocketNotesMessages as m } from "./pocket-notes.messages";
 import { usePocketDictation } from "./use-pocket-dictation";
 import {
@@ -281,6 +283,10 @@ function TodayPocketNote({
   const [keyDialogMode, setKeyDialogMode] = useState<
     "closed" | "default" | "local"
   >("closed");
+  const { resolve, waitingForLocal } = useTranscriptionClick(tenantId, {
+    onReady: () => startDictation(),
+    onKeyNeeded: () => setKeyDialogMode("default"),
+  });
   const dictation = usePocketDictation({
     onTurn: insertSpoken,
     roomId: anotherMeRoomId,
@@ -350,13 +356,15 @@ function TodayPocketNote({
   // on without holding the button.
   const listening = dictating && !dictation.stopping;
   function toggleDictation() {
-    if (dictation.stopping) return;
+    // While a click waits for local speech it starts dictation itself once
+    // speech is ready; a second click would start it twice.
+    if (dictation.stopping || waitingForLocal) return;
     if (listening) {
       void stopDictation();
       return;
     }
     if (dictation.needsKey) {
-      setKeyDialogMode("default");
+      resolve();
       return;
     }
     startDictation();
@@ -372,17 +380,19 @@ function TodayPocketNote({
     ? t(m.pageFull, {
         limit: maximumNoteLength.toLocaleString(formatLocale()),
       })
-    : dictation.connecting
-      ? t(m.connecting)
-      : dictation.stopping
-        ? t(m.saving)
-        : dictating
-          ? t(m.listening)
-          : save.isError
-            ? t(m.couldNotSave)
-            : save.isPending || text !== savedText.current
-              ? t(m.saving)
-              : t(m.saved);
+    : waitingForLocal
+      ? t(voiceModeMessages.waitingForLocalSpeech)
+      : dictation.connecting
+        ? t(m.connecting)
+        : dictation.stopping
+          ? t(m.saving)
+          : dictating
+            ? t(m.listening)
+            : save.isError
+              ? t(m.couldNotSave)
+              : save.isPending || text !== savedText.current
+                ? t(m.saving)
+                : t(m.saved);
   // While speaking, the words still being recognized sit at the anchor.
   const at = Math.min(anchor.current, text.length);
   const before = text.slice(0, at);
@@ -458,6 +468,7 @@ function TodayPocketNote({
           <DictationButton
             active={listening}
             connecting={dictation.connecting}
+            disabled={waitingForLocal}
             level={dictation.level}
             onClick={toggleDictation}
           />
@@ -484,11 +495,13 @@ function TodayPocketNote({
 function DictationButton({
   active,
   connecting,
+  disabled,
   level,
   onClick,
 }: {
   active: boolean;
   connecting: boolean;
+  disabled: boolean;
   level: number;
   onClick: () => void;
 }) {
@@ -511,6 +524,7 @@ function DictationButton({
         aria-label={label}
         aria-pressed={active}
         className={`pointer-events-auto relative flex size-9 items-center justify-center rounded-full shadow-md transition-[background-color,color,transform] duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-focus disabled:pointer-events-none disabled:opacity-50 ${active ? "bg-primary text-primary-foreground" : "bg-card text-muted-foreground hover:text-foreground"}`}
+        disabled={disabled}
         onClick={onClick}
         title={label}
         type="button"

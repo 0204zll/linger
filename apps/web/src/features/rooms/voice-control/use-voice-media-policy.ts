@@ -55,7 +55,11 @@ export function subscribeSpeechConfigChanged(
 // Computer that reconnects after Linger starts turns local speech on.
 const policyResources = new Set(["computers", "local-speech"]);
 
-function changesVoicePolicy(signal: TeamHubEventSignal, tenantId: string) {
+/** Whether an event-stream signal can change `tenantId`'s voice policy. */
+export function changesVoicePolicy(
+  signal: TeamHubEventSignal,
+  tenantId: string,
+) {
   if (signal.type === "stream.resync") return true;
   return (
     signal.type === "resource.invalidated" &&

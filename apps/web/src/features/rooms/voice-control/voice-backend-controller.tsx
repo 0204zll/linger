@@ -18,7 +18,10 @@ import {
 import type { TeamHubVoiceMediaPolicy } from "@/features/teamhub/teamhub-types";
 import type { TeamHubClient } from "@/features/teamhub/teamhub-client";
 import { voicePollRetryDelay } from "./voice-poll-retry";
-import { subscribeVoiceMediaPolicy } from "./use-voice-media-policy";
+import {
+  changesVoicePolicy,
+  subscribeVoiceMediaPolicy,
+} from "./use-voice-media-policy";
 import {
   VoiceRequestScope,
   waitForVoiceDelay,
@@ -54,8 +57,11 @@ export function VoiceBackendController({
   tenantId: string;
   onChange: Dispatch<SetStateAction<VoiceContexts>>;
 }) {
-  const { client } = useTeamHubRuntime();
-  const [backend, setBackend] = useState<TeamHubVoiceMediaPolicy>();
+  const { client, events } = useTeamHubRuntime();
+  // The policy the engine started with. Later reads update the capabilities
+  // only: a new active Room or a Computer dropping mid-meeting must not
+  // remount the engine, which would end a running recording.
+  const [engine, setEngine] = useState<TeamHubVoiceMediaPolicy>();
   const [error, setError] = useState<"recovering" | "failed">();
   const retryRef = useRef<(() => void) | undefined>(undefined);
   // The Meetings entry offers the retry where the Human uses voice.
@@ -68,11 +74,21 @@ export function VoiceBackendController({
   }, [error, onChange]);
   useEffect(() => {
     let pending = false;
+    // A policy hint that arrived during a read asks for one more read.
+    let stale = false;
     let failures = 0;
     const controller = new AbortController();
     const requests = new VoiceRequestScope();
-    setBackend(undefined);
+    setEngine(undefined);
     onChange({ livekit: null });
+    const apply = (policy: TeamHubVoiceMediaPolicy) => {
+      setEngine(
+        (current) =>
+          current ?? (policy.voice_media_supported ? policy : undefined),
+      );
+      setError(undefined);
+      onChange((current) => ({ ...current, policy }));
+    };
     setError(undefined);
     const attempt = async () => {
       if (controller.signal.aborted || pending) return;
@@ -86,11 +102,7 @@ export function VoiceBackendController({
               requests,
               controller.signal,
             );
-            if (!controller.signal.aborted) {
-              setBackend(backend);
-              setError(undefined);
-              onChange((current) => ({ ...current, policy: backend }));
-            }
+            if (!controller.signal.aborted) apply(backend);
             return;
           } catch (cause) {
             if (controller.signal.aborted) return;
@@ -108,6 +120,10 @@ export function VoiceBackendController({
         }
       } finally {
         pending = false;
+        if (stale && !controller.signal.aborted) {
+          stale = false;
+          void attempt();
+        }
       }
     };
     const retry = () => {
@@ -121,24 +137,35 @@ export function VoiceBackendController({
     // the LiveKit engine loads now instead of on the next reload.
     const unsubscribe = subscribeVoiceMediaPolicy((published, policy) => {
       if (published !== tenantId || controller.signal.aborted) return;
-      setBackend(policy);
-      setError(undefined);
-      onChange((current) => ({ ...current, policy }));
+      apply(policy);
+    });
+    // A Computer that reconnects after Linger starts reports its local speech
+    // here, so the engine loads without waiting for a voice click.
+    const unsubscribeSignals = events.subscribeSignals((signal) => {
+      if (controller.signal.aborted || !changesVoicePolicy(signal, tenantId))
+        return;
+      if (pending) {
+        stale = true;
+        return;
+      }
+      failures = 0;
+      void attempt();
     });
     void attempt();
     return () => {
       unsubscribe();
+      unsubscribeSignals();
       controller.abort();
       if (retryRef.current === retry) retryRef.current = undefined;
     };
-  }, [client, tenantId, onChange]);
+  }, [client, events, tenantId, onChange]);
   return (
     <Suspense fallback={null}>
-      {backend?.voice_media_supported ? (
+      {engine ? (
         <LiveKitProvider
           tenantId={tenantId}
-          activeRoomId={backend.active_room_id}
-          initialSpeechProvider={backend.active_speech_provider}
+          activeRoomId={engine.active_room_id}
+          initialSpeechProvider={engine.active_speech_provider}
         >
           <VoiceContextBridge onChange={onChange} />
         </LiveKitProvider>

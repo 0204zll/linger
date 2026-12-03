@@ -6,7 +6,15 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
 import type {
@@ -63,6 +71,7 @@ const page: TeamHubPocketNotePage = {
 interface PocketNoteRoutes {
   deletePocketNote?: (tenantId: string, date: string) => unknown;
   getVoiceMediaPolicy?: () => unknown;
+  getVoiceSettings?: () => unknown;
   listPocketNotes: (
     tenantId: string,
     cursor: string | undefined,
@@ -84,7 +93,18 @@ function renderLauncher(routes: PocketNoteRoutes, anotherMeRoomId?: string) {
         query.get("cursor") ?? undefined,
       ),
   );
-  const { deletePocketNote, getVoiceMediaPolicy, putTodayPocketNote } = routes;
+  const {
+    deletePocketNote,
+    getVoiceMediaPolicy,
+    getVoiceSettings,
+    putTodayPocketNote,
+  } = routes;
+  if (getVoiceSettings)
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/voice-settings",
+      getVoiceSettings,
+    );
   if (putTodayPocketNote)
     runtime.server.on(
       "PUT",
@@ -329,6 +349,7 @@ describe("PocketNoteLauncher", () => {
   });
 
   describe("dictation", () => {
+    afterEach(() => vi.useRealTimers());
     const savedNote = () =>
       vi.fn(async (_tenantId: string, text: string) => ({
         date: "2026-10-01",
@@ -543,6 +564,56 @@ describe("PocketNoteLauncher", () => {
       await screen.findByRole("textbox", { name: "Today’s note" });
       await act(async () => undefined);
       expect(screen.queryByRole("button", { name: "Dictate" })).toBeNull();
+    });
+
+    it("dictates with the saved local speech model right after Linger starts instead of asking for a Soniox key", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let reported = false;
+      const notYetReported = {
+        voice_available: true,
+        voice_media_supported: false,
+        local_speech_enabled: true,
+        local_speech_available: false,
+        local_speech_ready: false,
+        active_speech_provider: "none",
+      };
+      renderLauncher(
+        {
+          ...dictationClient(savedNote()),
+          getVoiceMediaPolicy: () =>
+            reported
+              ? {
+                  ...notYetReported,
+                  voice_media_supported: true,
+                  local_speech_available: true,
+                  local_speech_ready: true,
+                  active_speech_provider: "local",
+                }
+              : notYetReported,
+          getVoiceSettings: () => ({
+            keep_loaded_seconds: 900,
+            language: "auto",
+            local_computer_id: null,
+            local_model_id: null,
+            silence_timeout_seconds: 0,
+            speech_provider: "local",
+            use_gpu: true,
+          }),
+        },
+        "room-another-me",
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Pocket Notes" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Dictate" }));
+      expect(
+        await screen.findByText(
+          "Waiting for speech recognition on this computer…",
+        ),
+      ).toBeInTheDocument();
+      // The Computer reconnects and reports its local speech.
+      reported = true;
+      await vi.advanceTimersByTimeAsync(1_000);
+      await waitFor(() => expect(voice.open).toHaveBeenCalledOnce());
+      expect(screen.queryByRole("dialog", { name: "Soniox key" })).toBeNull();
     });
 
     it("shows Switch to Local Speech Model CTA on cloud ASR error and opens LocalQuickSetupPanel", async () => {

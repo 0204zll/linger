@@ -8,8 +8,10 @@ import { useT } from "@/i18n/use-translation";
 
 import { roomListMessages } from "../room-list.messages";
 import { useOptionalVoiceModeSession } from "../chat/voice-mode/voice-mode-session";
+import { voiceModeMessages } from "../chat/voice-mode/voice-mode.messages";
 import { LazyVoiceKeyDialog } from "./lazy-voice-key-dialog";
 import { openRecordingWindow } from "./recording-window-store";
+import { useTranscriptionClick } from "./use-transcription-click";
 import {
   isTranscriptRecoveryPaused,
   transcriptRecoveryPercent,
@@ -41,10 +43,14 @@ export function RecordingEntry({
   const connectionFailed = Boolean(retryConnection);
   const [error, setError] = useState<string>();
   const [pending, setPending] = useState(false);
-  // Without a Soniox key the entry asks for one, then starts once voice runs.
-  const needsKey = capabilities?.voiceMedia === false;
   const [keyDialogOpen, setKeyDialogOpen] = useState(false);
-  const startWhenReady = useRef(false);
+  // Each request starts one recording once the voice engine is here.
+  const [startRequest, setStartRequest] = useState(0);
+  const startedRequest = useRef(0);
+  const { resolve, waitingForLocal } = useTranscriptionClick(tenantId, {
+    onReady: () => setStartRequest((request) => request + 1),
+    onKeyNeeded: () => setKeyDialogOpen(true),
+  });
   const status = voice?.captureState?.status;
   const recording = status === "recording" || status === "starting";
   const recoveryFailed = Boolean(
@@ -56,6 +62,17 @@ export function RecordingEntry({
   const saving = status === "finalizing" || recovering;
   // Stop gave up with the recording still running; the window offers Retry.
   const stopFailed = Boolean(voice?.retryStop);
+  // Without transcription the entry asks for a Soniox key, then starts once
+  // voice runs. Right after Linger starts it can instead mean the Computer
+  // has not reported its local speech yet, so the click first waits for it.
+  // A Meeting already under way returns to its window instead: the engine
+  // keeps recording when its Computer drops mid-meeting.
+  const needsKey =
+    capabilities?.voiceMedia === false &&
+    !recording &&
+    !saving &&
+    !recoveryFailed &&
+    !stopFailed;
   // A healthy recording circles the button; trouble keeps the corner dot.
   const orbiting = recording && !connectionFailed && !stopFailed;
   const capture =
@@ -75,7 +92,8 @@ export function RecordingEntry({
   const switchFromLive = Boolean(voiceMode?.session);
   const standby = voice?.listenerStatus === "standby";
   // Until voice connects, including while it reconnects, the icon spins.
-  const connecting = !voice && !connectionFailed && !needsKey;
+  const connecting =
+    waitingForLocal || (!voice && !connectionFailed && !needsKey);
   const label = t(
     recording
       ? roomListMessages.returnToRecording
@@ -89,36 +107,42 @@ export function RecordingEntry({
   );
   const hint =
     error ??
-    (connectionFailed
-      ? t(roomListMessages.voiceUnavailable)
-      : needsKey
-        ? label
-        : !voice || !anotherMeRoomId
-          ? t(roomListMessages.meetingLoading)
-          : voiceInputBusy
-            ? t(roomListMessages.finishVoiceInput)
-            : standby
-              ? t(roomListMessages.recordingElsewhere)
-              : stopFailed
-                ? t(roomListMessages.stopFailedHint)
-                : recoveryFailed
-                  ? t(roomListMessages.recoveryFailedHint)
-                  : attempt
-                    ? t(roomListMessages.recoveringAttemptHint, attempt)
-                    : recovering
-                      ? t(roomListMessages.recoveringProgressHint, {
-                          progress: capture
-                            ? transcriptRecoveryPercent(capture)
-                            : 0,
-                        })
-                      : label);
+    (waitingForLocal
+      ? t(voiceModeMessages.waitingForLocalSpeech)
+      : connectionFailed
+        ? t(roomListMessages.voiceUnavailable)
+        : needsKey
+          ? label
+          : !voice || !anotherMeRoomId
+            ? t(roomListMessages.meetingLoading)
+            : voiceInputBusy
+              ? t(roomListMessages.finishVoiceInput)
+              : standby
+                ? t(roomListMessages.recordingElsewhere)
+                : stopFailed
+                  ? t(roomListMessages.stopFailedHint)
+                  : recoveryFailed
+                    ? t(roomListMessages.recoveryFailedHint)
+                    : attempt
+                      ? t(roomListMessages.recoveringAttemptHint, attempt)
+                      : recovering
+                        ? t(roomListMessages.recoveringProgressHint, {
+                            progress: capture
+                              ? transcriptRecoveryPercent(capture)
+                              : 0,
+                          })
+                        : label);
   function start() {
+    // A click waiting for local speech starts the recording itself once
+    // speech is ready; a second click would start a second recording.
+    if (waitingForLocal) return;
     if (retryConnection) {
       retryConnection();
       return;
     }
     if (needsKey) {
-      setKeyDialogOpen(true);
+      setError(undefined);
+      resolve();
       return;
     }
     if (!voice || !anotherMeRoomId || pending || voiceInputBusy) return;
@@ -154,15 +178,15 @@ export function RecordingEntry({
       .finally(() => setPending(false));
   }
 
-  // The engine for a just-saved key loads after the dialog closes; the
+  // The engine for a just-turned-on voice loads after its policy arrives; the
   // recording the Human asked for starts once it is here.
-  const startSaved = useEffectEvent(() => start());
+  const startRequested = useEffectEvent(() => start());
   const engineReady = Boolean(voice && anotherMeRoomId) && !needsKey;
   useEffect(() => {
-    if (!startWhenReady.current || !engineReady) return;
-    startWhenReady.current = false;
-    startSaved();
-  }, [engineReady]);
+    if (!engineReady || startRequest === startedRequest.current) return;
+    startedRequest.current = startRequest;
+    startRequested();
+  }, [engineReady, startRequest]);
 
   if (capabilities?.voiceAvailable === false) return null;
 
@@ -217,7 +241,7 @@ export function RecordingEntry({
           onClose={() => setKeyDialogOpen(false)}
           onReady={() => {
             setKeyDialogOpen(false);
-            startWhenReady.current = true;
+            setStartRequest((request) => request + 1);
           }}
           policy={capabilities?.policy}
           providers={["soniox"]}

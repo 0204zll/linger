@@ -39,7 +39,9 @@ import {
   writeLiveModeEnabled,
 } from "@/features/rooms/voice-control/voice-control-storage";
 import { useOptionalTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
-import { resolveVoiceModePolicy, voiceModes } from "./voice-mode-policy-wait";
+import { resolveLocalSpeechPolicy } from "@/features/rooms/voice-control/local-speech-policy-wait";
+import { refreshVoiceMediaPolicy } from "@/features/voice-settings/voice-settings-queries";
+import { voiceModeAvailable, voiceModes } from "./voice-mode-modes";
 import { useT } from "@/i18n/use-translation";
 import { voiceModeMessages } from "./voice-mode.messages";
 
@@ -130,20 +132,24 @@ export function VoiceModeControls(props: {
     waiting.current = wait;
     setStarting(true);
     setStartError(undefined);
-    void resolveVoiceModePolicy({
+    const preferences = {
       asrEnabled: asrPreference,
-      client: runtime.client,
       liveEnabled: livePreference,
-      tenantId,
-      signal: wait.signal,
-      onWaitingForLocalSpeech: () => setWaitingForLocal(true),
-    })
+    };
+    // Local speech only dictates, so with dictation off nothing waits for it.
+    const answer = asrPreference
+      ? resolveLocalSpeechPolicy({
+          client: runtime.client,
+          tenantId,
+          ready: (fresh) => voiceModeAvailable(fresh, preferences),
+          signal: wait.signal,
+          onWaitingForLocalSpeech: () => setWaitingForLocal(true),
+        })
+      : refreshVoiceMediaPolicy(runtime.client, tenantId, wait.signal);
+    void answer
       .then((fresh) => {
         if (wait.signal.aborted) return;
-        const next = voiceModes(fresh, {
-          asrEnabled: asrPreference,
-          liveEnabled: livePreference,
-        });
+        const next = voiceModes(fresh, preferences);
         setStarting(false);
         if (next.dictation || next.live) begin(next);
         else setKeyDialogOpen(true);

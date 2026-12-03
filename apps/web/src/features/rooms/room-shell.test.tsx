@@ -77,9 +77,10 @@ describe("Room shell Account menu", () => {
       });
       const content = screen.getByText("Shell content");
       expect(content).toBeVisible();
-      // The event stream starts while the sidebar request is still pending.
+      // The event stream starts while the sidebar request is still pending;
+      // the shell and the voice backend each listen to it.
       await waitFor(() =>
-        expect(runtime.events.subscribeSignals).toHaveBeenCalledTimes(1),
+        expect(runtime.events.subscribeSignals).toHaveBeenCalledTimes(2),
       );
       // The list and the Another Me card land together: nothing of the list
       // shows while either is still loading.
@@ -88,7 +89,7 @@ describe("Room shell Account menu", () => {
       expect(await screen.findByRole("link", { name: "all" })).toBeVisible();
       expect(screen.getByText("Shell content")).toBe(content);
       expect(method === "listRooms" ? listRooms : anotherMe).toHaveBeenCalled();
-      expect(runtime.events.subscribeSignals).toHaveBeenCalledTimes(1);
+      expect(runtime.events.subscribeSignals).toHaveBeenCalledTimes(2);
     },
   );
 

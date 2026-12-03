@@ -271,10 +271,12 @@ export async function activateLocalSpeechModel(
 export async function refreshVoiceMediaPolicy(
   client: TeamHubClient,
   tenantId: string,
+  signal?: AbortSignal,
 ) {
   const policy = await teamHubData(
     client.api.GET("/v0/tenants/{tenantId}/voice-media-policy", {
       params: { path: { tenantId } },
+      signal,
     }),
   ).catch(() => undefined);
   if (policy) publishVoiceMediaPolicy(tenantId, policy);

@@ -26,6 +26,7 @@ import {
   type VoiceControlContextValue,
 } from "./voice-control-context";
 import { requestUrlText } from "@linger/service-kit";
+import type { TeamHubEventSignal } from "@/features/teamhub/event-transport";
 import {
   teamHubErrorResponse,
   TeamHubTestServer,
@@ -33,6 +34,9 @@ import {
 
 const fixture = vi.hoisted(() => ({
   engineGate: null as Promise<void> | null,
+  signalListeners: new Set<(signal: TeamHubEventSignal) => void>(),
+  unsubscribed: vi.fn(),
+  activeRoom: vi.fn(),
   policy: vi.fn(),
   mounted: vi.fn(),
   unmounted: vi.fn(),
@@ -56,18 +60,42 @@ const client = createHttpTeamHubClient({
   onAuthenticationRequired: () => undefined,
 });
 let httpClient: TeamHubClient | undefined;
+// The runtime keeps one event transport for its lifetime.
+const events = {
+  subscribeSignals: vi.fn((listener: (signal: TeamHubEventSignal) => void) => {
+    fixture.signalListeners.add(listener);
+    return () => {
+      fixture.unsubscribed();
+      fixture.signalListeners.delete(listener);
+    };
+  }),
+};
+function emitSignal(signal: TeamHubEventSignal) {
+  for (const listener of fixture.signalListeners) listener(signal);
+}
+function localSpeechHint(tenantId: string): TeamHubEventSignal {
+  return {
+    type: "resource.invalidated",
+    hint: { id: "computer-1", resource: "local-speech", tenant_id: tenantId },
+  };
+}
 vi.mock("@/features/teamhub/teamhub-runtime", () => ({
-  useTeamHubRuntime: () => ({ client: httpClient ?? client }),
+  useTeamHubRuntime: () => ({ client: httpClient ?? client, events }),
 }));
 vi.mock("./voice-control-provider", () => ({
   LiveKitVoiceControlProvider: ({
+    activeRoomId,
     children,
     tenantId,
   }: {
+    activeRoomId?: string;
     children: ReactNode;
     tenantId: string;
   }) => {
     const [target, setTarget] = useState("first");
+    useEffect(() => {
+      fixture.activeRoom(activeRoomId);
+    }, [activeRoomId]);
     useEffect(() => {
       fixture.mounted(tenantId);
       return () => fixture.unmounted(tenantId);
@@ -225,6 +253,67 @@ describe("voice backend bootstrap recovery", () => {
     await advance();
     expect(screen.getByText("Capabilities: media=false")).toBeVisible();
     expect(fixture.mounted).not.toHaveBeenCalled();
+  });
+
+  it("loads the engine when the Computer reconnects and reports local speech", async () => {
+    fixture.policy.mockResolvedValueOnce({ voice_media_supported: false });
+    render(
+      <VoiceControlProvider tenantId="tenant-a">
+        <CapabilitiesProbe />
+      </VoiceControlProvider>,
+    );
+    await advance();
+    expect(screen.getByText("Capabilities: media=false")).toBeVisible();
+    // A hint for another tenant reads nothing.
+    emitSignal(localSpeechHint("tenant-b"));
+    await advance();
+    expect(fixture.policy).toHaveBeenCalledOnce();
+    emitSignal(localSpeechHint("tenant-a"));
+    await advance();
+    expect(fixture.policy).toHaveBeenCalledTimes(2);
+    expect(fixture.mounted).toHaveBeenCalledWith("tenant-a");
+  });
+
+  it("keeps a running engine on its first policy when later hints change it", async () => {
+    render(
+      <VoiceControlProvider tenantId="tenant-a">
+        <CapabilitiesProbe />
+      </VoiceControlProvider>,
+    );
+    await advance();
+    expect(fixture.mounted).toHaveBeenCalledOnce();
+    expect(fixture.activeRoom).toHaveBeenLastCalledWith("active-room");
+    // A Meeting starts elsewhere, then the Computer drops mid-meeting.
+    fixture.policy.mockResolvedValueOnce({
+      voice_media_supported: true,
+      active_room_id: "meeting-room",
+    });
+    emitSignal(localSpeechHint("tenant-a"));
+    await advance();
+    fixture.policy.mockResolvedValueOnce({ voice_media_supported: false });
+    emitSignal(localSpeechHint("tenant-a"));
+    await advance();
+    expect(fixture.policy).toHaveBeenCalledTimes(3);
+    // The capabilities follow the policy; the engine keeps recording.
+    expect(screen.getByText("Capabilities: media=false")).toBeVisible();
+    expect(fixture.activeRoom).toHaveBeenCalledOnce();
+    expect(fixture.unmounted).not.toHaveBeenCalled();
+  });
+
+  it("subscribes to policy hints once per tenant and cleans up exactly once", async () => {
+    const view = render(ui());
+    await advance();
+    view.rerender(ui("tenant-a", "Another presentation"));
+    await advance();
+    expect(events.subscribeSignals).toHaveBeenCalledOnce();
+    expect(fixture.unsubscribed).not.toHaveBeenCalled();
+    view.rerender(ui("tenant-b"));
+    await advance();
+    expect(events.subscribeSignals).toHaveBeenCalledTimes(2);
+    expect(fixture.unsubscribed).toHaveBeenCalledOnce();
+    view.unmount();
+    expect(fixture.unsubscribed).toHaveBeenCalledTimes(2);
+    expect(fixture.signalListeners.size).toBe(0);
   });
 
   it("keeps the same editable content mounted while voice policy loads and becomes ready", async () => {

@@ -172,13 +172,17 @@ build:assets` to check the initial JS budget.
   Voice, and local quick setup in
   the voice key dialog) shows only when the Voice media policy reports
   `local_speech_enabled: true`; otherwise Settings › Voice is cloud setup,
-  language and microphone only. Every `useVoiceMediaPolicy` reader reads the
-  policy again on its Tenant's `computers` and `local-speech` hints and on a
-  stream resync, and a Voice Mode click whose policy offers no mode reads it
-  again and, while the saved choice is local speech, waits up to 15 seconds for
-  the Computer to report it (the button's hint says so) before asking for a
-  cloud key, so a Room opened before the Computer reconnects after a restart
-  still starts local speech.
+  language and microphone only. Every `useVoiceMediaPolicy` reader and the
+  voice backend (`VoiceBackendController`) read the policy again on its
+  Tenant's `computers` and `local-speech` hints and on a stream resync, and a
+  Voice Mode, Meetings, or Pocket Notes dictation click whose policy offers no
+  voice reads it again and, while the saved choice is local speech, waits up
+  to 15 seconds for the Computer to report it (the control's hint or status
+  says so) before asking for a cloud key, so a Room opened before the Computer
+  reconnects after a restart still starts local speech. The voice backend
+  loads its engine from the first policy that offers transcription and keeps
+  it for the Tenant; later reads change only the capabilities, so a new active
+  Room or a Computer dropping mid-meeting never ends a running recording.
   Settings › Voice uses a compact preferences layout with four blocks:
   1. `Voice Mode engine` (`VoiceModeSection`, a 2-way radio card group between
      `Live voice`—disabled without an xAI key, with inline key add/replace—
