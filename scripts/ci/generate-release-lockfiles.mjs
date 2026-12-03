@@ -1,5 +1,3 @@
-#!/usr/bin/env node
-
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
@@ -200,7 +198,8 @@ async function main() {
     return;
   }
   const actual = await readFile(outputPath, "utf8").catch(() => "");
-  if (actual !== expected) {
+  // Git may use CRLF in the working tree even though the generator writes LF.
+  if (actual.replaceAll("\r\n", "\n") !== expected) {
     throw new Error(
       "apps/node-services/release-lockfiles/computer.yaml is stale. Run pnpm release-lockfiles:generate.",
     );
