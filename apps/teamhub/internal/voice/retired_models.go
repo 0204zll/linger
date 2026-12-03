@@ -3,10 +3,11 @@ package voice
 import "encoding/json"
 
 // retiredLocalModelIDs names local speech and TTS models Linger no longer
-// offers. Computers whose localmodels kit predates their removal still report
-// them, and saved settings may still name one, so TeamHub drops them from every
-// list and dispatch. Their files stay on the Computer until the owner removes
-// them.
+// offers. localmodels 0.1.0.dev106 and later hide their status rows, but older
+// kits still report them, every kit passes a runtime serving or failing on one
+// through untouched, and saved settings may still name one, so TeamHub drops
+// them from every list and dispatch. Their files stay on the Computer until the
+// owner removes them.
 var retiredLocalModelIDs = map[string]bool{
 	"whisper-large-v3-turbo":     true,
 	"qwen3-tts-0.6b-customvoice": true,
