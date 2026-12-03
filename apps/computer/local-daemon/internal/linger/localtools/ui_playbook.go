@@ -49,7 +49,9 @@ Core ui_exec workflow:
 		sections = append(sections, strings.TrimSpace(`
 Browser surface (ui.page / ui.browser):
 - Use ui.page(url) whenever the user explicitly asks to browse or search in a browser or their local browser (instead of bypassing the browser with web search). Open a URL with let v = await ui.page(url), or read the already-open page without navigating using let v = await ui.page(). Calling ui.page(url) when already at url reuses the live page instead of reloading (pass {reload: true} only when a hard reload is intentionally required). Read v.text and chain v = await v.click(refOrRole, name?), v.type(refOrRole, nameOrText, text?), v.select(refOrRole, nameOrValues, values?), v.hover(refOrRole, name?), v.press(key), v.scroll(deltaY?), v.drag(fromRef, toRef), v.fill([{type, name, value}, ...]), or v.screenshot().
-- On social networks, content communities, marketplaces, or sites where the user is signed in and behavioral anti-bot checks apply, do NOT probe them first through ui.page (CDP); read the humanlike-browse skill and open their home page directly via ui.computer.launch_app({agent_browser: true, urls: [homeURL]}), pacing visits naturally (1–2 items per turn, never a tight open/close loop) and calling ui.computer.report_blocker({kind, url}) at once on any captcha or risk-control wall.
+- Watched/signed-in sites (humanlike-browse): use let v = await ui.humanPage(homeURL) from step 1 (zero-CDP; reuses the open window across calls without state.pid/window_id, supports v.observe, v.click, v.type, v.scroll, v.fillAndSubmit, v.screenshot); never probe social/marketplace accounts with ui.page first.
+- Pace naturally (at most 1–2 items per turn, no tight open/close loops); verify account and single target before any user-requested write.
+- On any captcha, verification, sign-in wall, or rate-limit page (or COMPUTER_BOT_WALL), stop inputs immediately, call await v.reportBlocker(kind, url) (or await ui.computer.report_blocker({kind, url})), tell the user, and end the task.
 - Controls can be addressed directly by their ref from v.text (e.g. v.click('e4'), v.type('e5', 'hello')) or by exact (role, name) (including empty name '' for unnamed controls like - textbox [ref=e5] and inline-text controls of any role).
 - Workspace HTML files open directly via ui.page('file:///...'); never start an ad-hoc HTTP server just to preview local workspace HTML.
 - For pixel-targeted grids or canvases, capture a viewport frame (return await v.capture()). Only a CSS viewport image delivered in a successful reply authorizes one coordinate click. In the next call, click directly via return await ui.clickAt(x, y, {visual: 'always'}) (no token shuttling required). If the viewport changed, capture again; if post-click readback fails, keep the confirmed click receipt and observe without replaying the click.
@@ -67,7 +69,7 @@ Windows desktop surface (ui.window / ui.computer, background-only):
 - If a minimized window is restored behind the user's foreground app, or if transient occlusion (such as StartMenuExperienceHost) interrupts a read, re-read the target window once before sending the next input.
 - Visual click readback (visual: 'always' | 'if_changed') returns visual_status: 'unavailable' on Windows because the driver cannot verify unoccluded pixels; keep the click receipt and observe without replaying. Use get_window_state({pid, window_id, include_screenshot: true}) when a visual check is explicitly needed.
 - Scrolling: on classic panes pass the scrollable pane's element_token to ui.computer.scroll; in background Chrome/Edge/Electron windows prefer get_window_state({pid, window_id, query}), scrollable container tokens, PageDown when accepted, or page pagination links.
-- User-visible URLs: use ui.computer.open_url({url}) to open a page in the user's default browser. For watched or signed-in sites, read the humanlike-browse skill and use ui.computer.launch_app({agent_browser: true, urls: [homeURL]}) + ui.computer.report_blocker({kind, url}).
+- User-visible URLs: use ui.computer.open_url({url}) to open a page in the user's default browser. For watched or signed-in sites (humanlike-browse), use await ui.humanPage(homeURL) + v.reportBlocker(kind, url).
 `))
 		case "linux":
 			sections = append(sections, strings.TrimSpace(`
@@ -75,7 +77,7 @@ Linux desktop surface (ui.computer, X11/AT-SPI):
 - Read the active window first with await ui.computer.get_window_state({}). Prefer numbered controls via click_element({element: n}) and set_value({element: n, value}) over raw coordinates.
 - Batch deterministic sequences (such as open_application followed by type_text and press_key) in one ui.computer.run_actions({actions: [...]}) call; it waits for launches and stops early if the active window changes unexpectedly.
 - Use ui.emit(await ui.computer.screenshot({})) when the accessibility tree omits visual state; click/move/drag coordinates are screenshot pixels.
-- Open apps with open_application and user-visible URLs with open_url. For watched or signed-in sites (best suited for unattended/Xvfb displays), read the humanlike-browse skill and use ui.computer.launch_app({agent_browser: true, urls: [homeURL]}) + ui.computer.report_blocker({kind, url}).
+- Open apps with open_application and user-visible URLs with open_url. For watched or signed-in sites (humanlike-browse, best suited for unattended/Xvfb displays), use await ui.humanPage(homeURL) + v.reportBlocker(kind, url).
 `))
 		default:
 			sections = append(sections, strings.TrimSpace(`
@@ -87,7 +89,7 @@ macOS desktop surface (ui.app / ui.window / ui.computer):
 - Custom-drawn toolbars (3D/CAD/wxWidgets apps): if a toolbar button is absent from the AX tree or sits on another Space, prefer native menus via v.invokeMenu([...]) or inspect the app's Help/Shortcuts menu to use built-in keyboard shortcuts via v.hotkey([...]).
 - Finder & sibling windows: in Finder, Cmd+O opens a selected folder (Return starts inline rename, NOT open), Cmd+C then Cmd+Option+V moves files, and Cmd+I opens a separate Get Info window reported in NEW_OWNED_WINDOW (inspect it via ui.window(pid, newWid).observe()).
 - For AXSlider controls (such as Preview's Adjust Color floating panel sliders), prefer v.setValue(idxOrRole, value) / ui.computer.set_value directly, or ui.computer.click({pid, window_id, element_token, action: 'increment'}) / 'decrement', or arrow keys.
-- For watched or signed-in sites, read the humanlike-browse skill and use ui.computer.launch_app({agent_browser: true, urls: [homeURL]}) + ui.computer.report_blocker({kind, url}); never send synthetic keys to the user's everyday Chrome (use setValue inside ui.computer.run_script).
+- For watched or signed-in sites (humanlike-browse), use await ui.humanPage(homeURL) (auto-reuses the zero-CDP window and drives macOS everyday Chrome text input via direct setValue) + v.reportBlocker(kind, url).
 `))
 		}
 	}

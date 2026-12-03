@@ -208,7 +208,7 @@ func (r *Runtime) Exec(hardCtx, schedulingCtx context.Context, code string) (res
 	cleanScriptError := false
 	defer func() {
 		if err != nil {
-			if cleanScriptError && executionCause(hard, schedulingCtx) == nil && r.hotReset(hard, c) {
+			if cleanScriptError && executionCause(hard, schedulingCtx) == nil && r.hotReset(hard, c, true) {
 				return
 			}
 			r.invalidate(c)
@@ -353,7 +353,7 @@ func (r *Runtime) Reset(ctx context.Context) error {
 		r.mu.Unlock()
 		return nil
 	}
-	if valid && r.hotReset(ctx, c) {
+	if valid && r.hotReset(ctx, c, false) {
 		return nil
 	}
 	r.invalidate(c)
@@ -362,9 +362,11 @@ func (r *Runtime) Reset(ctx context.Context) error {
 
 // hotReset disposes and recreates the QuickJS guest VM inside the existing
 // Node process, reusing the pre-compiled WASM module and bumping generation.
+// When preserveSession is true (error-triggered resets), the active humanPage
+// session handle is restored into the fresh VM; explicit Reset passes false.
 // Returns false on any error or timeout so the caller falls back to killing
 // and reaping the child process.
-func (r *Runtime) hotReset(ctx context.Context, c *child) bool {
+func (r *Runtime) hotReset(ctx context.Context, c *child, preserveSession bool) bool {
 	if c == nil || ctx.Err() != nil {
 		return false
 	}
@@ -376,7 +378,7 @@ func (r *Runtime) hotReset(ctx context.Context, c *child) bool {
 	}
 	resetCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	if err := c.send(resetCtx, map[string]any{"type": "reset"}, r.opts.Limits.MaxProtocolBytes); err != nil {
+	if err := c.send(resetCtx, map[string]any{"type": "reset", "preserve_session": preserveSession}, r.opts.Limits.MaxProtocolBytes); err != nil {
 		return false
 	}
 	select {

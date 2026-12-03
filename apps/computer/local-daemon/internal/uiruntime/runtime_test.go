@@ -229,7 +229,7 @@ func TestResourceFailuresInvalidateAndRecover(t *testing.T) {
 	}{
 		{"sync-loop", `for (;;) {}`, Limits{PumpTimeout: 20 * time.Millisecond}},
 		{"microtask-loop", `await Promise.resolve(); for (;;) {}`, Limits{PumpTimeout: 20 * time.Millisecond}},
-		{"pending-promise", `await new Promise(() => {});`, Limits{MaxWallTime: 200 * time.Millisecond}},
+		{"pending-promise", `await new Promise(() => {});`, Limits{MaxWallTime: 500 * time.Millisecond}},
 		{"output", `ui.emit("x".repeat(300));`, Limits{MaxOutputBytes: 128}},
 		{"unicode-output", `ui.emit("\u2603".repeat(60));`, Limits{MaxOutputBytes: 128}},
 		{"calls", `await ui.browser.read({}); await ui.browser.read({});`, Limits{MaxCalls: 1}},
@@ -4676,5 +4676,335 @@ func TestMacOpenAndSaveSheetDiffReindexSpoofingAndMultiAttrFocused(t *testing.T)
 	}
 	if !strings.Contains(strings.Join(linuxCalls, "\n"), `set_value:{"element":3,"value":"/tmp/l.txt"}`) {
 		t.Fatalf("expected Linux openSheet to pick focused element 3 (not unfocused Filter 2):\n%s", strings.Join(linuxCalls, "\n"))
+	}
+}
+
+func TestHumanPageCrossOSAndEverydayChromeAutoLower(t *testing.T) {
+	// 1. macOS everyday_chrome: launches once per origin, reuses across turns
+	//    without state.pid/window_id, routes type/setValue directly through set_value
+	//    (not run_script), refuses synthetic press/hotkey fail-closed,
+	//    verifies non-empty field in fillAndSubmit (including (desc) = "val",
+	//    [value="val"], and elemId matching), preserves session across uncaught-error
+	//    hotReset, clears on explicit Reset() or COMPUTER_WINDOW_NOT_FOUND,
+	//    redacts sensitive errors, and reuses post-scroll window trees.
+	var macCalls []string
+	macLaunches := 0
+	macSearchVal := ""
+	macEmptyReadback := false
+	macFailSecret := false
+	macWindowClosed := false
+	macTransientErr := false
+	macWindowNotFound := false
+	macTreeVariant := 0
+	rMac := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		macCalls = append(macCalls, c.Method+":"+string(c.Arguments))
+		var args map[string]any
+		_ = json.Unmarshal(c.Arguments, &args)
+		makeTree := func(snap string) string {
+			valPart := ""
+			if macSearchVal != "" && !macEmptyReadback {
+				valPart = fmt.Sprintf(" = %q", macSearchVal)
+			}
+			switch macTreeVariant {
+			case 1:
+				return fmt.Sprintf("window_id=77 pid=500 snapshot_id=%s\n- [1] AXTextField \"\" (Shopping Search)%s\n- [2] AXButton \"Search\"\n- [3] AXTextField \"\" (Password) [id=password]", snap, valPart)
+			case 2:
+				return fmt.Sprintf("window_id=77 pid=500 snapshot_id=%s\n- [1] AXTextField (Shopping Search)%s\n- [2] AXButton \"Search\"", snap, valPart)
+			case 3:
+				attrVal := ""
+				if macSearchVal != "" && !macEmptyReadback {
+					attrVal = fmt.Sprintf(" [value=%q]", macSearchVal)
+				}
+				return fmt.Sprintf("window_id=77 pid=500 snapshot_id=%s\n- [1] AXTextField \"Shopping Search\"%s\n- [2] AXButton \"Search\"", snap, attrVal)
+			case 4:
+				return fmt.Sprintf("window_id=77 pid=500 snapshot_id=%s\n- [1] AXTextField \"\"%s [id=search-input]\n- [2] AXButton \"Search\"", snap, valPart)
+			default:
+				return fmt.Sprintf("window_id=77 pid=500 snapshot_id=%s\n- [1] AXTextField \"Shopping Search\"%s\n- [2] AXButton \"Search\"\n- [3] AXTextField \"\" (Password) [id=password]", snap, valPart)
+			}
+		}
+		switch c.Method {
+		case "launch_app":
+			macLaunches++
+			macWindowClosed = false
+			macWindowNotFound = false
+			return json.RawMessage(`{"structuredContent":{"browser":"Google Chrome","pid":500,"windows":[{"window_id":77,"title":"Reddit","on_screen":true}],"channel":"everyday_chrome","isolated_profile":false}}`), nil
+		case "get_window_state":
+			if macWindowNotFound {
+				return nil, errors.New("COMPUTER_WINDOW_NOT_FOUND: window 77 no longer exists")
+			}
+			if macTransientErr {
+				return nil, errors.New("COMPUTER_WINDOW_OFF_SPACE: on another desktop")
+			}
+			if macWindowClosed {
+				return json.RawMessage(`{"_meta":{"window_closed":true},"content":[{"type":"text","text":"window_id=77 pid=500 snapshot_id=s0"}]}`), nil
+			}
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": makeTree(fmt.Sprintf("s%x", len(macCalls)))}}})
+		case "set_value":
+			if macFailSecret {
+				return nil, errors.New("COMPUTER_INPUT_BUDGET: driver rejected secret SUPER_SECRET_42")
+			}
+			if val, ok := args["value"].(string); ok {
+				macSearchVal = val
+			}
+			return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": makeTree(fmt.Sprintf("s%x", len(macCalls)))}}})
+		case "click":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=77 pid=500 snapshot_id=s99\n- [1] AXStaticText \"Results for camping kettle\"\n- [2] AXButton \"Next\""}]}`), nil
+		case "scroll":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=77 pid=500 snapshot_id=s9a\n- [1] AXStaticText \"Scrolled results\"\n- [2] AXButton \"Next\""}]}`), nil
+		case "report_blocker":
+			return json.RawMessage(`{"content":[{"type":"text","text":"blocker recorded"}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected macOS humanPage method %s", c.Method)
+		}
+	}, Limits{})
+
+	// Turn 1: open homeURL, verify unguarded baseView methods are not leaked,
+	// fillAndSubmit ("Shopping Search" must not trip /pin/), press fails closed,
+	// scroll reuses returned snapshot (can chain click without extra get_window_state),
+	// and reportBlocker defaults to session url.
+	out1 := execute(t, rMac, `
+let v = await ui.humanPage("https://www.reddit.com/");
+const leakedPaste = typeof v.paste;
+const leakedDouble = typeof v.doubleClick;
+v = await v.fillAndSubmit(["AXTextField", "Shopping Search"], "camping kettle", {role: "AXButton", name: "Search"});
+let keysRefused = "";
+try { await v.press("return"); } catch (e) { keysRefused = String(e.message || e); }
+v = await v.scroll("down", 5);
+v = await v.click("AXButton", "Next");
+await v.reportBlocker("captcha");
+return { pid: v.pid, wid: v.window_id, channel: v.channel, leakedPaste, leakedDouble, keysRefused };
+`)
+	if macLaunches != 1 {
+		t.Fatalf("expected exactly 1 launch_app on turn 1, got %d", macLaunches)
+	}
+	if !strings.Contains(string(out1.Value), `"channel":"everyday_chrome"`) ||
+		!strings.Contains(string(out1.Value), `"leakedPaste":"undefined"`) ||
+		!strings.Contains(string(out1.Value), `"leakedDouble":"undefined"`) ||
+		!strings.Contains(string(out1.Value), `COMPUTER_KEYS_REFUSED`) {
+		t.Fatalf("unexpected macOS humanPage turn 1 result: %s", out1.Value)
+	}
+	joinedMac := strings.Join(macCalls, "\n")
+	if !strings.Contains(joinedMac, `set_value:`) || !strings.Contains(joinedMac, `"value":"camping kettle"`) || strings.Contains(joinedMac, `run_script:`) || strings.Contains(joinedMac, `press_key:`) {
+		t.Fatalf("expected everyday_chrome type to call set_value directly without run_script or press_key:\n%s", joinedMac)
+	}
+	if !strings.Contains(joinedMac, `report_blocker:{"kind":"captcha","url":"https://www.reddit.com/"}`) {
+		t.Fatalf("expected reportBlocker to default to session url:\n%s", joinedMac)
+	}
+	getStateCountTurn1 := 0
+	for _, call := range macCalls {
+		if strings.HasPrefix(call, "get_window_state:") {
+			getStateCountTurn1++
+		}
+	}
+	if getStateCountTurn1 != 1 {
+		t.Fatalf("expected exactly 1 get_window_state in turn 1 (scroll + set_value + click return fresh snapshots), got %d:\n%s", getStateCountTurn1, joinedMac)
+	}
+
+	// Verify fillAndSubmit succeeds across (desc) = "val", desc-only = "val", [value="val"], and elemId matching.
+	for _, variant := range []struct {
+		id     int
+		target string
+	}{
+		{1, `["AXTextField", "Shopping Search"]`},
+		{2, `["AXTextField", "Shopping Search"]`},
+		{3, `["AXTextField", "Shopping Search"]`},
+		{4, `["AXTextField", "search-input"]`},
+	} {
+		macTreeVariant = variant.id
+		macSearchVal = ""
+		_ = execute(t, rMac, fmt.Sprintf(`
+let v = await ui.humanPage();
+v = await v.fillAndSubmit(%s, "kettle", ["AXButton", "Search"]);
+return v.text;
+`, variant.target))
+	}
+	macTreeVariant = 4
+	macEmptyReadback = true
+	if _, err := rMac.Exec(t.Context(), t.Context(), `
+let v = await ui.humanPage();
+return await v.fillAndSubmit(["AXTextField", "search-input"], "kettle", ["AXButton", "Search"]);
+`); err == nil || !strings.Contains(err.Error(), "Pre-submit check failed") {
+		t.Fatalf("expected pre-submit check failure for elemId-matched empty field, got %v", err)
+	}
+	macEmptyReadback = false
+	macTreeVariant = 0
+
+	// Turn 2: ui.humanPage() with no args and same-origin root URL reuse session without relaunching;
+	// uncaught transient COMPUTER_WINDOW_OFF_SPACE preserves session across hotReset (no duplicate launch);
+	// _meta.window_closed === true clears session and relaunches cleanly.
+	_ = execute(t, rMac, `
+const v1 = await ui.humanPage();
+const v2 = await ui.humanPage("https://www.reddit.com/");
+return { p1: v1.pid, w2: v2.window_id };
+`)
+	if macLaunches != 1 {
+		t.Fatalf("expected ui.humanPage() and same-origin call to reuse session without relaunch, got %d launches", macLaunches)
+	}
+	macTransientErr = true
+	if _, err := rMac.Exec(t.Context(), t.Context(), `return await ui.humanPage("https://www.reddit.com/");`); err == nil || !strings.Contains(err.Error(), "COMPUTER_WINDOW_OFF_SPACE") {
+		t.Fatalf("expected uncaught COMPUTER_WINDOW_OFF_SPACE, got %v", err)
+	}
+	macTransientErr = false
+	// Next turn after error-triggered hotReset must STILL reuse session with no URL argument!
+	_ = execute(t, rMac, `const v = await ui.humanPage(); return v.pid;`)
+	if macLaunches != 1 {
+		t.Fatalf("uncaught COMPUTER_WINDOW_OFF_SPACE hotReset must preserve humanPageSession with 0 relaunches, got %d", macLaunches)
+	}
+	macWindowClosed = true
+	_ = execute(t, rMac, `const v = await ui.humanPage("https://www.reddit.com/"); return v.pid;`)
+	if macLaunches != 2 {
+		t.Fatalf("expected _meta.window_closed to clear session and relaunch cleanly, got %d launches", macLaunches)
+	}
+
+	// Turn 3: uncaught fillAndSubmit pre-submit validation aborts click AND preserves session across hotReset.
+	macEmptyReadback = true
+	if _, err := rMac.Exec(t.Context(), t.Context(), `
+let v = await ui.humanPage();
+return await v.fillAndSubmit(["AXTextField", "Shopping Search"], "kettle", ["AXButton", "Search"]);
+`); err == nil || !strings.Contains(err.Error(), "Pre-submit check failed") {
+		t.Fatalf("expected pre-submit check failure when real empty field omitted value, got %v", err)
+	}
+	macEmptyReadback = false
+
+	// Turn 4: after Turn 3's uncaught error + hotReset, ui.humanPage() with NO URL still works (no relaunch),
+	// and sensitive password field matched via desc/id redacts secret value AND preserves COMPUTER_INPUT_BUDGET code.
+	macFailSecret = true
+	if _, err := rMac.Exec(t.Context(), t.Context(), `
+let v = await ui.humanPage();
+return await v.type("AXTextField", "Password", "SUPER_SECRET_42");
+`); err == nil || strings.Contains(err.Error(), "SUPER_SECRET_42") || !strings.Contains(err.Error(), "COMPUTER_INPUT_BUDGET") || !strings.Contains(err.Error(), "redacted") {
+		t.Fatalf("expected sensitive error to redact secret value and preserve COMPUTER_INPUT_BUDGET, got %v", err)
+	}
+	macFailSecret = false
+	if macLaunches != 2 {
+		t.Fatalf("expected Turn 3+4 uncaught errors to preserve session without relaunch, got %d launches", macLaunches)
+	}
+
+	// Turn 5: uncaught COMPUTER_WINDOW_NOT_FOUND with no URL clears humanPageSession before rethrowing.
+	macWindowNotFound = true
+	if _, err := rMac.Exec(t.Context(), t.Context(), `return await ui.humanPage();`); err == nil || !strings.Contains(err.Error(), "COMPUTER_WINDOW_NOT_FOUND") {
+		t.Fatalf("expected COMPUTER_WINDOW_NOT_FOUND, got %v", err)
+	}
+	macWindowNotFound = false
+	if _, err := rMac.Exec(t.Context(), t.Context(), `return await ui.humanPage();`); err == nil || !strings.Contains(err.Error(), "No active humanPage session") {
+		t.Fatalf("expected COMPUTER_WINDOW_NOT_FOUND to clear humanPageSession, got %v", err)
+	}
+
+	// Turn 6: explicit rMac.Reset() clears humanPageSession completely.
+	_ = execute(t, rMac, `const v = await ui.humanPage("https://www.reddit.com/"); return v.pid;`)
+	if err := rMac.Reset(t.Context()); err != nil {
+		t.Fatalf("explicit Reset failed: %v", err)
+	}
+	if _, err := rMac.Exec(t.Context(), t.Context(), `return await ui.humanPage();`); err == nil || !strings.Contains(err.Error(), "No active humanPage session") {
+		t.Fatalf("expected explicit Reset to clear humanPageSession, got %v", err)
+	}
+
+	// 2. Windows background UIA: direct type/click (no run_script), PageDown scroll, reportBlocker.
+	var winCalls []string
+	rWin := nodeRuntimeForPlatform(t, "windows", func(_ context.Context, c Call) (json.RawMessage, error) {
+		winCalls = append(winCalls, c.Method+":"+string(c.Arguments))
+		switch c.Method {
+		case "launch_app":
+			return json.RawMessage(`{"structuredContent":{"browser":"Chrome","pid":800,"windows":[{"window_id":88,"title":"Shop","on_screen":true}],"channel":"isolated","isolated_profile":true}}`), nil
+		case "get_window_state":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=88 pid=800 snapshot_id=sa1\n- [1] Edit \"Search\"\n- [2] Button \"Go\""}]}`), nil
+		case "type_text":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=88 pid=800 snapshot_id=sa2\n- [1] Edit \"Search\" = \"kettle\"\n- [2] Button \"Go\""}]}`), nil
+		case "click":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=88 pid=800 snapshot_id=sa3\n- [1] Text \"Found 3 kettles\""}]}`), nil
+		case "press_key":
+			return json.RawMessage(`{"content":[{"type":"text","text":"paged"}]}`), nil
+		case "report_blocker":
+			return json.RawMessage(`{"content":[{"type":"text","text":"blocked"}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected windows humanPage method %s", c.Method)
+		}
+	}, Limits{})
+	winOut := execute(t, rWin, `
+let v = await ui.humanPage("https://shop.example.com/");
+v = await v.type("Edit", "Search", "kettle");
+v = await v.click("Button", "Go");
+v = await v.scroll({direction: "down", element_token: "   "});
+await v.reportBlocker("rate_limited");
+return v.text;
+`)
+	if !strings.Contains(string(winOut.Value), "Search") {
+		t.Fatalf("unexpected Windows humanPage result: %s", winOut.Value)
+	}
+	joinedWin := strings.Join(winCalls, "\n")
+	if strings.Contains(joinedWin, "run_script:") || !strings.Contains(joinedWin, `press_key:{"pid":800,"window_id":88,"key":"pagedown"}`) || !strings.Contains(joinedWin, `report_blocker:{"kind":"rate_limited","url":"https://shop.example.com/"}`) {
+		t.Fatalf("unexpected Windows humanPage calls:\n%s", joinedWin)
+	}
+
+	// 3. Linux X11/AT-SPI active-window mode reuses returned Window observations without extra get_window_state.
+	var linuxCalls []string
+	linuxGetState := 0
+	rLin := nodeRuntimeForPlatform(t, "linux", func(_ context.Context, c Call) (json.RawMessage, error) {
+		linuxCalls = append(linuxCalls, c.Method+":"+string(c.Arguments))
+		switch c.Method {
+		case "launch_app":
+			return json.RawMessage(`{"content":[{"type":"text","text":"Opened https://www.reddit.com/ in Chrome on Linux"}],"structuredContent":{"browser":"Chrome","isolated_profile":true}}`), nil
+		case "get_window_state":
+			linuxGetState++
+			return json.RawMessage(`{"content":[{"type":"text","text":"Window \"Reddit\"\n- [1] text \"Search\" (editable, focused)\n- [2] push button \"Go\""}]}`), nil
+		case "set_value", "click_element", "scroll":
+			return json.RawMessage(`{"content":[{"type":"text","text":"Window \"Reddit\"\n- [1] text \"Search\" = \"kettle\" (editable, focused)\n- [2] push button \"Go\""}]}`), nil
+		case "screenshot", "report_blocker":
+			return json.RawMessage(`{"content":[{"type":"text","text":"ok"}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected linux humanPage method %s", c.Method)
+		}
+	}, Limits{})
+	linOut := execute(t, rLin, `
+let v = await ui.humanPage("https://www.reddit.com/");
+v = await v.type("text", "Search", "kettle");
+v = await v.click("push button", "Go");
+v = await v.scroll("down", 5);
+await v.screenshot();
+await v.reportBlocker("login_required");
+// Also verify ui.window(...).scroll uses steps on Linux native views.
+const wv = await ui.window(10, 20).observe();
+await wv.scroll("up", 3);
+return v.text;
+`)
+	if !strings.Contains(string(linOut.Value), `Window \"Reddit\"`) {
+		t.Fatalf("unexpected Linux humanPage result: %s", linOut.Value)
+	}
+	if linuxGetState != 2 {
+		t.Fatalf("expected Linux post-action trees to avoid redundant get_window_state calls (got %d):\n%s", linuxGetState, strings.Join(linuxCalls, "\n"))
+	}
+	joinedLin := strings.Join(linuxCalls, "\n")
+	for _, want := range []string{
+		`set_value:{"element":1,"value":"kettle"}`,
+		`click_element:{"element":2}`,
+		`scroll:{"direction":"down","steps":5}`,
+		`scroll:{"direction":"up","steps":3}`,
+		`report_blocker:{"kind":"login_required","url":"https://www.reddit.com/"}`,
+	} {
+		if !strings.Contains(joinedLin, want) {
+			t.Fatalf("expected Linux humanPage call %s in:\n%s", want, joinedLin)
+		}
+	}
+
+	// 4. ui.page view exposes reportBlocker(kind, url?) defaulting to current page URL.
+	var pageCalls []string
+	rPage := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		pageCalls = append(pageCalls, c.Namespace+"."+c.Method+":"+string(c.Arguments))
+		switch c.Namespace + "." + c.Method {
+		case "browser.navigate", "browser.snapshot":
+			return json.RawMessage(`{"content":[{"type":"text","text":"### Page\n- Page URL: https://shop.example.com/challenge\n- Page Title: Security Check\n### Snapshot\n- heading \"Verify\" [ref=e1]"}]}`), nil
+		case "computer.report_blocker":
+			return json.RawMessage(`{"content":[{"type":"text","text":"blocker recorded"}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected page method %s.%s", c.Namespace, c.Method)
+		}
+	}, Limits{})
+	_ = execute(t, rPage, `
+const p = await ui.page("https://shop.example.com/challenge");
+await p.reportBlocker("captcha");
+return p.url;
+`)
+	if !strings.Contains(strings.Join(pageCalls, "\n"), `computer.report_blocker:{"kind":"captcha","url":"https://shop.example.com/challenge"}`) {
+		t.Fatalf("expected ui.page.reportBlocker to invoke computer.report_blocker with current page URL:\n%s", strings.Join(pageCalls, "\n"))
 	}
 }

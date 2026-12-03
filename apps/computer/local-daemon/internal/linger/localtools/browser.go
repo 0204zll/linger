@@ -82,7 +82,7 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 	if requestedURL != "" {
 		if site := siteOf(requestedURL); site != "" {
 			if rec, ok := op.manager.domainRouteRecordFor(op.spec.TenantID, op.spec.OwnerActorID, requestedURL); ok && domainRouteShouldShortCircuitForChannel(rec, chrome != nil) {
-				return nil, fmt.Errorf("COMPUTER_ROUTE_HUMANLIKE: %s is remembered for the zero-CDP humanlike-browse channel; do not use browser tools on this domain. Open its home page directly with ui.computer.launch_app({agent_browser: true, urls: [%q]}): %w", site, homeURLFor(requestedURL), errNotSent)
+				return nil, fmt.Errorf("COMPUTER_ROUTE_HUMANLIKE: %s is remembered for the zero-CDP humanlike-browse channel; do not use browser tools on this domain. Open its home page directly with await ui.humanPage(%q) (or ui.computer.launch_app({agent_browser: true, urls: [%q]})): %w", site, homeURLFor(requestedURL), homeURLFor(requestedURL), errNotSent)
 			}
 		}
 	}
@@ -1232,9 +1232,11 @@ func annotateBotWallForChannel(result json.RawMessage, channel, requestedURL, la
 	}
 	recordURL := resolveBotWallRecordURL(observedURL, requestedURL, lastURL)
 	launchURLsArg := "[homeURL]"
+	homeURLCall := "await ui.humanPage(homeURL)"
 	if recordURL != "" {
 		if home := homeURLFor(recordURL); home != "" {
 			launchURLsArg = fmt.Sprintf("[%q]", home)
+			homeURLCall = fmt.Sprintf("await ui.humanPage(%q)", home)
 		}
 	}
 	meta, _ := reply["_meta"].(map[string]any)
@@ -1246,18 +1248,18 @@ func annotateBotWallForChannel(result json.RawMessage, channel, requestedURL, la
 	var hint string
 	if channel == botWallChannelUserChrome {
 		if observedURL != "" {
-			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge in the user's connected Chrome (%s). Prefer calling ui.computer.report_blocker({kind: \"captcha\", url: %q}) so the user can pass this check in place in their current Chrome tab, or offer to upgrade this domain to the zero-CDP anti-bot browser with ui.computer.launch_app({agent_browser: true, urls: %s}) (which remembers the domain for future visits).", signal.Family, observedURL, observedURL, launchURLsArg)
+			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge in the user's connected Chrome (%s). Prefer calling ui.computer.report_blocker({kind: \"captcha\", url: %q}) so the user can pass this check in place in their current Chrome tab, or offer to upgrade this domain to the zero-CDP anti-bot browser with %s (ui.computer.launch_app({agent_browser: true, urls: %s}), which remembers the domain for future visits).", signal.Family, observedURL, observedURL, homeURLCall, launchURLsArg)
 		} else {
-			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge in the user's connected Chrome. Prefer calling ui.computer.report_blocker({kind: \"captcha\", url}) so the user can pass this check in place in their current Chrome tab, or offer to upgrade this domain to the zero-CDP anti-bot browser with ui.computer.launch_app({agent_browser: true, urls: %s}) (which remembers the domain for future visits).", signal.Family, launchURLsArg)
+			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge in the user's connected Chrome. Prefer calling ui.computer.report_blocker({kind: \"captcha\", url}) so the user can pass this check in place in their current Chrome tab, or offer to upgrade this domain to the zero-CDP anti-bot browser with %s (ui.computer.launch_app({agent_browser: true, urls: %s}), which remembers the domain for future visits).", signal.Family, homeURLCall, launchURLsArg)
 		}
 	} else {
 		switch {
 		case observedURL != "" && recordURL != "":
-			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge on local CDP browser (%s). This domain has been remembered for humanlike-browse; switch to ui.computer.launch_app({agent_browser: true, urls: %s}) or call ui.computer.report_blocker({kind: \"captcha\", url: %q}).", signal.Family, observedURL, launchURLsArg, observedURL)
+			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge on local CDP browser (%s). This domain has been remembered for humanlike-browse; switch to %s (ui.computer.launch_app({agent_browser: true, urls: %s})) or call ui.computer.report_blocker({kind: \"captcha\", url: %q}).", signal.Family, observedURL, homeURLCall, launchURLsArg, observedURL)
 		case observedURL != "":
-			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge on local CDP browser (%s). Switch to humanlike-browse with ui.computer.launch_app({agent_browser: true, urls: %s}) or call ui.computer.report_blocker({kind: \"captcha\", url: %q}).", signal.Family, observedURL, launchURLsArg, observedURL)
+			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge on local CDP browser (%s). Switch to humanlike-browse with %s (ui.computer.launch_app({agent_browser: true, urls: %s})) or call ui.computer.report_blocker({kind: \"captcha\", url: %q}).", signal.Family, observedURL, homeURLCall, launchURLsArg, observedURL)
 		default:
-			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge on local CDP browser. Switch to humanlike-browse with ui.computer.launch_app({agent_browser: true, urls: %s}) or call ui.computer.report_blocker({kind: \"captcha\", url}).", signal.Family, launchURLsArg)
+			hint = fmt.Sprintf("COMPUTER_BOT_WALL: detected %s challenge on local CDP browser. Switch to humanlike-browse with %s (ui.computer.launch_app({agent_browser: true, urls: %s})) or call ui.computer.report_blocker({kind: \"captcha\", url}).", signal.Family, homeURLCall, launchURLsArg)
 		}
 	}
 	reply["content"] = append(content, map[string]any{"type": "text", "text": hint})

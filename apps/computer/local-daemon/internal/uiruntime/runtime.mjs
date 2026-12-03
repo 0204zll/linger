@@ -107,6 +107,51 @@ const bridgeBytecode = compiler.compile(`(() => {
   let linuxBringToFrontMethod = null;
   const viewWireText = new WeakMap();
   const viewParsedInfo = new WeakMap();
+  let humanPageSession = null;
+  const extractOrigin = raw => {
+    const m = /^(https?:\\/\\/[^/?#]+)/i.exec(String(raw || '').trim());
+    return m ? m[1].toLowerCase() : '';
+  };
+  const unquoteRowField = raw => {
+    if (!raw) return '';
+    if (raw.startsWith('"') && raw.endsWith('"')) {
+      try { return JSON.parse(raw); } catch {}
+      return raw.slice(1, -1);
+    }
+    return raw;
+  };
+  const parseScrollArgs = (dirOrOpts = 'down', amt = 5) => {
+    let direction = 'down';
+    let amount = 5;
+    let element_token;
+    if (typeof dirOrOpts === 'number' && Number.isFinite(dirOrOpts)) {
+      direction = dirOrOpts < 0 ? 'up' : 'down';
+      amount = Math.max(1, Math.min(20, Math.round(Math.abs(dirOrOpts) / 100) || 1));
+    } else if (dirOrOpts && typeof dirOrOpts === 'object') {
+      direction = typeof dirOrOpts.direction === 'string' && dirOrOpts.direction.trim()
+        ? dirOrOpts.direction.trim().toLowerCase()
+        : (Number(dirOrOpts.deltaY) < 0 ? 'up' : 'down');
+      amount = Math.max(1, Math.min(20, Math.round(Number(dirOrOpts.amount ?? dirOrOpts.steps ?? (typeof dirOrOpts.deltaY === 'number' ? Math.abs(dirOrOpts.deltaY) / 100 : 5)) || 5)));
+      if (typeof dirOrOpts.element_token === 'string' && dirOrOpts.element_token.trim()) {
+        element_token = dirOrOpts.element_token.trim();
+      }
+    } else {
+      direction = typeof dirOrOpts === 'string' && dirOrOpts.trim() ? dirOrOpts.trim().toLowerCase() : 'down';
+      amount = Math.max(1, Math.min(20, Math.round(Number(amt) || 5)));
+    }
+    return { direction, amount, element_token };
+  };
+  const sensitiveWordRe = /\\b(?:password|passwd|passcode|secret|otp|pin|cvv|token)\\b/i;
+  const isSensitiveField = (role, ...fields) => {
+    const rLow = String(role || '').toLowerCase();
+    if (rLow === 'axsecuretextfield' || rLow === 'password text') return true;
+    for (const f of fields) {
+      const s = String(f || '');
+      if (!s) continue;
+      if (/\\baxsecuretextfield\\b/i.test(s) || sensitiveWordRe.test(s)) return true;
+    }
+    return false;
+  };
   const extractModalWindowId = res => {
     const ids = res?._meta?.modal_window_ids ?? res?.structuredContent?.modal_window_ids;
     if (!Array.isArray(ids)) return 0;
@@ -480,8 +525,9 @@ const bridgeBytecode = compiler.compile(`(() => {
     let elemId = '';
     let focused = false;
     let isDefault = false;
+    let attrValue = '';
     const trimmed = String(tail || '').trim();
-    if (!trimmed.endsWith(']')) return { elemId, focused, isDefault };
+    if (!trimmed.endsWith(']')) return { elemId, focused, isDefault, attrValue };
     // Collect trailing balanced [...] blocks at the end of tail while skipping
     // quoted strings and balanced (...) AXDescription annotations of any depth.
     const blocks = [];
@@ -524,7 +570,7 @@ const bridgeBytecode = compiler.compile(`(() => {
       }
     }
     if (bracketDepth !== 0 || inQuotes || parenDepth !== 0 || blocks.length === 0) {
-      return { elemId, focused, isDefault };
+      return { elemId, focused, isDefault, attrValue };
     }
     const knownKeys = new Set(['id', 'actions', 'help', 'placeholder', 'role_desc', 'subrole', 'focused', 'disabled', 'selected', 'checked', 'expanded', 'bounds', 'frame', 'value', 'class', 'automation_id', 'url', 'title', 'range']);
     const knownFlags = new Set(['focused', 'disabled', 'selected', 'checked', 'expanded', 'default', 'AXDefaultButton']);
@@ -573,6 +619,8 @@ const bridgeBytecode = compiler.compile(`(() => {
           focused = true;
         } else if (tok === 'default' || tok === 'default=true' || tok === 'subrole=AXDefaultButton' || tok === 'AXDefaultButton') {
           isDefault = true;
+        } else if (tok.startsWith('value=')) {
+          attrValue = tok.slice(6).trim();
         } else if (tok.startsWith('id=')) {
           const rawVal = tok.slice(3);
           if (rawVal.startsWith('"') && rawVal.endsWith('"') && rawVal.length >= 2) {
@@ -593,7 +641,29 @@ const bridgeBytecode = compiler.compile(`(() => {
       }
     }
     if (elemId === 'OKButton') isDefault = true;
-    return { elemId, focused, isDefault };
+    return { elemId, focused, isDefault, attrValue };
+  };
+  const parseLinuxNativeRows = linuxText => {
+    const rows = new Map();
+    for (const line of String(linuxText || '').split('\\n')) {
+      const match = /^\\s*(?:-\\s+)?\\[(\\d+)\\]\\*?\\s+([^\\s"=(\\[\\]]+(?:\\s+(?:menu\\s+item|button|box|item|tab|bar|cell|text))?)(?:\\s+("(?:[^"\\\\]|\\\\.)*"))?(?:\\s+=\\s+("(?:[^"\\\\]|\\\\.)*"|[^\\s()\\[\\]]+))?/.exec(line);
+      if (!match) continue;
+      const tail = line.slice(match[0].length);
+      const { elemId, focused: bracketFocused, isDefault, attrValue } = parseTrailingAttrs(tail);
+      let focused = bracketFocused;
+      const trimmedTail = tail.trim();
+      if (!focused && trimmedTail.endsWith(')')) {
+        const openParen = trimmedTail.lastIndexOf('(');
+        if (openParen >= 0) {
+          const states = trimmedTail.slice(openParen + 1, -1).split(',').map(s => s.trim().toLowerCase());
+          if (states.includes('focused')) focused = true;
+        }
+      }
+      const rawVal = match[4] || attrValue || '';
+      const quotedValue = rawVal ? (rawVal.startsWith('"') ? rawVal : stringify(rawVal)) : '';
+      rows.set(match[1], { role: match[2], quotedName: match[3] || '', quotedValue, desc: '', elemId, focused, isDefault, rawLine: line });
+    }
+    return rows;
   };
   const parseWindowView = (cacheKey, result, text, isFullTreeRead = true) => {
     const sc = result && typeof result.structuredContent === 'object' && result.structuredContent ? result.structuredContent : null;
@@ -659,14 +729,14 @@ const bridgeBytecode = compiler.compile(`(() => {
             continue;
           }
         }
-        const match = /^\\s*(?:([-+~])\\s+)?\\[(\\d+)\\]\\*?\\s+([^\\s"=(\\[\\]]+(?:\\s+(?:menu\\s+item|button|box|item|tab|bar|cell|text))?)(?:\\s+("(?:[^"\\\\]|\\\\.)*"))?(?:\\s+=\\s+("(?:[^"\\\\]|\\\\.)*"|[^\\s()\\[\\]]+))?(?:\\s+\\(([^()\\n]*(?:\\([^()\\n]*\\)[^()\\n]*)*)\\))?(?=\\s|$)/.exec(line);
+        const match = /^\\s*(?:([-+~])\\s+)?\\[(\\d+)\\]\\*?\\s+([^\\s"=(\\[\\]]+(?:\\s+(?:menu\\s+item|button|box|item|tab|bar|cell|text))?)(?:\\s+("(?:[^"\\\\]|\\\\.)*"))?(?:\\s+=\\s+("(?:[^"\\\\]|\\\\.)*"|[^\\s()\\[\\]]+))?(?:\\s+\\(([^()\\n]*(?:\\([^()\\n]*\\)[^()\\n]*)*)\\))?(?:\\s+=\\s+("(?:[^"\\\\]|\\\\.)*"|[^\\s()\\[\\]]+))?(?=\\s|$)/.exec(line);
         if (!match) continue;
         if (isDiffView && match[1] === '-') {
           rows.delete(match[2]);
           continue;
         }
-        const { elemId, focused, isDefault } = parseTrailingAttrs(line.slice(match[0].length));
-        const rawVal = match[5] || '';
+        const { elemId, focused, isDefault, attrValue } = parseTrailingAttrs(line.slice(match[0].length));
+        const rawVal = match[5] || match[7] || attrValue || '';
         const quotedValue = rawVal ? (rawVal.startsWith('"') ? rawVal : stringify(rawVal)) : '';
         const normalizedLine = isDiffView ? line.replace(/^(\\s*)[+~]\\s+/, '$1- ') : line;
         rows.set(match[2], { role: match[3], quotedName: match[4] || '', quotedValue, desc: match[6] ? match[6].trim() : '', elemId, focused, isDefault, rawLine: normalizedLine });
@@ -856,6 +926,10 @@ const bridgeBytecode = compiler.compile(`(() => {
           ? buildPageView(result, nextRevision, ui) : await read();
         return Object.freeze({...result, ...next});
       };
+      const reportBlocker = (kind, blockerUrl) => c.report_blocker({
+        kind: String(kind || '').trim(),
+        url: (typeof blockerUrl === 'string' && blockerUrl.trim()) ? blockerUrl.trim() : (pageURL || lastPageURL || ''),
+      });
       return Object.freeze({
         ...(snapshot._meta?.bot_wall ? { _meta: snapshot._meta } : {}),
         text: snapshotText,
@@ -909,6 +983,8 @@ const bridgeBytecode = compiler.compile(`(() => {
             return {target, type, name, value};
           })};
         }),
+        reportBlocker,
+        report_blocker: reportBlocker,
       });
     };
     return Object.freeze({
@@ -1027,6 +1103,262 @@ const bridgeBytecode = compiler.compile(`(() => {
         return view;
       })();
     },
+    async humanPage(homeURL, opts) {
+      const ui = this;
+      let rawURL = homeURL;
+      let optsObj = opts && typeof opts === 'object' ? opts : {};
+      if (rawURL && typeof rawURL === 'object' && !Array.isArray(rawURL) && opts === undefined) {
+        optsObj = rawURL;
+        rawURL = undefined;
+      }
+      const hasURL = typeof rawURL === 'string' && rawURL.trim().length > 0;
+      const trimmedURL = hasURL ? rawURL.trim() : '';
+      const requestedOrigin = hasURL ? extractOrigin(trimmedURL) : '';
+      if (hasURL && !requestedOrigin) {
+        throw new Error('ui.humanPage requires a valid http:// or https:// URL');
+      }
+      const pickWid = sc => {
+        const wins = Array.isArray(sc?.windows) ? sc.windows : [];
+        const pick = wins.find(w => w && w.on_screen !== false && w.is_on_screen !== false && Number(w.window_id) > 0) || wins.find(w => w && Number(w.window_id) > 0);
+        const id = Number(pick?.window_id ?? sc?.window_id);
+        return Number.isSafeInteger(id) && id > 0 ? id : 0;
+      };
+      const normLinuxObs = o => {
+        const out = o && typeof o === 'object' ? {...o} : {};
+        if (out.screenshot === true) { out.include_screenshot = true; delete out.screenshot; }
+        return out;
+      };
+      const parseTypeCall = (a, bArg, cArg) => {
+        if (Array.isArray(a) && a.length === 2 && typeof a[0] === 'string' && cArg === undefined) {
+          if (bArg === undefined) throw new Error('type requires text');
+          return { r: a[0], n: a[1], t: String(bArg) };
+        }
+        if (cArg === undefined && a && typeof a === 'object' && !Array.isArray(a) && typeof a.role === 'string') {
+          const val = bArg !== undefined ? bArg : a.text;
+          if (val === undefined) throw new Error('type requires text');
+          return { r: a.role, n: a.name, t: String(val) };
+        }
+        if (cArg === undefined && (isNumericIndex(a) || isExplicitWindowToken(a))) {
+          if (bArg === undefined) throw new Error('type requires text');
+          return { r: a, n: undefined, t: String(bArg) };
+        }
+        if (cArg === undefined) throw new Error('humanPage.type requires target and text, e.g. v.type("AXTextField", "Search", "query")');
+        return { r: a, n: bArg, t: String(cArg) };
+      };
+      const redactIfSensitive = (err, entry, callerRole, callerName) => {
+        const sensitive = entry
+          ? isSensitiveField(entry.role, unquoteRowField(entry.quotedName || ''), entry.desc, entry.elemId, entry.rawLine, callerRole, callerName)
+          : isSensitiveField(callerRole, callerName);
+        if (!sensitive) throw err;
+        const rawMsg = errorText(err);
+        const codeMatch = /\\b((?:COMPUTER|BROWSER|UI)_[A-Z0-9_]+)\\b/.exec(rawMsg);
+        const prefix = codeMatch ? codeMatch[1] + ': ' : '';
+        throw new Error(prefix + 'Failed to set sensitive field value (value redacted)');
+      };
+      const wrap = (sess, baseView, linRows = null) => {
+        const everyday = isDarwin && sess.channel === 'everyday_chrome';
+        const baseInfo = baseView && typeof baseView === 'object' ? viewParsedInfo.get(baseView) : null;
+        const obs = async o => {
+          const oObj = o && typeof o === 'object' ? o : {};
+          if (sess.linuxActive) {
+            const raw = await c.get_window_state(normLinuxObs(oObj));
+            const txt = textOf(raw);
+            return wrap(sess, {...raw, text: txt}, parseLinuxNativeRows(txt));
+          }
+          return wrap(sess, await ui.window(sess.pid, sess.window_id).observe(oObj));
+        };
+        const wrapLinuxOrObs = async res => {
+          const parts = Array.isArray(res?.content) ? res.content : [];
+          const hasTree = parts.some(p => p && p.type === 'text' && typeof p.text === 'string' && p.text.startsWith('Window "'));
+          if (hasTree) {
+            const txt = textOf(res);
+            return wrap(sess, {...res, text: txt}, parseLinuxNativeRows(txt));
+          }
+          return obs();
+        };
+        const wrapHydratedOrObs = async nextWin => {
+          const info = nextWin && typeof nextWin === 'object' ? viewParsedInfo.get(nextWin) : null;
+          if (info && info.rows && info.rows.size > 0) {
+            return wrap(sess, nextWin);
+          }
+          return obs();
+        };
+        const rowsOf = () => sess.linuxActive ? (linRows || new Map()) : (baseInfo?.rows || new Map());
+        const findEntryForRedaction = (r, n) => {
+          const rows = rowsOf();
+          if (!rows.size) return null;
+          try {
+            const snapId = sess.linuxActive ? 'linux' : ((/\\bsnapshot_id=(s[0-9a-f]+)\\b/.exec(String(baseView?.text || '')) || [])[1] || windowRowCaches.get(sess.pid + ':' + sess.window_id)?.snapshotId || '');
+            if (!snapId) return null;
+            const tok = resolveWindowTarget(snapId, rows, r, n, baseInfo?.unchangedFrom);
+            return rows.get(tok.slice(tok.indexOf(':') + 1)) || null;
+          } catch {
+            return null;
+          }
+        };
+        const setText = async (method, a, bArg, cArg) => {
+          const p = parseTypeCall(a, bArg, cArg);
+          const entry = findEntryForRedaction(p.r, p.n);
+          try {
+            if (sess.linuxActive) {
+              const tok = resolveWindowTarget('linux', rowsOf(), p.r, p.n, undefined);
+              const res = await c.set_value({element: Number(tok.slice(tok.indexOf(':') + 1)), value: p.t});
+              return wrapLinuxOrObs(res);
+            }
+            // On macOS everyday Chrome, c.set_value (baseView.setValue) is directly
+            // permitted in the background, avoiding run_script double-pacing and extra rereads.
+            const targetMethod = everyday ? 'setValue' : method;
+            const nextWin = p.n === undefined ? await baseView[targetMethod](p.r, p.t) : await baseView[targetMethod](p.r, p.n, p.t);
+            return wrap(sess, nextWin);
+          } catch (err) {
+            redactIfSensitive(err, entry, typeof p.r === 'string' ? p.r : '', p.n);
+          }
+        };
+        const click = async (target, name, o) => {
+          if (sess.linuxActive) {
+            if (Array.isArray(target) && target.length === 2 && typeof target[0] === 'number' && typeof target[1] === 'number') {
+              return wrapLinuxOrObs(await c.click({x: Math.round(target[0]), y: Math.round(target[1])}));
+            }
+            if (target && typeof target === 'object' && !Array.isArray(target) && typeof target.x === 'number' && typeof target.y === 'number') {
+              return wrapLinuxOrObs(await c.click({x: Math.round(target.x), y: Math.round(target.y)}));
+            }
+            const tok = (Array.isArray(target) && target.length === 2 && name === undefined)
+              ? resolveWindowTarget('linux', rowsOf(), target[0], target[1], undefined)
+              : (name === undefined && target && typeof target === 'object' && typeof target.role === 'string')
+                ? resolveWindowTarget('linux', rowsOf(), target.role, target.name, undefined)
+                : resolveWindowTarget('linux', rowsOf(), target, name, undefined);
+            return wrapLinuxOrObs(await c.click_element({element: Number(tok.slice(tok.indexOf(':') + 1))}));
+          }
+          if (name === undefined && target && typeof target === 'object' && !Array.isArray(target) && typeof target.role === 'string') {
+            return wrap(sess, o !== undefined ? await baseView.click(target.role, target.name, o) : await baseView.click(target.role, target.name));
+          }
+          return wrap(sess, o !== undefined ? await baseView.click(target, name, o) : (name !== undefined ? await baseView.click(target, name) : await baseView.click(target)));
+        };
+        const scroll = async (d = 'down', amt = 5) => {
+          const { direction, amount, element_token } = parseScrollArgs(d, amt);
+          if (sess.linuxActive) return wrapLinuxOrObs(await c.scroll({direction, steps: amount}));
+          let nextWin;
+          if (platform === 'windows' && !element_token) {
+            nextWin = await baseView.press(direction === 'up' ? 'PageUp' : 'PageDown');
+          } else {
+            const sArgs = {direction, amount};
+            if (element_token) sArgs.element_token = element_token;
+            nextWin = await baseView.scroll(sArgs);
+          }
+          return wrapHydratedOrObs(nextWin);
+        };
+        const press = async (...args) => {
+          if (everyday) throw new Error("COMPUTER_KEYS_REFUSED: the user's everyday Chrome takes no synthetic keys; use v.type(...) or v.click(...) instead.");
+          if (sess.linuxActive) {
+            const first = args[0];
+            const res = (typeof first === 'string' && first.includes('+'))
+              ? await c.hotkey({keys: normalizeDesktopChord(splitKeyCombo(first))})
+              : await c.press_key({key: normalizeDesktopKey(first, false)});
+            return wrapLinuxOrObs(res);
+          }
+          return wrap(sess, await baseView.press(...args));
+        };
+        const hotkey = async (...args) => {
+          if (everyday) throw new Error("COMPUTER_KEYS_REFUSED: the user's everyday Chrome takes no synthetic keys; use v.type(...) or v.click(...) instead.");
+          if (sess.linuxActive) {
+            const rawKeys = args.length === 1 && typeof args[0] === 'string' && args[0].includes('+') ? splitKeyCombo(args[0]) : (Array.isArray(args[0]) ? args[0] : args);
+            return wrapLinuxOrObs(await c.hotkey({keys: normalizeDesktopChord(rawKeys)}));
+          }
+          return wrap(sess, await baseView.hotkey(...args));
+        };
+        const reportBlocker = (kind, blockerUrl) => c.report_blocker({kind: String(kind || '').trim(), url: (typeof blockerUrl === 'string' && blockerUrl.trim()) ? blockerUrl.trim() : sess.url});
+        const fillAndSubmit = async (fieldTarget, value, submitTarget) => {
+          const valStr = String(value ?? '');
+          const isArr = Array.isArray(fieldTarget) && fieldTarget.length === 2;
+          const fRole = isArr ? fieldTarget[0] : (fieldTarget && typeof fieldTarget === 'object' ? fieldTarget.role : '');
+          const fName = isArr ? fieldTarget[1] : (fieldTarget && typeof fieldTarget === 'object' ? fieldTarget.name : '');
+          const afterType = isArr ? await setText('type', fRole, fName, valStr) : await setText('type', fieldTarget, valStr);
+          if (valStr.trim() && !isSensitiveField(fRole, fName)) {
+            const postRows = viewParsedInfo.get(afterType)?.rows;
+            if (postRows && postRows.size > 0) {
+              let row = isNumericIndex(fieldTarget) ? (postRows.get(normalizeWindowIndex(fieldTarget)) || null) : null;
+              if (!row && fRole && fName) {
+                for (const r of postRows.values()) {
+                  if ((r.role === fRole || rolesMatchAlias(fRole, r.role)) && (unquoteRowField(r.quotedName || '') === fName || r.desc === fName || r.elemId === fName)) {
+                    row = r;
+                    break;
+                  }
+                }
+              }
+              if (row && !isSensitiveField(row.role, unquoteRowField(row.quotedName || ''), row.desc, row.elemId, row.rawLine)) {
+                const observedVal = unquoteRowField(row.quotedValue || '');
+                if (observedVal.trim() === '') {
+                  throw new Error('Pre-submit check failed: target input remained empty after typing; aborted submit click.');
+                }
+              }
+            }
+          }
+          return Array.isArray(submitTarget) && submitTarget.length === 2 ? afterType.click(submitTarget[0], submitTarget[1]) : afterType.click(submitTarget);
+        };
+        const hv = Object.freeze({
+          ...(baseView?._meta ? { _meta: baseView._meta } : {}),
+          ...(Array.isArray(baseView?.content) ? { content: baseView.content } : {}),
+          text: typeof baseView?.text === 'string' ? baseView.text : textOf(baseView || {content: []}),
+          pid: sess.pid, window_id: sess.window_id, windowId: sess.window_id,
+          channel: sess.channel, isolated: sess.isolated, url: sess.url,
+          observe: obs,
+          screenshot: o => sess.linuxActive ? c.screenshot(o || {}) : ui.window(sess.pid, sess.window_id).screenshot(),
+          capture: o => sess.linuxActive ? c.screenshot(o || {}) : ui.window(sess.pid, sess.window_id).screenshot(),
+          click,
+          type: (a, bArg, cArg) => setText('type', a, bArg, cArg),
+          setValue: (a, bArg, cArg) => setText('setValue', a, bArg, cArg),
+          scroll, press, hotkey, reportBlocker, report_blocker: reportBlocker, fillAndSubmit, fill_and_submit: fillAndSubmit,
+        });
+        if (baseView && typeof baseView === 'object' && viewWireText.has(baseView)) viewWireText.set(hv, viewWireText.get(baseView));
+        if (sess.linuxActive && linRows) viewParsedInfo.set(hv, { rows: linRows, reindexed: false, linuxNative: true, revision: revisions.computer });
+        else if (baseInfo) viewParsedInfo.set(hv, baseInfo);
+        return hv;
+      };
+      const obsOpts = {};
+      if (typeof optsObj.query === 'string' && optsObj.query.trim()) obsOpts.query = optsObj.query.trim();
+      if (optsObj.screenshot === true) obsOpts.screenshot = true;
+      const openSessionView = async sess => {
+        if (sess.linuxActive) {
+          const raw = await c.get_window_state(normLinuxObs(obsOpts));
+          const txt = textOf(raw);
+          return wrap(sess, {...raw, text: txt}, parseLinuxNativeRows(txt));
+        }
+        return wrap(sess, await ui.window(sess.pid, sess.window_id).observe(obsOpts));
+      };
+      const isRootOrSameURL = !hasURL || trimmedURL === humanPageSession?.url || (requestedOrigin && (trimmedURL.toLowerCase() === requestedOrigin || trimmedURL.toLowerCase() === requestedOrigin + '/'));
+      if (humanPageSession && optsObj.reopen !== true && (!hasURL || (requestedOrigin === humanPageSession.origin && isRootOrSameURL))) {
+        try {
+          const reusedView = await openSessionView(humanPageSession);
+          if (reusedView?._meta?.window_closed === true) {
+            humanPageSession = null;
+            if (!hasURL) throw new Error('The humanPage browser window was closed; open it again with await ui.humanPage("https://...")');
+          } else {
+            return reusedView;
+          }
+        } catch (err) {
+          if (/\\bCOMPUTER_WINDOW_NOT_FOUND\\b/.test(errorText(err))) {
+            humanPageSession = null;
+            if (!hasURL) throw err;
+          } else {
+            throw err;
+          }
+        }
+      }
+      if (!hasURL) throw new Error('No active humanPage session; open one first with await ui.humanPage("https://...")');
+      const launchArgs = { agent_browser: true, urls: [trimmedURL] };
+      if (typeof optsObj.bundle_id === 'string' && optsObj.bundle_id.trim()) launchArgs.bundle_id = optsObj.bundle_id.trim();
+      if (typeof optsObj.name === 'string' && optsObj.name.trim()) launchArgs.name = optsObj.name.trim();
+      const sc = (await c.launch_app(launchArgs))?.structuredContent || {};
+      const pid = Number(sc.pid) || 0;
+      let window_id = pickWid(sc);
+      if (pid > 0 && !(window_id > 0) && platform !== 'linux') window_id = pickWid((await c.list_windows({pid}))?.structuredContent);
+      if (platform !== 'linux' && (!(pid > 0) || !(window_id > 0))) throw new Error('ui.humanPage could not locate the opened browser window from launch_app');
+      humanPageSession = { origin: requestedOrigin, url: trimmedURL, pid, window_id, channel: typeof sc.channel === 'string' ? sc.channel : '', isolated: sc.isolated_profile === true, linuxActive: platform === 'linux' && (!(pid > 0) || !(window_id > 0)) };
+      return openSessionView(humanPageSession);
+    },
+    human_page(homeURL, opts) {
+      return this.humanPage(homeURL, opts);
+    },
     window(pid, window_id) {
       if (!Number.isSafeInteger(pid) || pid <= 0 || !Number.isSafeInteger(window_id) || window_id <= 0)
         throw new Error('A window requires positive numeric process and window identifiers');
@@ -1036,28 +1368,16 @@ const bridgeBytecode = compiler.compile(`(() => {
         const entry = windowRowCaches.get(cacheKey);
         if (entry) entry.deliveredToModel = false;
       };
-      const parseLinuxNativeView = (linuxText) => {
-        const rows = new Map();
-        for (const line of linuxText.split('\\n')) {
-          const match = /^\\s*(?:-\\s+)?\\[(\\d+)\\]\\*?\\s+([^\\s"=(\\[\\]]+(?:\\s+(?:menu\\s+item|button|box|item|tab|bar|cell|text))?)(?:\\s+("(?:[^"\\\\]|\\\\.)*"))?(?:\\s+=\\s+("(?:[^"\\\\]|\\\\.)*"|[^\\s()\\[\\]]+))?/.exec(line);
-          if (!match) continue;
-          const tail = line.slice(match[0].length);
-          const { elemId, focused: bracketFocused, isDefault } = parseTrailingAttrs(tail);
-          let focused = bracketFocused;
-          const trimmedTail = tail.trim();
-          if (!focused && trimmedTail.endsWith(')')) {
-            const openParen = trimmedTail.lastIndexOf('(');
-            if (openParen >= 0) {
-              const states = trimmedTail.slice(openParen + 1, -1).split(',').map(s => s.trim().toLowerCase());
-              if (states.includes('focused')) focused = true;
-            }
-          }
-          const rawVal = match[4] || '';
-          const quotedValue = rawVal ? (rawVal.startsWith('"') ? rawVal : stringify(rawVal)) : '';
-          rows.set(match[1], { role: match[2], quotedName: match[3] || '', quotedValue, desc: '', elemId, focused, isDefault, rawLine: line });
-        }
-        return { snapshotId: 'linux', rows, baselineMismatch: false, reindexed: false, unchangedFrom: new Set(), expandedText: '', priorDelivered: false, linuxNative: true };
-      };
+      const parseLinuxNativeView = (linuxText) => ({
+        snapshotId: 'linux',
+        rows: parseLinuxNativeRows(linuxText),
+        baselineMismatch: false,
+        reindexed: false,
+        unchangedFrom: new Set(),
+        expandedText: '',
+        priorDelivered: false,
+        linuxNative: true,
+      });
       const hydrateView = async (result, revision, fallbackOpts, isFullTreeRead = true, isActionResult = false, fallbackOnReindexed = false) => {
         const parts = Array.isArray(result.content) ? result.content : [];
         let stateIndex = parts.findIndex(part => part && part.type === 'text' && typeof part.text === 'string' && part.text.startsWith(prefix));
@@ -1671,11 +1991,23 @@ const bridgeBytecode = compiler.compile(`(() => {
             }
             return {pid, window_id, keys: normalized};
           }),
+          scroll: (dirOrOpts = 'down', amt = 5) => dispatchWindowCall('scroll', () => {
+            if (dirOrOpts && typeof dirOrOpts === 'object') assertBoundWindowTarget(dirOrOpts);
+            const { direction, amount, element_token } = parseScrollArgs(dirOrOpts, amt);
+            if (parsed.linuxNative) {
+              return {direction, steps: amount};
+            }
+            const args = {pid, window_id, direction, amount};
+            if (element_token) args.element_token = element_token;
+            return args;
+          }),
         });
         viewParsedInfo.set(viewObj, {
           rows: parsed.rows,
           reindexed: Boolean(parsed.reindexed),
           linuxNative: Boolean(parsed.linuxNative),
+          unchangedFrom: parsed.unchangedFrom,
+          revision: activeRevision,
         });
         if (text !== wireText && parsed.priorDelivered === true) {
           viewWireText.set(viewObj, wireText);
@@ -2166,14 +2498,6 @@ const bridgeBytecode = compiler.compile(`(() => {
         }
         return recordAppActionResult(await ui.window(pid, wid).invokeMenu(...args));
       };
-        const unquoteRowField = raw => {
-          if (!raw) return '';
-          if (raw.startsWith('"') && raw.endsWith('"')) {
-            try { return JSON.parse(raw); } catch {}
-            return raw.slice(1, -1);
-          }
-          return raw;
-        };
         const mapToSheetRows = rowMap => {
           const out = [];
           if (!rowMap || typeof rowMap.entries !== 'function') return out;
@@ -2783,6 +3107,9 @@ const bridgeBytecode = compiler.compile(`(() => {
   };
   Object.defineProperty(globalThis, 'console', { value: Object.freeze({ log, info: log, warn: log, error: log, debug: log }) });
   Object.defineProperty(globalThis, '__uiBridge', { value: Object.freeze({
+    restoreHumanSession(text) {
+      try { humanPageSession = parse(text); } catch { humanPageSession = null; }
+    },
     start(fn) {
       if (active || pending.size) throw new Error('UI runtime is busy');
       queue = []; outputs = []; outputSize = 0; consoleBytes = 0; next = 0;
@@ -2806,10 +3133,10 @@ const bridgeBytecode = compiler.compile(`(() => {
     drain() {
       if (failure) {
         lastHelpValue = undefined;
-        return stringify({ type: 'done', error: failure, output: outputs });
+        return stringify({ type: 'done', error: failure, output: outputs, human_session: humanPageSession });
       }
       if (completed) {
-        if (pending.size) return stringify({ type: 'done', error: 'UI calls must be awaited before execution completes' });
+        if (pending.size) return stringify({ type: 'done', error: 'UI calls must be awaited before execution completes', human_session: humanPageSession });
         let resolvedFinal = finalValue;
         if (resolvedFinal && typeof resolvedFinal === 'object' && appHandleLastView.has(resolvedFinal)) {
           const latestView = appHandleLastView.get(resolvedFinal)();
@@ -2840,7 +3167,7 @@ const bridgeBytecode = compiler.compile(`(() => {
         }
         lastHelpValue = undefined;
         active = false;
-        return stringify({ type: 'done', value, output: outputs });
+        return stringify({ type: 'done', value, output: outputs, human_session: humanPageSession });
       }
       if (queue.length) return stringify(queue.shift());
       return '';
@@ -2848,7 +3175,12 @@ const bridgeBytecode = compiler.compile(`(() => {
   }) });
 })()`);
 
-async function initGuest() {
+let persistedHumanSession = null;
+
+async function initGuest(preserveSession = false) {
+  if (!preserveSession) {
+    persistedHumanSession = null;
+  }
   if (guest) {
     try {
       guest.dispose();
@@ -2866,6 +3198,12 @@ async function initGuest() {
     },
   });
   evaluate(bridgeBytecode, Infinity);
+  if (preserveSession && persistedHumanSession) {
+    evaluate(
+      `__uiBridge.restoreHumanSession(${JSON.stringify(JSON.stringify(persistedHumanSession))})`,
+      Infinity,
+    );
+  }
 }
 
 await initGuest();
@@ -2930,6 +3268,10 @@ function pump() {
   if (message.type === "call") waiting = message.id;
   else if (message.type === "done") {
     active = false;
+    if ("human_session" in message) {
+      persistedHumanSession = message.human_session || null;
+      delete message.human_session;
+    }
     if (typeof message.error === "string") {
       message.error = annotateGuestError(message.error);
     }
@@ -2944,7 +3286,7 @@ async function receive(message) {
     if (process.memoryUsage().rss > limits.rssBytes)
       return fail("UI RSS supervision limit exceeded");
     currentCode = "";
-    await initGuest();
+    await initGuest(message.preserve_session === true);
     send({ type: "reset_ok" });
     return;
   }

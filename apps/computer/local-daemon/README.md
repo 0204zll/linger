@@ -971,7 +971,17 @@ calls also include visible named layer-3 floating utility panels such as
 `Adjust Color` while `ui.app()` keeps preferring ordinary layer-0 windows).
 `await ui.page(url)` navigates and returns the observation itself (supporting
 `text`, `url`, `title`, `observe()`, `click`, `type`, `select`, `fill`, and
-`screenshot()`); `await ui.window(pid, window_id).observe(opts?)`
+`screenshot()`); `await ui.humanPage(homeURL, opts?)` provides an isomorphic
+cross-OS zero-CDP entry for watched/signed-in sites (`humanlike-browse` `1.3.0`),
+reusing the opened `{pid, window_id}` session across turns per origin
+(preserving the active session across error-triggered runtime resets unless
+cleared explicitly via `ui_reset` or the window disappears), routing macOS
+everyday Chrome `type`/`setValue` directly through `set_value`, refusing
+synthetic keys on everyday Chrome with `COMPUTER_KEYS_REFUSED`, supporting
+Windows background UIA and Linux active-window `click_element`/`set_value`/`scroll`,
+exposing `reportBlocker(kind, url?)` on both `ui.page` and `ui.humanPage` views,
+and pre-validating non-empty input before submit in `fillAndSubmit(...)`;
+`await ui.window(pid, window_id).observe(opts?)`
 and `await view.observe(opts?)` return the visible text and actions (`text`,
 `observe(opts?)`, `click`, `clickMany`, `type`, `setValue`, `paste`, `press`,
 `hotkey`, and `screenshot()`), while `ui.window(pid, window_id).screenshot()`
@@ -1593,7 +1603,7 @@ Chromium, or Firefox on Linux — suited for unattended/Xvfb displays) and route
 subsequent inputs through the shared pacing, burst breather, budget (`120`/task,
 `600`/day), site-lock, address-bar bot-wall circuit breaker, and
 `report_blocker` (60-minute domain cooldown) guardrails. The
-`humanlike-browse` built-in Skill (`1.2.2`) documents this cross-platform route.
+`humanlike-browse` built-in Skill (`1.3.0`) documents this cross-platform route.
 
 `ui_exec` exposes a concise OS-scoped tool description and lazily injects the
 full OS- and surface-scoped playbook (`ui_guide`) once on the first `ui_exec`
