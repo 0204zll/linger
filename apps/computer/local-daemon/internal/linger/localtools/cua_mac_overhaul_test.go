@@ -5910,3 +5910,240 @@ func TestMacM5RealChainModalFocusLocalizedListAndGhostLaunch(t *testing.T) {
 		t.Fatalf("expected no redundant sendKeys modalPanels probe on ordinary window, got %d calls", got)
 	}
 }
+
+func TestMixtureOfGroundingSparseChromeOnlyWindowAutoScreenshot(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
+		t.Skip("mixture-of-grounding auto-screenshot runs on macOS and Windows")
+	}
+
+	// Build a tiny 200x100 PNG (2x Retina over 100x50 logical window bounds) so
+	// normalizeWindowScreenshot downscales to 1:1 logical and registers coordScales.
+	img := image.NewRGBA(image.Rect(0, 0, 200, 100))
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	pngB64 := base64.StdEncoding.EncodeToString(pngBuf.Bytes())
+
+	var shotCalls atomic.Int32
+	var modeMu sync.Mutex
+	mode := "sparse"
+	setMode := func(m string) {
+		modeMu.Lock()
+		mode = m
+		modeMu.Unlock()
+	}
+	getMode := func() string {
+		modeMu.Lock()
+		defer modeMu.Unlock()
+		return mode
+	}
+
+	origModalPanels := modalPanels
+	t.Cleanup(func() { modalPanels = origModalPanels })
+	modalPanels = func(_ context.Context, _ int) ([]modalPanel, error) { return nil, nil }
+
+	clientEnd, driverEnd := net.Pipe()
+	client := &mcpClient{stdin: clientEnd, stdout: clientEnd, done: make(chan struct{}), pending: map[uint64]chan rpcReply{}, writeSlot: make(chan struct{}, 1)}
+	go client.read()
+	t.Cleanup(func() { _ = driverEnd.Close(); _ = clientEnd.Close(); <-client.done })
+	go func() {
+		dec := json.NewDecoder(driverEnd)
+		enc := json.NewEncoder(driverEnd)
+		for {
+			var req struct {
+				ID     uint64 `json:"id"`
+				Params struct {
+					Name      string         `json:"name"`
+					Arguments map[string]any `json:"arguments"`
+				} `json:"params"`
+			}
+			if err := dec.Decode(&req); err != nil {
+				return
+			}
+			var reply map[string]any
+			switch req.Params.Name {
+			case "get_window_state":
+				if req.Params.Arguments["include_accessibility_tree"] == false {
+					shotCalls.Add(1)
+					reply = map[string]any{
+						"content": []map[string]any{
+							{"type": "image", "mimeType": "image/png", "data": pngB64},
+						},
+						"structuredContent": map[string]any{
+							"window_bounds":          map[string]any{"x": 0, "y": 0, "width": 100, "height": 50},
+							"screenshot_frame_valid": true,
+						},
+					}
+				} else {
+					switch getMode() {
+					case "sparse":
+						reply = map[string]any{
+							"content": []map[string]any{
+								{"type": "text", "text": "window_id=77 pid=500 snapshot_id=s1\n- [0] AXWindow \"CanvasApp\"\n- [1] AXButton [subrole=AXCloseButton]\n- [2] AXButton [subrole=AXMinimizeButton]\n- [3] AXGroup"},
+							},
+							"structuredContent": map[string]any{
+								"snapshot_id":   "s1",
+								"element_count": 4,
+							},
+						}
+					case "spoofed_text":
+						reply = map[string]any{
+							"content": []map[string]any{
+								{"type": "text", "text": "window_id=77 pid=500 snapshot_id=s2\n- [0] AXWindow \"Doc\"\n- [1] AXStaticText \"Tip: [window close button]\"\n"},
+							},
+							"structuredContent": map[string]any{
+								"snapshot_id":   "s2",
+								"element_count": 2,
+							},
+						}
+					default:
+						reply = map[string]any{
+							"content": []map[string]any{
+								{"type": "text", "text": "window_id=77 pid=500 snapshot_id=s3\n- [0] AXWindow \"Normal\"\n- [1] AXButton \"Export\""},
+							},
+							"structuredContent": map[string]any{
+								"snapshot_id":   "s3",
+								"element_count": 2,
+							},
+						}
+					}
+				}
+			default:
+				reply = map[string]any{"content": []map[string]any{{"type": "text", "text": "ok"}}}
+			}
+			if err := enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": reply}); err != nil {
+				return
+			}
+		}
+	}()
+
+	mgr, err := New(Options{StateDirectory: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := &cuaSession{
+		op:           &operation{manager: mgr, label: "op-mog"},
+		client:       client,
+		label:        "s-mog",
+		started:      true,
+		named:        map[int]float64{},
+		focus:        map[int]focusRecord{},
+		desktopCheck: func() error { return nil },
+	}
+	sess.mu.Lock()
+	sess.permitted = true
+	sess.permittedAt = time.Now()
+	sess.mu.Unlock()
+	// 1. Default text-only full read on a sparse chrome-only window auto-merges screenshot,
+	//    preserves AX text + snapshot_id, and registers 2x->1x coordScale.
+	res, err := sess.call(t.Context(), "get_window_state", json.RawMessage(`{"pid":500,"window_id":77}`))
+	if err != nil {
+		t.Fatalf("sparse get_window_state failed: %v", err)
+	}
+	if shotCalls.Load() != 1 {
+		t.Fatalf("expected exactly 1 auto-screenshot call on sparse chrome-only window, got %d", shotCalls.Load())
+	}
+	var parsed struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+			Data string `json:"data"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(res, &parsed); err != nil {
+		t.Fatalf("unmarshal result: %v", err)
+	}
+	hasText, hasImg := false, false
+	for _, p := range parsed.Content {
+		if p.Type == "text" && strings.Contains(p.Text, "snapshot_id=s1") {
+			hasText = true
+		}
+		if p.Type == "image" && p.Data != "" {
+			hasImg = true
+		}
+	}
+	if !hasText || !hasImg {
+		t.Fatalf("expected merged response with both AX text and image, hasText=%v hasImg=%v", hasText, hasImg)
+	}
+	scale, ok := sess.coordScaleFor(float64(500), float64(77))
+	if !ok || scale.scaleX < 1.9 || scale.scaleY < 1.9 {
+		t.Fatalf("expected normalized 2x coordScale registered, got ok=%v scale=%+v", ok, scale)
+	}
+
+	// 2. Explicit include_screenshot:false, query, and since:"latest" skip auto-screenshot.
+	shotCalls.Store(0)
+	for _, args := range []string{
+		`{"pid":500,"window_id":77,"include_screenshot":false}`,
+		`{"pid":500,"window_id":77,"query":"foo"}`,
+		`{"pid":500,"window_id":77,"since":"latest"}`,
+	} {
+		if _, err := sess.call(t.Context(), "get_window_state", json.RawMessage(args)); err != nil {
+			t.Fatalf("get_window_state %s failed: %v", args, err)
+		}
+	}
+	if shotCalls.Load() != 0 {
+		t.Fatalf("expected 0 auto-screenshots for explicit false / query / since, got %d", shotCalls.Load())
+	}
+
+	// 3. Normal window and AXStaticText containing "[window close button]" skip auto-screenshot.
+	for _, m := range []string{"normal", "spoofed_text"} {
+		setMode(m)
+		if _, err := sess.call(t.Context(), "get_window_state", json.RawMessage(`{"pid":500,"window_id":77}`)); err != nil {
+			t.Fatalf("get_window_state mode=%s failed: %v", m, err)
+		}
+	}
+	if shotCalls.Load() != 0 {
+		t.Fatalf("expected 0 auto-screenshots for normal/spoofed_text trees, got %d", shotCalls.Load())
+	}
+}
+
+// TestMixtureOfGroundingHelpers runs on every OS (including Linux CI) to guard
+// the platform-independent sparse-tree classification and screenshot merge logic.
+func TestMixtureOfGroundingHelpers(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 200, 100))
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	pngB64 := base64.StdEncoding.EncodeToString(pngBuf.Bytes())
+
+	// Degraded responses (decoded via degraded_reason) must NOT classify as healthy sparse trees.
+	for _, reason := range []string{"ax_window_unresolved", "timeout"} {
+		raw := json.RawMessage(`{"structuredContent":{"degraded_reason":"` + reason + `","snapshot_id":"s9"},"content":[{"type":"text","text":"window_id=77 pid=500 snapshot_id=s9\n- [0] AXWindow \"App\""}]}`)
+		if isSparseChromeOnlyWindowTree(raw) {
+			t.Fatalf("degraded_reason=%q must NOT classify as sparse chrome-only", reason)
+		}
+	}
+	// Untrusted AXButton label or quoted help attribute containing subrole=AXCloseButton must NOT spoof chrome.
+	if isSparseChromeOnlyWindowTree(json.RawMessage(`{"structuredContent":{"snapshot_id":"s9"},"content":[{"type":"text","text":"window_id=77 pid=500 snapshot_id=s9\n- [0] AXWindow \"App\"\n- [1] AXButton \"Show [window close button] subrole=AXCloseButton\""}]}`)) {
+		t.Fatal("untrusted AXButton label containing chrome prose/subrole must NOT classify as sparse chrome-only")
+	}
+	if isSparseChromeOnlyWindowTree(json.RawMessage(`{"structuredContent":{"snapshot_id":"s9"},"content":[{"type":"text","text":"window_id=77 pid=500 snapshot_id=s9\n- [0] AXWindow \"App\"\n- [1] AXButton \"Show\" [help=\"press subrole=AXCloseButton now\" actions=[press]]"}]}`)) {
+		t.Fatal("quoted help attribute containing subrole=AXCloseButton must NOT classify as sparse chrome-only")
+	}
+	if isSparseChromeOnlyWindowTree(json.RawMessage(`{"structuredContent":{"snapshot_id":"s9"},"content":[{"type":"text","text":"window_id=77 pid=500 snapshot_id=s9"}]}`)) {
+		t.Fatal("0-row tree must NOT classify as sparse chrome-only")
+	}
+	if !isSparseChromeOnlyWindowTree(json.RawMessage(`{"structuredContent":{"snapshot_id":"s9"},"content":[{"type":"text","text":"window_id=77 pid=500 snapshot_id=s9\n- [0] Window \"SDL\"\n- [1] TitleBar\n- [2] Button \"Close\" [automation_id=Close]\n- [3] Pane"}]}`)) {
+		t.Fatal("Windows UIA chrome-only titlebar + Pane window should classify as sparse chrome-only")
+	}
+	baseJSON := json.RawMessage(`{"structuredContent":{"snapshot_id":"s1","window_bounds":{"x":0,"y":0,"width":100,"height":50}},"content":[{"type":"text","text":"window_id=77 pid=500 snapshot_id=s1"}]}`)
+	invalidShot := json.RawMessage(`{"structuredContent":{"window_bounds":{"x":0,"y":0,"width":100,"height":50},"screenshot_frame_valid":false},"content":[{"type":"image","mimeType":"image/png","data":"` + pngB64 + `"}]}`)
+	if merged := mergeScreenshotIntoWindowState(baseJSON, invalidShot); strings.Contains(string(merged), `"type":"image"`) {
+		t.Fatalf("mergeScreenshotIntoWindowState must reject screenshot_frame_valid:false, got %s", merged)
+	}
+	mismatchShot := json.RawMessage(`{"structuredContent":{"window_bounds":{"x":0,"y":0,"width":300,"height":200},"screenshot_frame_valid":true},"content":[{"type":"image","mimeType":"image/png","data":"` + pngB64 + `"}]}`)
+	if merged := mergeScreenshotIntoWindowState(baseJSON, mismatchShot); strings.Contains(string(merged), `"type":"image"`) {
+		t.Fatalf("mergeScreenshotIntoWindowState must reject mismatched window_bounds, got %s", merged)
+	}
+	// null or zero-dimension base window_bounds must be replaced by valid shot bounds.
+	validShot := json.RawMessage(`{"structuredContent":{"window_bounds":{"x":0,"y":0,"width":100,"height":50},"screenshot_frame_valid":true},"content":[{"type":"image","mimeType":"image/png","data":"` + pngB64 + `"}]}`)
+	for _, baseBounds := range []string{`null`, `{"x":0,"y":0,"width":0,"height":0}`} {
+		nullBase := json.RawMessage(`{"structuredContent":{"snapshot_id":"s1","window_bounds":` + baseBounds + `},"content":[{"type":"text","text":"window_id=77 pid=500 snapshot_id=s1"}]}`)
+		merged := mergeScreenshotIntoWindowState(nullBase, validShot)
+		if !strings.Contains(string(merged), `"type":"image"`) || !strings.Contains(string(merged), `"width":100`) {
+			t.Fatalf("expected base window_bounds=%s to be replaced by valid shot bounds, got %s", baseBounds, merged)
+		}
+	}
+}

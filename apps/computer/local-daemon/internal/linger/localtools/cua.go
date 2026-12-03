@@ -14,6 +14,7 @@ import (
 	"math"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -2602,6 +2603,33 @@ func (c *cuaSession) rereadWindow(ctx context.Context, name string, arguments ma
 			} else if check.Structured.Degraded == "" {
 				c.setWindowAXUnresolved(arguments["window_id"], false)
 			}
+		}
+	}
+	// Mixture-of-Grounding: when a default text-only full window read returns a
+	// live snapshot with zero non-chrome content controls (such as a custom-drawn
+	// canvas, OpenGL/Metal viewport, or image/PDF surface), attach a single
+	// screenshot in the same call so the model does not burn an extra turn.
+	if err == nil && textRead && name == "get_window_state" &&
+		(runtime.GOOS == "darwin" || runtime.GOOS == "windows") &&
+		arguments["window_id"] != nil && arguments["since"] == nil &&
+		arguments["query"] == nil && arguments["max_depth"] == nil &&
+		arguments["display_only"] != true &&
+		!c.isWindowOtherSpace(arguments["window_id"]) &&
+		!c.isWindowOffscreen(arguments["window_id"]) &&
+		isSparseChromeOnlyWindowTree(result) {
+		maxEl, hasMaxEl := asFloat64(arguments["max_elements"])
+		if hasMaxEl && maxEl > 0 && maxEl < 500 {
+			return result, err
+		}
+		shotArgs := map[string]any{
+			"pid":                        arguments["pid"],
+			"window_id":                  arguments["window_id"],
+			"session":                    arguments["session"],
+			"include_accessibility_tree": false,
+			"include_screenshot":         true,
+		}
+		if shot, shotErr := c.client.request(ctx, "tools/call", map[string]any{"name": name, "arguments": shotArgs}); shotErr == nil && !failed(shot) {
+			result = mergeScreenshotIntoWindowState(result, shot)
 		}
 	}
 	return result, err
@@ -5533,6 +5561,261 @@ func isEmptyWindowStateResult(result json.RawMessage) bool {
 		}
 	}
 	return false
+}
+
+var sparseWindowChromeRoles = map[string]bool{
+	"AXWindow":           true,
+	"Window":             true,
+	"AXTitleBar":         true,
+	"TitleBar":           true,
+	"MenuBar":            true,
+	"AXCloseButton":      true,
+	"AXMinimizeButton":   true,
+	"AXZoomButton":       true,
+	"AXFullScreenButton": true,
+	"AXToolbar":          true,
+	"AXGroup":            true,
+	"AXScrollArea":       true,
+	"AXSplitGroup":       true,
+	"Pane":               true,
+	"Group":              true,
+	"Custom":             true,
+}
+
+var sparseRowRe = regexp.MustCompile(`^\s*(?:-\s+)?\[(\d+)\]\*?\s+([^\s"=(\[\]]+)`)
+
+// splitAttrsOutsideQuotes splits an attribute block on ASCII whitespace while
+// keeping quoted strings and nested [...] groups intact so untrusted quoted
+// prose (such as help="... subrole=AXCloseButton ...") never emits bare tokens.
+func splitAttrsOutsideQuotes(attrBlock string) []string {
+	var tokens []string
+	inQuotes := false
+	escaped := false
+	bracketDepth := 0
+	start := -1
+	for i := 0; i < len(attrBlock); i++ {
+		ch := attrBlock[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if inQuotes {
+			if ch == '\\' {
+				escaped = true
+			} else if ch == '"' {
+				inQuotes = false
+			}
+			continue
+		}
+		if ch == '"' {
+			if start < 0 {
+				start = i
+			}
+			inQuotes = true
+			continue
+		}
+		if ch == '[' {
+			if start < 0 {
+				start = i
+			}
+			bracketDepth++
+			continue
+		}
+		if ch == ']' && bracketDepth > 0 {
+			bracketDepth--
+			continue
+		}
+		if bracketDepth == 0 && (ch == ' ' || ch == '\t') {
+			if start >= 0 {
+				tokens = append(tokens, attrBlock[start:i])
+				start = -1
+			}
+			continue
+		}
+		if start < 0 {
+			start = i
+		}
+	}
+	if start >= 0 {
+		tokens = append(tokens, attrBlock[start:])
+	}
+	return tokens
+}
+
+// hasTrailingChromeAttr checks only the trailing [...] attribute block at the
+// end of tail (never inside quoted accessible names or quoted attribute values)
+// for known OS window-chrome subroles or Windows titlebar automation IDs.
+func hasTrailingChromeAttr(role, tail string) bool {
+	attrBlock := extractTrailingBracketAttrs(tail)
+	if attrBlock == "" {
+		return false
+	}
+	for _, tok := range splitAttrsOutsideQuotes(attrBlock) {
+		switch role {
+		case "AXButton":
+			switch tok {
+			case "subrole=AXCloseButton", "subrole=AXMinimizeButton", "subrole=AXZoomButton", "subrole=AXFullScreenButton":
+				return true
+			}
+		case "Button", "MenuItem":
+			switch tok {
+			case "automation_id=Minimize", "automation_id=Maximize", "automation_id=Restore", "automation_id=Close", "automation_id=MenuBar", "automation_id=SystemMenuBar":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isSparseChromeOnlyWindowTree reports whether a non-degraded, text-only
+// get_window_state response has a live snapshot_id and at least one parsed row
+// but zero non-chrome content controls (typical of custom-drawn canvases, 3D
+// viewports, and image viewers).
+func isSparseChromeOnlyWindowTree(result json.RawMessage) bool {
+	var parsed struct {
+		IsError    bool `json:"isError"`
+		Structured struct {
+			Degraded     string             `json:"degraded_reason"`
+			SnapshotID   string             `json:"snapshot_id"`
+			WindowBounds *cuaWindowBounds   `json:"window_bounds"`
+			Elements     []cuaElementRecord `json:"elements"`
+		} `json:"structuredContent"`
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(result, &parsed) != nil || parsed.IsError || parsed.Structured.Degraded != "" {
+		return false
+	}
+	hasSnapshot := parsed.Structured.SnapshotID != ""
+	var textParts []string
+	for _, part := range parsed.Content {
+		if part.Type == "image" {
+			return false
+		}
+		if part.Type == "text" {
+			if strings.Contains(part.Text, "snapshot_id=") {
+				hasSnapshot = true
+			}
+			textParts = append(textParts, part.Text)
+		}
+	}
+	if !hasSnapshot {
+		return false
+	}
+	chromeIDs := detectMacChromeButtons(parsed.Structured.WindowBounds, parsed.Structured.Elements)
+	rowCount := 0
+	for _, text := range textParts {
+		for _, line := range strings.Split(text, "\n") {
+			m := sparseRowRe.FindStringSubmatch(line)
+			if len(m) < 3 {
+				continue
+			}
+			rowCount++
+			idx, err := strconv.Atoi(m[1])
+			if err == nil && chromeIDs[idx] != "" {
+				continue
+			}
+			role := m[2]
+			if sparseWindowChromeRoles[role] {
+				continue
+			}
+			if hasTrailingChromeAttr(role, line[len(m[0]):]) {
+				continue
+			}
+			return false
+		}
+	}
+	return rowCount > 0
+}
+
+// mergeScreenshotIntoWindowState appends valid image parts from shotResult into
+// textResult while preserving textResult's AX tree and snapshot_id, skipping
+// invalid frames or mismatched window bounds so normalizeWindowScreenshot and
+// detectMacChromeButtons never receive corrupted geometry.
+func mergeScreenshotIntoWindowState(textResult, shotResult json.RawMessage) json.RawMessage {
+	var base map[string]json.RawMessage
+	var shot map[string]json.RawMessage
+	if json.Unmarshal(textResult, &base) != nil || json.Unmarshal(shotResult, &shot) != nil {
+		return textResult
+	}
+	var shotMeta struct {
+		WindowBounds         *cuaWindowBounds `json:"window_bounds"`
+		ScreenshotFrameValid *bool            `json:"screenshot_frame_valid"`
+	}
+	if len(shot["structuredContent"]) == 0 || json.Unmarshal(shot["structuredContent"], &shotMeta) != nil {
+		return textResult
+	}
+	if shotMeta.ScreenshotFrameValid != nil && !*shotMeta.ScreenshotFrameValid {
+		return textResult
+	}
+	if shotMeta.WindowBounds == nil || shotMeta.WindowBounds.Width <= 0 || shotMeta.WindowBounds.Height <= 0 {
+		return textResult
+	}
+	var baseSC map[string]json.RawMessage
+	if len(base["structuredContent"]) > 0 {
+		_ = json.Unmarshal(base["structuredContent"], &baseSC)
+	}
+	if baseSC == nil {
+		baseSC = map[string]json.RawMessage{}
+	}
+	hasValidBaseWB := false
+	if existingWB, ok := baseSC["window_bounds"]; ok && len(existingWB) > 0 {
+		var baseWB cuaWindowBounds
+		if json.Unmarshal(existingWB, &baseWB) == nil && baseWB.Width > 0 && baseWB.Height > 0 {
+			hasValidBaseWB = true
+			if math.Abs(baseWB.Width-shotMeta.WindowBounds.Width) > 1 ||
+				math.Abs(baseWB.Height-shotMeta.WindowBounds.Height) > 1 ||
+				math.Abs(baseWB.X-shotMeta.WindowBounds.X) > 1 ||
+				math.Abs(baseWB.Y-shotMeta.WindowBounds.Y) > 1 {
+				return textResult
+			}
+		}
+	}
+	var shotParts []json.RawMessage
+	if json.Unmarshal(shot["content"], &shotParts) != nil {
+		return textResult
+	}
+	var images []json.RawMessage
+	for _, part := range shotParts {
+		var kind struct {
+			Type string `json:"type"`
+			Data string `json:"data"`
+		}
+		if json.Unmarshal(part, &kind) == nil && kind.Type == "image" && kind.Data != "" {
+			images = append(images, part)
+		}
+	}
+	if len(images) == 0 {
+		return textResult
+	}
+	var baseParts []json.RawMessage
+	_ = json.Unmarshal(base["content"], &baseParts)
+	baseParts = append(baseParts, images...)
+	if encodedContent, err := json.Marshal(baseParts); err == nil {
+		base["content"] = encodedContent
+	} else {
+		return textResult
+	}
+	var shotSC map[string]json.RawMessage
+	if json.Unmarshal(shot["structuredContent"], &shotSC) == nil {
+		if !hasValidBaseWB {
+			if wb, ok := shotSC["window_bounds"]; ok && len(wb) > 0 {
+				baseSC["window_bounds"] = wb
+			}
+		}
+		if valid, ok := shotSC["screenshot_frame_valid"]; ok && len(valid) > 0 {
+			baseSC["screenshot_frame_valid"] = valid
+		}
+		if encodedSC, err := json.Marshal(baseSC); err == nil {
+			base["structuredContent"] = encodedSC
+		}
+	}
+	if encoded, err := json.Marshal(base); err == nil {
+		return encoded
+	}
+	return textResult
 }
 
 // withWindowClosed attaches structured _meta.window_closed=true metadata so

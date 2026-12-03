@@ -5235,3 +5235,254 @@ return await v.type("e2", "San");
 	}
 	waitMode = "ok"
 }
+
+func TestWaitForAcrossPageWindowAppAndHumanPage(t *testing.T) {
+	// 1. ui.page: immediate 0-poll match, multi-poll {gone:true} & {role,name,enabled:true},
+	//    bot_wall immediate abort, timeout, and invalid matcher rejection.
+	pagePolls := 0
+	pageBotWall := false
+	snapWith := func(body string, botWall bool) json.RawMessage {
+		txt := "### Page\n- Page URL: https://app.example.com/job\n- Page Title: Job\n### Snapshot\n```yaml\n" + body + "\n```"
+		m := map[string]any{"content": []map[string]string{{"type": "text", "text": txt}}}
+		if botWall {
+			m["_meta"] = map[string]any{"bot_wall": map[string]any{"detected": true, "kind": "captcha"}}
+		}
+		b, _ := json.Marshal(m)
+		return b
+	}
+	rPage := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Namespace + "." + c.Method {
+		case "browser.navigate":
+			return json.RawMessage(`{"content":[{"type":"text","text":"ok"}]}`), nil
+		case "browser.snapshot":
+			pagePolls++
+			if pageBotWall {
+				return snapWith(`- heading "Verify human" [ref=e1]`, true), nil
+			}
+			switch {
+			case pagePolls <= 2:
+				return snapWith(`- status "Loading..." [ref=e1]
+- button "Submit" [disabled] [ref=e2]`, false), nil
+			case pagePolls == 3:
+				return snapWith(`- status "Ready" [ref=e1]
+- button "Submit" [disabled] [ref=e2]`, false), nil
+			default:
+				return snapWith(`- status "Ready" [ref=e1]
+- button "Submit" [ref=e2]`, false), nil
+			}
+		default:
+			return nil, fmt.Errorf("unexpected method %s.%s", c.Namespace, c.Method)
+		}
+	}, Limits{})
+
+	outPage := execute(t, rPage, `
+let v = await ui.page("https://app.example.com/job");
+// Immediate match on current view (0 extra polls):
+const imm = await v.waitFor("Loading...", { timeoutMs: 1000, intervalMs: 50 });
+return { immHasLoading: imm.text.includes("Loading...") };
+`)
+	if pagePolls != 1 || !strings.Contains(string(outPage.Value), `"immHasLoading":true`) {
+		t.Fatalf("expected 0 extra polls on immediate match (pagePolls=%d): %s", pagePolls, outPage.Value)
+	}
+
+	outPage2 := execute(t, rPage, `
+let v = await ui.page();
+// Wait until "Loading..." disappears:
+v = await v.waitFor({ text: "Loading...", gone: true }, { timeoutMs: 2000, intervalMs: 50 });
+const readySeen = v.text.includes("Ready");
+// Wait until Submit button becomes enabled:
+v = await v.waitFor({ role: "button", name: "Submit", enabled: true }, { timeoutMs: 2000, intervalMs: 50 });
+// Invalid matcher rejects immediately:
+let badErr = "";
+try { await v.waitFor(""); } catch (e) { badErr = String(e.message || e); }
+// Timeout throws clear error:
+let timeoutErr = "";
+try { await v.waitFor("Never Appears", { timeoutMs: 150, intervalMs: 50 }); } catch (e) { timeoutErr = String(e.message || e); }
+return { readySeen, hasEnabledSubmit: v.text.includes('button "Submit" [ref=e2]'), badErr, timeoutErr };
+`)
+	if !strings.Contains(string(outPage2.Value), `"readySeen":true`) ||
+		!strings.Contains(string(outPage2.Value), `"hasEnabledSubmit":true`) ||
+		!strings.Contains(string(outPage2.Value), `waitFor requires`) ||
+		!strings.Contains(string(outPage2.Value), `waitFor timed out`) {
+		t.Fatalf("unexpected page waitFor result: %s", outPage2.Value)
+	}
+	pageBotWall = true
+	if _, err := rPage.Exec(t.Context(), t.Context(), `
+const v = await ui.page();
+return await v.waitFor("Done", { timeoutMs: 1000, intervalMs: 50 });
+`); err == nil || !strings.Contains(err.Error(), "COMPUTER_BOT_WALL") {
+		t.Fatalf("expected bot_wall to abort page waitFor immediately, got %v", err)
+	}
+	pageBotWall = false
+
+	// Ambiguous duplicate controls: waitFor(["button", "Save"]) matches and {gone: true} does NOT false-positive.
+	rAmb := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		return snapWith(`- button "Save" [ref=e1]
+- button "Save" [ref=e2]`, false), nil
+	}, Limits{})
+	outAmb := execute(t, rAmb, `
+const v = await ui.page();
+const matched = await v.waitFor(["button", "Save"], { timeoutMs: 300, intervalMs: 50 });
+let goneErr = "";
+try { await matched.waitFor({ role: "button", name: "Save", gone: true }, { timeoutMs: 120, intervalMs: 50 }); } catch (e) { goneErr = String(e.message || e); }
+return { hasSave: matched.text.includes('button "Save"'), goneErr };
+`)
+	if !strings.Contains(string(outAmb.Value), `"hasSave":true`) || !strings.Contains(string(outAmb.Value), `waitFor timed out`) {
+		t.Fatalf("ambiguous controls waitFor failed: %s", outAmb.Value)
+	}
+
+	// Sleep budget abuse guard: even inside try/catch while(true), sleep overflow sets failure
+	// immediately and terminates cleanly without recursing or overflowing the stack.
+	rSleepCap := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		return snapWith(`- status "Busy" [ref=e1]`, false), nil
+	}, Limits{MaxCalls: 100})
+	if _, err := rSleepCap.Exec(t.Context(), t.Context(), `
+const v = await ui.page();
+// Numeric waitFor(ms) delay works cleanly within budget:
+const afterDelay = await v.waitFor(50);
+if (!afterDelay.text.includes("Busy")) throw new Error("numeric waitFor failed");
+while (true) {
+  try {
+    const cur = await ui.page();
+    await cur.waitFor("Never", { timeoutMs: 150, intervalMs: 50 });
+    break;
+  } catch {}
+}
+`); err == nil || !strings.Contains(err.Error(), "UI sleep budget exceeded") {
+		t.Fatalf("expected try/catch waitFor loop to terminate cleanly with UI sleep budget exceeded, got %v", err)
+	}
+
+	// 2. ui.app + ui.window: polls until target appears (sending include_screenshot:false on intermediate polls),
+	//    attaches screenshot:true on final read, rejects stale view waitFor, handles diff-mode gone:true
+	//    without false-positive, rejects invalid target with 0 RPCs, and aborts immediately on window_closed.
+	appPolls := 0
+	appClosed := false
+	gotFinalShot := false
+	var intermediateShots int
+	var diffMode bool
+	rDesktop := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		var args map[string]any
+		_ = json.Unmarshal(c.Arguments, &args)
+		switch c.Method {
+		case "list_windows":
+			return json.RawMessage(`{"structuredContent":{"windows":[{"pid":910,"window_id":61,"app_name":"Slicer","title":"Plate 1","is_on_screen":true}]}}`), nil
+		case "get_window_state":
+			if appClosed {
+				return json.RawMessage(`{"_meta":{"window_closed":true},"content":[{"type":"text","text":"window_id=61 pid=910 snapshot_id=s99"}]}`), nil
+			}
+			appPolls++
+			if diffMode {
+				if args["since"] == "latest" {
+					// Diff omits unchanged [1] "Slicing 40%" and attaches a daemon note part.
+					return json.RawMessage(`{"content":[{"type":"text","text":"window_id=61 pid=910 snapshot_id=s2 since=s1 since_status=diff\n~ [2] AXStaticText \"00:06\""},{"type":"text","text":"This app has an open dialog: window_id 99."}]}`), nil
+				}
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=61 pid=910 snapshot_id=s1\n- [1] AXStaticText \"Slicing 40%\"\n- [2] AXStaticText \"00:05\""},{"type":"text","text":"This app has an open dialog: window_id 99."}]}`), nil
+			}
+			if args["include_screenshot"] == true {
+				gotFinalShot = true
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=61 pid=910 snapshot_id=s4\n- [1] AXButton \"Print plate\"\n- [2] AXStaticText \"Export complete\""},{"type":"image","image_id":"final-shot"}]}`), nil
+			}
+			if args["include_screenshot"] != false {
+				intermediateShots++
+			}
+			if appPolls <= 2 {
+				return json.RawMessage(fmt.Sprintf(`{"content":[{"type":"text","text":"window_id=61 pid=910 snapshot_id=s%x\n- [1] AXStaticText \"Slicing 40%%\""}]}`+"\n", appPolls)), nil
+			}
+			return json.RawMessage(fmt.Sprintf(`{"content":[{"type":"text","text":"window_id=61 pid=910 snapshot_id=s%x\n- [1] AXButton \"Print plate\"\n- [2] AXStaticText \"Export complete\""}]}`+"\n", appPolls)), nil
+		default:
+			return nil, fmt.Errorf("unexpected desktop method %s", c.Method)
+		}
+	}, Limits{})
+
+	outApp := execute(t, rDesktop, `
+const app = await ui.app("Slicer");
+// Invalid target must fail before dispatching observe RPCs:
+let badAppErr = "";
+try { await app.waitFor(""); } catch (e) { badAppErr = String(e.message || e); }
+let v = await app.waitFor("Export complete", { timeoutMs: 2000, intervalMs: 50, screenshot: true });
+const hasBtn = await v.waitFor(["AXButton", "Print plate"], { timeoutMs: 500, intervalMs: 50 });
+// Stale view check: after a newer observe, calling waitFor on old v must fail with expired error:
+const v2 = await ui.window(910, 61).observe();
+let staleErr = "";
+try { await v.waitFor("Export complete"); } catch (e) { staleErr = String(e.message || e); }
+return { badAppErr, staleErr, hasImage: Array.isArray(v.content) && v.content.some(p => p.type === "image"), hasPrint: hasBtn.text.includes("Print plate"), v2Ok: v2.text.includes("Export") };
+`)
+	if !gotFinalShot || intermediateShots != 1 || // only the explicit v2 observe() omitted include_screenshot:false
+		!strings.Contains(string(outApp.Value), `"hasImage":true`) ||
+		!strings.Contains(string(outApp.Value), `"hasPrint":true`) ||
+		!strings.Contains(string(outApp.Value), `waitFor requires`) ||
+		!strings.Contains(string(outApp.Value), `Window observation expired`) {
+		t.Fatalf("unexpected desktop app.waitFor result: %s (gotFinalShot=%v intermediateShots=%d)", outApp.Value, gotFinalShot, intermediateShots)
+	}
+
+	// Diff-mode + daemon notesSuffix regression: Turn 1 delivers Slicing 40% + daemon note to model;
+	// Turn 2 auto-diff observe omits unchanged [1], yet waitFor({text: "Slicing", gone: true}) must
+	// inspect fullText and NOT false-positive, AND waitFor("open dialog") matches appended notesSuffix!
+	diffMode = true
+	_ = execute(t, rDesktop, `return await ui.window(910, 61).observe();`)
+	outDiff := execute(t, rDesktop, `
+const vDiff = await ui.window(910, 61).observe();
+const noteMatched = await vDiff.waitFor("open dialog", { timeoutMs: 120, intervalMs: 50 });
+let diffGoneErr = "";
+try { await noteMatched.waitFor({ text: "Slicing", gone: true }, { timeoutMs: 120, intervalMs: 50 }); } catch (e) { diffGoneErr = String(e.message || e); }
+return { diffGoneErr, noteOk: noteMatched.text.includes("open dialog") };
+`)
+	if !strings.Contains(string(outDiff.Value), `waitFor timed out`) || !strings.Contains(string(outDiff.Value), `"noteOk":true`) {
+		t.Fatalf("diff-mode/notesSuffix waitFor failed: %s", outDiff.Value)
+	}
+	diffMode = false
+
+	appClosed = true
+	if _, err := rDesktop.Exec(t.Context(), t.Context(), `
+return await ui.window(910, 61).waitFor("Done", { timeoutMs: 1000, intervalMs: 50 });
+`); err == nil || !strings.Contains(err.Error(), "COMPUTER_WINDOW_NOT_FOUND") {
+		t.Fatalf("expected window_closed to abort waitFor immediately, got %v", err)
+	}
+
+	// 3. Linux AT-SPI (focused, disabled) state is parsed so waitFor({enabled:true}) waits until enabled.
+	linPolls := 0
+	rLinWait := nodeRuntimeForPlatform(t, "linux", func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Method {
+		case "get_window_state":
+			linPolls++
+			if linPolls == 1 {
+				return json.RawMessage(`{"content":[{"type":"text","text":"Window \"Dialog\"\n- [1] push button \"Submit\" (focused, disabled)"}]}`), nil
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"Window \"Dialog\"\n- [1] push button \"Submit\" (focused)"}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected linux waitFor method %s", c.Method)
+		}
+	}, Limits{})
+	outLin := execute(t, rLinWait, `
+const v = await ui.window(10, 20).waitFor({ role: "push button", name: "Submit", enabled: true }, { timeoutMs: 2000, intervalMs: 50 });
+return { enabled: !v.text.includes("disabled") };
+`)
+	if linPolls < 2 || !strings.Contains(string(outLin.Value), `"enabled":true`) {
+		t.Fatalf("expected Linux (focused, disabled) waitFor to poll until enabled (polls=%d): %s", linPolls, outLin.Value)
+	}
+
+	// 3. ui.humanPage: predicate waitFor works cleanly across polls.
+	hpPolls := 0
+	rHP := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Method {
+		case "launch_app":
+			return json.RawMessage(`{"structuredContent":{"browser":"Google Chrome","pid":505,"windows":[{"window_id":78,"title":"Feed","on_screen":true}],"channel":"everyday_chrome","isolated_profile":false}}`), nil
+		case "get_window_state":
+			hpPolls++
+			if hpPolls == 1 {
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=78 pid=505 snapshot_id=s1\n- [1] AXStaticText \"Loading feed\""}]}`), nil
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=78 pid=505 snapshot_id=s2\n- [1] AXStaticText \"Feed Loaded\""}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected humanPage method %s", c.Method)
+		}
+	}, Limits{})
+	outHP := execute(t, rHP, `
+let v = await ui.humanPage("https://example.com/");
+v = await v.waitFor(cur => cur.text.includes("Feed Loaded"), { timeoutMs: 2000, intervalMs: 50 });
+return { loaded: v.text.includes("Feed Loaded") };
+`)
+	if !strings.Contains(string(outHP.Value), `"loaded":true`) || hpPolls < 2 {
+		t.Fatalf("unexpected humanPage waitFor result: %s (polls=%d)", outHP.Value, hpPolls)
+	}
+}

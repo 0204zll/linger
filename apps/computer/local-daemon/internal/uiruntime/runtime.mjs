@@ -33,8 +33,19 @@ let guest = null;
 const drain = compiler.compile("__uiBridge.drain()");
 let execution = 0,
   waiting = 0,
+  sleepTimer = null,
+  sleepCount = 0,
+  sleepTotalMs = 0,
   active = false,
   dead = false;
+const MAX_EXEC_SLEEPS = 30;
+const MAX_EXEC_SLEEP_MS = 16000;
+function clearSleepTimer() {
+  if (sleepTimer) {
+    clearTimeout(sleepTimer);
+    sleepTimer = null;
+  }
+}
 function send(message) {
   const text = JSON.stringify(message);
   if (Buffer.byteLength(text) >= limits.maxProtocolBytes)
@@ -44,6 +55,7 @@ function send(message) {
 function fail(message) {
   if (dead) return;
   dead = true;
+  clearSleepTimer();
   try {
     send({ type: "fatal", error: message.slice(0, 4096) });
   } finally {
@@ -76,6 +88,9 @@ function evaluate(source, budgetMs = limits.pumpMs) {
 const bridgeBytecode = compiler.compile(`(() => {
   'use strict';
   const stringify = JSON.stringify, parse = JSON.parse;
+  const dateNow = Date.now;
+  const arrayShift = Array.prototype.shift;
+  const arrayPush = Array.prototype.push;
   const pending = new Map();
   let queue = [], outputs = [], outputSize = 0, next = 0;
   let active = false, completed = false, finalValue = undefined, lastHelpValue = undefined, failure = '', epoch = 0;
@@ -212,6 +227,27 @@ const bridgeBytecode = compiler.compile(`(() => {
     const match = /^- Page Title:[ \\t]*([^\\r\\n]+)/m.exec(text);
     return match ? match[1].trim() : '';
   };
+  let sleepSeq = 0;
+  let execSleepCount = 0;
+  let execSleepTotalMs = 0;
+  const maxExecSleeps = 30;
+  const maxExecSleepMs = 16000;
+  const sleepMs = (owner, ms) => {
+    if (owner !== epoch || !active || completed) return Promise.reject(new Error('UI execution is not active'));
+    const clamped = Math.max(10, Math.min(2000, Math.round(Number(ms) || 200)));
+    if (execSleepCount + 1 > maxExecSleeps || execSleepTotalMs + clamped > maxExecSleepMs) {
+      failure = 'UI sleep budget exceeded';
+      // Return a never-settling promise so a guest try/catch loop cannot spin
+      // synchronously past failure; drain() immediately terminates the run.
+      return new Promise(() => {});
+    }
+    execSleepCount += 1;
+    execSleepTotalMs += clamped;
+    const id = -(++sleepSeq);
+    const promise = new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
+    arrayPush.call(queue, { type: 'sleep', id, ms: clamped });
+    return promise;
+  };
   const call = (owner, namespace, method, args) => {
     if (owner !== epoch || !active || completed) return Promise.reject(new Error('UI execution is not active'));
     // Serialize before taking an ID: a thrown argument must not leave a gap
@@ -225,7 +261,7 @@ const bridgeBytecode = compiler.compile(`(() => {
     if ((namespace === 'browser' && !(method === 'take_screenshot' && !argumentsValue?.expectedObservation)) || (namespace === 'computer' && !(method === 'get_window_state' && argumentsValue?.include_accessibility_tree === false))) ++revisions[namespace];
     const id = next;
     const promise = new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
-    queue.push({ type: 'call', id, namespace, method, arguments: argumentsValue });
+    arrayPush.call(queue, { type: 'call', id, namespace, method, arguments: argumentsValue });
     return promise;
   };
   const namespace = (owner, name) => new Proxy(Object.create(null), {
@@ -528,9 +564,10 @@ const bridgeBytecode = compiler.compile(`(() => {
     let elemId = '';
     let focused = false;
     let isDefault = false;
+    let disabled = false;
     let attrValue = '';
     const trimmed = String(tail || '').trim();
-    if (!trimmed.endsWith(']')) return { elemId, focused, isDefault, attrValue };
+    if (!trimmed.endsWith(']')) return { elemId, focused, isDefault, disabled, attrValue };
     // Collect trailing balanced [...] blocks at the end of tail while skipping
     // quoted strings and balanced (...) AXDescription annotations of any depth.
     const blocks = [];
@@ -573,7 +610,7 @@ const bridgeBytecode = compiler.compile(`(() => {
       }
     }
     if (bracketDepth !== 0 || inQuotes || parenDepth !== 0 || blocks.length === 0) {
-      return { elemId, focused, isDefault, attrValue };
+      return { elemId, focused, isDefault, disabled, attrValue };
     }
     const knownKeys = new Set(['id', 'actions', 'help', 'placeholder', 'role_desc', 'subrole', 'focused', 'disabled', 'selected', 'checked', 'expanded', 'bounds', 'frame', 'value', 'class', 'automation_id', 'url', 'title', 'range']);
     const knownFlags = new Set(['focused', 'disabled', 'selected', 'checked', 'expanded', 'default', 'AXDefaultButton']);
@@ -620,6 +657,8 @@ const bridgeBytecode = compiler.compile(`(() => {
         const tok = tokens[idx];
         if (tok === 'focused' || tok === 'focused=true') {
           focused = true;
+        } else if (tok === 'disabled' || tok === 'disabled=true') {
+          disabled = true;
         } else if (tok === 'default' || tok === 'default=true' || tok === 'subrole=AXDefaultButton' || tok === 'AXDefaultButton') {
           isDefault = true;
         } else if (tok.startsWith('value=')) {
@@ -644,7 +683,7 @@ const bridgeBytecode = compiler.compile(`(() => {
       }
     }
     if (elemId === 'OKButton') isDefault = true;
-    return { elemId, focused, isDefault, attrValue };
+    return { elemId, focused, isDefault, disabled, attrValue };
   };
   const parseLinuxNativeRows = linuxText => {
     const rows = new Map();
@@ -652,19 +691,21 @@ const bridgeBytecode = compiler.compile(`(() => {
       const match = /^\\s*(?:-\\s+)?\\[(\\d+)\\]\\*?\\s+([^\\s"=(\\[\\]]+(?:\\s+(?:menu\\s+item|button|box|item|tab|bar|cell|text))?)(?:\\s+("(?:[^"\\\\]|\\\\.)*"))?(?:\\s+=\\s+("(?:[^"\\\\]|\\\\.)*"|[^\\s()\\[\\]]+))?/.exec(line);
       if (!match) continue;
       const tail = line.slice(match[0].length);
-      const { elemId, focused: bracketFocused, isDefault, attrValue } = parseTrailingAttrs(tail);
+      const { elemId, focused: bracketFocused, isDefault, disabled: bracketDisabled, attrValue } = parseTrailingAttrs(tail);
       let focused = bracketFocused;
+      let disabled = bracketDisabled;
       const trimmedTail = tail.trim();
-      if (!focused && trimmedTail.endsWith(')')) {
+      if (trimmedTail.endsWith(')')) {
         const openParen = trimmedTail.lastIndexOf('(');
         if (openParen >= 0) {
           const states = trimmedTail.slice(openParen + 1, -1).split(',').map(s => s.trim().toLowerCase());
           if (states.includes('focused')) focused = true;
+          if (states.includes('disabled')) disabled = true;
         }
       }
       const rawVal = match[4] || attrValue || '';
       const quotedValue = rawVal ? (rawVal.startsWith('"') ? rawVal : stringify(rawVal)) : '';
-      rows.set(match[1], { role: match[2], quotedName: match[3] || '', quotedValue, desc: '', elemId, focused, isDefault, rawLine: line });
+      rows.set(match[1], { role: match[2], quotedName: match[3] || '', quotedValue, desc: '', elemId, focused, isDefault, disabled, rawLine: line });
     }
     return rows;
   };
@@ -738,11 +779,11 @@ const bridgeBytecode = compiler.compile(`(() => {
           rows.delete(match[2]);
           continue;
         }
-        const { elemId, focused, isDefault, attrValue } = parseTrailingAttrs(line.slice(match[0].length));
+        const { elemId, focused, isDefault, disabled, attrValue } = parseTrailingAttrs(line.slice(match[0].length));
         const rawVal = match[5] || match[7] || attrValue || '';
         const quotedValue = rawVal ? (rawVal.startsWith('"') ? rawVal : stringify(rawVal)) : '';
         const normalizedLine = isDiffView ? line.replace(/^(\\s*)[+~]\\s+/, '$1- ') : line;
-        rows.set(match[2], { role: match[3], quotedName: match[4] || '', quotedValue, desc: match[6] ? match[6].trim() : '', elemId, focused, isDefault, rawLine: normalizedLine });
+        rows.set(match[2], { role: match[3], quotedName: match[4] || '', quotedValue, desc: match[6] ? match[6].trim() : '', elemId, focused, isDefault, disabled, rawLine: normalizedLine });
       }
       if (!isDiff && !reindexed && isFullTreeRead && rows.size > 0) {
         nextFullText = text;
@@ -768,7 +809,7 @@ const bridgeBytecode = compiler.compile(`(() => {
       const deliveredToModel = Boolean(isNoChange && baselineDelivered);
       windowRowCaches.set(cacheKey, { snapshotId, rows: new Map(rows), deliveredToModel, canDeliverComplete, deliveryText, unchangedFrom: new Set(unchangedFrom), fullText: nextFullText, headerLine: nextHeaderLine });
     }
-    return { snapshotId, rows, baselineMismatch: false, reindexed, unchangedFrom, expandedText, priorDelivered: prevDelivered };
+    return { snapshotId, rows, baselineMismatch: false, reindexed, unchangedFrom, expandedText, fullText: nextFullText, priorDelivered: prevDelivered };
   };
   const resolveWindowTarget = (snapshotId, rows, targetOrRole, name, unchangedFrom) => {
     if (!snapshotId) throw new Error("Window snapshot_id unavailable; observe again (if this window has no accessibility tree, click logical screenshot coordinates with v.click({x, y}) or send keys with v.press('escape')/'return').");
@@ -916,6 +957,197 @@ const bridgeBytecode = compiler.compile(`(() => {
         return normalized;
       throw new Error('Ref ' + normalized + ' is not in the current snapshot; observe again or copy a ref from v.text.');
     };
+    const pageViewInlineRows = new WeakMap();
+    const parseWaitForTarget = targetOrPredicate => {
+      if (typeof targetOrPredicate === 'number' && Number.isFinite(targetOrPredicate) && targetOrPredicate > 0) {
+        return { mode: 'delay', delayMs: Math.max(50, Math.min(5000, Math.round(targetOrPredicate))), fn: null, textNeedle: '', roleWanted: '', nameWanted: undefined, gone: false, requireEnabled: false, desc: targetOrPredicate + 'ms' };
+      }
+      if (typeof targetOrPredicate === 'function') {
+        return { mode: 'fn', fn: targetOrPredicate, textNeedle: '', roleWanted: '', nameWanted: undefined, gone: false, requireEnabled: false, desc: 'predicate' };
+      }
+      if (typeof targetOrPredicate === 'string' && targetOrPredicate.trim()) {
+        return { mode: 'text', fn: null, textNeedle: targetOrPredicate.trim().toLowerCase(), roleWanted: '', nameWanted: undefined, gone: false, requireEnabled: false, desc: stringify(targetOrPredicate.trim()) };
+      }
+      if (Array.isArray(targetOrPredicate) && targetOrPredicate.length === 2 && typeof targetOrPredicate[0] === 'string' && targetOrPredicate[0].trim()) {
+        return { mode: 'control', fn: null, textNeedle: '', roleWanted: targetOrPredicate[0].trim(), nameWanted: targetOrPredicate[1], gone: false, requireEnabled: false, desc: stringify(targetOrPredicate) };
+      }
+      if (targetOrPredicate && typeof targetOrPredicate === 'object' && !Array.isArray(targetOrPredicate)) {
+        const hasText = typeof targetOrPredicate.text === 'string' && targetOrPredicate.text.trim().length > 0;
+        const hasRole = typeof targetOrPredicate.role === 'string' && targetOrPredicate.role.trim().length > 0;
+        if (!hasText && !hasRole) {
+          throw new Error('waitFor object target requires non-empty text and/or role');
+        }
+        return {
+          mode: 'obj',
+          fn: null,
+          textNeedle: hasText ? targetOrPredicate.text.trim().toLowerCase() : '',
+          roleWanted: hasRole ? targetOrPredicate.role.trim() : '',
+          nameWanted: hasRole ? targetOrPredicate.name : undefined,
+          gone: targetOrPredicate.gone === true,
+          requireEnabled: targetOrPredicate.enabled === true,
+          desc: stringify(targetOrPredicate),
+        };
+      }
+      throw new Error('waitFor requires a non-empty string, [role, name], {text/role/name/gone/enabled}, or predicate function');
+    };
+    const runWaitFor = async (initialView, observeFn, targetOrPredicate, opts, surfaceKind, ui, checkInitialRev) => {
+      const spec = parseWaitForTarget(targetOrPredicate);
+      if (checkInitialRev) checkInitialRev();
+      const optsObj = opts && typeof opts === 'object' ? opts : {};
+      const timeoutMs = Math.max(100, Math.min(15000, Math.round(Number(optsObj.timeoutMs ?? optsObj.timeout ?? 8000) || 8000)));
+      const intervalMs = Math.max(50, Math.min(2000, Math.round(Number(optsObj.intervalMs ?? optsObj.interval ?? 400) || 400)));
+      const wantShot = optsObj.screenshot === true;
+      const matchPageLines = (text, inlineRows, role, name, needEnabled) => {
+        const rLow = role.toLowerCase();
+        const wantQuoted = name !== undefined ? stringify(name) : '';
+        const scan = lines => {
+          for (const line of lines) {
+            const parsed = parsePageLineAttrs(line);
+            if (!parsed || parsed.role !== rLow) continue;
+            if (needEnabled && (parsed.attrs.includes('disabled') || parsed.attrs.includes('disabled=true'))) continue;
+            if (name === undefined) return true;
+            let row = String(line || '').trim();
+            if (row.startsWith("- '")) {
+              const quoted = /^- '((?:[^']|'')*)'(?=:|$)/.exec(row);
+              if (quoted) row = '- ' + quoted[1].replace(/''/g, "'") + row.slice(quoted[0].length);
+            }
+            if (row.startsWith('- ' + role + ' ' + wantQuoted + ' ') || row.startsWith('- ' + rLow + ' ' + wantQuoted + ' ')) return true;
+            if (name === '' && (row.startsWith('- ' + role + ' [') || row.startsWith('- ' + rLow + ' ['))) return true;
+            const colon = row.indexOf(': ');
+            if (colon >= 0) {
+              const label = row.slice(colon + 2).trim();
+              if (label === name || label === wantQuoted) return true;
+            }
+          }
+          return false;
+        };
+        return scan(extractSnapshotLines(text)) || (Array.isArray(inlineRows) && scan(inlineRows));
+      };
+      const hasControlInView = (view, role, name, needEnabled) => {
+        if (surfaceKind === 'page') {
+          const text = String(view?.text || '');
+          const inlineRows = pageViewInlineRows.get(view);
+          if (name === undefined) {
+            return matchPageLines(text, inlineRows, role, undefined, needEnabled);
+          }
+          try {
+            const synth = { content: [{ type: 'text', text }], _meta: inlineRows ? { inlineGenericRows: inlineRows } : {} };
+            const ref = ui.ref(synth, role, name);
+            if (!needEnabled) return true;
+            const meta = findPageRefMetaFromText(text, inlineRows, ref);
+            return !(meta && meta.isDisabled);
+          } catch (err) {
+            if (/^Several controls match /.test(errorText(err))) {
+              return !needEnabled || matchPageLines(text, inlineRows, role, name, true);
+            }
+            return false;
+          }
+        }
+        const info = view && typeof view === 'object' ? viewParsedInfo.get(view) : null;
+        const rows = info?.rows;
+        if (!rows || !rows.size) return false;
+        if (name === undefined) {
+          for (const r of rows.values()) {
+            if (r.role === role || rolesMatchAlias(role, r.role)) {
+              if (needEnabled && r.disabled) continue;
+              return true;
+            }
+          }
+          return false;
+        }
+        try {
+          const tok = resolveWindowTarget('wait', rows, role, name, info.unchangedFrom);
+          if (!needEnabled) return true;
+          const entry = rows.get(tok.slice(tok.indexOf(':') + 1));
+          return !(entry && entry.disabled);
+        } catch (err) {
+          if (/^Several controls match /.test(errorText(err))) {
+            if (!needEnabled) return true;
+            const wanted = stringify(name);
+            for (const r of rows.values()) {
+              if (!(r.role === role || rolesMatchAlias(role, r.role))) continue;
+              if (r.disabled) continue;
+              if (r.quotedName === wanted || r.desc === name || r.elemId === name || r.quotedValue === wanted) return true;
+            }
+          }
+          return false;
+        }
+      };
+      const assertNotAborted = view => {
+        if (view?._meta?.bot_wall?.detected) {
+          throw new Error('COMPUTER_BOT_WALL: waitFor aborted because a bot wall or challenge appeared.');
+        }
+        if (view?._meta?.window_closed === true) {
+          throw new Error('COMPUTER_WINDOW_NOT_FOUND: waitFor aborted because the target window closed.');
+        }
+      };
+      const textForMatch = view => {
+        if (surfaceKind === 'desktop') {
+          const info = view && typeof view === 'object' ? viewParsedInfo.get(view) : null;
+          if (info && typeof info.fullText === 'string' && info.fullText) return info.fullText;
+        }
+        return String(view?.text || '');
+      };
+      const checkMatch = view => {
+        assertNotAborted(view);
+        if (spec.mode === 'fn') return Boolean(spec.fn(view));
+        if (spec.mode === 'text') return textForMatch(view).toLowerCase().includes(spec.textNeedle);
+        if (spec.mode === 'control') return hasControlInView(view, spec.roleWanted, spec.nameWanted, false);
+        let ok = true;
+        if (spec.textNeedle) ok = ok && textForMatch(view).toLowerCase().includes(spec.textNeedle);
+        if (spec.roleWanted) ok = ok && hasControlInView(view, spec.roleWanted, spec.nameWanted, spec.requireEnabled);
+        return spec.gone ? !ok : ok;
+      };
+      const finalizeMatch = async (view, isInitial) => {
+        if (isInitial && checkInitialRev) checkInitialRev();
+        if (wantShot) {
+          if (surfaceKind === 'desktop' && !(Array.isArray(view?.content) && view.content.some(p => p && p.type === 'image'))) {
+            const shotView = await observeFn({ full: true, screenshot: true });
+            assertNotAborted(shotView);
+            return shotView;
+          }
+          if (surfaceKind === 'page') {
+            const shot = await b.take_screenshot({ type: 'jpeg' });
+            const shotImages = Array.isArray(shot?.content) ? shot.content.filter(p => p && p.type === 'image') : [];
+            if (shotImages.length > 0) {
+              const baseParts = Array.isArray(view?.content) ? view.content : [{ type: 'text', text: view.text }];
+              return Object.freeze({ ...view, content: [...baseParts, ...shotImages] });
+            }
+          }
+        }
+        return view;
+      };
+      const startedAt = dateNow();
+      const deadline = startedAt + timeoutMs;
+      const maxPolls = 25;
+      let current = initialView;
+      if (spec.mode === 'delay') {
+        assertNotAborted(current);
+        let remainingDelay = spec.delayMs;
+        while (remainingDelay > 0) {
+          const step = Math.min(2000, remainingDelay);
+          await sleepMs(owner, step);
+          remainingDelay -= step;
+        }
+        current = surfaceKind === 'desktop'
+          ? await observeFn({ full: true, screenshot: wantShot })
+          : await observeFn();
+        assertNotAborted(current);
+        return surfaceKind === 'desktop' ? current : finalizeMatch(current, false);
+      }
+      if (checkMatch(current)) return finalizeMatch(current, true);
+      for (let poll = 0; poll < maxPolls; poll++) {
+        const remaining = deadline - dateNow();
+        if (remaining <= 0) break;
+        await sleepMs(owner, Math.min(intervalMs, remaining));
+        current = surfaceKind === 'desktop'
+          ? await observeFn({ full: true, screenshot: false })
+          : await observeFn();
+        if (checkMatch(current)) return finalizeMatch(current, false);
+      }
+      const preview = textForMatch(current).replace(/\\s+/g, ' ').slice(0, 200);
+      throw new Error('waitFor timed out after ' + (dateNow() - startedAt) + 'ms waiting for ' + spec.desc + (preview ? '; last view: ' + preview : ''));
+    };
     const buildPageView = (snapshot, revision, ui) => {
       const read = async () => {
         const pending = b.snapshot({});
@@ -1057,13 +1289,17 @@ const bridgeBytecode = compiler.compile(`(() => {
         kind: String(kind || '').trim(),
         url: (typeof blockerUrl === 'string' && blockerUrl.trim()) ? blockerUrl.trim() : (pageURL || lastPageURL || ''),
       });
-      return Object.freeze({
+      let pageView;
+      const waitFor = (target, opts) => runWaitFor(pageView, read, target, opts, 'page', ui, checkRevision);
+      pageView = Object.freeze({
         ...(snapshot._meta?.bot_wall ? { _meta: snapshot._meta } : {}),
         text: snapshotText,
         url: pageURL,
         title: pageTitle,
         observe: read,
         snapshot: read,
+        waitFor,
+        wait_for: waitFor,
         capture,
         clickAt,
         screenshot: opts => b.take_screenshot({type: 'jpeg', ...(opts && typeof opts === 'object' ? opts : {})}),
@@ -1114,6 +1350,10 @@ const bridgeBytecode = compiler.compile(`(() => {
         reportBlocker,
         report_blocker: reportBlocker,
       });
+      if (Array.isArray(snapshot?._meta?.inlineGenericRows)) {
+        pageViewInlineRows.set(pageView, snapshot._meta.inlineGenericRows);
+      }
+      return pageView;
     };
     let ui;
     const pageFn = (url, opts) => {
@@ -1256,7 +1496,9 @@ const bridgeBytecode = compiler.compile(`(() => {
       };
       const normLinuxObs = o => {
         const out = o && typeof o === 'object' ? {...o} : {};
-        if (out.screenshot === true) { out.include_screenshot = true; delete out.screenshot; }
+        delete out.full;
+        if (out.screenshot === true) { out.include_screenshot = true; }
+        delete out.screenshot;
         return out;
       };
       const parseTypeCall = (a, bArg, cArg) => {
@@ -1426,13 +1668,21 @@ const bridgeBytecode = compiler.compile(`(() => {
           }
           return Array.isArray(submitTarget) && submitTarget.length === 2 ? afterType.click(submitTarget[0], submitTarget[1]) : afterType.click(submitTarget);
         };
-        const hv = Object.freeze({
+        const hvRevision = sess.linuxActive ? revisions.computer : (baseInfo?.revision ?? revisions.computer);
+        let hv;
+        const checkHvRev = () => {
+          if (hvRevision !== revisions.computer) throw new Error('Window observation expired; observe again');
+        };
+        const waitFor = (target, opts) => runWaitFor(hv, obs, target, opts, 'desktop', ui, checkHvRev);
+        hv = Object.freeze({
           ...(baseView?._meta ? { _meta: baseView._meta } : {}),
           ...(Array.isArray(baseView?.content) ? { content: baseView.content } : {}),
           text: typeof baseView?.text === 'string' ? baseView.text : textOf(baseView || {content: []}),
           pid: sess.pid, window_id: sess.window_id, windowId: sess.window_id,
           channel: sess.channel, isolated: sess.isolated, url: sess.url,
           observe: obs,
+          waitFor,
+          wait_for: waitFor,
           screenshot: o => sess.linuxActive ? c.screenshot(o || {}) : ui.window(sess.pid, sess.window_id).screenshot(),
           capture: o => sess.linuxActive ? c.screenshot(o || {}) : ui.window(sess.pid, sess.window_id).screenshot(),
           click,
@@ -1624,6 +1874,8 @@ const bridgeBytecode = compiler.compile(`(() => {
         if (extra.screenshot === true) {
           extra.include_screenshot = true;
           if (extra.include_accessibility_tree === undefined) extra.include_accessibility_tree = true;
+        } else if (extra.screenshot === false) {
+          extra.include_screenshot = false;
         }
         delete extra.screenshot;
         const isFiltered =
@@ -2132,12 +2384,19 @@ const bridgeBytecode = compiler.compile(`(() => {
             if (element_token) args.element_token = element_token;
             return args;
           }),
+          waitFor: (target, opts) => runWaitFor(viewObj, observe, target, opts, 'desktop', ui, () => {
+            if (activeRevision !== revisions.computer) throw new Error('Window observation expired; observe again');
+          }),
+          wait_for: (target, opts) => runWaitFor(viewObj, observe, target, opts, 'desktop', ui, () => {
+            if (activeRevision !== revisions.computer) throw new Error('Window observation expired; observe again');
+          }),
         });
         viewParsedInfo.set(viewObj, {
           rows: parsed.rows,
           reindexed: Boolean(parsed.reindexed),
           linuxNative: Boolean(parsed.linuxNative),
           unchangedFrom: parsed.unchangedFrom,
+          fullText: parsed.fullText ? (parsed.fullText + notesSuffix) : text,
           revision: activeRevision,
         });
         if (text !== wireText && parsed.priorDelivered === true) {
@@ -2151,6 +2410,8 @@ const bridgeBytecode = compiler.compile(`(() => {
         window_id,
         windowId: window_id,
         observe,
+        waitFor: async (target, opts) => { parseWaitForTarget(target); return runWaitFor(await observe({ full: true, screenshot: false }), observe, target, opts, 'desktop', ui); },
+        wait_for: async (target, opts) => { parseWaitForTarget(target); return runWaitFor(await observe({ full: true, screenshot: false }), observe, target, opts, 'desktop', ui); },
         screenshot,
         capture: screenshot,
         bringToFront,
@@ -3177,6 +3438,8 @@ const bridgeBytecode = compiler.compile(`(() => {
         windows: () => c.list_windows({pid}),
         window: (wid) => ui.window(pid, wid ?? currentWindowId),
         observe,
+        waitFor: async (target, opts) => { parseWaitForTarget(target); return runWaitFor(await observe({ full: true, screenshot: false }), observe, target, opts, 'desktop', ui); },
+        wait_for: async (target, opts) => { parseWaitForTarget(target); return runWaitFor(await observe({ full: true, screenshot: false }), observe, target, opts, 'desktop', ui); },
         screenshot,
         capture: screenshot,
         bringToFront,
@@ -3245,6 +3508,7 @@ const bridgeBytecode = compiler.compile(`(() => {
     start(fn) {
       if (active || pending.size) throw new Error('UI runtime is busy');
       queue = []; outputs = []; outputSize = 0; consoleBytes = 0; next = 0;
+      execSleepCount = 0; execSleepTotalMs = 0;
       completed = false; failure = ''; finalValue = undefined; lastHelpValue = undefined; active = true;
       fn(makeUI(++epoch)).then(value => { finalValue = value; completed = true; }, error => {
         failure = errorText(error); completed = true;
@@ -3301,7 +3565,7 @@ const bridgeBytecode = compiler.compile(`(() => {
         active = false;
         return stringify({ type: 'done', value, output: outputs, human_session: humanPageSession });
       }
-      if (queue.length) return stringify(queue.shift());
+      if (queue.length) return stringify(arrayShift.call(queue));
       return '';
     }
   }) });
@@ -3310,6 +3574,9 @@ const bridgeBytecode = compiler.compile(`(() => {
 let persistedHumanSession = null;
 
 async function initGuest(preserveSession = false) {
+  clearSleepTimer();
+  sleepCount = 0;
+  sleepTotalMs = 0;
   if (!preserveSession) {
     persistedHumanSession = null;
   }
@@ -3347,7 +3614,7 @@ function annotateGuestError(errMessage) {
     return errMessage;
   }
   if (errMessage.startsWith("ReferenceError: setTimeout is not defined")) {
-    return `${errMessage} (setTimeout is unavailable in this sandbox; actions settle automatically, so remove setTimeout and await the next action directly)`;
+    return `${errMessage} (setTimeout is unavailable in this sandbox; actions settle automatically, or use await v.waitFor(...) to wait for a UI condition)`;
   }
   if (
     /^ReferenceError:\s*['"]?(?:v|app|w|win|p|page)['"]?\s+is\s+(?:not defined|not initialized)\b|^ReferenceError:\s*cannot access\s+['"]?(?:v|app|w|win|p|page)['"]?\s+before initialization/i.test(
@@ -3397,6 +3664,44 @@ function pump() {
   if (Buffer.byteLength(text) >= limits.maxProtocolBytes)
     throw new Error("UI protocol frame exceeds byte limit");
   const message = JSON.parse(text);
+  if (message.type === "sleep") {
+    if (!Number.isSafeInteger(message.id) || message.id >= 0) {
+      return fail("Invalid UI sleep message");
+    }
+    const sleepId = message.id;
+    const sleepExec = execution;
+    const delay = Math.max(
+      10,
+      Math.min(2000, Math.round(Number(message.ms) || 200)),
+    );
+    if (
+      sleepCount + 1 > MAX_EXEC_SLEEPS ||
+      sleepTotalMs + delay > MAX_EXEC_SLEEP_MS
+    ) {
+      return fail("UI sleep budget exceeded");
+    }
+    sleepCount += 1;
+    sleepTotalMs += delay;
+    waiting = sleepId;
+    clearSleepTimer();
+    sleepTimer = setTimeout(() => {
+      sleepTimer = null;
+      if (dead || !active || waiting !== sleepId || execution !== sleepExec)
+        return;
+      waiting = 0;
+      try {
+        evaluate(
+          "__uiBridge.reply(" +
+            JSON.stringify(JSON.stringify({ id: sleepId, value: true })) +
+            ")",
+        );
+        pump();
+      } catch (error) {
+        fail(`UI protocol or execution failed: ${error?.message ?? error}`);
+      }
+    }, delay);
+    return;
+  }
   if (message.type === "call") waiting = message.id;
   else if (message.type === "done") {
     active = false;
@@ -3432,6 +3737,8 @@ async function receive(message) {
       throw new Error("Invalid UI execution");
     execution = message.execution;
     currentCode = message.code;
+    sleepCount = 0;
+    sleepTotalMs = 0;
     active = true;
     evaluate(
       '__uiBridge.start(async function(ui) {\n"use strict";\n' +
@@ -3442,6 +3749,7 @@ async function receive(message) {
     if (
       !active ||
       !waiting ||
+      sleepTimer !== null ||
       message.execution !== execution ||
       message.id !== waiting
     )
@@ -3484,6 +3792,7 @@ process.stdin.on("data", (chunk) => {
 });
 process.stdin.on("end", () => {
   dead = true;
+  clearSleepTimer();
   process.exitCode = 0;
 });
 process.on("unhandledRejection", () =>
