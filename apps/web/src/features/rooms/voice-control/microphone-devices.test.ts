@@ -6,12 +6,15 @@ import zhCN from "@/i18n/locales/zh-CN.json";
 import {
   describeVoiceMediaError,
   discoverVoiceMicrophones,
+  isContinuityMicrophone,
   listVoiceMicrophones,
   matchBoundVoiceMicrophone,
+  openBoundMicrophone,
   requestVoiceMicrophones,
   retryOnVoiceMediaAbort,
   VoiceMicrophoneError,
 } from "./microphone-devices";
+import { deviceStorageKey, readDeviceBinding } from "./voice-control-storage";
 
 describe("requestVoiceMicrophones", () => {
   it("does not reopen a microphone after cancellation during retry backoff", async () => {
@@ -187,6 +190,109 @@ describe("requestVoiceMicrophones", () => {
     ).resolves.toMatchObject({ selectedDeviceId: "external" });
     expect(mediaDevices.getUserMedia).toHaveBeenCalledOnce();
     expect(stop).toHaveBeenCalledOnce();
+  });
+
+  it("avoids waking a Continuity iPhone microphone when a local microphone is labeled", async () => {
+    const mediaDevices = {
+      enumerateDevices: vi.fn(async () => [
+        device("iphone", "Alex's iPhone Microphone"),
+        device("built-in", "MacBook Pro Microphone"),
+      ]),
+      getUserMedia: vi.fn(),
+    };
+
+    await expect(
+      discoverVoiceMicrophones({ mediaDevices }),
+    ).resolves.toMatchObject({ selectedDeviceId: "built-in" });
+    expect(mediaDevices.getUserMedia).not.toHaveBeenCalled();
+  });
+
+  it("prefers a local microphone even when macOS grants a Continuity iPhone first", async () => {
+    const stop = vi.fn();
+    const mediaDevices = {
+      enumerateDevices: vi.fn(async () => [
+        device("iphone", "Alex\u7684iPhone\u9ea6\u514b\u98ce"),
+        device("built-in", "MacBook Pro Microphone"),
+      ]),
+      getUserMedia: vi.fn(
+        async () =>
+          ({
+            getAudioTracks: () => [
+              { getSettings: () => ({ deviceId: "iphone" }) },
+            ],
+            getTracks: () => [{ stop }],
+          }) as unknown as MediaStream,
+      ),
+    };
+
+    await expect(
+      requestVoiceMicrophones({ mediaDevices }),
+    ).resolves.toMatchObject({ selectedDeviceId: "built-in" });
+    expect(
+      isContinuityMicrophone({ label: "Alex\u7684iPhone\u9ea6\u514b\u98ce" }),
+    ).toBe(true);
+    expect(isContinuityMicrophone({ label: "MacBook Pro Microphone" })).toBe(
+      false,
+    );
+    expect(stop).toHaveBeenCalledOnce();
+  });
+
+  it("falls back to a local microphone in openBoundMicrophone when the bound device disappears", async () => {
+    const open = vi
+      .fn()
+      .mockRejectedValueOnce(new DOMException("Missing", "NotFoundError"))
+      .mockResolvedValueOnce("opened-local");
+
+    await expect(
+      openBoundMicrophone("iphone", open, {
+        enumerateDevices: vi.fn(async () => [
+          device("iphone-other", "Alex's iPhone Microphone"),
+          device("built-in", "MacBook Pro Microphone"),
+        ]),
+      }),
+    ).resolves.toBe("opened-local");
+    expect(open).toHaveBeenNthCalledWith(1, { exact: "iphone" });
+    expect(open).toHaveBeenNthCalledWith(2, { exact: "built-in" });
+  });
+
+  it("drops legacy auto-selected Continuity bindings while keeping manual ones", () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => store.set(k, v),
+        removeItem: (k: string) => store.delete(k),
+      },
+    });
+    try {
+      const key = deviceStorageKey("tenant-1");
+      store.set(
+        key,
+        JSON.stringify({
+          deviceId: "iphone",
+          groupId: "g-iphone",
+          label: "Alex's iPhone Microphone",
+        }),
+      );
+      expect(readDeviceBinding("tenant-1")).toBeUndefined();
+      expect(store.has(key)).toBe(false);
+
+      store.set(
+        key,
+        JSON.stringify({
+          deviceId: "iphone",
+          groupId: "g-iphone",
+          label: "Alex's iPhone Microphone",
+          manual: true,
+        }),
+      );
+      expect(readDeviceBinding("tenant-1")).toMatchObject({
+        deviceId: "iphone",
+        manual: true,
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("retries a transient getUserMedia abort and then opens the microphone", async () => {

@@ -120,13 +120,23 @@ export function useVoiceArming(input: {
   }, []);
 
   // The listener stays paused after its microphone disappears, so resuming is
-  // an explicit choice: reconnect the remembered device, else the first one.
+  // an explicit choice: reconnect the remembered device when it is still
+  // available, otherwise fall back to the best available local microphone.
   const reconnect = useCallback(async () => {
     if (!voice) return;
     const bound = voice.boundDevice;
     if (bound) {
-      await voice.connectDevice(bound.deviceId);
-      return;
+      try {
+        await voice.connectDevice(bound.deviceId);
+        return;
+      } catch (error) {
+        if (
+          !(error instanceof VoiceMicrophoneError) ||
+          error.code !== "unavailable"
+        ) {
+          throw error;
+        }
+      }
     }
     const [device] = await voice.discoverDevices();
     if (!device)
@@ -150,7 +160,7 @@ export function useSurfaceAction() {
       try {
         await operation();
       } catch (error) {
-        setActionError(error instanceof Error ? error.message : String(error));
+        setActionError(describeVoiceMediaError(error));
       } finally {
         setActionPending(false);
       }

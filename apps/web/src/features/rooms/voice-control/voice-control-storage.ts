@@ -1,6 +1,9 @@
 import type { TeamHubVoiceCapture } from "@/features/teamhub/teamhub-types";
 
-import type { VoiceMicrophoneBinding } from "./microphone-devices";
+import {
+  isContinuityMicrophone,
+  type VoiceMicrophoneBinding,
+} from "./microphone-devices";
 
 export function deviceStorageKey(tenantId: string) {
   return `linger.voice.device.${tenantId}`;
@@ -102,7 +105,19 @@ export function readDeviceBinding(
       typeof parsed.groupId === "string" &&
       typeof parsed.label === "string"
     ) {
-      return parsed as VoiceMicrophoneBinding;
+      const binding: VoiceMicrophoneBinding = {
+        deviceId: parsed.deviceId,
+        groupId: parsed.groupId,
+        label: parsed.label,
+        ...(parsed.manual === true ? { manual: true } : {}),
+      };
+      // Drop legacy auto-selected Continuity iPhone/iPad bindings so opening
+      // recording does not keep waking the user's phone unless explicitly chosen.
+      if (!binding.manual && isContinuityMicrophone(binding)) {
+        removeStorage(deviceStorageKey(tenantId));
+        return undefined;
+      }
+      return binding;
     }
   } catch {
     return undefined;

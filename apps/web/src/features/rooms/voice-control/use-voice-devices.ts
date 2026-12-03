@@ -8,13 +8,12 @@ import {
   isVoiceAbortError,
   listVoiceMicrophones,
   matchBoundVoiceMicrophone,
+  VoiceMicrophoneError,
 } from "./microphone-devices";
 import { describeError } from "./voice-control-helpers";
 import { deviceStorageKey, writeStorage } from "./voice-control-storage";
 import { setVoiceMicrophoneMuted } from "./voice-media-connection";
 import type { VoiceControlState } from "./use-voice-control-state";
-import { translate } from "@/i18n/language";
-import { recordingMessages as m } from "./recording.messages";
 
 /** Lists, binds, connects, mutes and disables the hardware microphone. */
 export function useVoiceDevices(
@@ -55,21 +54,26 @@ export function useVoiceDevices(
   }, [refs, setDevices, setSelectedDeviceId]);
 
   const selectDevice = useCallback(
-    async (deviceId: string) => {
-      const available =
+    async (deviceId: string, options?: { manual?: boolean }) => {
+      let available =
         devices.length > 0 ? devices : await listVoiceMicrophones();
-      const device = available.find(
+      let device = available.find(
         (candidate) => candidate.deviceId === deviceId,
       );
-      if (!device) throw new Error(translate(m.selectedMicrophoneUnavailable));
-      refs.bindingRef.current = device;
-      setBoundDevice(device);
-      setSelectedDeviceId(device.deviceId);
+      if (!device && devices.length > 0) {
+        available = await listVoiceMicrophones();
+        device = available.find((candidate) => candidate.deviceId === deviceId);
+      }
+      if (!device) throw new VoiceMicrophoneError("unavailable");
+      const binding = options?.manual ? { ...device, manual: true } : device;
+      refs.bindingRef.current = binding;
+      setBoundDevice(binding);
+      setSelectedDeviceId(binding.deviceId);
       setDevices(available);
-      writeStorage(deviceStorageKey(tenantId), JSON.stringify(device));
+      writeStorage(deviceStorageKey(tenantId), JSON.stringify(binding));
       const track = refs.trackRef.current;
       if (track) {
-        await track.setDeviceId(device.deviceId);
+        await track.setDeviceId(binding.deviceId);
         if (refs.mountedRef.current && refs.trackRef.current === track) {
           observeTrackSilence?.(track);
         }

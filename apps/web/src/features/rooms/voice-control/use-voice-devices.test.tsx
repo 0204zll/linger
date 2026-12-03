@@ -2,6 +2,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import type { LocalAudioTrack } from "livekit-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { VoiceMicrophoneError } from "./microphone-devices";
 import type { VoiceControlState } from "./use-voice-control-state";
 import { useVoiceDevices } from "./use-voice-devices";
 
@@ -124,5 +125,41 @@ describe("useVoiceDevices.selectDevice", () => {
     resolveSwitch();
     await expect(pending).resolves.toBeUndefined();
     expect(observeTrackSilence).not.toHaveBeenCalled();
+  });
+
+  it("refreshes enumerated devices on a cache miss and throws unavailable when gone", async () => {
+    const enumerateDevices = vi.fn(async () => [
+      {
+        deviceId: "built-in",
+        groupId: "group-built-in",
+        kind: "audioinput",
+        label: "MacBook Pro Microphone",
+      } as MediaDeviceInfo,
+    ]);
+    vi.stubGlobal("navigator", {
+      mediaDevices: { enumerateDevices },
+    });
+    try {
+      const state = makeState(undefined);
+      const api = mountDevices(state, vi.fn());
+
+      await act(async () => {
+        await api.selectDevice("built-in", { manual: true });
+      });
+      expect(enumerateDevices).toHaveBeenCalledOnce();
+      expect(state.setBoundDevice).toHaveBeenCalledWith({
+        deviceId: "built-in",
+        groupId: "group-built-in",
+        label: "MacBook Pro Microphone",
+        manual: true,
+      });
+
+      await expect(api.selectDevice("vanished-iphone")).rejects.toMatchObject({
+        name: "VoiceMicrophoneError",
+        code: "unavailable",
+      } satisfies Partial<VoiceMicrophoneError>);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

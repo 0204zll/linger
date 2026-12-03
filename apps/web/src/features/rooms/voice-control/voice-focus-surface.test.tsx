@@ -428,6 +428,40 @@ describe("VoiceFocusSurface", () => {
     );
   });
 
+  it("falls back to an available local microphone when reconnecting after the bound device disappears", async () => {
+    const builtIn = {
+      deviceId: "built-in",
+      groupId: "built-in-group",
+      label: "MacBook Pro Microphone",
+    };
+    const connectDevice = vi
+      .fn()
+      .mockRejectedValueOnce(new VoiceMicrophoneError("unavailable"))
+      .mockResolvedValueOnce(undefined);
+    const discoverDevices = vi.fn(async () => [builtIn]);
+    render(
+      <VoiceControlContext.Provider
+        value={voiceValue({
+          connectDevice,
+          discoverDevices,
+          listenerStatus: "device_disconnected",
+        })}
+      >
+        <VoiceFocusSurface onExit={vi.fn()} />
+      </VoiceControlContext.Provider>,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Reconnect microphone" }),
+    );
+    await vi.waitFor(() =>
+      expect(connectDevice).toHaveBeenLastCalledWith(builtIn.deviceId),
+    );
+    expect(discoverDevices).toHaveBeenCalledOnce();
+    expect(
+      screen.queryByText("The selected microphone is unavailable"),
+    ).not.toBeInTheDocument();
+  });
+
   it("starts a new recording when entering after the previous one finished", async () => {
     const startCapture = vi.fn(async () => undefined);
     const startNewCapture = vi.fn(async () => undefined);

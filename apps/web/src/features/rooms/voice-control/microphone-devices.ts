@@ -14,14 +14,32 @@ export interface VoiceMicrophoneDevice {
   label: string;
 }
 
-export type VoiceMicrophoneBinding = VoiceMicrophoneDevice;
+export interface VoiceMicrophoneBinding extends VoiceMicrophoneDevice {
+  /** True when the user explicitly chose this device in Voice settings. */
+  manual?: boolean;
+}
 
-export type VoiceMicrophoneErrorCode = "no-binding" | "timeout";
+export type VoiceMicrophoneErrorCode = "no-binding" | "timeout" | "unavailable";
 
 const microphoneErrorText = {
   "no-binding": m.connectMicrophone,
   timeout: m.microphoneTimedOut,
+  unavailable: m.selectedMicrophoneUnavailable,
 } as const;
+
+const continuityMicrophonePattern =
+  /(?:^|[^a-z0-9])i(?:phone|pad)(?:[^a-z0-9]|$)/i;
+
+/**
+ * macOS Continuity Camera exposes a nearby iPhone or iPad as an audio input
+ * and can promote it to the system default; automatic selection avoids waking
+ * it whenever a local computer microphone is available.
+ */
+export function isContinuityMicrophone(
+  device: Pick<VoiceMicrophoneDevice, "label">,
+) {
+  return continuityMicrophonePattern.test(device.label);
+}
 
 /**
  * A microphone that is not bound or did not connect in time. Code tells it
@@ -51,12 +69,13 @@ export const voiceMicrophoneConstraints = {
 } as const;
 
 /**
- * Opens the bound microphone, or the system default when that device is gone
+ * Opens the bound microphone, or a local fallback when that device is gone
  * (M11-N10). Callers then bind whichever device actually opened.
  */
 export async function openBoundMicrophone<T>(
   deviceId: string | undefined,
   open: (device: { exact: string } | undefined) => Promise<T>,
+  mediaDevices?: Pick<MediaDevices, "enumerateDevices">,
 ) {
   if (deviceId) {
     try {
@@ -64,6 +83,28 @@ export async function openBoundMicrophone<T>(
     } catch (error) {
       if (!["NotFoundError", "OverconstrainedError"].includes(errorName(error)))
         throw error;
+    }
+  }
+  const devicesSource =
+    mediaDevices ??
+    (typeof navigator === "undefined" ? undefined : navigator.mediaDevices);
+  if (devicesSource?.enumerateDevices) {
+    const listed = await listVoiceMicrophones(devicesSource).catch(() => []);
+    const hasContinuity = listed.some((device) =>
+      isContinuityMicrophone(device),
+    );
+    const localFallback = hasContinuity
+      ? listed.find((device) => !isContinuityMicrophone(device))
+      : undefined;
+    if (localFallback) {
+      try {
+        return await open({ exact: localFallback.deviceId });
+      } catch (error) {
+        if (
+          !["NotFoundError", "OverconstrainedError"].includes(errorName(error))
+        )
+          throw error;
+      }
     }
   }
   return open(undefined);
@@ -145,15 +186,18 @@ export async function discoverVoiceMicrophones(
   const mediaDevices = input.mediaDevices ?? navigator.mediaDevices;
   if (!mediaDevices) throw new Error(translate(m.microphoneUnavailable));
   const enumerated = await mediaDevices.enumerateDevices();
+  const labeled = enumerated.filter(isLabeledAudioInput);
   // Without a remembered device, ask the browser which microphone it grants:
-  // that is the one the person chose in its prompt or site settings.
-  if (
-    enumerated.some(
-      (device) =>
-        isLabeledAudioInput(device) &&
-        device.deviceId === input.preferredDeviceId,
-    )
-  ) {
+  // that is the one the person chose in its prompt or site settings. When
+  // macOS exposes a Continuity iPhone/iPad alongside a local microphone, skip
+  // unfiltered getUserMedia so we do not wake the user's phone unnecessarily.
+  const preferredMatched = labeled.some(
+    (device) => device.deviceId === input.preferredDeviceId,
+  );
+  const avoidContinuityProbe =
+    labeled.some((device) => isContinuityMicrophone(device)) &&
+    labeled.some((device) => !isContinuityMicrophone(device));
+  if (preferredMatched || avoidContinuityProbe) {
     return selectVoiceMicrophones(
       await listVoiceMicrophones(mediaDevices),
       input.preferredDeviceId,
@@ -235,9 +279,21 @@ function selectVoiceMicrophones(
   if (devices.length === 0) {
     throw new DOMException(translate(m.noAudioInput), "NotFoundError");
   }
+  const localDevices = devices.filter(
+    (device) => !isContinuityMicrophone(device),
+  );
+  const preferred = devices.find(
+    (device) => device.deviceId === preferredDeviceId,
+  );
+  const granted = devices.find((device) => device.deviceId === grantedDeviceId);
+  const preferredGranted =
+    granted && (!isContinuityMicrophone(granted) || localDevices.length === 0)
+      ? granted
+      : undefined;
   const selectedDeviceId =
-    devices.find((device) => device.deviceId === preferredDeviceId)?.deviceId ??
-    devices.find((device) => device.deviceId === grantedDeviceId)?.deviceId ??
+    preferred?.deviceId ??
+    preferredGranted?.deviceId ??
+    localDevices[0]?.deviceId ??
     devices[0]!.deviceId;
   return { devices, selectedDeviceId };
 }
