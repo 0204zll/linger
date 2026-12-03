@@ -3196,6 +3196,24 @@ it("runs bounded 2-attempt compaction loop and registers fail-fast session_befor
       {
         stopReason: "length",
         usage: {
+          input: 1000,
+          output: 4096,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 5096,
+        },
+      },
+      undefined,
+      undefined,
+      undefined,
+      { contextWindow: 65536, modelMaxTokens: 4096, requestMaxTokens: 1 },
+    ).kind,
+  ).toBe("length_exhausted");
+  expect(
+    classifyCompactionError(
+      {
+        stopReason: "length",
+        usage: {
           input: 65000,
           output: 536,
           cacheRead: 0,
@@ -4740,6 +4758,15 @@ it("stops and omits length-truncated Pi responses without executing tool calls",
         maxTokens: 16384,
       };
 
+      const observedContexts = [];
+      const observedBeforeProviderPayloads = [];
+      const payloadObserverExtension = (pi) => {
+        pi.on("before_provider_request", (event) => {
+          observedBeforeProviderPayloads.push(structuredClone(event?.payload));
+          return undefined;
+        });
+      };
+
       const resourceLoader = new DefaultResourceLoader({
         cwd,
         agentDir,
@@ -4747,7 +4774,7 @@ it("stops and omits length-truncated Pi responses without executing tool calls",
         noSkills: true,
         noPromptTemplates: true,
         noThemes: true,
-        extensionFactories: [managedExtension],
+        extensionFactories: [payloadObserverExtension, managedExtension],
       });
       await resourceLoader.reload();
 
@@ -4768,115 +4795,144 @@ it("stops and omits length-truncated Pi responses without executing tool calls",
         settingsManager,
       });
 
-      const observedContexts = [];
       const scripted = [
-        // 1. Output-cap length stop with truncated tool call + leaked text.
+        // 1. Output-cap length stop with truncated tool call + leaked text and a
+        //    mid-stream CacheWarmer (max_tokens: 1) request.
         {
-          role: "assistant",
-          api: model.api,
-          provider: model.provider,
-          model: model.id,
-          stopReason: "length",
-          usage: {
-            input: 18,
-            output: 16384,
-            cacheRead: 22481,
-            cacheWrite: 0,
-            totalTokens: 38883,
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          payload: { max_tokens: 16384 },
+          midStreamPayload: { max_tokens: 1 },
+          message: {
+            role: "assistant",
+            api: model.api,
+            provider: model.provider,
+            model: model.id,
+            stopReason: "length",
+            usage: {
+              input: 18,
+              output: 16384,
+              cacheRead: 22481,
+              cacheWrite: 0,
+              totalTokens: 38883,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            content: [
+              { type: "text", text: "leaked truncated tool payload" },
+              { type: "toolCall", id: "call_truncated", name: "powershell", arguments: {} },
+            ],
+            timestamp: Date.now(),
           },
-          content: [
-            { type: "text", text: "leaked truncated tool payload" },
-            { type: "toolCall", id: "call_truncated", name: "powershell", arguments: {} },
-          ],
-          timestamp: Date.now(),
         },
-        // 2. Output-cap length stop with plain text only.
+        // 2. Output-cap length stop with plain text below modelMaxTokens plus a
+        //    mid-stream CacheWarmer (max_tokens: 1) request. Ignoring mid-stream
+        //    before_provider_request keeps requestMaxTokens=16384 so this stays
+        //    an output-cap failure instead of being misclassified as overflow.
         {
-          role: "assistant",
-          api: model.api,
-          provider: model.provider,
-          model: model.id,
-          stopReason: "length",
-          usage: {
-            input: 120,
-            output: 16384,
-            cacheRead: 0,
-            cacheWrite: 0,
-            totalTokens: 16504,
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          payload: { max_tokens: 16384 },
+          midStreamPayload: { max_tokens: 1 },
+          message: {
+            role: "assistant",
+            api: model.api,
+            provider: model.provider,
+            model: model.id,
+            stopReason: "length",
+            usage: {
+              input: 120,
+              output: 8000,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 8120,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            content: [{ type: "text", text: "truncated plain answer" }],
+            timestamp: Date.now(),
           },
-          content: [{ type: "text", text: "truncated plain answer" }],
-          timestamp: Date.now(),
         },
-        // 3. Context-overflow length stop with truncated tool call (below maxTokens
-        //    because input + cacheRead + output hit the 65536 context window).
+        // 3. Context-clamped requestMaxTokens < modelMaxTokens (totalTokens still
+        //    below contextWindow) with truncated tool call -> classified via
+        //    before_provider_request as overflow and omitted without running tools.
         {
-          role: "assistant",
-          api: model.api,
-          provider: model.provider,
-          model: model.id,
-          stopReason: "length",
-          usage: {
-            input: 41045,
-            output: 16299,
-            cacheRead: 8192,
-            cacheWrite: 0,
-            totalTokens: 65536,
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          payload: { max_tokens: 4096 },
+          message: {
+            role: "assistant",
+            api: model.api,
+            provider: model.provider,
+            model: model.id,
+            stopReason: "length",
+            usage: {
+              input: 20000,
+              output: 4096,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 24096,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            content: [
+              { type: "text", text: "overflow truncated tool payload" },
+              { type: "toolCall", id: "call_overflow", name: "powershell", arguments: {} },
+            ],
+            timestamp: Date.now(),
           },
-          content: [
-            { type: "text", text: "overflow truncated tool payload" },
-            { type: "toolCall", id: "call_overflow", name: "powershell", arguments: {} },
-          ],
-          timestamp: Date.now(),
         },
-        // 4. Non-tool-call context overflow stays stopReason="length" for Pi's
-        //    overflow compaction path instead of being rewritten by this guard.
+        // 4. Context-clamped non-tool-call length stop stays stopReason="length"
+        //    for Pi's overflow compaction path instead of being rewritten.
         {
-          role: "assistant",
-          api: model.api,
-          provider: model.provider,
-          model: model.id,
-          stopReason: "length",
-          usage: {
-            input: 65500,
-            output: 0,
-            cacheRead: 0,
-            cacheWrite: 0,
-            totalTokens: 65500,
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          payload: { max_tokens: 4096 },
+          message: {
+            role: "assistant",
+            api: model.api,
+            provider: model.provider,
+            model: model.id,
+            stopReason: "length",
+            usage: {
+              input: 20000,
+              output: 4096,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 24096,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            content: [{ type: "text", text: "clamped non-tool reply" }],
+            timestamp: Date.now(),
           },
-          content: [],
-          timestamp: Date.now(),
         },
         // 5. Clean recovery turn sees none of the omitted truncated messages.
         {
-          role: "assistant",
-          api: model.api,
-          provider: model.provider,
-          model: model.id,
-          stopReason: "stop",
-          usage: {
-            input: 150,
-            output: 12,
-            cacheRead: 0,
-            cacheWrite: 0,
-            totalTokens: 162,
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          payload: { max_tokens: 16384 },
+          message: {
+            role: "assistant",
+            api: model.api,
+            provider: model.provider,
+            model: model.id,
+            stopReason: "stop",
+            usage: {
+              input: 150,
+              output: 12,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 162,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            content: [{ type: "text", text: "clean recovery answer" }],
+            timestamp: Date.now(),
           },
-          content: [{ type: "text", text: "clean recovery answer" }],
-          timestamp: Date.now(),
         },
       ];
 
-      session.agent.streamFunction = (_model, context) => {
+      session.agent.streamFunction = (reqModel, context, options) => {
         observedContexts.push(structuredClone(context.messages));
-        const finalMessage = scripted.shift();
-        assert.ok(finalMessage, "unexpected extra model request");
+        const step = scripted.shift();
+        assert.ok(step, "unexpected extra model request");
+        const finalMessage = step.message;
         return {
           async *[Symbol.asyncIterator]() {
+            await options?.onPayload?.(
+              step.payload ?? { max_tokens: reqModel.maxTokens },
+              reqModel,
+            );
             yield { type: "start", partial: { ...finalMessage, content: [] } };
+            if (step.midStreamPayload) {
+              await options?.onPayload?.(step.midStreamPayload, reqModel);
+            }
             yield { type: "done", reason: finalMessage.stopReason, message: finalMessage };
           },
           result: async () => finalMessage,
@@ -4894,9 +4950,10 @@ it("stops and omits length-truncated Pi responses without executing tool calls",
         }
       });
 
-      // Turn 1: output-cap truncated tool call.
+      // Turn 1: output-cap truncated tool call with mid-stream CacheWarmer.
       await session.prompt("check lines");
       assert.equal(observedContexts.length, 1);
+      assert.equal(observedBeforeProviderPayloads.length, 2);
       assert.equal(toolEvents.length, 0);
       assert.equal(assistantEnds[0].stopReason, "error");
       assert.equal(assistantEnds[0].errorMessage, INCOMPLETE_RESPONSE_ERROR);
@@ -4924,9 +4981,10 @@ it("stops and omits length-truncated Pi responses without executing tool calls",
         "context_edit omits truncated message from future context",
       );
 
-      // Turn 2: output-cap truncated plain text.
+      // Turn 2: output-cap truncated plain text with mid-stream CacheWarmer.
       await session.prompt("try again");
       assert.equal(observedContexts.length, 2);
+      assert.equal(observedBeforeProviderPayloads.length, 4);
       assert.equal(observedContexts[1].some((m) => m.role === "assistant"), false);
       assert.equal(assistantEnds[1].stopReason, "error");
       assert.equal(assistantEnds[1].errorMessage, INCOMPLETE_RESPONSE_ERROR);
@@ -4935,7 +4993,7 @@ it("stops and omits length-truncated Pi responses without executing tool calls",
         false,
       );
 
-      // Turn 3: context-overflow truncated tool call emits structured overflow error
+      // Turn 3: context-clamped truncated tool call emits structured overflow error
       // and is omitted without dispatching the tool call.
       await session.prompt("check lines again");
       assert.equal(observedContexts.length, 3);
@@ -4948,7 +5006,7 @@ it("stops and omits length-truncated Pi responses without executing tool calls",
         false,
       );
 
-      // Turn 4: non-tool-call context overflow stays stopReason="length".
+      // Turn 4: context-clamped non-tool-call length stop stays stopReason="length".
       await session.prompt("near window");
       assert.equal(observedContexts.length, 4);
       assert.equal(observedContexts[3].some((m) => m.role === "assistant"), false);
@@ -4968,6 +5026,245 @@ it("stops and omits length-truncated Pi responses without executing tool calls",
       assert.equal(assistantEnds[4].stopReason, "stop");
 
       session.dispose();
+
+      // Compaction-enabled session verifies AgentSession._checkCompaction() with
+      // the full managedExtension (both registerIncompleteResponseGuard and
+      // registerCompactionGuard): context_edit(replacement: null) suppresses
+      // overflow auto-compaction/retry on truncated tool calls, while
+      // non-tool-call overflows still compact & retry.
+      const compactBeforeCalls = [];
+      let compactionSummaryCalls = 0;
+      const compactObserverExtension = (pi) => {
+        pi.on("session_before_compact", (event, ctx) => {
+          compactBeforeCalls.push({
+            reason: event.reason,
+            willRetry: event.willRetry,
+          });
+          ctx.modelRegistry.streamSimple = (reqModel) => {
+            compactionSummaryCalls += 1;
+            const summaryMessage = {
+              role: "assistant",
+              api: reqModel.api,
+              provider: reqModel.provider,
+              model: reqModel.id,
+              stopReason: "stop",
+              usage: {
+                input: 100,
+                output: 24,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 124,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+              },
+              content: [{ type: "text", text: "compacted summary" }],
+              timestamp: Date.now(),
+            };
+            return {
+              async *[Symbol.asyncIterator]() {
+                yield { type: "start", partial: { ...summaryMessage, content: [] } };
+                yield { type: "done", reason: "stop", message: summaryMessage };
+              },
+              result: async () => summaryMessage,
+            };
+          };
+          return undefined;
+        });
+      };
+
+      const compactResourceLoader = new DefaultResourceLoader({
+        cwd,
+        agentDir,
+        noExtensions: true,
+        noSkills: true,
+        noPromptTemplates: true,
+        noThemes: true,
+        extensionFactories: [compactObserverExtension, managedExtension],
+      });
+      await compactResourceLoader.reload();
+
+      const compactSessionDir = path.join(cwd, "sessions-compact");
+      mkdirSync(compactSessionDir, { recursive: true });
+      const compactSessionManager = SessionManager.create(cwd, compactSessionDir);
+      const compactSettingsManager = SettingsManager.inMemory({
+        retry: { enabled: true, maxRetries: 2, baseDelayMs: 1 },
+        compaction: { enabled: true, keepRecentTokens: 50, reserveTokens: 1024 },
+      });
+
+      const { session: compactSession } = await createAgentSession({
+        cwd,
+        agentDir,
+        model,
+        thinkingLevel: "off",
+        noTools: "all",
+        resourceLoader: compactResourceLoader,
+        sessionManager: compactSessionManager,
+        settingsManager: compactSettingsManager,
+      });
+
+      let compactRequestCount = 0;
+      const compactScripted = [
+        // Seed turn so prepareCompaction has history to compact.
+        {
+          payload: { max_tokens: 16384 },
+          message: {
+            role: "assistant",
+            api: model.api,
+            provider: model.provider,
+            model: model.id,
+            stopReason: "stop",
+            usage: {
+              input: 200,
+              output: 120,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 320,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            content: [{ type: "text", text: "seed history ".repeat(40) }],
+            timestamp: Date.now(),
+          },
+        },
+        // Context-overflow truncated tool call: must NOT trigger compaction or retry.
+        {
+          payload: { max_tokens: 4096 },
+          message: {
+            role: "assistant",
+            api: model.api,
+            provider: model.provider,
+            model: model.id,
+            stopReason: "length",
+            usage: {
+              input: 41045,
+              output: 16299,
+              cacheRead: 8192,
+              cacheWrite: 0,
+              totalTokens: 65536,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            content: [
+              { type: "text", text: "overflow truncated tool payload" },
+              { type: "toolCall", id: "call_compact_overflow", name: "powershell", arguments: {} },
+            ],
+            timestamp: Date.now(),
+          },
+        },
+        // Non-tool-call context overflow: stays stopReason="length", triggers
+        // overflow compaction + auto-retry.
+        {
+          payload: { max_tokens: 4096 },
+          message: {
+            role: "assistant",
+            api: model.api,
+            provider: model.provider,
+            model: model.id,
+            stopReason: "length",
+            usage: {
+              input: 65500,
+              output: 0,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 65500,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            content: [],
+            timestamp: Date.now(),
+          },
+        },
+        // Auto-retry completion after overflow compaction.
+        {
+          payload: { max_tokens: 16384 },
+          message: {
+            role: "assistant",
+            api: model.api,
+            provider: model.provider,
+            model: model.id,
+            stopReason: "stop",
+            usage: {
+              input: 300,
+              output: 20,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 320,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            content: [{ type: "text", text: "recovered after compaction" }],
+            timestamp: Date.now(),
+          },
+        },
+      ];
+
+      compactSession.agent.streamFunction = (reqModel, _context, options) => {
+        compactRequestCount += 1;
+        const step = compactScripted.shift();
+        assert.ok(step, "unexpected extra compact session request");
+        const finalMessage = step.message;
+        return {
+          async *[Symbol.asyncIterator]() {
+            await options?.onPayload?.(
+              step.payload ?? { max_tokens: reqModel.maxTokens },
+              reqModel,
+            );
+            yield { type: "start", partial: { ...finalMessage, content: [] } };
+            yield { type: "done", reason: finalMessage.stopReason, message: finalMessage };
+          },
+          result: async () => finalMessage,
+        };
+      };
+
+      const compactAssistantEnds = [];
+      const compactStarts = [];
+      const compactToolEvents = [];
+      compactSession.subscribe((event) => {
+        if (event.type === "message_end" && event.message.role === "assistant") {
+          compactAssistantEnds.push(event.message);
+        }
+        if (event.type === "compaction_start") {
+          compactStarts.push(event.reason);
+        }
+        if (event.type === "tool_execution_start" || event.type === "tool_execution_end") {
+          compactToolEvents.push(event);
+        }
+      });
+
+      await compactSession.prompt("seed prompt ".repeat(40));
+      assert.equal(compactRequestCount, 1);
+      assert.equal(compactStarts.length, 0);
+
+      // Overflow truncated tool call: terminal failure, omitted, no compaction/retry.
+      await compactSession.prompt("trigger overflow tool call");
+      assert.equal(compactRequestCount, 2);
+      assert.equal(compactToolEvents.length, 0);
+      assert.equal(compactStarts.length, 0);
+      assert.equal(compactBeforeCalls.length, 0);
+      assert.equal(compactionSummaryCalls, 0);
+      assert.equal(compactAssistantEnds[1].stopReason, "error");
+      assert.equal(
+        compactAssistantEnds[1].errorMessage,
+        INCOMPLETE_OVERFLOW_RESPONSE_ERROR,
+      );
+      assert.equal(
+        compactSessionManager
+          .buildSessionContext()
+          .messages.some(
+            (m) =>
+              m.role === "assistant" &&
+              m.content.some(
+                (b) => b.type === "text" && b.text.includes("overflow truncated"),
+              ),
+          ),
+        false,
+      );
+
+      // Non-tool-call context overflow: compacts and retries once cleanly.
+      await compactSession.prompt("trigger non-tool overflow");
+      assert.equal(compactRequestCount, 4);
+      assert.equal(compactionSummaryCalls, 1);
+      assert.deepEqual(compactStarts, ["overflow"]);
+      assert.deepEqual(compactBeforeCalls, [{ reason: "overflow", willRetry: true }]);
+      assert.equal(compactAssistantEnds[2].stopReason, "length");
+      assert.equal(compactAssistantEnds[3].stopReason, "stop");
+
+      compactSession.dispose();
       console.log("incomplete response guard passed");
     `,
       ],

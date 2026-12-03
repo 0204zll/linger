@@ -665,11 +665,25 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   Pre-run and mid-run transient compaction failures and post-run `threshold` or
   clean-reply `overflow` checks cancel cleanly without emitting a failure status
   or aborting, whereas post-run `overflow` failures after an error/`length`
-  reply emit `linger.compaction_failure` with `abortRequested: false`. Daemon
-  preserves abort-grace handling on `stopReason: "aborted"` and only maps an
-  aborted turn to `context_too_long` / `contextWindowExceeded` when
+  reply emit `linger.compaction_failure` with `abortRequested: false`. Outside
+  prefix warm-up (`strataPinConfig`), `pi-mcp.mjs` also runs an
+  incomplete-response guard (`registerIncompleteResponseGuard`) that tracks
+  per-turn `before_provider_request` token limits (ignoring mid-stream
+  background requests such as `CacheWarmer` while an assistant message is
+  streaming) and converts `stopReason: "length"` output-cap truncations—and any
+  `length`-truncated response containing tool calls—into a terminal
+  non-retryable `stopReason: "error"` in `message_end` before Pi's tool loop
+  can run or emit synthetic failed tool results, preserves `usage` and the raw
+  transcript entry for diagnostics, and appends a `context_edit`
+  (`replacement: null`) on `turn_end` so the truncated response is omitted from
+  future model context and post-run overflow compaction/retry; non-tool-call
+  context overflows remain `stopReason: "length"` for Pi's overflow compaction
+  recovery. Daemon preserves abort-grace handling on `stopReason: "aborted"`,
+  clears buffered assistant output and trailing text on failed or aborted
+  messages while keeping `usage`, failure codes, and diagnostics, and only maps
+  an aborted turn to `context_too_long` / `contextWindowExceeded` when
   `abortRequested: true` (while caller cancellation still takes precedence and
-  clean replies or transient non-overflow `length` truncations are preserved).
+  clean replies are preserved).
 - Antigravity runs the same `permission.ShellTextRewritten` check inside its
   managed `PreToolUse` hook for `run_command` (except on Windows, where shells
   are PowerShell), returning `{"decision":"deny","reason":...}` so the model

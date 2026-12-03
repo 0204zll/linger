@@ -1690,6 +1690,11 @@ function lengthIndicatesContextOverflow(response, lengthContext = {}) {
     return true;
   }
   const modelMaxTokens = positiveInt(lengthContext.modelMaxTokens);
+  const usage = isPlainRecord(response?.usage) ? response.usage : undefined;
+  const output = usage ? finiteNonNegative(usage.output) : 0;
+  if (usage && modelMaxTokens !== undefined && output >= modelMaxTokens) {
+    return false;
+  }
   const requestMaxTokens = positiveInt(lengthContext.requestMaxTokens);
   if (
     requestMaxTokens !== undefined &&
@@ -1699,18 +1704,14 @@ function lengthIndicatesContextOverflow(response, lengthContext = {}) {
     return true;
   }
   const contextWindow = positiveInt(lengthContext.contextWindow);
-  if (contextWindow === undefined || !isPlainRecord(response?.usage)) {
+  if (contextWindow === undefined || !usage) {
     return false;
   }
-  const input = finiteNonNegative(response.usage.input);
-  const output = finiteNonNegative(response.usage.output);
-  const cacheRead = finiteNonNegative(response.usage.cacheRead);
-  const cacheWrite = finiteNonNegative(response.usage.cacheWrite);
-  if (modelMaxTokens !== undefined && output >= modelMaxTokens) {
-    return false;
-  }
+  const input = finiteNonNegative(usage.input);
+  const cacheRead = finiteNonNegative(usage.cacheRead);
+  const cacheWrite = finiteNonNegative(usage.cacheWrite);
   const total =
-    finiteNonNegative(response.usage.totalTokens) ||
+    finiteNonNegative(usage.totalTokens) ||
     input + output + cacheRead + cacheWrite;
   if (total >= contextWindow) {
     return true;
@@ -2525,13 +2526,26 @@ export function registerIncompleteResponseGuard(pi) {
   }
   const incompleteMessages = new WeakSet();
   let lastRequestMeta = {};
+  let assistantStreaming = false;
 
   pi.on("agent_start", () => {
     lastRequestMeta = {};
+    assistantStreaming = false;
+    return undefined;
+  });
+
+  pi.on("agent_end", () => {
+    lastRequestMeta = {};
+    assistantStreaming = false;
     return undefined;
   });
 
   pi.on("before_provider_request", (event, ctx) => {
+    // Mid-stream background requests such as Pi's CacheWarmer (max_tokens: 1)
+    // share onPayload and must not overwrite the active turn's request metadata.
+    if (assistantStreaming) {
+      return undefined;
+    }
     lastRequestMeta = {
       requestMaxTokens: extractRequestMaxTokens(event?.payload),
       modelMaxTokens: positiveInt(ctx?.model?.maxTokens),
@@ -2540,11 +2554,19 @@ export function registerIncompleteResponseGuard(pi) {
     return undefined;
   });
 
+  pi.on("message_start", (event) => {
+    if (event?.message?.role === "assistant") {
+      assistantStreaming = true;
+    }
+    return undefined;
+  });
+
   pi.on("message_end", (event, ctx) => {
     const message = event?.message;
     if (message?.role !== "assistant") {
       return undefined;
     }
+    assistantStreaming = false;
     const requestMeta = lastRequestMeta;
     lastRequestMeta = {};
     if (message.stopReason !== "length") {
