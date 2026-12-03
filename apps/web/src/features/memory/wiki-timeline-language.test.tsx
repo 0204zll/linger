@@ -1,33 +1,16 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
+import { TeamHubRuntimeProvider } from "@/features/teamhub/teamhub-runtime";
+import type { TeamHubMemoryEntry } from "@/features/teamhub/teamhub-types";
 import { resetLanguageForTest, setLanguage } from "@/i18n/language";
 import zhCN from "@/i18n/locales/zh-CN.json";
-
-import { buildTimeline, type WikiGraphData } from "./wiki-graph-model";
-import { WikiKnowledgeGraph } from "./wiki-knowledge-graph";
+import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
+import { buildTimeline } from "./wiki-graph-model";
+import { WikiReportStream } from "./wiki-report-stream";
 
 const words = zhCN.wikiTimeline;
-
-function session(day: string) {
-  return {
-    id: `sessions/${day}/capture`,
-    title: `Session ${day}`,
-    category: "Session",
-    description: "",
-    tags: [],
-    body: "",
-    size: 400,
-    links: [],
-    backlinks: [],
-  };
-}
-
-const graph: WikiGraphData = {
-  types: ["Session"],
-  nodes: [session("2026-08-31"), session("2026-09-03")],
-  edges: [],
-};
 
 function chinese(day: string, options: Intl.DateTimeFormatOptions) {
   return new Intl.DateTimeFormat("zh-CN", {
@@ -36,12 +19,44 @@ function chinese(day: string, options: Intl.DateTimeFormatOptions) {
   }).format(new Date(`${day}T00:00:00Z`));
 }
 
-function withYear(date: string) {
-  return words.dateWithYear.replace("{year}", "2026").replace("{date}", date);
+function entry(day: string, kind: "daily" | "weekly"): TeamHubMemoryEntry {
+  return {
+    id: `${kind}-${day}`,
+    kind,
+    path: `timeline/${kind}/${day}.md`,
+    date: day,
+    title: `${kind} ${day}`,
+    summary: `Report ${day}`,
+    updated_at: `${day}T00:00:00Z`,
+    content: `## Daily Work\n- Report ${day}`,
+  };
+}
+
+function wrapper() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  queryClient.setQueryData(
+    ["teamhub", "tenant-northstar", "personal-memory", "daily-entries"],
+    [entry("2026-09-03", "daily")],
+  );
+  queryClient.setQueryData(
+    ["teamhub", "tenant-northstar", "personal-memory", "weekly-entries"],
+    [entry("2026-08-31", "weekly")],
+  );
+  const runtime = createTestTeamHubRuntime();
+  return function Wrapper({ children }: { children: ReactNode }) {
+    return (
+      <QueryClientProvider client={queryClient}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          {children}
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>
+    );
+  };
 }
 
 describe("Wiki Timeline in the language on screen", () => {
-  // The timeline runs through today; pin today to the last Session day.
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-09-03T12:00:00+08:00"));
@@ -51,7 +66,7 @@ describe("Wiki Timeline in the language on screen", () => {
     resetLanguageForTest();
   });
 
-  it("names the months of the ruler in that language", async () => {
+  it("names the months of the timeline model in that language", async () => {
     const moments = new Map([
       ["a", [{ day: "2026-08-31", strength: "session" as const }]],
     ]);
@@ -71,41 +86,44 @@ describe("Wiki Timeline in the language on screen", () => {
     ).toBe("Aug");
   });
 
-  it("words the toolbar and the playhead in Chinese and switches back in place", async () => {
+  it("words the report stream in Chinese and switches back to English in place", async () => {
     await setLanguage("zh-CN");
-    render(<WikiKnowledgeGraph graph={graph} />);
-    const playhead = screen.getByRole("slider", { name: words.playhead });
-    const monthDay = { month: "short", day: "numeric" } as const;
-    expect(
-      screen.getAllByRole("radio").map((radio) => radio.textContent),
-    ).toEqual([words.day, words.week]);
-    expect(
-      screen.getByRole("searchbox", { name: words.searchPages }),
-    ).toHaveAttribute("placeholder", words.searchPages);
-    expect(screen.getByText(words.noReports)).toBeVisible();
-    expect(
-      screen.getByRole("button", { name: words.jumpToLatest }),
-    ).toHaveTextContent(words.latest);
-    expect(playhead).toHaveAttribute(
-      "aria-valuetext",
-      withYear(chinese("2026-09-03", monthDay)),
+    const onGranularityChange = vi.fn();
+    render(
+      <WikiReportStream
+        granularity="day"
+        moments={new Map()}
+        onGranularityChange={onGranularityChange}
+        onSelectReport={vi.fn()}
+        pages={[]}
+        tenantId="tenant-northstar"
+      />,
+      { wrapper: wrapper() },
     );
 
-    fireEvent.click(screen.getByRole("radio", { name: words.week }));
-    expect(playhead).toHaveAttribute(
-      "aria-valuetext",
-      withYear(
-        `${chinese("2026-08-31", monthDay)} – ${chinese("2026-09-06", monthDay)}`,
-      ),
-    );
+    expect(
+      screen.getByRole("heading", { level: 1, name: words.dailyReport }),
+    ).toBeVisible();
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+      words.day,
+      words.week,
+    ]);
+    expect(
+      screen.getByRole("searchbox", { name: words.searchDaily }),
+    ).toHaveAttribute("placeholder", words.searchDaily);
+    expect(
+      screen.getByRole("region", { name: words.dailyHeatmap }),
+    ).toBeVisible();
+
+    fireEvent.click(screen.getByRole("tab", { name: words.week }));
+    expect(onGranularityChange).toHaveBeenCalledWith("week");
 
     await act(() => setLanguage("en"));
     expect(
-      screen.getByRole("slider", { name: "Timeline playhead" }),
-    ).toHaveAttribute("aria-valuetext", "AUG 31 – SEP 6, 2026");
-    expect(screen.getByRole("radio", { name: "Week" })).toHaveAttribute(
-      "aria-checked",
-      "true",
-    );
+      screen.getByRole("heading", { level: 1, name: "Daily report" }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("searchbox", { name: "Search daily reports" }),
+    ).toBeVisible();
   });
 });

@@ -1,6 +1,6 @@
 import { defineMessages } from "@/i18n/messages";
 
-/** Wiki > Timeline: the report cards, the ruler and the report panel. */
+/** Wiki > Daily / Weekly report stream, heatmap, and reading dialog. */
 export const wikiTimelineMessages = defineMessages("wikiTimeline", {
   // Page.
   dailyReport: "Daily report",
@@ -15,36 +15,34 @@ export const wikiTimelineMessages = defineMessages("wikiTimeline", {
     "This graph cannot display your hidden-file preferences. Refresh the graph to load the current view.",
   graphFrame: "Personal knowledge graph",
 
-  // Toolbar.
-  granularity: "Timeline granularity",
+  // Toolbar, heatmap, and stream.
+  granularity: "Report view",
   day: "Day",
   week: "Week",
-  searchPages: "Search pages",
-  noReports: "No reports available.",
-
-  // Ruler.
-  noDated: "No dated sessions or events yet.",
-  jumpToLatest: "Jump to latest",
-  latest: "Latest",
-  playhead: "Timeline playhead",
-  dateWithYear: "{date}, {year}",
-
-  // Report cards.
-  dailyTimeline: "Daily timeline",
-  weeklyTimeline: "Weekly timeline",
-  previousDayCard: "Previous day card",
-  previousWeekCard: "Previous week card",
-  nextDayCard: "Next day card",
-  nextWeekCard: "Next week card",
+  searchDaily: "Search daily reports",
+  searchWeekly: "Search weekly reports",
+  dailyHeatmap: "Daily report heatmap",
+  weeklyHeatmap: "Weekly report heatmap",
+  dailyStream: "Daily reports",
+  weeklyStream: "Weekly reports",
+  previousMonth: "Previous month",
+  nextMonth: "Next month",
+  previousYear: "Previous year",
+  nextYear: "Next year",
+  noDailyReports: "No daily reports yet",
+  noDailyReportsDetail:
+    "Reports appear here automatically as Linger summarizes your day.",
+  noWeeklyReports: "No weekly reports yet",
+  noWeeklyReportsDetail:
+    "Weekly summaries appear here automatically at the end of each week.",
+  noMatchingReports: "No reports match “{query}”.",
+  clearSearch: "Clear search",
+  loadMoreReports: "Show more",
   retryReports: "Retry reports",
-  loadingDailyCards: "Loading Daily cards…",
-  loadingWeeklyCards: "Loading Weekly cards…",
-  noDailyCards: "No Daily reports or dated pages yet.",
-  noWeeklyCards: "No Weekly reports or dated pages yet.",
-  dailyCards: "Daily cards",
-  weeklyCards: "Weekly cards",
 
-  // Report panel.
+  // Report dialog.
+  previousReport: "Older report",
+  nextReport: "Newer report",
   toggleDailyContents: "Toggle Daily contents",
   toggleWeeklyContents: "Toggle Weekly contents",
   contents: "Contents",

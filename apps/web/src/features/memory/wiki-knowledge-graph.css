@@ -1,144 +1,21 @@
 /*
- * Wiki Timeline on the product Work Surface: one background color, thin
- * dividers, solid dots, tabular numerals and Information Blue for time and
- * selection. Follows the No Glow rule: no colored shadows, gradients or glass.
+ * Right-side reading drawer for Daily and Weekly reports: full viewport height,
+ * slide-out contents rail, and knowledge-sized BlockNote typography.
  */
-.wiki-graph-surface,
 .wiki-report-dialog {
-  --surface: hsl(var(--town-card));
-  /* Same fill as Message bubbles and row hover (muted at 70%). */
-  --soft: hsl(var(--town-muted) / 0.7);
   --ink: hsl(var(--town-foreground));
   --body: var(--app-body);
-  --muted: hsl(var(--town-muted-foreground));
-  --line: hsl(var(--town-border));
-  --line-strong: hsl(var(--town-border-hover));
   --accent: hsl(var(--town-info));
-  --accent-line: hsl(var(--town-info) / 0.5);
-  --tick: hsl(var(--town-muted-foreground) / 0.45);
-  --tick-strong: hsl(var(--town-muted-foreground));
-  --mono: var(--app-font-mono);
-  --ease: cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-.wiki-graph-page {
-  container: wiki-graph / inline-size;
-  --wiki-graph-page-padding: 16px;
-}
-.wiki-graph-page-header {
-  margin-inline: var(--wiki-graph-page-padding);
-}
-@media (max-width: 47.999rem) {
-  .wiki-graph-page {
-    --wiki-graph-page-padding: 12px;
-  }
-}
-
-.wiki-graph-surface {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-  overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  color: var(--ink);
-  background: var(--surface);
-}
-
-/* Zero specificity so each control's own size and weight still apply. */
-:where(.wiki-graph-surface, .wiki-report-dialog) :where(button, input) {
+:where(.wiki-report-dialog) :where(button, input) {
   font: inherit;
   color: inherit;
 }
 
-.wiki-graph-surface :focus-visible,
 .wiki-report-dialog :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
-}
-
-/* Toolbar */
-.wiki-graph-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 24px;
-  font-size: 14px;
-}
-
-.wiki-graph-search {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--muted);
-  transition:
-    border-color 160ms var(--ease),
-    background-color 160ms var(--ease);
-}
-
-.wiki-graph-search:focus-within {
-  border-color: var(--ink);
-  background: var(--surface);
-}
-
-.wiki-graph-search input:focus-visible {
-  outline: none;
-}
-
-.wiki-graph-search input {
-  width: 160px;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: var(--ink);
-}
-
-.wiki-graph-segmented {
-  display: inline-flex;
-  padding: 2px;
-  border-radius: 8px;
-  background: var(--soft);
-}
-
-.wiki-graph-segmented button {
-  height: 26px;
-  padding: 0 11px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 470;
-  cursor: pointer;
-  transition:
-    background-color 160ms var(--ease),
-    color 160ms var(--ease);
-}
-
-.wiki-graph-segmented button[aria-checked="true"] {
-  background: var(--surface);
-  color: var(--ink);
-  box-shadow: var(--town-shadow-sm);
-}
-
-.wiki-graph-segmented button:hover:not([aria-checked="true"]) {
-  color: var(--ink);
-}
-
-/* Reading row */
-.wiki-graph-reading-row {
-  position: relative;
-  display: flex;
-  flex: 1;
-  min-height: 0;
 }
 
 .wiki-graph-daily-reading {
@@ -218,9 +95,45 @@
   scroll-padding-top: 24px;
 }
 
-/* The report dialog: a fixed size so a long report reads in place. */
-.app-dialog.wiki-report-dialog {
-  height: min(85dvh, 920px);
+/* Full-height right-side reading drawer so the report opens over the stream
+   without losing temporal context. */
+.app-dialog.app-dialog-standard.wiki-report-dialog {
+  margin: 0 0 0 auto;
+  width: min(740px, 100vw);
+  max-width: none;
+  height: 100dvh;
+  max-height: 100dvh;
+  border-left: 1px solid hsl(var(--town-border));
+  border-radius: 0;
+  background: hsl(var(--town-card));
+  box-shadow: var(--town-shadow-xl);
+  animation: wiki-report-drawer-in var(--app-emphasized-duration)
+    var(--app-emphasized-curve) both;
+}
+
+.app-dialog.app-dialog-standard.wiki-report-dialog::backdrop {
+  background: hsl(var(--town-foreground) / 0.14);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+@keyframes wiki-report-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(20px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-dialog.app-dialog-standard.wiki-report-dialog {
+    animation: none;
+  }
+}
+
+.wiki-report-dialog .app-dialog-header {
+  align-items: center;
+  padding: 14px 20px 14px 24px;
+  border-bottom: 1px solid hsl(var(--town-border));
 }
 
 .wiki-report-dialog .app-dialog-body {
@@ -231,7 +144,7 @@
 
 .wiki-report-dialog .read-only-blocknote-document {
   max-width: 680px;
-  padding: 8px 32px 48px;
+  padding: 20px 32px 48px;
 }
 
 /* Reading size: the Wiki body size, and headings that stay under the
@@ -260,497 +173,4 @@
 .wiki-report-dialog .bn-editor .bn-inline-content code {
   padding: 0 3px;
   background: hsl(var(--town-muted) / 0.6);
-}
-
-/* Timeline: a precision ruler scrolling under a fixed playhead */
-.wiki-graph-timeline {
-  container: wiki-timeline / inline-size;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  position: relative;
-  padding: 10px 16px 6px;
-  user-select: none;
-}
-
-.wiki-graph-timeline-empty {
-  padding: 16px;
-  color: var(--muted);
-  font-size: 14px;
-  text-align: center;
-}
-
-.wiki-graph-timeline-controls {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-  align-items: center;
-  gap: 12px;
-}
-
-/* Readout above the playhead, in the instrument's own type. */
-.wiki-graph-readout {
-  grid-area: 1 / 2;
-  min-width: 0;
-  max-width: 560px;
-  text-align: center;
-}
-
-@container wiki-timeline (max-width: 640px) {
-  .wiki-graph-readout {
-    grid-area: 2 / 1 / auto / 4;
-    justify-self: center;
-    max-width: 100%;
-  }
-
-  .wiki-graph-readout-date {
-    flex-wrap: wrap;
-    justify-content: center;
-  }
-}
-
-.wiki-graph-readout p {
-  margin: 0;
-}
-
-.wiki-graph-readout-date {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 12px;
-  color: var(--ink);
-  font-family: var(--mono);
-  font-size: 14px;
-  font-weight: 580;
-  letter-spacing: 0.22em;
-  font-variant-numeric: tabular-nums;
-}
-
-.wiki-graph-readout-date span {
-  color: var(--muted);
-  font-size: 10px;
-  font-weight: 470;
-  letter-spacing: 0.24em;
-  text-transform: uppercase;
-}
-
-/* The year sits quietly beside the date. */
-.wiki-graph-readout-date .wiki-graph-readout-year {
-  margin-left: -4px;
-  color: var(--line-strong);
-  font-size: 12px;
-  font-weight: 470;
-  letter-spacing: 0.12em;
-}
-
-.wiki-graph-readout-titles {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  /* Four lines are always reserved so the timeline never changes height. */
-  height: calc(4 * 15px);
-  margin: 4px 0 0;
-  padding: 0;
-  list-style: none;
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: 10px;
-  line-height: 15px;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-}
-
-.wiki-graph-readout-titles li,
-.wiki-graph-preview-titles li {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.wiki-graph-readout-titles li[data-more],
-.wiki-graph-preview-titles li[data-more] {
-  color: var(--accent);
-}
-
-.wiki-graph-latest {
-  grid-area: 1 / 3;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  justify-self: end;
-  height: 26px;
-  padding: 0 10px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--surface);
-  color: var(--body);
-  font-family: var(--mono);
-  font-size: 12px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  cursor: pointer;
-  transition:
-    opacity 200ms var(--ease),
-    background-color 160ms var(--ease);
-}
-
-.wiki-graph-latest:hover {
-  background: var(--soft);
-}
-
-.wiki-graph-latest[data-hidden] {
-  opacity: 0;
-  pointer-events: none;
-}
-
-.wiki-graph-ruler {
-  position: relative;
-  height: 64px;
-  overflow: hidden;
-  cursor: grab;
-  touch-action: none;
-  outline: none;
-  /* Depth: the scale fades into the distance on both sides. */
-  mask-image: linear-gradient(
-    to right,
-    transparent,
-    #000 18%,
-    #000 82%,
-    transparent
-  );
-}
-
-.wiki-graph-ruler[data-dragging] {
-  cursor: grabbing;
-}
-
-.wiki-graph-ruler:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-
-.wiki-graph-ruler-track {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  will-change: transform;
-}
-
-.wiki-graph-ruler-line,
-.wiki-graph-ruler-traveled {
-  position: absolute;
-  top: 30px;
-  left: 0;
-  height: 1px;
-  background: var(--line-strong);
-}
-
-.wiki-graph-ruler-line {
-  right: 0;
-}
-
-.wiki-graph-ruler-traveled {
-  top: 29.5px;
-  height: 2px;
-  border-radius: 1px;
-  background: var(--ink);
-}
-
-.wiki-graph-ruler-slot {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-}
-
-.wiki-graph-ruler-tick {
-  position: absolute;
-  bottom: 34px;
-  left: 50%;
-  width: 1px;
-  height: 7px;
-  background: var(--tick);
-  transform: translateX(-50%);
-}
-
-.wiki-graph-ruler-tick[data-major] {
-  height: 14px;
-  background: var(--tick-strong);
-}
-
-.wiki-graph-ruler-tick[data-past] {
-  background: var(--body);
-}
-
-.wiki-graph-ruler-tick[data-hovered] {
-  width: 2px;
-  height: 18px;
-  background: var(--accent);
-}
-
-.wiki-graph-preview {
-  position: absolute;
-  bottom: 74px;
-  left: 0;
-  z-index: 3;
-  min-width: 170px;
-  max-width: 260px;
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
-  box-shadow: var(--town-shadow-md);
-  pointer-events: none;
-  transition: transform 90ms var(--ease);
-  animation: wiki-graph-preview-in 140ms var(--ease) both;
-}
-
-@keyframes wiki-graph-preview-in {
-  from {
-    opacity: 0;
-  }
-}
-
-.wiki-graph-preview p {
-  margin: 0;
-}
-
-.wiki-graph-preview-date {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 4px !important;
-  color: var(--ink);
-  font-family: var(--mono);
-  font-size: 12px;
-  font-weight: 580;
-  letter-spacing: 0.16em;
-}
-
-.wiki-graph-preview-date span {
-  color: var(--muted);
-  font-weight: 400;
-  letter-spacing: 0.08em;
-}
-
-.wiki-graph-preview-titles {
-  display: grid;
-  gap: 2px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  color: var(--body);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.wiki-graph-ruler-event {
-  position: absolute;
-  top: 40px;
-  left: 50%;
-  width: var(--size);
-  height: var(--size);
-  border-radius: 999px;
-  background: var(--tick);
-  transform: translateX(-50%);
-  transition: background-color 200ms var(--ease);
-}
-
-.wiki-graph-ruler-event[data-past] {
-  background: var(--ink);
-}
-
-.wiki-graph-ruler-year {
-  margin-left: 6px;
-  color: var(--line-strong);
-  font-weight: 470;
-  letter-spacing: 0.16em;
-}
-
-.wiki-graph-ruler-month {
-  position: absolute;
-  bottom: 2px;
-  left: 50%;
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: 9px;
-  font-weight: 580;
-  letter-spacing: 0.24em;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-
-/* Fixed playhead: a hairline and a solid dot on the scale. */
-.wiki-graph-playhead {
-  position: absolute;
-  top: 6px;
-  left: 50%;
-  width: 1px;
-  height: 34px;
-  background: var(--ink);
-  transform: translateX(-50%);
-  pointer-events: none;
-}
-
-.wiki-graph-playhead::after {
-  position: absolute;
-  top: 20px;
-  left: 50%;
-  width: 9px;
-  height: 9px;
-  border: 2px solid var(--surface);
-  border-radius: 999px;
-  background: var(--ink);
-  transform: translateX(-50%);
-  content: "";
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .wiki-graph-surface *,
-  .wiki-graph-surface *::before,
-  .wiki-graph-surface *::after {
-    animation: none !important;
-    transition: none !important;
-  }
-}
-
-/* Daily / Weekly cards above the timeline ruler. */
-.wiki-report-timeline {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.wiki-report-controls {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.wiki-report-controls > button {
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--surface);
-  cursor: pointer;
-}
-.wiki-report-controls > button:hover {
-  background: var(--soft);
-}
-.wiki-report-controls > button:disabled {
-  opacity: 0.3;
-  cursor: default;
-}
-
-.wiki-report-track {
-  position: relative;
-  display: flex;
-  flex: 1;
-  align-items: flex-start;
-  gap: 24px;
-  min-height: 0;
-  overflow-x: auto;
-  overflow-y: auto;
-  padding: 24px;
-  scroll-padding-inline: 24px;
-  overscroll-behavior-x: contain;
-  touch-action: pan-x pan-y;
-  cursor: grab;
-}
-.wiki-report-track[data-dragging] {
-  cursor: grabbing;
-  user-select: none;
-}
-.wiki-report-track[data-dragging] * {
-  user-select: none;
-}
-.wiki-report-card {
-  flex: 0 0 calc((100% - 48px) / 3);
-  min-width: 0;
-  cursor: pointer;
-}
-
-.wiki-report-error {
-  padding: 16px 24px;
-  color: var(--app-danger);
-  font-size: 14px;
-}
-.wiki-report-error button {
-  margin-top: 8px;
-  text-decoration: underline;
-}
-@container wiki-graph (max-width: 42rem) {
-  .wiki-graph-toolbar {
-    padding-inline: 16px;
-  }
-
-  .wiki-report-track {
-    gap: 16px;
-    padding: 20px 16px;
-    scroll-padding-inline: 16px;
-  }
-  .wiki-report-controls > button {
-    width: 36px;
-    height: 36px;
-  }
-}
-
-/* Daily report page from the Wiki redesign: a frameless surface, the Day/Week
-   control first, the card arrows at the toolbar's end and the landing's
-   Daily cards in the track. */
-.wiki-graph-page {
-  width: 100%;
-  max-width: var(--app-content-width);
-  margin-inline: auto;
-  padding-bottom: 42px;
-}
-.wiki-graph-surface {
-  border: 0;
-  border-radius: 0;
-}
-.wiki-graph-toolbar {
-  padding-right: 96px;
-  padding-left: 16px;
-  border-bottom: 0;
-}
-/* Positioned in the reading row, so lifted onto the 46px toolbar row above. */
-.wiki-report-controls {
-  position: absolute;
-  top: -39px;
-  right: 16px;
-  z-index: 1;
-}
-.wiki-report-track {
-  align-items: stretch;
-  gap: 16px;
-  padding: 16px;
-  scroll-padding-inline: 16px;
-  scrollbar-width: none;
-}
-.wiki-report-track::-webkit-scrollbar {
-  display: none;
-}
-.wiki-report-card {
-  display: flex;
-  flex: 0 0 340px;
-}
-.wiki-report-card .daily-card {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-}
-.wiki-report-card .daily-card-group li,
-.wiki-report-card .daily-card-group p {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-@container wiki-graph (max-width: 42rem) {
-  .wiki-report-card {
-    flex-basis: 100%;
-  }
 }

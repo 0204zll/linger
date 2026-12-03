@@ -1,8 +1,10 @@
 # Personal Memory Surface
 
-- Own the authenticated Human's Tenant-scoped Memory views: the Timeline graph
-  with its Daily and Weekly reports, and Meetings (calendar, reader, audio).
-  Personal Wiki navigation in `features/wiki` links here.
+- Own the authenticated Human's Tenant-scoped Memory views: Daily and Weekly
+  reports (editorial vertical stream, minimalist single-month/single-year
+  click-to-open heatmap, and full-height right-side reading drawer with
+  slide-out contents), and Meetings (calendar, reader, audio). Personal Wiki
+  navigation in `features/wiki` links here.
 - Call TeamHub through the generated client (`client.api`) and generated
   Memory types; do not handwrite URLs or wire DTOs in components.
 - Meetings, reports and graph entries are read-only derived reading state, not

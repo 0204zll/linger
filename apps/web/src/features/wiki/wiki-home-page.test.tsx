@@ -105,8 +105,9 @@ it("shows the pages a refresh has written as ordinary cards that open as pages",
     "href",
     "/t/tenant-northstar/documents/project-one",
   );
-  expect(screen.getByRole("link", { name: /Tom Becker/ })).toHaveTextContent(
-    "Northwind sponsor",
+  expect(screen.getByRole("link", { name: /Tom Becker/ })).toHaveAttribute(
+    "href",
+    "/t/tenant-northstar/wiki-preview?page=contacts%2Ftom.md",
   );
   expect(screen.getByRole("status")).toHaveTextContent(
     "Another Me is writing your Wiki",

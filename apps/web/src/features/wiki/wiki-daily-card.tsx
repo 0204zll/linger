@@ -1,17 +1,10 @@
-import { Calendar03Icon } from "@hugeicons/core-free-icons";
 import {
   DAILY_REPORT_SECTIONS,
   EMPTY_SECTION_TEXT,
   SUGGESTED_FOCUS_LABEL,
 } from "@linger/knowledge-format/sections";
-import { Icon } from "@/components/ui/icon";
 import { type Translate, formatLocale, translate } from "@/i18n/language";
-import { useT } from "@/i18n/use-translation";
 import type { TeamHubMemoryEntry } from "@/features/teamhub/teamhub-types";
-import {
-  usePeriodReport,
-  type PeriodReportKind,
-} from "@/features/memory/wiki-period-reports";
 
 import { wikiMessages as m } from "./wiki.messages";
 
@@ -104,80 +97,4 @@ export function parseDailyReport(
       items(section(markdown, [DAILY_REPORT_SECTIONS.tomorrowFocus]))[0] ?? ""
     ).replace(new RegExp(`^${SUGGESTED_FOCUS_LABEL}: `, "u"), ""),
   };
-}
-
-export function WikiDailyCard({
-  tenantId,
-  kind = "daily",
-  day,
-  entry,
-  load = true,
-  onOpen,
-  className = "",
-}: {
-  tenantId: string;
-  kind?: PeriodReportKind;
-  day: string;
-  entry?: TeamHubMemoryEntry;
-  load?: boolean;
-  onOpen: () => void;
-  className?: string;
-}) {
-  // List entries may omit the body; the full entry fills Highlights and Next.
-  const full = usePeriodReport(
-    tenantId,
-    kind,
-    day,
-    entry,
-    load && Boolean(entry) && !entry?.content,
-  );
-  const t = useT();
-  const parts = entry ? parseDailyReport(full.data ?? entry, t) : undefined;
-  return (
-    // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions -- the whole card is a pointer shortcut; keyboard users open the report with its button
-    <article
-      aria-label={t(kind === "daily" ? m.dailyReportFor : m.weeklyReportFor, {
-        day,
-      })}
-      className={`daily-card ${className}`}
-      onClick={(event) => {
-        if (
-          !(event.target as Element).closest("button,a") &&
-          window.getSelection()?.isCollapsed !== false
-        )
-          onOpen();
-      }}
-    >
-      <div className="daily-card-meta">
-        <Icon icon={Calendar03Icon} size={14} />
-        <time dateTime={day}>{formatReportDay(day)}</time>
-      </div>
-      <div className="daily-card-body">
-        <button
-          aria-label={t(kind === "daily" ? m.openDaily : m.openWeekly, { day })}
-          className="daily-card-summary"
-          onClick={onOpen}
-          type="button"
-        >
-          {parts?.summary ??
-            t(kind === "daily" ? m.noDailyReport : m.noWeeklyReport)}
-        </button>
-        {parts?.highlights.length ? (
-          <div className="daily-card-group">
-            <ul>
-              {parts.highlights.map((item) => (
-                <li key={item}>{item}</li>
-              ))}
-            </ul>
-          </div>
-        ) : null}
-        {parts?.next ? (
-          <div className="daily-card-group">
-            <span className="daily-tag">{t(m.next)}</span>
-            <p>{parts.next}</p>
-          </div>
-        ) : null}
-      </div>
-    </article>
-  );
 }

@@ -1,4 +1,8 @@
-import { LeftToRightListBulletIcon } from "@hugeicons/core-free-icons";
+import {
+  ArrowLeft01Icon,
+  ArrowRight01Icon,
+  LeftToRightListBulletIcon,
+} from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/ui/icon";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -12,6 +16,7 @@ import { ModalDialog } from "@/components/ui/modal-dialog";
 import { useT } from "@/i18n/use-translation";
 import { resolveMemoryDocumentLink } from "./memory-document-links";
 
+import "./wiki-knowledge-graph.css";
 import {
   periodLabel,
   reportDate,
@@ -20,15 +25,22 @@ import {
   type PeriodReportKind,
 } from "./wiki-period-reports";
 import { wikiTimelineMessages as m } from "./wiki-timeline.messages";
+
 export function WikiGraphDailyPanel({
   tenantId,
   day,
   kind = "daily",
+  olderDay,
+  newerDay,
+  onNavigate,
   onClose,
 }: {
   tenantId: string;
   day: string;
   kind?: PeriodReportKind;
+  olderDay?: string;
+  newerDay?: string;
+  onNavigate?: (day: string) => void;
   onClose: () => void;
 }) {
   const t = useT();
@@ -85,27 +97,58 @@ export function WikiGraphDailyPanel({
   const minHeadingLevel = headings.length
     ? Math.min(...headings.map((heading) => heading.level))
     : 1;
+  const hasNavigation = Boolean(onNavigate && (olderDay || newerDay));
+
   return (
     <ModalDialog
       className="wiki-report-dialog"
       closeOnBackdrop
       headerActions={
-        <Button
-          aria-expanded={tocOpen}
-          aria-label={t(
-            isDaily ? m.toggleDailyContents : m.toggleWeeklyContents,
-          )}
-          onClick={() => setTocOpen((open) => !open)}
-          size="icon"
-          title={t(m.contents)}
-          tone="ghost"
-        >
-          <Icon icon={LeftToRightListBulletIcon} size={16} />
-        </Button>
+        <>
+          {hasNavigation ? (
+            <>
+              <Button
+                aria-label={t(m.previousReport)}
+                disabled={!olderDay}
+                onClick={() => {
+                  if (olderDay) onNavigate?.(olderDay);
+                }}
+                size="icon"
+                title={t(m.previousReport)}
+                tone="ghost"
+              >
+                <Icon icon={ArrowLeft01Icon} size={16} />
+              </Button>
+              <Button
+                aria-label={t(m.nextReport)}
+                disabled={!newerDay}
+                onClick={() => {
+                  if (newerDay) onNavigate?.(newerDay);
+                }}
+                size="icon"
+                title={t(m.nextReport)}
+                tone="ghost"
+              >
+                <Icon icon={ArrowRight01Icon} size={16} />
+              </Button>
+            </>
+          ) : null}
+          <Button
+            aria-expanded={tocOpen}
+            aria-label={t(
+              isDaily ? m.toggleDailyContents : m.toggleWeeklyContents,
+            )}
+            onClick={() => setTocOpen((open) => !open)}
+            size="icon"
+            title={t(m.contents)}
+            tone="ghost"
+          >
+            <Icon icon={LeftToRightListBulletIcon} size={16} />
+          </Button>
+        </>
       }
       onClose={onClose}
-      size="xl"
-      // The date is the visible title; the report kind names the dialog for
+      // The date is the visible title; the report kind names the drawer for
       // screen readers.
       title={
         <>

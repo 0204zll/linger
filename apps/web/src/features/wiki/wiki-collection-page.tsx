@@ -1,5 +1,5 @@
 import { lazy, Suspense, useMemo, useState } from "react";
-import { Search01Icon } from "@hugeicons/core-free-icons";
+import { Building03Icon, Search01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/ui/icon";
 import type { TeamHubDocument } from "@/features/teamhub/teamhub-types";
 import { Navigate, useParams } from "react-router";
@@ -12,7 +12,9 @@ import {
 } from "./wiki-display-state";
 import {
   editedLabel,
+  entityColor,
   entryName,
+  initials,
   useWikiCollectionPages,
   useWikiGraphNodes,
   WikiBack,
@@ -121,7 +123,7 @@ function WikiCollectionContent({ collection }: { collection: WikiCollection }) {
         // One full-width row per page: the name and its description on the
         // left, the date on the right.
         <div className="flex flex-col gap-0.5">
-          {pages.map((entry) => (
+          {pages.map((entry, index) => (
             <WikiEntryLink
               className="wiki-entity-card wiki-entity-row"
               documentPath={documentPath}
@@ -129,6 +131,23 @@ function WikiCollectionContent({ collection }: { collection: WikiCollection }) {
               key={entry.key}
               tenantId={tenantId}
             >
+              {collection === "contacts" ? (
+                <span
+                  aria-hidden="true"
+                  className="person-avatar"
+                  style={{ color: entityColor(index) }}
+                >
+                  {initials(entryName(entry))}
+                </span>
+              ) : collection === "clients" ? (
+                <span
+                  aria-hidden="true"
+                  className="company-icon"
+                  style={{ color: entityColor(index) }}
+                >
+                  <Icon icon={Building03Icon} size={16} />
+                </span>
+              ) : null}
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm font-medium text-foreground">
                   {entryName(entry)}
