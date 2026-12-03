@@ -409,45 +409,38 @@ func isListableMacFloatingPanel(panel modalPanel, pid int, appName string) bool 
 	return !isHelperMacWindow(candidate)
 }
 
-// isModalPanel reports whether window is a visible floating or modal panel of
-// the app (layer 3 or layer 8). Cua's front-window checks and bring_to_front
-// only know ordinary layer-0 windows, so both levels take app-level fronting.
-func isModalPanel(ctx context.Context, pid, window any) bool {
-	number, ok := pid.(float64)
-	id, named := window.(float64)
-	if !ok || !named {
+func windowDisplayInfoIsOverlay(info windowDisplayInfo, requireOnScreen bool) bool {
+	if requireOnScreen && !info.OnScreen {
 		return false
 	}
-	panels, err := modalPanels(ctx, int(number))
-	if err != nil {
-		return false
-	}
-	for _, panel := range panels {
-		if panel.WindowID == id && panelVisible(panel) && panelIsOverlay(panel) {
-			return true
-		}
-	}
-	return false
+	return info.Alpha > minVisibleWindowAlpha &&
+		info.Width > minVisiblePanelSide &&
+		info.Height > minVisiblePanelSide &&
+		(info.Layer == modalPanelLayer || info.Layer == floatingPanelLayer)
 }
 
 // modalPanelInfoFrom returns both the human-readable open-dialog note and the
 // structured list of open modal window IDs from preloaded panels so callers
 // such as ui.app() never parse English prose from untrusted AX output.
 func modalPanelInfoFrom(panels []modalPanel, window any) (string, []uint32) {
-	addressingModal := false
-	for _, panel := range panels {
+	// CGWindowListCopyWindowInfo returns windows in front-to-back z-order.
+	// When addressing a modal panel (such as NSOpenPanel), keep any untitled
+	// layer-8 child sheet in FRONT of it (index < addressedIdx, e.g. macOS
+	// Go-to-Folder popup) while still skipping untitled overlays behind it.
+	addressedIdx := -1
+	for i, panel := range panels {
 		if panel.WindowID == window && panelVisible(panel) && panelIsModal(panel) {
-			addressingModal = true
+			addressedIdx = i
 			break
 		}
 	}
 	var open []string
 	var ids []uint32
-	for _, panel := range panels {
+	for i, panel := range panels {
 		if panel.WindowID == window || !panelVisible(panel) || !panelIsModal(panel) {
 			continue
 		}
-		if addressingModal && strings.TrimSpace(panel.Title) == "" {
+		if addressedIdx >= 0 && i > addressedIdx && strings.TrimSpace(panel.Title) == "" {
 			continue
 		}
 		if panel.WindowID > 0 {

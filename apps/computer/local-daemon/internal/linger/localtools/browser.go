@@ -40,6 +40,16 @@ var liveProfileWait = 8 * time.Second
 
 var errBrowserBusy = errors.New("BROWSER_BUSY: the user's Chrome is in use by another task or browser call. No action was taken; retry after it finishes")
 
+// browserReadTools are Playwright MCP tools that inspect page state without
+// mutating tabs or DOM; once a browser session is already running they use
+// journal.beginRead to skip per-call journal file fsyncs.
+var browserReadTools = map[string]bool{
+	"browser_snapshot":         true,
+	"browser_take_screenshot":  true,
+	"browser_console_messages": true,
+	"browser_network_requests": true,
+}
+
 // nativeBrowserCall runs one browser tool in the Agent Chrome profile or in
 // the owner's connected Chrome. It never depends on the desktop driver and
 // runs in its Agent's browser lane, beside desktop input and other Agents'
@@ -132,7 +142,13 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 	if err != nil {
 		return nil, err
 	}
-	receipt, err := journal.begin(ctx, actionIdentity{AgentID: op.spec.AgentID, OperationID: op.identity.OperationID, Session: op.label + "-browser"})
+	id := actionIdentity{AgentID: op.spec.AgentID, OperationID: op.identity.OperationID, Session: op.label + "-browser"}
+	var receipt *actionReceipt
+	if browserReadTools[name] && op.browser != nil {
+		receipt, err = journal.beginRead(ctx, id)
+	} else {
+		receipt, err = journal.begin(ctx, id)
+	}
 	if err != nil {
 		return nil, err
 	}

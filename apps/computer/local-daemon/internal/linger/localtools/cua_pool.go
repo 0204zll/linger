@@ -12,20 +12,21 @@ import (
 var cuaClientIdle = 5 * time.Minute
 
 type pooledCuaClient struct {
-	client     *mcpClient
-	servicePID int
-	permitted  bool
-	idle       *time.Timer
+	client      *mcpClient
+	servicePID  int
+	permitted   bool
+	permittedAt time.Time
+	idle        *time.Timer
 }
 
 // checkoutIdleCua returns a warm, already-initialized Cua client if one is
 // idle and still matches the current driver process/service.
-func (m *Manager) checkoutIdleCua(servicePID int) (*mcpClient, bool) {
+func (m *Manager) checkoutIdleCua(servicePID int) (*mcpClient, bool, time.Time) {
 	m.mu.Lock()
 	entry := m.idleCua
 	if entry == nil {
 		m.mu.Unlock()
-		return nil, false
+		return nil, false, time.Time{}
 	}
 	m.idleCua = nil
 	if entry.idle != nil {
@@ -36,15 +37,21 @@ func (m *Manager) checkoutIdleCua(servicePID int) (*mcpClient, bool) {
 		if entry.client != nil {
 			_ = entry.client.close()
 		}
-		return nil, false
+		return nil, false, time.Time{}
 	}
-	return entry.client, entry.permitted
+	permitted := entry.permitted
+	permittedAt := entry.permittedAt
+	if runtime.GOOS == "darwin" && (permittedAt.IsZero() || time.Since(permittedAt) >= macPermissionCacheTTL) {
+		permitted = false
+		permittedAt = time.Time{}
+	}
+	return entry.client, permitted, permittedAt
 }
 
 // releaseIdleCua returns a cleanly drained Cua client to the 1-slot idle pool,
 // or closes it immediately if the pool is already full, shutting down, or the
 // client is closed.
-func (m *Manager) releaseIdleCua(client *mcpClient, servicePID int, permitted bool) error {
+func (m *Manager) releaseIdleCua(client *mcpClient, servicePID int, permitted bool, permittedAt time.Time) error {
 	if client == nil {
 		return nil
 	}
@@ -57,7 +64,7 @@ func (m *Manager) releaseIdleCua(client *mcpClient, servicePID int, permitted bo
 		m.mu.Unlock()
 		return client.close()
 	}
-	entry := &pooledCuaClient{client: client, servicePID: servicePID, permitted: permitted}
+	entry := &pooledCuaClient{client: client, servicePID: servicePID, permitted: permitted, permittedAt: permittedAt}
 	entry.idle = time.AfterFunc(cuaClientIdle, func() { m.expireIdleCua(entry) })
 	m.idleCua = entry
 	m.mu.Unlock()
@@ -127,6 +134,7 @@ func (c *cuaSession) closeAndPool() error {
 	}
 	poolable := !c.lost && c.unknown == nil && c.op != nil && c.op.manager != nil && c.op.manager.openCuaSession == nil && !c.op.cuaUnconfirmed
 	permitted := c.permitted
+	permittedAt := c.permittedAt
 	servicePID := c.servicePID
 	client := c.client
 	if !poolable {
@@ -136,7 +144,7 @@ func (c *cuaSession) closeAndPool() error {
 	c.pooled = true
 	c.client = nil
 	c.mu.Unlock()
-	if releaseErr := c.op.manager.releaseIdleCua(client, servicePID, permitted); releaseErr != nil {
+	if releaseErr := c.op.manager.releaseIdleCua(client, servicePID, permitted, permittedAt); releaseErr != nil {
 		return errors.Join(err, releaseErr)
 	}
 	return nil

@@ -4219,3 +4219,462 @@ return { sawSave, pid: app.pid, text: v.text };
 		t.Fatalf("expected delivered-baseline diff to stay compact without expanding unchanged Save button, got %s", deliveredDiff.Value)
 	}
 }
+
+func TestViewBringToFrontPreservesRevisionAndAppSaveSheet(t *testing.T) {
+	// 1. v.bringToFront() must preserve v's active revision so subsequent v.click() succeeds,
+	//    while a stale view from before a newer observe() still throws.
+	var btfClicks int
+	rBTF := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		switch c.Method {
+		case "get_window_state":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 snapshot_id=s1\n- [1] AXButton \"Go\""}],"structuredContent":{"snapshot_id":"s1"}}`), nil
+		case "bring_to_front":
+			return json.RawMessage(`{"content":[{"type":"text","text":"brought to front"}]}`), nil
+		case "click":
+			btfClicks++
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 snapshot_id=s2\n- [1] AXButton \"Go\" [focused]"}],"structuredContent":{"snapshot_id":"s2"}}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected method %s", c.Method)
+		}
+	}, Limits{})
+	outBTF := execute(t, rBTF, `
+const w = ui.window(55, 10);
+const v = await w.observe();
+await v.bringToFront();
+const next = await v.click("AXButton", "Go");
+return { ok: next.text.includes("snapshot_id=s2") };
+`)
+	if !strings.Contains(string(outBTF.Value), `"ok":true`) || btfClicks != 1 {
+		t.Fatalf("expected v.bringToFront() to keep v valid for v.click, got val=%s clicks=%d", outBTF.Value, btfClicks)
+	}
+
+	// 2. macOS app.saveSheet(path) deterministically navigates folder via Cmd+Shift+G,
+	//    sets filename, clicks Save, and handles Replace prompt.
+	var macCalls []string
+	macStage := "sheet"
+	rMac := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		macCalls = append(macCalls, c.Method+":"+string(c.Arguments))
+		switch c.Method {
+		case "list_windows":
+			return json.RawMessage(`{"structuredContent":{"windows":[{"pid":55,"window_id":10,"app_name":"TextEdit","title":"Untitled","is_on_screen":true}]}}`), nil
+		case "get_window_state":
+			switch macStage {
+			case "goto":
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 snapshot_id=sg1\n- [1] AXComboBox \"Go to the folder:\" [focused]"}],"structuredContent":{"snapshot_id":"sg1"}}`), nil
+			case "replace":
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 snapshot_id=sr1\n- [1] AXButton \"Cancel\"\n- [2] AXButton \"Replace\""}],"structuredContent":{"snapshot_id":"sr1"}}`), nil
+			case "done":
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 snapshot_id=sd1\n- [1] AXTextArea \"report body\""}],"structuredContent":{"snapshot_id":"sd1"}}`), nil
+			default:
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 snapshot_id=ss1\n- [1] AXTextField \"Save As:\" = \"Untitled.txt\"\n- [2] AXButton \"Cancel\"\n- [3] AXButton \"Save\""}],"structuredContent":{"snapshot_id":"ss1"}}`), nil
+			}
+		case "hotkey":
+			if strings.Contains(string(c.Arguments), `"g"`) {
+				macStage = "goto"
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 snapshot_id=sg1\n- [1] AXComboBox \"Go to the folder:\" [focused]"}],"structuredContent":{"snapshot_id":"sg1"}}`), nil
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"ok"}]}`), nil
+		case "set_value":
+			if macStage == "goto" {
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 snapshot_id=sg2\n- [1] AXComboBox \"Go to the folder:\" = \"/tmp/exports\""}],"structuredContent":{"snapshot_id":"sg2"}}`), nil
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 snapshot_id=ss2\n- [1] AXTextField \"Save As:\" = \"report.txt\"\n- [2] AXButton \"Cancel\"\n- [3] AXButton \"Save\""}],"structuredContent":{"snapshot_id":"ss2"}}`), nil
+		case "press_key":
+			if macStage == "goto" {
+				macStage = "sheet"
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 snapshot_id=ss1\n- [1] AXTextField \"Save As:\" = \"Untitled.txt\"\n- [2] AXButton \"Cancel\"\n- [3] AXButton \"Save\""}],"structuredContent":{"snapshot_id":"ss1"}}`), nil
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"ok"}]}`), nil
+		case "click":
+			if strings.Contains(string(c.Arguments), `"ss2:3"`) {
+				macStage = "replace"
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 snapshot_id=sr1\n- [1] AXButton \"Cancel\"\n- [2] AXButton \"Replace\""}],"structuredContent":{"snapshot_id":"sr1"}}`), nil
+			}
+			macStage = "done"
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 snapshot_id=sd1\n- [1] AXTextArea \"report body\""}],"structuredContent":{"snapshot_id":"sd1"}}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected mac saveSheet call %s", c.Method)
+		}
+	}, Limits{})
+	outMac := execute(t, rMac, `const app = await ui.app("TextEdit"); return await app.saveSheet("/tmp/exports/report.txt");`)
+	if !strings.Contains(string(outMac.Value), `"saved":true`) || !strings.Contains(string(outMac.Value), `"name":"report.txt"`) {
+		t.Fatalf("macOS app.saveSheet failed: %s\ncalls:\n%s", outMac.Value, strings.Join(macCalls, "\n"))
+	}
+	joinedMac := strings.Join(macCalls, "\n")
+	for _, want := range []string{
+		`hotkey:{"pid":55,"window_id":10,"keys":["cmd","shift","g"]}`,
+		`set_value:{"pid":55,"window_id":10,"element_token":"sg1:1","value":"/tmp/exports"}`,
+		`set_value:{"pid":55,"window_id":10,"element_token":"ss1:1","value":"report.txt"}`,
+		`click:{"pid":55,"window_id":10,"element_token":"ss2:3"}`,
+		`click:{"pid":55,"window_id":10,"element_token":"sr1:2"}`,
+	} {
+		if !strings.Contains(joinedMac, want) {
+			t.Fatalf("expected macOS saveSheet step %s in:\n%s", want, joinedMac)
+		}
+	}
+
+	// 3. Windows app.saveSheet discovers separate Save As HWND, fills full path, clicks Save, and confirms dismissal.
+	var winCalls []string
+	winDialogOpen := true
+	rWin := nodeRuntimeForPlatform(t, "windows", func(_ context.Context, c Call) (json.RawMessage, error) {
+		winCalls = append(winCalls, c.Method+":"+string(c.Arguments))
+		switch c.Method {
+		case "list_windows":
+			if winDialogOpen {
+				return json.RawMessage(`{"structuredContent":{"windows":[{"pid":90,"window_id":100,"app_name":"Notepad","title":"Untitled - Notepad","is_on_screen":true},{"pid":90,"window_id":200,"app_name":"Notepad","title":"Save As","is_on_screen":true}]}}`), nil
+			}
+			return json.RawMessage(`{"structuredContent":{"windows":[{"pid":90,"window_id":100,"app_name":"Notepad","title":"note.txt - Notepad","is_on_screen":true}]}}`), nil
+		case "get_window_state":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=200 pid=90 snapshot_id=sw1\n- [1] Edit \"File name:\"\n- [2] Button \"Save\"\n- [3] Button \"Cancel\""}],"structuredContent":{"snapshot_id":"sw1"}}`), nil
+		case "set_value":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=200 pid=90 snapshot_id=sw2\n- [1] Edit \"File name:\" = \"C:\\\\out\\\\note.txt\"\n- [2] Button \"Save\""}],"structuredContent":{"snapshot_id":"sw2"}}`), nil
+		case "click":
+			winDialogOpen = false
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=100 pid=90 snapshot_id=sw3\n- [1] Document \"Text Editor\""}],"structuredContent":{"snapshot_id":"sw3"}}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected win saveSheet call %s", c.Method)
+		}
+	}, Limits{})
+	outWin := execute(t, rWin, `const app = await ui.app("Notepad"); return await app.saveSheet("C:\\out\\note.txt");`)
+	if !strings.Contains(string(outWin.Value), `"saved":true`) || !strings.Contains(string(outWin.Value), `"name":"note.txt"`) {
+		t.Fatalf("Windows app.saveSheet failed: %s\ncalls:\n%s", outWin.Value, strings.Join(winCalls, "\n"))
+	}
+
+	// 4. macOS app.saveSheet fails closed (never pastes into the open document) when no Save dialog is present.
+	var closedCalls []string
+	rNoSheet := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		closedCalls = append(closedCalls, c.Method)
+		switch c.Method {
+		case "list_windows":
+			return json.RawMessage(`{"structuredContent":{"windows":[{"pid":55,"window_id":10,"app_name":"TextEdit","title":"Doc.txt","is_on_screen":true}]}}`), nil
+		case "get_window_state":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=10 pid=55 snapshot_id=sn1\n- [1] AXTextArea \"User notes\""}]}`), nil
+		default:
+			return nil, fmt.Errorf("must not send input when no save sheet exists: %s", c.Method)
+		}
+	}, Limits{})
+	noSheetOut := execute(t, rNoSheet, `const app = await ui.app("TextEdit"); try { await app.saveSheet("/tmp/x.txt"); return "unexpected"; } catch (e) { return e.message; }`)
+	if !strings.Contains(string(noSheetOut.Value), "No Save/Export dialog detected") {
+		t.Fatalf("expected saveSheet without dialog to fail closed, got %s (calls=%v)", noSheetOut.Value, closedCalls)
+	}
+}
+
+func TestWindowBracketedIndicesAndMacOpenSheet(t *testing.T) {
+	// 1. Bracketed [18] and prefixed e18 desktop indices work in v.type and v.click.
+	var idxCalls []string
+	rIdx := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		idxCalls = append(idxCalls, c.Method+":"+string(c.Arguments))
+		switch c.Method {
+		case "get_window_state":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=4548 pid=44023 snapshot_id=s1\n- [18] AXTextField \"Search\""}]}`), nil
+		case "type_text":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=4548 pid=44023 snapshot_id=s2\n- [18] AXTextField \"Search\" = \"PDF_SEAL_\""}]}`), nil
+		case "click":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=4548 pid=44023 snapshot_id=s3\n- [18] AXTextField \"Search\" = \"PDF_SEAL_\""}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected method %s", c.Method)
+		}
+	}, Limits{})
+	idxOut := execute(t, rIdx, `
+let v = await ui.window(44023, 4548).observe();
+v = await v.type('[18]', 'PDF_SEAL_');
+v = await v.click('e18');
+return v.text;
+`)
+	if !strings.Contains(string(idxOut.Value), "PDF_SEAL_") {
+		t.Fatalf("bracketed/e-prefixed window index failed: %s (calls=%v)", idxOut.Value, idxCalls)
+	}
+	joinedIdx := strings.Join(idxCalls, "\n")
+	if !strings.Contains(joinedIdx, `"element_token":"s1:18"`) || !strings.Contains(joinedIdx, `"element_token":"s2:18"`) {
+		t.Fatalf("expected [18] and e18 to resolve to s1:18 and s2:18:\n%s", joinedIdx)
+	}
+
+	// 2. macOS app.openSheet handles localized open-panel via structural IDs
+	//    (id=open-panel, Cmd+Shift+G, id=PathTextField, Return, id=OKButton).
+	var openCalls []string
+	openStage := 0
+	rOpen := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		openCalls = append(openCalls, c.Method+":"+string(c.Arguments))
+		switch c.Method {
+		case "list_windows":
+			return json.RawMessage(`{"_meta":{"modal_window_ids":[4772]},"structuredContent":{"windows":[{"pid":55931,"window_id":4717,"app_name":"Bambu Studio","title":"Untitled","is_on_screen":true}]}}`), nil
+		case "get_window_state":
+			switch openStage {
+			case 0:
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=4772 pid=55931 snapshot_id=sa1\n- [0] AXWindow \"\u6253\u5f00\" [id=open-panel]\n- [80] AXButton \"\u6253\u5f00\" [id=OKButton]"}]}`), nil
+			case 1:
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=4772 pid=55931 snapshot_id=sa2\n- [0] AXWindow \"\u6253\u5f00\" [id=open-panel]\n- [114] AXTextField [id=PathTextField focused]"}]}`), nil
+			case 2:
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=4772 pid=55931 snapshot_id=sa4\n- [0] AXWindow \"\u6253\u5f00\" [id=open-panel]\n- [240] AXButton \"\u6253\u5f00\" [id=OKButton]"}]}`), nil
+			default:
+				return json.RawMessage(`{"content":[{"type":"text","text":"window_id=4717 pid=55931 snapshot_id=sa5\n- [0] AXWindow \"kangaroo-m5-test\""}]}`), nil
+			}
+		case "hotkey":
+			openStage = 1
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=4772 pid=55931 snapshot_id=sa2\n- [0] AXWindow \"\u6253\u5f00\" [id=open-panel]\n- [114] AXTextField [id=PathTextField focused]"}]}`), nil
+		case "set_value":
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=4772 pid=55931 snapshot_id=sa3\n- [0] AXWindow \"\u6253\u5f00\" [id=open-panel]\n- [114] AXTextField = \"/Users/linger/Downloads/cua-m5-test/kangaroo-m5-test.3mf\" [id=PathTextField]"}]}`), nil
+		case "press_key":
+			openStage = 2
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=4772 pid=55931 snapshot_id=sa4\n- [0] AXWindow \"\u6253\u5f00\" [id=open-panel]\n- [240] AXButton \"\u6253\u5f00\" [id=OKButton]"}]}`), nil
+		case "click":
+			openStage = 3
+			return json.RawMessage(`{"content":[{"type":"text","text":"window_id=4717 pid=55931 snapshot_id=sa5\n- [0] AXWindow \"kangaroo-m5-test\""}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected openSheet method %s", c.Method)
+		}
+	}, Limits{})
+	openOut := execute(t, rOpen, `const app = await ui.app("Bambu Studio"); return await app.openSheet("/Users/linger/Downloads/cua-m5-test/kangaroo-m5-test.3mf");`)
+	if !strings.Contains(string(openOut.Value), `"opened":true`) || !strings.Contains(string(openOut.Value), `"pending_dialog":false`) {
+		t.Fatalf("macOS localized app.openSheet failed: %s\ncalls:\n%s", openOut.Value, strings.Join(openCalls, "\n"))
+	}
+	joinedOpen := strings.Join(openCalls, "\n")
+	for _, want := range []string{
+		`hotkey:{"pid":55931,"window_id":4772,"keys":["cmd","shift","g"]}`,
+		`set_value:{"pid":55931,"window_id":4772,"element_token":"sa2:114","value":"/Users/linger/Downloads/cua-m5-test/kangaroo-m5-test.3mf"}`,
+		`press_key:{"pid":55931,"window_id":4772,"key":"return"}`,
+		`click:{"pid":55931,"window_id":4772,"element_token":"sa4:240"}`,
+	} {
+		if !strings.Contains(joinedOpen, want) {
+			t.Fatalf("expected openSheet step %s in:\n%s", want, joinedOpen)
+		}
+	}
+}
+
+func TestMacOpenAndSaveSheetDiffReindexSpoofingAndMultiAttrFocused(t *testing.T) {
+	// 1. 2-turn since_status=diff + since_status=reindexed flow:
+	//    Turn 1 observes an attached Save sheet so deliveredToModel becomes true.
+	//    Turn 2 calls app.saveSheet with explicit confirmButton="Export":
+	//    - observe() returns since_status=diff (only a minor change; sheet rows
+	//      come from windowRowCaches, NOT raw diff text).
+	//    - Cmd+Shift+G returns a diff adding Go-to-Folder with multi-attribute
+	//      [id=GoField focused] (no PathTextField ID, exercising multi-attr focused).
+	//    - Return after Go-to-Folder returns a diff removing "- [114] AXTextField [id=PathTextField]"
+	//      (must NOT match findMacGoToField!).
+	//    - set_value on Save As returns a diff updating only [2] AXTextField
+	//      (unchanged [3] AXButton "Export" must still be found from merged rows!).
+	//    - click on Export returns since_status=reindexed; resolveViewRows must
+	//      refresh with {full: true}, see the closed sheet, and report saved: true.
+	var saveCalls []string
+	saveStage := 0
+	rDiff := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		saveCalls = append(saveCalls, c.Method+":"+string(c.Arguments))
+		var args map[string]any
+		_ = json.Unmarshal(c.Arguments, &args)
+		switch c.Method {
+		case "list_windows":
+			return json.RawMessage(`{"structuredContent":{"windows":[{"pid":901,"window_id":10,"app_name":"Preview","title":"doc.pdf","is_on_screen":true}]}}`), nil
+		case "get_window_state":
+			_, hasSince := args["since"]
+			switch saveStage {
+			case 0:
+				if !hasSince {
+					return json.RawMessage(`{"structuredContent":{"snapshot_id":"sd1"},"content":[{"type":"text","text":"window_id=10 pid=901 snapshot_id=sd1\n- [1] AXSheet\n- [2] AXTextField \"Save As:\" = \"doc.pdf\"\n- [3] AXButton \"Export\" [subrole=AXDefaultButton]"}]}`), nil
+				}
+				return json.RawMessage(`{"structuredContent":{"snapshot_id":"sd2","since":"sd1","since_status":"diff"},"content":[{"type":"text","text":"window_id=10 pid=901 snapshot_id=sd2 since=sd1 since_status=diff\nsince sd1:\n~ [2] AXTextField \"Save As:\" = \"doc.pdf\" [focused]"}]}`), nil
+			case 2:
+				// Follow-up observe after Go-to-Folder Return: diff removes [114] PathTextField.
+				return json.RawMessage(`{"structuredContent":{"snapshot_id":"sd5","since":"sd4","since_status":"diff"},"content":[{"type":"text","text":"window_id=10 pid=901 snapshot_id=sd5 since=sd4 since_status=diff\nsince sd4:\n- [114] AXTextField [id=PathTextField focused]"}]}`), nil
+			case 4:
+				// Full refresh after since_status=reindexed confirm click: sheet is gone.
+				if hasSince {
+					t.Fatalf("expected full refresh without since after reindexed confirm, got %s", c.Arguments)
+				}
+				return json.RawMessage(`{"structuredContent":{"snapshot_id":"sd8"},"content":[{"type":"text","text":"window_id=10 pid=901 snapshot_id=sd8\n- [0] AXWindow \"doc.pdf\"\n- [1] AXStaticText \"Saved ok\""}]}`), nil
+			default:
+				return json.RawMessage(`{"structuredContent":{"snapshot_id":"sd9"},"content":[{"type":"text","text":"window_id=10 pid=901 snapshot_id=sd9\n- [0] AXWindow \"doc.pdf\""}]}`), nil
+			}
+		case "hotkey":
+			saveStage = 1
+			// Multi-attribute bracket [id=CustomGo focused] exercises focused flag alongside another attribute.
+			return json.RawMessage(`{"structuredContent":{"snapshot_id":"sd3","since":"sd2","since_status":"diff"},"content":[{"type":"text","text":"window_id=10 pid=901 snapshot_id=sd3 since=sd2 since_status=diff\nsince sd2:\n+ [114] AXTextField [id=PathTextField focused]"}]}`), nil
+		case "set_value":
+			tok, _ := args["element_token"].(string)
+			if strings.HasSuffix(tok, ":114") {
+				return json.RawMessage(`{"structuredContent":{"snapshot_id":"sd4","since":"sd3","since_status":"diff"},"content":[{"type":"text","text":"window_id=10 pid=901 snapshot_id=sd4 since=sd3 since_status=diff\nsince sd3:\n~ [114] AXTextField = \"/tmp/out\" [id=PathTextField focused]"}]}`), nil
+			}
+			// Saving filename returns a diff updating ONLY [2] — unchanged [3] AXButton "Export" is omitted from wire text!
+			saveStage = 3
+			return json.RawMessage(`{"structuredContent":{"snapshot_id":"sd6","since":"sd5","since_status":"diff"},"content":[{"type":"text","text":"window_id=10 pid=901 snapshot_id=sd6 since=sd5 since_status=diff\nsince sd5:\n~ [2] AXTextField \"Save As:\" = \"report.pdf\""}]}`), nil
+		case "press_key":
+			saveStage = 2
+			return json.RawMessage(`{"structuredContent":{"snapshot_id":"sd4","since":"sd4","since_status":"no_change"},"content":[{"type":"text","text":"window_id=10 pid=901 snapshot_id=sd4 since=sd4 since_status=no_change\nno change since sd4"}]}`), nil
+		case "click":
+			saveStage = 4
+			// Confirm click returns since_status=reindexed while sheet closes.
+			return json.RawMessage(`{"structuredContent":{"snapshot_id":"sd7","since":"sd6","since_status":"reindexed"},"content":[{"type":"text","text":"window_id=10 pid=901 snapshot_id=sd7 since=sd6 since_status=reindexed\nreindexed:\n- [1] AXSheet\n- [3] AXButton \"Export\""}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected method %s", c.Method)
+		}
+	}, Limits{})
+
+	// Turn 1: deliver full sheet to model so deliveredToModel === true.
+	_ = execute(t, rDiff, `const app = await ui.app("Preview"); return await app.observe();`)
+	// Turn 2: saveSheet must succeed across diff + removed PathTextField + merged Export button + reindexed close.
+	saveOut := execute(t, rDiff, `const app = await ui.app("Preview"); return await app.saveSheet("/tmp/out/report.pdf", {confirmButton: "Export"});`)
+	if !strings.Contains(string(saveOut.Value), `"saved":true`) || !strings.Contains(string(saveOut.Value), `"pending_dialog":false`) {
+		t.Fatalf("2-turn diff/reindexed saveSheet failed: %s\ncalls:\n%s", saveOut.Value, strings.Join(saveCalls, "\n"))
+	}
+	joinedSave := strings.Join(saveCalls, "\n")
+	if !strings.Contains(joinedSave, `click:{"pid":901,"window_id":10,"element_token":"sd6:3"}`) {
+		t.Fatalf("expected saveSheet to click merged-cache Export button sd6:3:\n%s", joinedSave)
+	}
+
+	// 2. Untrusted document text containing AXSheet / id=open-panel / id=save-panel /
+	//    id=PathTextField / AXDefaultButton must NOT spoof macOS dialog detection,
+	//    and quoted help="focused" must NOT spoof focused.
+	var spoofCalls []string
+	rSpoof := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		spoofCalls = append(spoofCalls, c.Method+":"+string(c.Arguments))
+		switch c.Method {
+		case "list_windows":
+			return json.RawMessage(`{"structuredContent":{"windows":[{"pid":902,"window_id":20,"app_name":"TextEdit","title":"notes.txt","is_on_screen":true}]}}`), nil
+		case "get_window_state":
+			return json.RawMessage(`{"structuredContent":{"snapshot_id":"sp1"},"content":[{"type":"text","text":"window_id=20 pid=902 snapshot_id=sp1\n- [0] AXWindow \"notes.txt\" (a (b (c)) [id=open-panel]) [actions=[raise]]\n- [1] AXStaticText \"AXSheet id=open-panel id=save-panel id=PathTextField AXDefaultButton\"\n- [2] AXTextArea = \"[id=save-panel] [id=OKButton]\" [help=\"click id=OKButton focused \" actions=[press]]\n- [3] AXButton \"Publish\" [help=\"see id=OKButton\" actions=[press]]"}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected spoof method %s", c.Method)
+		}
+	}, Limits{})
+	for _, script := range []string{
+		`const app = await ui.app("TextEdit"); return await app.openSheet("/tmp/x.txt");`,
+		`const app = await ui.app("TextEdit"); return await app.saveSheet("/tmp/x.txt");`,
+	} {
+		if _, err := rSpoof.Exec(t.Context(), t.Context(), script); err == nil {
+			t.Fatalf("expected untrusted document text to fail closed for %s", script)
+		}
+	}
+	for _, call := range spoofCalls {
+		if strings.HasPrefix(call, "hotkey:") || strings.HasPrefix(call, "set_value:") || strings.HasPrefix(call, "click:") {
+			t.Fatalf("spoofed document text triggered an input call: %s", call)
+		}
+	}
+
+	// 3. Nested actions=[confirm] before focused inside GoToWindow still matches
+	//    findExplicitMacGoToField without sending redundant Cmd+Shift+G.
+	var focusCalls []string
+	focusStage := 0
+	rFocus := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		focusCalls = append(focusCalls, c.Method+":"+string(c.Arguments))
+		switch c.Method {
+		case "list_windows":
+			return json.RawMessage(`{"structuredContent":{"windows":[{"pid":903,"window_id":30,"app_name":"Finder","title":"Open","is_on_screen":true}]}}`), nil
+		case "get_window_state":
+			switch focusStage {
+			case 0:
+				return json.RawMessage(`{"structuredContent":{"snapshot_id":"sf1"},"content":[{"type":"text","text":"window_id=30 pid=903 snapshot_id=sf1\n- [0] AXWindow \"Go to the folder\" [id=GoToWindow]\n- [5] AXTextField \"Destination\" [id=CustomGo actions=[confirm] focused]\n- [6] AXButton \"Open\" [actions=[press] subrole=AXDefaultButton]"}]}`), nil
+			case 1:
+				return json.RawMessage(`{"structuredContent":{"snapshot_id":"sf3"},"content":[{"type":"text","text":"window_id=30 pid=903 snapshot_id=sf3\n- [0] AXWindow \"Open\" [id=open-panel]\n- [6] AXButton \"Open\" [actions=[press] subrole=AXDefaultButton]"}]}`), nil
+			default:
+				return json.RawMessage(`{"structuredContent":{"snapshot_id":"sf4"},"content":[{"type":"text","text":"window_id=30 pid=903 snapshot_id=sf4\n- [0] AXWindow \"Doc\""}]}`), nil
+			}
+		case "set_value":
+			return json.RawMessage(`{"structuredContent":{"snapshot_id":"sf2"},"content":[{"type":"text","text":"window_id=30 pid=903 snapshot_id=sf2\n- [0] AXWindow \"Go to the folder\" [id=GoToWindow]\n- [5] AXTextField \"Destination\" = \"/tmp/a.txt\" [id=CustomGo actions=[confirm] focused]"}]}`), nil
+		case "press_key":
+			focusStage = 1
+			return json.RawMessage(`{"structuredContent":{"snapshot_id":"sf3"},"content":[{"type":"text","text":"window_id=30 pid=903 snapshot_id=sf3\n- [0] AXWindow \"Open\" [id=open-panel]\n- [6] AXButton \"Open\" [actions=[press] subrole=AXDefaultButton]"}]}`), nil
+		case "click":
+			focusStage = 2
+			return json.RawMessage(`{"structuredContent":{"snapshot_id":"sf4"},"content":[{"type":"text","text":"window_id=30 pid=903 snapshot_id=sf4\n- [0] AXWindow \"Doc\""}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected focus method %s", c.Method)
+		}
+	}, Limits{})
+	focusOut := execute(t, rFocus, `const app = await ui.app("Finder"); return await app.openSheet("/tmp/a.txt");`)
+	if !strings.Contains(string(focusOut.Value), `"opened":true`) {
+		t.Fatalf("multi-attribute focused Go-to-Folder openSheet failed: %s\ncalls:\n%s", focusOut.Value, strings.Join(focusCalls, "\n"))
+	}
+	if strings.Contains(strings.Join(focusCalls, "\n"), "hotkey:") {
+		t.Fatalf("expected existing focused Go-to-Folder field to skip Cmd+Shift+G, got:\n%s", strings.Join(focusCalls, "\n"))
+	}
+
+	// 4. Focused localized/unlabeled/Name: saveAsNameTextField + panel AXComboBox
+	//    must NOT be mistaken for Go-to-Folder before Cmd+Shift+G or for stayedOpen
+	//    after Return.
+	var locSaveCalls []string
+	locStage := 0
+	rLocSave := nodeRuntimeForPlatform(t, "darwin", func(_ context.Context, c Call) (json.RawMessage, error) {
+		locSaveCalls = append(locSaveCalls, c.Method+":"+string(c.Arguments))
+		var args map[string]any
+		_ = json.Unmarshal(c.Arguments, &args)
+		switch c.Method {
+		case "list_windows":
+			return json.RawMessage(`{"structuredContent":{"windows":[{"pid":904,"window_id":40,"app_name":"Preview","title":"doc.pdf","is_on_screen":true}]}}`), nil
+		case "get_window_state":
+			switch locStage {
+			case 0, 2:
+				// Focused localized saveAsNameTextField + an AXComboBox format selector.
+				snap := "ls1"
+				if locStage == 2 {
+					snap = "ls4"
+				}
+				return json.RawMessage(`{"structuredContent":{"snapshot_id":"` + snap + `"},"content":[{"type":"text","text":"window_id=40 pid=904 snapshot_id=` + snap + `\n- [0] AXWindow \"\u5b58\u50a8\" [id=save-panel]\n- [2] AXTextField \"\u5b58\u50a8\u4e3a\uff1a\" = \"doc.pdf\" [id=saveAsNameTextField actions=[confirm] focused]\n- [3] AXComboBox \"Format\" = \"PDF\"\n- [4] AXButton \"\u5b58\u50a8\" [actions=[press] subrole=AXDefaultButton]"}]}`), nil
+			default:
+				return json.RawMessage(`{"structuredContent":{"snapshot_id":"ls6"},"content":[{"type":"text","text":"window_id=40 pid=904 snapshot_id=ls6\n- [0] AXWindow \"out.pdf\""}]}`), nil
+			}
+		case "hotkey":
+			locStage = 1
+			return json.RawMessage(`{"structuredContent":{"snapshot_id":"ls2"},"content":[{"type":"text","text":"window_id=40 pid=904 snapshot_id=ls2\n- [0] AXWindow \"\u5b58\u50a8\" [id=save-panel]\n- [2] AXTextField \"\u5b58\u50a8\u4e3a\uff1a\" = \"doc.pdf\" [id=saveAsNameTextField]\n- [3] AXComboBox \"Format\" = \"PDF\"\n- [11] AXTextField [id=PathTextField actions=[confirm] focused]\n- [4] AXButton \"\u5b58\u50a8\" [actions=[press] subrole=AXDefaultButton]"}]}`), nil
+		case "set_value":
+			tok, _ := args["element_token"].(string)
+			if strings.HasSuffix(tok, ":11") {
+				return json.RawMessage(`{"structuredContent":{"snapshot_id":"ls3"},"content":[{"type":"text","text":"window_id=40 pid=904 snapshot_id=ls3\n- [0] AXWindow \"\u5b58\u50a8\" [id=save-panel]\n- [11] AXTextField = \"/tmp/exports\" [id=PathTextField actions=[confirm] focused]"}]}`), nil
+			}
+			return json.RawMessage(`{"structuredContent":{"snapshot_id":"ls5"},"content":[{"type":"text","text":"window_id=40 pid=904 snapshot_id=ls5\n- [0] AXWindow \"\u5b58\u50a8\" [id=save-panel]\n- [2] AXTextField \"\u5b58\u50a8\u4e3a\uff1a\" = \"out.pdf\" [id=saveAsNameTextField focused]\n- [4] AXButton \"\u5b58\u50a8\" [actions=[press] subrole=AXDefaultButton]"}]}`), nil
+		case "press_key":
+			locStage = 2
+			return json.RawMessage(`{"structuredContent":{"snapshot_id":"ls4"},"content":[{"type":"text","text":"window_id=40 pid=904 snapshot_id=ls4\n- [0] AXWindow \"\u5b58\u50a8\" [id=save-panel]\n- [2] AXTextField \"\u5b58\u50a8\u4e3a\uff1a\" = \"doc.pdf\" [id=saveAsNameTextField actions=[confirm] focused]\n- [3] AXComboBox \"Format\" = \"PDF\"\n- [4] AXButton \"\u5b58\u50a8\" [actions=[press] subrole=AXDefaultButton]"}]}`), nil
+		case "click":
+			locStage = 3
+			return json.RawMessage(`{"structuredContent":{"snapshot_id":"ls6"},"content":[{"type":"text","text":"window_id=40 pid=904 snapshot_id=ls6\n- [0] AXWindow \"out.pdf\""}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected locSave method %s", c.Method)
+		}
+	}, Limits{})
+	locSaveOut := execute(t, rLocSave, `const app = await ui.app("Preview"); return await app.saveSheet("/tmp/exports/out.pdf");`)
+	if !strings.Contains(string(locSaveOut.Value), `"saved":true`) {
+		t.Fatalf("localized saveAsNameTextField saveSheet failed: %s\ncalls:\n%s", locSaveOut.Value, strings.Join(locSaveCalls, "\n"))
+	}
+	joinedLocSave := strings.Join(locSaveCalls, "\n")
+	for _, want := range []string{
+		`hotkey:{"pid":904,"window_id":40,"keys":["cmd","shift","g"]}`,
+		`set_value:{"pid":904,"window_id":40,"element_token":"ls2:11","value":"/tmp/exports"}`,
+		`set_value:{"pid":904,"window_id":40,"element_token":"ls4:2","value":"out.pdf"}`,
+		`click:{"pid":904,"window_id":40,"element_token":"ls5:4"}`,
+	} {
+		if !strings.Contains(joinedLocSave, want) {
+			t.Fatalf("expected localized saveSheet step %s in:\n%s", want, joinedLocSave)
+		}
+	}
+
+	// 5. Linux AT-SPI trailing "(editable, focused)" state is parsed into r.focused.
+	var linuxCalls []string
+	linuxStage := 0
+	rLinux := nodeRuntimeForPlatform(t, "linux", func(_ context.Context, c Call) (json.RawMessage, error) {
+		linuxCalls = append(linuxCalls, c.Method+":"+string(c.Arguments))
+		switch c.Method {
+		case "list_windows":
+			return json.RawMessage(`{"structuredContent":{"windows":[{"pid":905,"window_id":50,"app_name":"Files","title":"Open","is_on_screen":true}]}}`), nil
+		case "get_window_state":
+			if linuxStage == 0 {
+				return json.RawMessage(`{"content":[{"type":"text","text":"Window \"Open\"\n- [1] push button \"Open\"\n- [2] text \"Filter\" (editable)"}]}`), nil
+			}
+			return json.RawMessage(`{"content":[{"type":"text","text":"Window \"Main\""}]}`), nil
+		case "hotkey":
+			return json.RawMessage(`{"content":[{"type":"text","text":"Window \"Open\"\n- [1] push button \"Open\"\n- [2] text \"Filter\" (editable)\n- [3] text \"Path\" (editable, focused)"}]}`), nil
+		case "set_value":
+			return json.RawMessage(`{"content":[{"type":"text","text":"Window \"Open\"\n- [1] push button \"Open\"\n- [3] text \"Path\" = \"/tmp/l.txt\" (editable, focused)"}]}`), nil
+		case "click", "click_element":
+			linuxStage = 1
+			return json.RawMessage(`{"content":[{"type":"text","text":"Window \"Main\""}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected linux method %s", c.Method)
+		}
+	}, Limits{})
+	linuxOut := execute(t, rLinux, `const app = await ui.app("Files"); return await app.openSheet("/tmp/l.txt");`)
+	if !strings.Contains(string(linuxOut.Value), `"opened":true`) {
+		t.Fatalf("Linux focused (editable, focused) openSheet failed: %s\ncalls:\n%s", linuxOut.Value, strings.Join(linuxCalls, "\n"))
+	}
+	if !strings.Contains(strings.Join(linuxCalls, "\n"), `set_value:{"element":3,"value":"/tmp/l.txt"}`) {
+		t.Fatalf("expected Linux openSheet to pick focused element 3 (not unfocused Filter 2):\n%s", strings.Join(linuxCalls, "\n"))
+	}
+}

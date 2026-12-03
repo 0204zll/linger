@@ -1743,3 +1743,92 @@ func TestUIRuntimeDispatchNormalizationHelpPatternAndMethodHints(t *testing.T) {
 		t.Fatal("read-only computer tools and non-computer servers must not be flagged as unknown-desktop writes")
 	}
 }
+
+func TestCompactWindowTreePreservesHeaderFocusedAndFooterControls(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("window_id=42 pid=900 snapshot_id=s1\n")
+	b.WriteString("- [1] AXTextField \"Save As:\" = \"draft.txt\"\n")
+	for i := 2; i <= 320; i++ {
+		if i == 180 {
+			fmt.Fprintf(&b, "- [%d] AXRow \"TargetFolder\" [focused]\n", i)
+			continue
+		}
+		fmt.Fprintf(&b, "- [%d] AXRow \"VeryLongDirectoryEntryItemNumber_%04d_WithPaddingTextForCompaction\"\n", i, i)
+	}
+	b.WriteString("- [321] AXButton \"New Folder\"\n")
+	b.WriteString("- [322] AXButton \"Cancel\"\n")
+	b.WriteString("- [323] AXButton \"Save\"\n")
+
+	full := b.String()
+	if len(full) <= maxReturnedTextBytes {
+		t.Fatalf("test fixture too small: %d <= %d", len(full), maxReturnedTextBytes)
+	}
+	compacted := capReturnedText(full, maxReturnedTextBytes)
+	for _, want := range []string{
+		`window_id=42 pid=900 snapshot_id=s1`,
+		`AXTextField "Save As:"`,
+		`AXRow "TargetFolder" [focused]`,
+		`...(truncated `,
+		`AXButton "New Folder"`,
+		`AXButton "Cancel"`,
+		`AXButton "Save"`,
+	} {
+		if !strings.Contains(compacted, want) {
+			t.Fatalf("compacted window tree missing %q:\n%s", want, compacted)
+		}
+	}
+	if len(compacted) > maxReturnedTextBytes {
+		t.Fatalf("compacted window tree exceeded cap: len=%d limit=%d", len(compacted), maxReturnedTextBytes)
+	}
+	// A huge single last line (e.g. 40KB AXTextArea) must never bypass the byte cap.
+	var hugeTail strings.Builder
+	hugeTail.WriteString("window_id=42 pid=900 snapshot_id=s2\n")
+	for i := 1; i <= 15; i++ {
+		fmt.Fprintf(&hugeTail, "- [%d] AXButton \"B%d\"\n", i, i)
+	}
+	hugeTail.WriteString(`- [16] AXTextArea = "` + strings.Repeat("Z", 40000) + `"`)
+	cappedHugeTail := capReturnedText(hugeTail.String(), maxReturnedTextBytes)
+	if len(cappedHugeTail) > maxReturnedTextBytes+256 {
+		t.Fatalf("huge tail line bypassed capReturnedText: len=%d limit=%d", len(cappedHugeTail), maxReturnedTextBytes)
+	}
+}
+
+func TestUnifiedUITimeout10sAndStructuredError(t *testing.T) {
+	f := newUIRuntimeFixture(t, false, func(context.Context, string, json.RawMessage) (json.RawMessage, error) {
+		return uiTextResult("ok"), nil
+	})
+	clear, err := f.set.RegisterToolReviewer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear()
+
+	// Common 10s model budget must be accepted instead of failing before dispatch.
+	okRes := f.rpc(t, t.Context(), "tools/call", map[string]any{
+		"name":      "ui_exec",
+		"arguments": map[string]any{"code": "return await ui.browser.snapshot({})", "timeout_ms": 10000},
+	})
+	if strings.Contains(string(okRes), `"isError":true`) {
+		t.Fatalf("expected timeout_ms=10000 to succeed, got %s", okRes)
+	}
+
+	// Out-of-range budgets must include structuredContent.error so MCP clients
+	// that prefer structuredContent over content[].text never display bare {"outcome":"failed"}.
+	badRes := f.rpc(t, t.Context(), "tools/call", map[string]any{
+		"name":      "ui_exec",
+		"arguments": map[string]any{"code": "return 1;", "timeout_ms": 500},
+	})
+	var parsed struct {
+		IsError    bool `json:"isError"`
+		Structured struct {
+			Outcome string `json:"outcome"`
+			Error   string `json:"error"`
+		} `json:"structuredContent"`
+	}
+	if err := json.Unmarshal(badRes, &parsed); err != nil {
+		t.Fatalf("unmarshal bad timeout response: %v (%s)", err, badRes)
+	}
+	if !parsed.IsError || parsed.Structured.Outcome != "failed" || !strings.Contains(parsed.Structured.Error, "outside the allowed range") {
+		t.Fatalf("expected structuredContent.error on out-of-range timeout_ms, got %s", badRes)
+	}
+}

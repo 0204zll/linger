@@ -288,37 +288,49 @@ func TestCuaClientPoolReuseCapacityExpiryAndShutdown(t *testing.T) {
 	m := &Manager{}
 	t.Cleanup(func() { _ = m.closeIdleCua(true) })
 
-	// 1. Release healthy client -> checkout returns same client and permitted flag.
+	// 1. Release healthy client -> checkout returns same client and permitted flag (within macOS TTL).
+	now := time.Now()
 	c1, _ := newFakePooledClient(t)
-	if err := m.releaseIdleCua(c1, 101, true); err != nil {
+	if err := m.releaseIdleCua(c1, 101, true, now); err != nil {
 		t.Fatalf("releaseIdleCua(c1): %v", err)
 	}
-	got, permitted := m.checkoutIdleCua(101)
-	if got != c1 || !permitted {
-		t.Fatalf("checkoutIdleCua(101) = (%v, %v), want (c1, true)", got, permitted)
+	got, permitted, gotAt := m.checkoutIdleCua(101)
+	if got != c1 || !permitted || !gotAt.Equal(now) {
+		t.Fatalf("checkoutIdleCua(101) = (%v, %v, %v), want (c1, true, %v)", got, permitted, gotAt, now)
+	}
+	if runtime.GOOS == "darwin" {
+		// Expired macOS permission timestamp must clear permitted on checkout.
+		staleAt := time.Now().Add(-macPermissionCacheTTL - time.Second)
+		if err := m.releaseIdleCua(c1, 101, true, staleAt); err != nil {
+			t.Fatal(err)
+		}
+		gotStale, permStale, atStale := m.checkoutIdleCua(101)
+		if gotStale != c1 || permStale || !atStale.IsZero() {
+			t.Fatalf("stale macOS permittedAt should clear permitted on checkout, got (%v, %v, %v)", gotStale, permStale, atStale)
+		}
 	}
 
 	// 2. 1-slot capacity: releasing a second client while occupied closes the newcomer and keeps the first.
 	c2, _ := newFakePooledClient(t)
-	if err := m.releaseIdleCua(c1, 101, true); err != nil {
+	if err := m.releaseIdleCua(c1, 101, true, now); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.releaseIdleCua(c2, 101, false); err != nil {
+	if err := m.releaseIdleCua(c2, 101, false, time.Time{}); err != nil {
 		t.Fatalf("releaseIdleCua(c2 while full): %v", err)
 	}
 	if !c2.closed() {
 		t.Fatal("second client was not closed when 1-slot Cua pool was full")
 	}
-	if got, _ := m.checkoutIdleCua(101); got != c1 {
+	if got, _, _ := m.checkoutIdleCua(101); got != c1 {
 		t.Fatal("1-slot pool did not preserve original client")
 	}
 
 	// 3. Darwin servicePID mismatch evicts and closes the stale pooled client.
 	if runtime.GOOS == "darwin" {
-		if err := m.releaseIdleCua(c1, 101, true); err != nil {
+		if err := m.releaseIdleCua(c1, 101, true, now); err != nil {
 			t.Fatal(err)
 		}
-		if got, perm := m.checkoutIdleCua(202); got != nil || perm {
+		if got, perm, _ := m.checkoutIdleCua(202); got != nil || perm {
 			t.Fatalf("servicePID mismatch returned (%v, %v), want (nil, false)", got, perm)
 		}
 		if !c1.closed() {
@@ -331,29 +343,29 @@ func TestCuaClientPoolReuseCapacityExpiryAndShutdown(t *testing.T) {
 	// 4. Idle expiry evicts and closes client after cuaClientIdle.
 	cuaClientIdle = 40 * time.Millisecond
 	c3, _ := newFakePooledClient(t)
-	if err := m.releaseIdleCua(c3, 303, true); err != nil {
+	if err := m.releaseIdleCua(c3, 303, true, now); err != nil {
 		t.Fatal(err)
 	}
 	waitForPoolCondition(t, 5*time.Second, "idle Cua client expiry", func() bool {
 		return c3.closed()
 	})
-	if got, _ := m.checkoutIdleCua(303); got != nil {
+	if got, _, _ := m.checkoutIdleCua(303); got != nil {
 		t.Fatal("expired Cua client remained in pool")
 	}
 
 	// 5. Already-closed client is never pooled.
 	c4, killC4 := newFakePooledClient(t)
 	killC4()
-	if err := m.releaseIdleCua(c4, 404, true); err != nil {
+	if err := m.releaseIdleCua(c4, 404, true, now); err != nil {
 		t.Fatalf("releaseIdleCua(closed): %v", err)
 	}
-	if got, _ := m.checkoutIdleCua(404); got != nil {
+	if got, _, _ := m.checkoutIdleCua(404); got != nil {
 		t.Fatal("closed Cua client was pooled")
 	}
 
 	// 6. closeIdleCua(true) closes pooled client and prevents subsequent releases from pooling.
 	c5, _ := newFakePooledClient(t)
-	if err := m.releaseIdleCua(c5, 505, true); err != nil {
+	if err := m.releaseIdleCua(c5, 505, true, now); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.closeIdleCua(true); err != nil {
@@ -363,7 +375,7 @@ func TestCuaClientPoolReuseCapacityExpiryAndShutdown(t *testing.T) {
 		t.Fatal("closeIdleCua(true) did not close pooled client")
 	}
 	c6, _ := newFakePooledClient(t)
-	if err := m.releaseIdleCua(c6, 606, true); err != nil {
+	if err := m.releaseIdleCua(c6, 606, true, now); err != nil {
 		t.Fatal(err)
 	}
 	if !c6.closed() {

@@ -32,10 +32,11 @@ const unifiedToolTimeout = 10 * time.Minute
 const uiImageBudget = 12 * 1024 * 1024
 
 // maxReturnedTextBytes caps a single returned observation or text value sent
-// back to the model (~2.5K tokens for YAML/AX trees) so multi-step browsing and
-// dense pages do not overflow 16K-32K local-model context windows; inside the
-// QuickJS guest, v.text still holds the full snapshot for programmatic filtering.
-const maxReturnedTextBytes = 8 * 1024
+// back to the model (~3K tokens for YAML/AX trees) so multi-step browsing and
+// dense pages do not overflow 16K-32K local-model context windows while still
+// preserving top and footer controls of native windows; inside the QuickJS
+// guest, v.text still holds the full snapshot for programmatic filtering.
+const maxReturnedTextBytes = 12 * 1024
 
 // maxLastResultTextBytes caps text snippets attached under error last_results so
 // a single failed ui_exec call never leaks a full 40K+ snapshot into context.
@@ -43,8 +44,12 @@ const maxLastResultTextBytes = 2 * 1024
 
 const uiMethodUnavailablePrefix = "UI method is unavailable"
 
-// Leave enough time for a driver to act and return its receipt.
-const minUIExecutionBudget = 3 * toolResponseMargin
+// Leave enough time for a driver to act and return its receipt while accepting
+// common model-supplied budgets such as 10000 ms.
+const (
+	uiDispatchReserve    = toolResponseMargin + 2*time.Second
+	minUIExecutionBudget = uiDispatchReserve + time.Second
+)
 
 type uiDispatchReceipt struct {
 	Server string `json:"server"`
@@ -255,9 +260,11 @@ func (u *uiExecution) call(ctx context.Context, name string, args json.RawMessag
 	budget := 165 * time.Second
 	if input.TimeoutMS != nil {
 		if *input.TimeoutMS < minUIExecutionBudget.Milliseconds() || *input.TimeoutMS > (9*time.Minute).Milliseconds() {
-			return nil, errors.New("UI execution budget is outside the allowed range")
+			return nil, fmt.Errorf("UI execution budget timeout_ms=%d is outside the allowed range (%d..%d ms); omit timeout_ms to use the default 165000 ms", *input.TimeoutMS, minUIExecutionBudget.Milliseconds(), (9*time.Minute).Milliseconds())
 		}
-		budget = time.Duration(*input.TimeoutMS) * time.Millisecond
+		// Add the internal dispatch reserve so a caller requesting e.g. 10000 ms
+		// receives the full requested script time before dispatch stops.
+		budget = min(time.Duration(*input.TimeoutMS)*time.Millisecond+uiDispatchReserve, 9*time.Minute)
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
@@ -529,9 +536,121 @@ func compactReturnedObservation(raw json.RawMessage) (obsText string, dedupVal, 
 	return cappedText, json.RawMessage(dedupEncoded), json.RawMessage(shownEncoded), true
 }
 
+func isWindowTreeText(text string) bool {
+	return strings.HasPrefix(text, "window_id=") || strings.HasPrefix(text, `Window "`)
+}
+
+func isImportantMiddleTreeLine(line string) bool {
+	return strings.Contains(line, "[focused]") ||
+		strings.Contains(line, "[selected]") ||
+		strings.Contains(line, "AXTextField") ||
+		strings.Contains(line, "AXComboBox") ||
+		strings.Contains(line, "AXSheet") ||
+		strings.Contains(line, "AXDefaultButton") ||
+		strings.Contains(line, `AXButton "Save`) ||
+		strings.Contains(line, `AXButton "Export`) ||
+		strings.Contains(line, `AXButton "Replace"`) ||
+		strings.Contains(line, `AXButton "Cancel"`) ||
+		strings.Contains(line, `AXButton "New Folder"`) ||
+		strings.Contains(line, `Edit "File name`) ||
+		strings.Contains(line, `Button "Save"`)
+}
+
+// compactWindowTreeText keeps the window header and leading controls, high-signal
+// middle lines (focused/selected/editable/sheet controls), and the trailing footer
+// controls (such as Save/Cancel/New Folder buttons) when a native AX/UIA tree
+// exceeds limit, folding only repetitive middle rows.
+func compactWindowTreeText(text string, limit int) string {
+	lines := strings.Split(text, "\n")
+	if len(lines) < 12 {
+		return ""
+	}
+	const markerReserve = 180
+	contentBudget := limit - markerReserve
+	if contentBudget < 512 {
+		return ""
+	}
+	headBudget := (contentBudget * 56) / 100
+	tailBudget := (contentBudget * 30) / 100
+	midBudget := contentBudget - headBudget - tailBudget
+
+	headEnd := 0
+	headBytes := 0
+	for headEnd < len(lines) {
+		add := len(lines[headEnd]) + 1
+		if headBytes+add > headBudget {
+			break
+		}
+		headBytes += add
+		headEnd++
+	}
+	if headEnd == 0 {
+		return ""
+	}
+
+	tailStart := len(lines)
+	tailBytes := 0
+	for tailStart > headEnd {
+		add := len(lines[tailStart-1]) + 1
+		if tailBytes+add > tailBudget {
+			break
+		}
+		tailBytes += add
+		tailStart--
+	}
+	if tailStart == len(lines) || tailStart <= headEnd+2 {
+		return ""
+	}
+
+	var midKeep []string
+	midBytes := 0
+	omittedLines := 0
+	omittedBytes := 0
+	for i := headEnd; i < tailStart; i++ {
+		line := lines[i]
+		if isImportantMiddleTreeLine(line) && midBytes+len(line)+1 <= midBudget {
+			midKeep = append(midKeep, line)
+			midBytes += len(line) + 1
+			continue
+		}
+		omittedLines++
+		omittedBytes += len(line) + 1
+	}
+	if omittedLines == 0 {
+		return ""
+	}
+
+	var out strings.Builder
+	out.Grow(limit)
+	for i := 0; i < headEnd; i++ {
+		if i > 0 {
+			out.WriteByte('\n')
+		}
+		out.WriteString(lines[i])
+	}
+	fmt.Fprintf(&out, "\n...(truncated %d middle bytes across %d lines; tail controls preserved below; inspect deeper lines via v.text inside ui_exec)", omittedBytes, omittedLines)
+	for _, line := range midKeep {
+		out.WriteByte('\n')
+		out.WriteString(line)
+	}
+	for i := tailStart; i < len(lines); i++ {
+		out.WriteByte('\n')
+		out.WriteString(lines[i])
+	}
+	if out.Len() > limit {
+		return ""
+	}
+	return out.String()
+}
+
 func capReturnedText(text string, limit int) string {
 	if limit <= 0 || len(text) <= limit {
 		return text
+	}
+	if limit >= 1024 && isWindowTreeText(text) {
+		if compacted := compactWindowTreeText(text, limit); compacted != "" {
+			return compacted
+		}
 	}
 	cut := limit
 	for cut > 0 && !utf8.RuneStart(text[cut]) {
@@ -827,7 +946,7 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	if write && u.blocked[endpoint.Name] {
 		return nil, errUnknownActionBlocked
 	}
-	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= 2*toolResponseMargin {
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= uiDispatchReserve {
 		return nil, errors.New("UI action was not dispatched: insufficient response budget")
 	}
 	receipt := uiDispatchReceipt{Server: endpoint.Name, Method: name, Status: "not_dispatched"}
@@ -849,7 +968,7 @@ func (u *uiExecution) dispatch(ctx context.Context, call uiruntime.Call) (output
 	if err = schedulingError(ctx); err != nil {
 		return nil, err
 	}
-	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= 2*toolResponseMargin {
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= uiDispatchReserve {
 		return nil, errors.New("UI action was not dispatched: permission review exhausted the response budget")
 	}
 	u.receipts[index].Status = "dispatched"

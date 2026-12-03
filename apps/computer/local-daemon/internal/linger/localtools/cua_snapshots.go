@@ -292,7 +292,7 @@ func (s *snapshotRows) remap(arguments map[string]any) {
 // reads the same. A read changes nothing, so it fences nothing: the Agent's
 // own read must still carry over the Computer's reads before its next input.
 func (s *snapshotRows) sent(name string) {
-	if cuaReadTools[name] || name == "clipboard_write" {
+	if cuaReadTools[name] || name == "clipboard_write" || name == "bring_to_front" {
 		return
 	}
 	s.generation.Add(1)

@@ -144,11 +144,16 @@ func windowOwnerPID(ctx context.Context, windowID int) (ownerPID int, found bool
 	return ownerPID, true, nil
 }
 
-// lookupPIDStart returns the process start timestamp (`ps -p <pid> -o lstart=`)
-// so the PID -> bundle ID cache cannot be poisoned by PID reuse.
+// lookupPIDStart returns the process start timestamp so the PID -> bundle ID
+// cache cannot be poisoned by PID reuse. On macOS it reads kern.proc.pid
+// directly via sysctl (zero forks, zero TTL window), falling back to /bin/ps
+// only if sysctl fails.
 var lookupPIDStart = func(ctx context.Context, pid int) (string, error) {
 	if runtime.GOOS != "darwin" || pid <= 0 {
 		return "", nil
+	}
+	if start, ok := darwinPIDStart(pid); ok {
+		return start, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, macLookupTimeout)
 	defer cancel()

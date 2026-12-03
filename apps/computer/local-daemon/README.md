@@ -983,14 +983,27 @@ with one final readback (pass `{screenshot: true}` for a final image). Snapshot-
 keyboard helpers (`view.press`, `view.hotkey`, `view.paste`, and single-argument
 `view.type(text)`) can be chained without reassigning `view`, and `press`/`hotkey`
 normalize variadic or `cmd+s` chord strings. Direct browser refs accept `"e4"`,
-`"ref=e4"`, or `"[ref=e4]"` (and `click`/`hover` accept an optional trailing
-label alongside a direct ref). Returned verbatim text and observations are capped
-at 8 KiB for the model (while `v.text` inside QuickJS retains the full snapshot),
+`"ref=e4"`, or `"[ref=e4]"`, and desktop window targets also accept bracketed
+`"[18]"` or prefixed `"e18"` indices alongside plain numeric indices (and
+`click`/`hover` accept an optional trailing label alongside a direct ref).
+`app.openSheet(path, opts?)` and `app.saveSheet(path, opts?)` drive native
+Open/Save file sheets across macOS, Windows, and Linux using parsed structural
+accessibility rows and `windowRowCaches` (including macOS `Cmd+Shift+G`
+Go-to-Folder navigation and localized `id=open-panel`/`id=save-panel`/`id=OKButton`
+panels). Returned verbatim text and observations are capped at 12 KiB for the
+model (using tail-preserving accessibility tree compaction when a window tree
+exceeds the cap, while `v.text` inside QuickJS retains the full snapshot),
 error `last_results` entries cap embedded text at 2 KiB so failed turns never
 leak full snapshots, `ui.help("<namespace>")` strips verbose per-property prose
 while keeping valid JSON schemas (`type`, `required`, `enum`, `items`) to keep
-16K–32K local models within context limits, and `ui.window()` / `ui.app()` expose
-`bringToFront()` / `bring_to_front()`. On macOS, background clicks targeting menu bar items
+16K–32K local models within context limits, `ui_exec` enforces an 8 s minimum
+execution budget (`minUIExecutionBudget`, adding a 7 s dispatch reserve) and
+includes `"error"` inside failed `structuredContent` envelopes so MCP clients
+surface the exact error reason, and `ui.window()` / `ui.app()` expose
+`bringToFront()` / `bring_to_front()` (preserving the current `view` revision on
+`v.bringToFront()`). On macOS, keyboard input targeting an active layer-8 modal
+panel routes through desktop-scoped HID events after `focusApp` verifies the
+target app is frontmost and the panel is on screen; background clicks targeting menu bar items
 (`AXMenuBarItem` / `AXMenuItem`) that `cua-driver` refuses with
 `element_outside_target_window` automatically retry in foreground mode under the
 focus gate; background launches and background inputs re-check and silently restore
@@ -1324,7 +1337,7 @@ and appends it to the result. When the Agent calls `get_window_state` itself,
 macOS reads text only, with no screenshot by default.
 
 A read without `timeout_ms` gets a 4000 ms walk budget for the accessibility tree: Cua's own 1000 ms cuts a browser page of a thousand nodes, and a cut tree counts as unreadable. Truncated or degraded full-depth macOS `AXSheet` reads without an explicit `max_depth` or `query` automatically retry once with `max_depth: 3` so Save/Open sheet buttons surface quickly.
-A screenshot is attached only when the Agent passes `include_screenshot: true`. When a window's tree cannot be read, the Daemon waits 400 ms and reads the text again with a 6000 ms budget, and only then reads once more with a screenshot.
+A screenshot is attached only when the Agent passes `include_screenshot: true`. When a window's tree cannot be read, the Daemon waits 200 ms and reads the text again with a 4500 ms budget, and only then reads once more with a screenshot.
 Screenshots are compacted to JPEG before they reach the Runtime: the Runtime resends earlier screenshots every turn, so a 1 MB PNG slows every later turn. On macOS Retina and Windows HiDPI captures larger than the window's logical `window_bounds`, window screenshots are downscaled to 1:1 logical dimensions (updating only the leading `window_id=...` header's `size=WxH`) and pointer coordinates sent back to `cua-driver` (`click`, `double_click`, `right_click`, `move_cursor`, `drag`, `scroll`) are scaled back to driver pixel space using the recorded window scale; on macOS, verbose Objective-C `NSImage` dumps are stripped and unlabeled titlebar close/minimize/zoom chrome buttons are annotated from `window_bounds`. Non-scaled captures keep the same pixel grid.
 macOS also offers `run_script`: Cua runs one JavaScript program in a single call, with loops, waits, reads and input inside the driver, and returns only its value to the model.
 The Daemon admits only background, output-file-free scripts, fits the time limit into the call's remaining time, and cuts the result to its text: the first and last call-log lines and 40000 characters, with no screenshots.

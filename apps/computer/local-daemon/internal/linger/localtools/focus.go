@@ -26,6 +26,10 @@ type focusGate struct {
 	// chromium remembers the pids found running a Chromium browser; see
 	// chromiumProcess.
 	chromium map[int]bool
+	// nonChromium remembers confirmed non-Chromium processes keyed by pid ->
+	// kernel start timestamp (darwinPIDStart), so repeated clicks on native
+	// apps avoid /bin/ps forks with zero PID-reuse window.
+	nonChromium map[int]string
 }
 
 // focusHeld marks a context whose call holds the gate; its value is true for
@@ -125,11 +129,16 @@ func (m *Manager) chromiumProcess(ctx context.Context, pid int) bool {
 	if own {
 		return false
 	}
+	procStart, hasProcStart := darwinPIDStart(pid)
 	m.focus.mu.Lock()
 	known := m.focus.chromium[pid]
+	cachedStart := m.focus.nonChromium[pid]
 	m.focus.mu.Unlock()
 	if known {
 		return true
+	}
+	if hasProcStart && cachedStart != "" && cachedStart == procStart {
+		return false
 	}
 	app, err := processCommand(ctx, pid)
 	if err != nil {
@@ -137,16 +146,22 @@ func (m *Manager) chromiumProcess(ctx context.Context, pid int) bool {
 		return true
 	}
 	chromium := strings.Contains(app, "Chrom") || strings.Contains(app, "Microsoft Edge") || strings.Contains(app, "Brave")
+	m.focus.mu.Lock()
 	if chromium {
-		// Only Chromium is remembered: a reused pid then errs toward
+		// Chromium is remembered without expiry: a reused pid then errs toward
 		// waiting for browser calls, never toward running beside them.
-		m.focus.mu.Lock()
 		if m.focus.chromium == nil || len(m.focus.chromium) > 256 {
 			m.focus.chromium = map[int]bool{}
 		}
 		m.focus.chromium[pid] = true
-		m.focus.mu.Unlock()
+		delete(m.focus.nonChromium, pid)
+	} else if hasProcStart {
+		if m.focus.nonChromium == nil || len(m.focus.nonChromium) > 256 {
+			m.focus.nonChromium = map[int]string{}
+		}
+		m.focus.nonChromium[pid] = procStart
 	}
+	m.focus.mu.Unlock()
 	return chromium
 }
 

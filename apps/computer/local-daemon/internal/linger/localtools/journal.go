@@ -38,9 +38,12 @@ type actionJournal struct {
 }
 
 type actionReceipt struct {
-	journal *actionJournal
-	nonce   string
-	release sync.Once
+	journal   *actionJournal
+	nonce     string
+	readOnly  bool
+	identity  actionIdentity
+	persisted bool
+	release   sync.Once
 }
 
 func openJournal(path string) (*actionJournal, error) {
@@ -91,7 +94,30 @@ func (j *actionJournal) begin(ctx context.Context, identity actionIdentity) (*ac
 		return nil, err
 	}
 	j.active, j.restored = &identity, false
-	return &actionReceipt{journal: j, nonce: identity.Nonce}, nil
+	return &actionReceipt{journal: j, nonce: identity.Nonce, persisted: true}, nil
+}
+
+// beginRead acquires the journal slot and verifies no unknown prior action is
+// pending without writing or fsyncing the journal file on the fast path. If
+// finish(false) is later called (for example on unexpected transport EOF), the
+// receipt persists the unknown-action record lazily so the safety fence holds.
+func (j *actionJournal) beginRead(ctx context.Context, identity actionIdentity) (*actionReceipt, error) {
+	select {
+	case j.slot <- struct{}{}:
+	case <-ctx.Done():
+		return nil, context.Cause(ctx)
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		<-j.slot
+		return nil, context.Cause(ctx)
+	}
+	if j.pendingLocked() {
+		<-j.slot
+		return nil, errors.New("COMPUTER_ACTION_UNKNOWN: an earlier action has no verified cleanup receipt; this desktop, Agent browser or everyday Chrome seat stays blocked until it settles")
+	}
+	return &actionReceipt{journal: j, readOnly: true, identity: identity}, nil
 }
 
 // persist records active, or removes the record once nothing is pending, so
@@ -133,6 +159,35 @@ func (r *actionReceipt) finish(confirmed bool) error {
 		return nil
 	}
 	j := r.journal
+	if r.readOnly {
+		j.mu.Lock()
+		var err error
+		if !confirmed {
+			if r.nonce == "" && j.active == nil {
+				id := r.identity
+				id.Nonce = rand.Text()
+				// Fail closed in memory even if disk persistence fails so no
+				// other task can proceed onto an unconfirmed seat.
+				j.active, j.restored = &id, false
+				r.nonce = id.Nonce
+				err = j.persist(&id)
+				r.persisted = err == nil
+			}
+		} else if j.active != nil && r.nonce != "" && j.active.Nonce == r.nonce {
+			if r.persisted {
+				err = j.persist(nil)
+				if err == nil {
+					j.active = nil
+					r.persisted = false
+				}
+			} else {
+				j.active = nil
+			}
+		}
+		j.mu.Unlock()
+		r.release.Do(func() { <-j.slot })
+		return err
+	}
 	j.mu.Lock()
 	var err error
 	if confirmed && j.active != nil && j.active.Nonce == r.nonce {

@@ -106,6 +106,7 @@ const bridgeBytecode = compiler.compile(`(() => {
   const appHandleLastView = new WeakMap();
   let linuxBringToFrontMethod = null;
   const viewWireText = new WeakMap();
+  const viewParsedInfo = new WeakMap();
   const extractModalWindowId = res => {
     const ids = res?._meta?.modal_window_ids ?? res?.structuredContent?.modal_window_ids;
     if (!Array.isArray(ids)) return 0;
@@ -301,7 +302,14 @@ const bridgeBytecode = compiler.compile(`(() => {
     return match ? (match[1] || match[2] || match[3]) : '';
   };
   const isDirectPageRef = value => normalizePageRef(value) !== '';
-  const isNumericIndex = value => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) || (typeof value === 'string' && /^\\d+$/.test(value));
+  const normalizeWindowIndex = value => {
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return String(value);
+    if (typeof value !== 'string') return '';
+    const trimmed = value.trim();
+    const match = /^(?:\\[\\s*(\\d+)\\s*\\]|e(\\d+)|(\\d+))$/.exec(trimmed);
+    return match ? (match[1] || match[2] || match[3]) : '';
+  };
+  const isNumericIndex = value => normalizeWindowIndex(value) !== '';
   const isExplicitWindowToken = value => typeof value === 'string' && /^s[0-9a-f]+:\\d+$/.test(value.trim());
   const isRoleNameTuple = value => Array.isArray(value) && value.length === 2 && typeof value[0] === 'string' && typeof value[1] === 'string';
   const splitKeyCombo = spec => {
@@ -468,6 +476,125 @@ const bridgeBytecode = compiler.compile(`(() => {
     const clipped = freshText.length > 4000 ? freshText.slice(0, 4000) + '\\n...(truncated)' : freshText;
     throw new Error(baseMsg + '\\nCurrent view after failure:\\n' + clipped);
   };
+  const parseTrailingAttrs = tail => {
+    let elemId = '';
+    let focused = false;
+    let isDefault = false;
+    const trimmed = String(tail || '').trim();
+    if (!trimmed.endsWith(']')) return { elemId, focused, isDefault };
+    // Collect trailing balanced [...] blocks at the end of tail while skipping
+    // quoted strings and balanced (...) AXDescription annotations of any depth.
+    const blocks = [];
+    let inQuotes = false;
+    let escaped = false;
+    let parenDepth = 0;
+    let bracketDepth = 0;
+    let blockStart = -1;
+    for (let i = 0; i < trimmed.length; i++) {
+      const ch = trimmed[i];
+      if (escaped) { escaped = false; continue; }
+      if (inQuotes) {
+        if (ch === '\\\\') escaped = true;
+        else if (ch === '"') inQuotes = false;
+        continue;
+      }
+      if (ch === '"') { inQuotes = true; continue; }
+      if (bracketDepth === 0) {
+        if (ch === '(') { parenDepth++; blocks.length = 0; continue; }
+        if (ch === ')') { if (parenDepth > 0) parenDepth--; continue; }
+        if (parenDepth > 0) continue;
+        if (ch === '[') {
+          blockStart = i;
+          bracketDepth = 1;
+          continue;
+        }
+        if (ch !== ' ' && ch !== '\\t') {
+          blocks.length = 0;
+        }
+        continue;
+      }
+      if (ch === '[') {
+        bracketDepth++;
+      } else if (ch === ']') {
+        bracketDepth--;
+        if (bracketDepth === 0 && blockStart >= 0) {
+          blocks.push(trimmed.slice(blockStart + 1, i));
+          blockStart = -1;
+        }
+      }
+    }
+    if (bracketDepth !== 0 || inQuotes || parenDepth !== 0 || blocks.length === 0) {
+      return { elemId, focused, isDefault };
+    }
+    const knownKeys = new Set(['id', 'actions', 'help', 'placeholder', 'role_desc', 'subrole', 'focused', 'disabled', 'selected', 'checked', 'expanded', 'bounds', 'frame', 'value', 'class', 'automation_id', 'url', 'title', 'range']);
+    const knownFlags = new Set(['focused', 'disabled', 'selected', 'checked', 'expanded', 'default', 'AXDefaultButton']);
+    for (const inner of blocks) {
+      // Split inner into top-level tokens respecting quoted strings and nested
+      // brackets such as actions=[press,confirm].
+      const tokens = [];
+      let tokStart = -1;
+      let tQuotes = false;
+      let tEsc = false;
+      let tBrack = 0;
+      for (let i = 0; i <= inner.length; i++) {
+        const ch = i < inner.length ? inner[i] : ' ';
+        if (tEsc) { tEsc = false; continue; }
+        if (tQuotes) {
+          if (ch === '\\\\') tEsc = true;
+          else if (ch === '"') tQuotes = false;
+          continue;
+        }
+        if (ch === '"') {
+          if (tokStart < 0) tokStart = i;
+          tQuotes = true;
+          continue;
+        }
+        if (ch === '[') {
+          if (tokStart < 0) tokStart = i;
+          tBrack++;
+          continue;
+        }
+        if (ch === ']' && tBrack > 0) {
+          tBrack--;
+          continue;
+        }
+        if (tBrack === 0 && (ch === ' ' || ch === '\\t')) {
+          if (tokStart >= 0) {
+            tokens.push(inner.slice(tokStart, i));
+            tokStart = -1;
+          }
+          continue;
+        }
+        if (tokStart < 0) tokStart = i;
+      }
+      for (let idx = 0; idx < tokens.length; idx++) {
+        const tok = tokens[idx];
+        if (tok === 'focused' || tok === 'focused=true') {
+          focused = true;
+        } else if (tok === 'default' || tok === 'default=true' || tok === 'subrole=AXDefaultButton' || tok === 'AXDefaultButton') {
+          isDefault = true;
+        } else if (tok.startsWith('id=')) {
+          const rawVal = tok.slice(3);
+          if (rawVal.startsWith('"') && rawVal.endsWith('"') && rawVal.length >= 2) {
+            try { elemId = JSON.parse(rawVal).trim(); } catch { elemId = rawVal.slice(1, -1).trim(); }
+          } else {
+            const parts = [rawVal];
+            while (idx + 1 < tokens.length) {
+              const next = tokens[idx + 1];
+              const eq = next.indexOf('=');
+              if (eq > 0 && knownKeys.has(next.slice(0, eq))) break;
+              if (knownFlags.has(next)) break;
+              parts.push(next);
+              idx++;
+            }
+            elemId = parts.join(' ').trim();
+          }
+        }
+      }
+    }
+    if (elemId === 'OKButton') isDefault = true;
+    return { elemId, focused, isDefault };
+  };
   const parseWindowView = (cacheKey, result, text, isFullTreeRead = true) => {
     const sc = result && typeof result.structuredContent === 'object' && result.structuredContent ? result.structuredContent : null;
     const stamp = /^.*?\\bsnapshot_id=(s[0-9a-f]+)\\b/.exec(text);
@@ -538,17 +665,11 @@ const bridgeBytecode = compiler.compile(`(() => {
           rows.delete(match[2]);
           continue;
         }
-        let elemId = '';
-        const tail = line.slice(match[0].length);
-        const attrBracketIdx = tail.indexOf('[');
-        if (attrBracketIdx >= 0) {
-          const idMatch = /(?:\\[|\\s)id=(?:"((?:[^"\\\\]|\\\\.)*)"|([^\\]\\n]+?))(?=\\s+(?:actions|help|placeholder|role_desc|subrole|focused|disabled|selected|checked|expanded|bounds|frame|value|class|automation_id|url|title|range)=|\\s*\\]|$)/.exec(tail.slice(attrBracketIdx));
-          if (idMatch) elemId = (idMatch[1] !== undefined ? idMatch[1] : idMatch[2]).trim();
-        }
+        const { elemId, focused, isDefault } = parseTrailingAttrs(line.slice(match[0].length));
         const rawVal = match[5] || '';
         const quotedValue = rawVal ? (rawVal.startsWith('"') ? rawVal : stringify(rawVal)) : '';
         const normalizedLine = isDiffView ? line.replace(/^(\\s*)[+~]\\s+/, '$1- ') : line;
-        rows.set(match[2], { role: match[3], quotedName: match[4] || '', quotedValue, desc: match[6] ? match[6].trim() : '', elemId, rawLine: normalizedLine });
+        rows.set(match[2], { role: match[3], quotedName: match[4] || '', quotedValue, desc: match[6] ? match[6].trim() : '', elemId, focused, isDefault, rawLine: normalizedLine });
       }
       if (!isDiff && !reindexed && isFullTreeRead && rows.size > 0) {
         nextFullText = text;
@@ -589,7 +710,7 @@ const bridgeBytecode = compiler.compile(`(() => {
       targetOrRole = tokIdx;
     }
     if (name === undefined && isNumericIndex(targetOrRole)) {
-      const idx = String(targetOrRole);
+      const idx = normalizeWindowIndex(targetOrRole);
       if (!rows.has(idx)) {
         const candidates = [];
         for (const [id, entry] of rows.entries()) {
@@ -920,9 +1041,20 @@ const bridgeBytecode = compiler.compile(`(() => {
         for (const line of linuxText.split('\\n')) {
           const match = /^\\s*(?:-\\s+)?\\[(\\d+)\\]\\*?\\s+([^\\s"=(\\[\\]]+(?:\\s+(?:menu\\s+item|button|box|item|tab|bar|cell|text))?)(?:\\s+("(?:[^"\\\\]|\\\\.)*"))?(?:\\s+=\\s+("(?:[^"\\\\]|\\\\.)*"|[^\\s()\\[\\]]+))?/.exec(line);
           if (!match) continue;
+          const tail = line.slice(match[0].length);
+          const { elemId, focused: bracketFocused, isDefault } = parseTrailingAttrs(tail);
+          let focused = bracketFocused;
+          const trimmedTail = tail.trim();
+          if (!focused && trimmedTail.endsWith(')')) {
+            const openParen = trimmedTail.lastIndexOf('(');
+            if (openParen >= 0) {
+              const states = trimmedTail.slice(openParen + 1, -1).split(',').map(s => s.trim().toLowerCase());
+              if (states.includes('focused')) focused = true;
+            }
+          }
           const rawVal = match[4] || '';
           const quotedValue = rawVal ? (rawVal.startsWith('"') ? rawVal : stringify(rawVal)) : '';
-          rows.set(match[1], { role: match[2], quotedName: match[3] || '', quotedValue, desc: '', elemId: '', rawLine: line });
+          rows.set(match[1], { role: match[2], quotedName: match[3] || '', quotedValue, desc: '', elemId, focused, isDefault, rawLine: line });
         }
         return { snapshotId: 'linux', rows, baselineMismatch: false, reindexed: false, unchangedFrom: new Set(), expandedText: '', priorDelivered: false, linuxNative: true };
       };
@@ -1060,8 +1192,11 @@ const bridgeBytecode = compiler.compile(`(() => {
         return hydrateView(await pending, revision, fallbackOpts, !isFiltered, false, canAutoDiff);
       };
       const screenshot = () => c.get_window_state({pid, window_id, include_screenshot: true, include_accessibility_tree: false});
+      let linuxBringToFrontProbeCalls = 0;
       const bringToFront = async () => {
+        linuxBringToFrontProbeCalls = 0;
         if (isDarwin) {
+          linuxBringToFrontProbeCalls = 1;
           return c.bring_to_front({pid, window_id});
         }
         if (platform === 'windows') {
@@ -1084,9 +1219,16 @@ const bridgeBytecode = compiler.compile(`(() => {
             content: [{type: 'text', text: 'Window focusing is unavailable on this desktop; act directly on the window or use ui.computer tools.'}],
           });
           if (linuxBringToFrontMethod === 'none') return unsupported();
-          if (linuxBringToFrontMethod === 'bring_to_front') return c.bring_to_front({pid, window_id});
-          if (linuxBringToFrontMethod === 'focus_window') return c.focus_window({pid, window_id});
+          if (linuxBringToFrontMethod === 'bring_to_front') {
+            linuxBringToFrontProbeCalls = 1;
+            return c.bring_to_front({pid, window_id});
+          }
+          if (linuxBringToFrontMethod === 'focus_window') {
+            linuxBringToFrontProbeCalls = 1;
+            return c.focus_window({pid, window_id});
+          }
           try {
+            linuxBringToFrontProbeCalls++;
             const out = await c.bring_to_front({pid, window_id});
             linuxBringToFrontMethod = 'bring_to_front';
             return out;
@@ -1094,6 +1236,7 @@ const bridgeBytecode = compiler.compile(`(() => {
             if (!isUnavailableMethodError(error)) throw error;
           }
           try {
+            linuxBringToFrontProbeCalls++;
             const out = await c.focus_window({pid, window_id});
             linuxBringToFrontMethod = 'focus_window';
             return out;
@@ -1103,6 +1246,7 @@ const bridgeBytecode = compiler.compile(`(() => {
             return unsupported();
           }
         }
+        linuxBringToFrontProbeCalls = 1;
         return c.bring_to_front({pid, window_id});
       };
       const view = (result, revision, parsed) => {
@@ -1122,9 +1266,18 @@ const bridgeBytecode = compiler.compile(`(() => {
           }
         }
         const text = parsed.expandedText ? (parsed.expandedText + notesSuffix) : wireText;
+        let activeRevision = revision;
         const send = async (method, buildArgs) => {
-          if (revision !== revisions.computer) throw new Error('Window observation expired; observe again');
+          if (activeRevision !== revisions.computer) throw new Error('Window observation expired; observe again');
           return dispatchWindowCall(method, buildArgs);
+        };
+        const viewBringToFront = async () => {
+          const before = revisions.computer;
+          const out = await bringToFront();
+          if (activeRevision === before && linuxBringToFrontProbeCalls > 0 && revisions.computer === before + linuxBringToFrontProbeCalls) {
+            activeRevision = revisions.computer;
+          }
+          return out;
         };
         // Keyboard actions address the window by pid/window_id without relying
         // on snapshot element_tokens, so chaining await v.hotkey(...) then
@@ -1258,9 +1411,9 @@ const bridgeBytecode = compiler.compile(`(() => {
           observe,
           screenshot,
           capture: screenshot,
-          bringToFront,
-          bring_to_front: bringToFront,
-          raiseToFront: bringToFront,
+          bringToFront: viewBringToFront,
+          bring_to_front: viewBringToFront,
+          raiseToFront: viewBringToFront,
           invokeMenu,
           invoke_menu: invokeMenu,
           click: (roleOrIdx, nameOrOpts, maybeOpts) => {
@@ -1285,7 +1438,7 @@ const bridgeBytecode = compiler.compile(`(() => {
             }
             const typeIntoTarget = async (token, rawText) => {
               if (parsed.linuxNative) {
-                if (revision !== revisions.computer) throw new Error('Window observation expired; observe again');
+                if (activeRevision !== revisions.computer) throw new Error('Window observation expired; observe again');
                 const idx = Number(token.slice(token.indexOf(':') + 1));
                 invalidateDeliveredCache();
                 await c.click_element({element: idx});
@@ -1518,6 +1671,11 @@ const bridgeBytecode = compiler.compile(`(() => {
             }
             return {pid, window_id, keys: normalized};
           }),
+        });
+        viewParsedInfo.set(viewObj, {
+          rows: parsed.rows,
+          reindexed: Boolean(parsed.reindexed),
+          linuxNative: Boolean(parsed.linuxNative),
         });
         if (text !== wireText && parsed.priorDelivered === true) {
           viewWireText.set(viewObj, wireText);
@@ -2008,6 +2166,555 @@ const bridgeBytecode = compiler.compile(`(() => {
         }
         return recordAppActionResult(await ui.window(pid, wid).invokeMenu(...args));
       };
+        const unquoteRowField = raw => {
+          if (!raw) return '';
+          if (raw.startsWith('"') && raw.endsWith('"')) {
+            try { return JSON.parse(raw); } catch {}
+            return raw.slice(1, -1);
+          }
+          return raw;
+        };
+        const mapToSheetRows = rowMap => {
+          const out = [];
+          if (!rowMap || typeof rowMap.entries !== 'function') return out;
+          for (const [idStr, entry] of rowMap.entries()) {
+            out.push({
+              index: Number(idStr),
+              role: entry.role || '',
+              name: unquoteRowField(entry.quotedName || ''),
+              value: unquoteRowField(entry.quotedValue || ''),
+              elemId: entry.elemId || '',
+              focused: Boolean(entry.focused),
+              isDefault: Boolean(entry.isDefault),
+            });
+          }
+          return out;
+        };
+        // Read merged rows already maintained by parseWindowView (which applies
+        // diff deletions and preserves unchanged controls). On reindexed or
+        // uncached post-action readbacks, refresh once with {full: true}.
+        const resolveViewRows = async viewObj => {
+          if (viewObj?._meta?.window_closed === true) {
+            return { view: viewObj, rows: [] };
+          }
+          const info = viewParsedInfo.get(viewObj);
+          if (info && (info.linuxNative || !info.reindexed)) {
+            return { view: viewObj, rows: mapToSheetRows(info.rows) };
+          }
+          const targetWid = Number(viewObj?.window_id) || currentWindowId;
+          if (targetWid > 0) {
+            try {
+              const fresh = await ui.window(pid, targetWid).observe({full: true});
+              const freshInfo = viewParsedInfo.get(fresh);
+              if (freshInfo) return { view: fresh, rows: mapToSheetRows(freshInfo.rows) };
+            } catch (obsErr) {
+              if (!shouldAttachAutoContext(obsErr)) throw obsErr;
+            }
+          }
+          return { view: viewObj, rows: [] };
+        };
+        const followModalOrObserve = async (prevView) => {
+          const mWid = extractModalWindowId(prevView);
+          if (mWid > 0) {
+            return observe({window_id: mWid});
+          }
+          return observe();
+        };
+        // setField re-observes targetWid cleanly before click+paste fallback so
+        // an expired view after a failed set_value never throws.
+        const setField = async (viewObj, row, val) => {
+          const targetWid = Number(viewObj?.window_id) || currentWindowId;
+          try {
+            const nextV = await viewObj.setValue(row.index, val);
+            recordAppActionResult(nextV);
+            return nextV;
+          } catch (setErr) {
+            if (!shouldAttachAutoContext(setErr)) throw setErr;
+            let fresh = await ui.window(pid, targetWid).observe({full: true});
+            const resolved = await resolveViewRows(fresh);
+            fresh = resolved.view;
+            const freshRows = resolved.rows;
+            const target =
+              (row.elemId ? freshRows.find(r => r.elemId === row.elemId) : null) ||
+              freshRows.find(r => r.role === row.role && r.name === row.name) ||
+              freshRows.find(r => r.index === row.index && r.role === row.role) ||
+              freshRows.find(r => r.role === row.role && r.focused);
+            if (!target) throw setErr;
+            fresh = await fresh.click(target.index);
+            fresh = await fresh.hotkey([pasteModifier, 'a']);
+            fresh = await fresh.paste(val);
+            recordAppActionResult(fresh);
+            return fresh;
+          }
+        };
+        const isMacGoToRole = r => r.role === 'AXTextField' || r.role === 'AXComboBox';
+        // Unambiguous Go-to-Folder detection: never matches an NSSavePanel's
+        // default-focused filename field (e.g. saveAsNameTextField, "Name:",
+        // localized labels, or empty labels) or an arbitrary panel AXComboBox.
+        const findExplicitMacGoToField = rows => {
+          const byId = rows.find(r => isMacGoToRole(r) && r.elemId === 'PathTextField');
+          if (byId) return byId;
+          const byLabel = rows.find(r => isMacGoToRole(r) && r.elemId !== 'saveAsNameTextField' && /go\\s*to\\s*(?:the\\s*)?folder/i.test(r.name));
+          if (byLabel) return byLabel;
+          if (rows.some(r => r.elemId === 'GoToWindow')) {
+            return rows.find(r => isMacGoToRole(r) && r.elemId !== 'saveAsNameTextField' && r.focused) ||
+              rows.find(r => isMacGoToRole(r) && r.elemId !== 'saveAsNameTextField');
+          }
+          return null;
+        };
+        const isMacPanelRow = (row, panelId) =>
+          row.role === 'AXSheet' ||
+          ((row.role === 'AXWindow' || row.role === 'AXDialog') && (row.elemId === panelId || row.elemId === 'GoToWindow')) ||
+          ((row.role === 'AXTextField' || row.role === 'AXComboBox') && row.elemId === 'PathTextField') ||
+          (row.role === 'AXButton' && row.elemId === 'OKButton');
+        const ensureMacDialog = async (optsObj, isDialogRows, notFoundMsg) => {
+          let v = await observe();
+          let resolved = await resolveViewRows(v);
+          v = resolved.view;
+          let rows = resolved.rows;
+          if (!isDialogRows(rows)) {
+            if (Array.isArray(optsObj.openShortcut) && optsObj.openShortcut.length > 0) {
+              v = await v.hotkey(optsObj.openShortcut);
+              recordAppActionResult(v);
+              resolved = await resolveViewRows(v);
+              v = resolved.view;
+              rows = resolved.rows;
+            }
+            // Native NSOpenPanel/NSSavePanel opened by a preceding click or
+            // shortcut can take a few hundred ms to register with WindowServer.
+            for (let wait = 0; wait < 3 && !isDialogRows(rows); wait++) {
+              const listed = await c.list_windows({pid});
+              const mWid = extractModalWindowId(listed) || extractModalWindowId(v);
+              if (mWid > 0) {
+                v = await observe({window_id: mWid});
+              } else {
+                v = await followModalOrObserve(v);
+              }
+              resolved = await resolveViewRows(v);
+              v = resolved.view;
+              rows = resolved.rows;
+            }
+          }
+          if (!isDialogRows(rows)) {
+            throw new Error(notFoundMsg);
+          }
+          return { view: v, rows };
+        };
+        const navigateMacGoToFolder = async (v, rows, targetPath, missingFieldMsg) => {
+          const preWid = Number(v?.window_id) || 0;
+          const fieldKey = r => (r.elemId ? 'id:' + r.elemId : r.index + ':' + r.role + ':' + r.name);
+          const preFieldKeys = new Set(rows.filter(isMacGoToRole).map(fieldKey));
+          let goField = findExplicitMacGoToField(rows);
+          if (!goField) {
+            v = await v.hotkey(['cmd', 'shift', 'g']);
+            recordAppActionResult(v);
+            for (let attempt = 0; attempt < 4; attempt++) {
+              const resolved = await resolveViewRows(v);
+              v = resolved.view;
+              const currWid = Number(v?.window_id) || 0;
+              goField = findExplicitMacGoToField(resolved.rows);
+              if (!goField) {
+                const isNewPopup = currWid > 0 && preWid > 0 && currWid !== preWid;
+                const candidates = resolved.rows.filter(r =>
+                  isMacGoToRole(r) &&
+                  r.elemId !== 'saveAsNameTextField' &&
+                  !/save\\s*as|export\\s*as|search/i.test(r.name) &&
+                  (isNewPopup || !preFieldKeys.has(fieldKey(r))),
+                );
+                goField =
+                  candidates.find(r => r.role === 'AXComboBox') ||
+                  candidates.find(r => r.focused) ||
+                  (isNewPopup ? candidates[0] : null);
+              }
+              if (goField) break;
+              const listed = await c.list_windows({pid});
+              const mWid = extractModalWindowId(v) || extractModalWindowId(listed);
+              if (mWid > 0 && mWid !== Number(v?.window_id)) {
+                v = await observe({window_id: mWid});
+              } else if (mWid > 0) {
+                v = await observe({window_id: mWid, full: true});
+              } else {
+                v = await followModalOrObserve(v);
+              }
+            }
+          }
+          if (!goField) {
+            throw new Error(missingFieldMsg);
+          }
+          const goWid = Number(v?.window_id) || 0;
+          const goKey = fieldKey(goField);
+          const goWasSeparate = goWid > 0 && preWid > 0 && goWid !== preWid;
+          v = await setField(v, goField, targetPath);
+          v = await v.press('return');
+          recordAppActionResult(v);
+          v = await followModalOrObserve(v);
+          const after = await resolveViewRows(v);
+          const afterWid = Number(after.view?.window_id) || 0;
+          const stayedOpen =
+            Boolean(findExplicitMacGoToField(after.rows)) ||
+            (goWasSeparate && afterWid === goWid && after.rows.some(isMacGoToRole)) ||
+            (!goWasSeparate && !preFieldKeys.has(goKey) && after.rows.some(r => isMacGoToRole(r) && fieldKey(r) === goKey));
+          return { view: after.view, rows: after.rows, stayedOpen };
+        };
+        const findWindowsDialog = async (optsObj, titlePattern, matchConfirm, notFoundMsg) => {
+          if (Array.isArray(optsObj.openShortcut) && optsObj.openShortcut.length > 0) {
+            await actOnApp('hotkey', [optsObj.openShortcut]);
+          }
+          let ownerWid = currentWindowId;
+          if (!ownerWid) {
+            try {
+              ownerWid = await resolveWindow(0);
+            } catch (resolveErr) {
+              if (!shouldAttachAutoContext(resolveErr)) throw resolveErr;
+            }
+          }
+          const preExistingWids = new Set();
+          if (ownerWid > 0) preExistingWids.add(ownerWid);
+          const candidateWids = [];
+          const pushCand = wid => {
+            const num = Number(wid);
+            if (Number.isSafeInteger(num) && num > 0 && !candidateWids.includes(num)) candidateWids.push(num);
+          };
+          try {
+            const listed = await c.list_windows({pid});
+            const wins = Array.isArray(listed?.structuredContent?.windows) ? listed.structuredContent.windows : [];
+            const visible = wins.filter(w => w && w.is_on_screen !== false && Number(w.window_id) > 0);
+            for (const w of visible) preExistingWids.add(Number(w.window_id));
+            for (const w of visible) {
+              if (titlePattern.test(String(w.title || ''))) pushCand(w.window_id);
+            }
+            for (const w of visible) {
+              if (Number(w.window_id) !== ownerWid) pushCand(w.window_id);
+            }
+          } catch (listErr) {
+            if (!shouldAttachAutoContext(listErr)) throw listErr;
+          }
+          pushCand(ownerWid);
+          for (const candWid of candidateWids) {
+            const candView = await ui.window(pid, candWid).observe();
+            const resolved = await resolveViewRows(candView);
+            const candRows = resolved.rows;
+            if (!candRows.some(matchConfirm)) continue;
+            const candField =
+              candRows.find(r => (r.role === 'Edit' || r.role === 'ComboBox') && /file\\s*name|\\bname\\b/i.test(r.name)) ||
+              (candWid !== ownerWid ? candRows.find(r => (r.role === 'Edit' || r.role === 'ComboBox') && !/search|address/i.test(r.name)) : null);
+            if (candField) {
+              return { view: resolved.view, nameField: candField, activeDialogWid: candWid, ownerWid, preExistingWids };
+            }
+          }
+          throw new Error(notFoundMsg);
+        };
+        const runLinuxFileDialog = async (optsObj, full, matchConfirm, matchOverwrite, allowOverwrite, notFoundMsg) => {
+          if (Array.isArray(optsObj.openShortcut) && optsObj.openShortcut.length > 0) {
+            await actOnApp('hotkey', [optsObj.openShortcut]);
+          }
+          let v = await observe();
+          let resolved = await resolveViewRows(v);
+          v = resolved.view;
+          let rows = resolved.rows;
+          let nameField = rows.find(r => r.role.toLowerCase() === 'text' && /name|location|file/i.test(r.name));
+          if (!nameField && rows.some(matchConfirm)) {
+            v = await v.hotkey(['ctrl', 'l']);
+            recordAppActionResult(v);
+            resolved = await resolveViewRows(v);
+            v = resolved.view;
+            rows = resolved.rows;
+            nameField = rows.find(r => r.role.toLowerCase() === 'text' && (r.focused || /location|name|file/i.test(r.name))) ||
+              rows.find(r => r.role.toLowerCase() === 'text');
+          }
+          if (!nameField || !rows.some(matchConfirm)) {
+            throw new Error(notFoundMsg);
+          }
+          v = await setField(v, nameField, full);
+          const afterSet = await resolveViewRows(v);
+          v = afterSet.view;
+          const confirmBtn = afterSet.rows.find(matchConfirm);
+          if (confirmBtn) {
+            v = await v.click(confirmBtn.index);
+          } else {
+            v = await v.press('return');
+          }
+          recordAppActionResult(v);
+          if (allowOverwrite && matchOverwrite) {
+            const afterConfirm = await resolveViewRows(v);
+            v = afterConfirm.view;
+            const replaceBtn = afterConfirm.rows.find(matchOverwrite);
+            if (replaceBtn) {
+              v = await v.click(replaceBtn.index);
+              recordAppActionResult(v);
+            }
+          }
+          const finalResolved = await resolveViewRows(v);
+          v = finalResolved.view;
+          const stillOpen = finalResolved.rows.some(matchConfirm) || (Boolean(matchOverwrite) && finalResolved.rows.some(matchOverwrite));
+          return { view: v, stillOpen };
+        };
+        const openSheet = async (filePath, openOpts) => {
+          if (typeof filePath !== 'string' || !filePath.trim()) {
+            throw new Error('openSheet requires a non-empty file path');
+          }
+          const optsObj = openOpts && typeof openOpts === 'object' ? openOpts : {};
+          const full = filePath.trim();
+          const confirmLabel = typeof optsObj.confirmButton === 'string' && optsObj.confirmButton.trim() ? optsObj.confirmButton.trim().toLowerCase() : '';
+          const matchOpenConfirm = row => {
+            if (!row) return false;
+            const roleLow = row.role.toLowerCase();
+            if (roleLow !== 'axbutton' && roleLow !== 'button' && roleLow !== 'push button') return false;
+            const n = row.name.trim().toLowerCase();
+            if (confirmLabel) return n === confirmLabel;
+            if (row.elemId === 'OKButton') return true;
+            if (row.isDefault && !n.includes('cancel')) return true;
+            if (!n || n.includes('cancel')) return false;
+            return /^(open|choose|select|import|ok)(\\b|…|\\.\\.\\.)/.test(n);
+          };
+          const isMacOpenDialogRows = rows => rows.some(r => isMacPanelRow(r, 'open-panel'));
+          if (isDarwin) {
+            const initial = await ensureMacDialog(
+              optsObj,
+              isMacOpenDialogRows,
+              'No Open dialog detected; open the Open dialog first (e.g. Cmd+O) or pass {openShortcut: ["cmd", "o"]}',
+            );
+            const nav = await navigateMacGoToFolder(
+              initial.view,
+              initial.rows,
+              full,
+              'Go-to-Folder input did not appear after Cmd+Shift+G; aborting openSheet',
+            );
+            let v = nav.view;
+            if (nav.stayedOpen) {
+              return {opened: false, pending_dialog: true, path: full, window_id: v?.window_id ?? currentWindowId, text: v?.text ?? ''};
+            }
+            if (isMacOpenDialogRows(nav.rows)) {
+              const confirmBtn = nav.rows.find(matchOpenConfirm);
+              if (confirmBtn) {
+                v = await v.click(confirmBtn.index);
+              } else {
+                v = await v.press('return');
+              }
+              recordAppActionResult(v);
+            }
+            const post = await resolveViewRows(v);
+            v = post.view;
+            const stillOpen = isMacOpenDialogRows(post.rows) || extractModalWindowId(v) > 0;
+            return {opened: !stillOpen, pending_dialog: stillOpen, path: full, window_id: v?.window_id ?? currentWindowId, text: v?.text ?? ''};
+          }
+          if (platform === 'windows') {
+            const dlg = await findWindowsDialog(
+              optsObj,
+              /open|import|choose/i,
+              matchOpenConfirm,
+              'No Open dialog detected on Windows; open the Open dialog first or pass {openShortcut: ["ctrl", "o"]}',
+            );
+            let v = await setField(dlg.view, dlg.nameField, full);
+            const afterSet = await resolveViewRows(v);
+            v = afterSet.view;
+            const confirmBtn = afterSet.rows.find(matchOpenConfirm);
+            if (confirmBtn) {
+              v = await v.click(confirmBtn.index);
+            } else {
+              v = await v.press('return');
+            }
+            recordAppActionResult(v);
+            const post = await resolveViewRows(v);
+            v = post.view;
+            let stillOpen = post.rows.some(matchOpenConfirm);
+            if (dlg.activeDialogWid !== dlg.ownerWid) {
+              try {
+                const postList = await c.list_windows({pid});
+                const postWins = Array.isArray(postList?.structuredContent?.windows) ? postList.structuredContent.windows : [];
+                stillOpen = stillOpen || postWins.some(w => w && w.is_on_screen !== false && Number(w.window_id) === dlg.activeDialogWid);
+              } catch {
+                stillOpen = true;
+              }
+            }
+            return {opened: !stillOpen, pending_dialog: stillOpen, path: full, window_id: v?.window_id ?? dlg.activeDialogWid, text: v?.text ?? ''};
+          }
+          const linuxRes = await runLinuxFileDialog(
+            optsObj,
+            full,
+            matchOpenConfirm,
+            null,
+            false,
+            'No Open dialog detected on Linux; open the Open dialog first or pass {openShortcut: ["ctrl", "o"]}',
+          );
+          return {opened: !linuxRes.stillOpen, pending_dialog: linuxRes.stillOpen, path: full, window_id: linuxRes.view?.window_id ?? currentWindowId, text: linuxRes.view?.text ?? ''};
+        };
+        const saveSheet = async (targetPath, saveOpts) => {
+          if (typeof targetPath !== 'string' || !targetPath.trim()) {
+            throw new Error('saveSheet requires a non-empty target file path');
+          }
+          const optsObj = saveOpts && typeof saveOpts === 'object' ? saveOpts : {};
+          const full = targetPath.trim();
+          const sep = Math.max(full.lastIndexOf('/'), full.lastIndexOf('\\\\'));
+          const dir = sep >= 0 ? (full.slice(0, sep) || (full.startsWith('/') ? '/' : '')) : '';
+          const name = sep >= 0 ? full.slice(sep + 1) : full;
+          if (!name) {
+            throw new Error('saveSheet targetPath must include a file name: ' + stringify(targetPath));
+          }
+          const allowOverwrite = optsObj.overwrite !== false;
+          const confirmLabel = typeof optsObj.confirmButton === 'string' && optsObj.confirmButton.trim() ? optsObj.confirmButton.trim().toLowerCase() : '';
+          const overwriteLabel = typeof optsObj.overwriteButton === 'string' && optsObj.overwriteButton.trim() ? optsObj.overwriteButton.trim().toLowerCase() : '';
+          const matchConfirm = row => {
+            if (!row) return false;
+            const roleLow = row.role.toLowerCase();
+            if (roleLow !== 'axbutton' && roleLow !== 'button' && roleLow !== 'push button') return false;
+            const n = row.name.trim().toLowerCase();
+            if (confirmLabel) return n === confirmLabel;
+            if (row.elemId === 'OKButton') return true;
+            if (row.isDefault && !n.includes('cancel')) return true;
+            if (!n || n.includes('save as') || n.includes('cancel')) return false;
+            return /^(save|export|ok|done|choose)(\\b|…|\\.\\.\\.)/.test(n);
+          };
+          const matchOverwrite = row => {
+            if (!row) return false;
+            const roleLow = row.role.toLowerCase();
+            if (roleLow !== 'axbutton' && roleLow !== 'button' && roleLow !== 'push button') return false;
+            const n = row.name.trim().toLowerCase();
+            if (overwriteLabel) return n === overwriteLabel;
+            return n === 'replace' || n === 'yes' || n === 'overwrite';
+          };
+          const isMacSaveDialogRows = rows => {
+            if (rows.some(r => isMacPanelRow(r, 'save-panel'))) return true;
+            const hasSaveField = rows.some(r => r.role === 'AXTextField' && r.elemId !== 'PathTextField' && /save\\s*as|export\\s*as|file\\s*name/i.test(r.name));
+            return hasSaveField && rows.some(matchConfirm);
+          };
+
+          if (isDarwin) {
+            const initial = await ensureMacDialog(
+              optsObj,
+              isMacSaveDialogRows,
+              'No Save/Export dialog detected; open the Save sheet first (e.g. Cmd+S) or pass {openShortcut: ["cmd", "s"]}',
+            );
+            let v = initial.view;
+            let sheetRows = initial.rows;
+            if (dir) {
+              const nav = await navigateMacGoToFolder(
+                v,
+                sheetRows,
+                dir,
+                'Go-to-Folder input did not appear after Cmd+Shift+G; aborting saveSheet without modifying document',
+              );
+              v = nav.view;
+              sheetRows = nav.rows;
+              if (nav.stayedOpen) {
+                throw new Error('Go-to-Folder dialog stayed open after Return; check directory path and retry');
+              }
+            }
+            const nameField =
+              sheetRows.find(r => r.role === 'AXTextField' && r.elemId === 'saveAsNameTextField') ||
+              sheetRows.find(r => r.role === 'AXTextField' && r.elemId !== 'PathTextField' && /save\\s*as|export\\s*as|file\\s*name|\\bname\\b/i.test(r.name)) ||
+              sheetRows.find(r => r.role === 'AXTextField' && r.elemId !== 'PathTextField' && !/search/i.test(r.name));
+            if (!nameField) {
+              throw new Error('Save dialog file name field not found; aborting saveSheet without confirming');
+            }
+            v = await setField(v, nameField, name);
+            const afterSet = await resolveViewRows(v);
+            v = afterSet.view;
+            const confirmBtn = afterSet.rows.find(matchConfirm);
+            if (confirmBtn) {
+              v = await v.click(confirmBtn.index);
+            } else {
+              v = await v.press('return');
+            }
+            recordAppActionResult(v);
+            if (allowOverwrite) {
+              let afterConfirm = await resolveViewRows(v);
+              v = afterConfirm.view;
+              let replaceBtn = afterConfirm.rows.find(matchOverwrite);
+              const postModalWid = extractModalWindowId(v);
+              if (!replaceBtn && postModalWid > 0) {
+                v = await observe({window_id: postModalWid});
+                afterConfirm = await resolveViewRows(v);
+                v = afterConfirm.view;
+                replaceBtn = afterConfirm.rows.find(matchOverwrite);
+              }
+              if (replaceBtn) {
+                v = await v.click(replaceBtn.index);
+                recordAppActionResult(v);
+              }
+            }
+            const post = await resolveViewRows(v);
+            v = post.view;
+            const stillOpen = isMacSaveDialogRows(post.rows) ||
+              post.rows.some(matchOverwrite) ||
+              extractModalWindowId(v) > 0;
+            return {saved: !stillOpen, pending_dialog: stillOpen, path: full, dir, name, window_id: v?.window_id ?? currentWindowId, text: v?.text ?? ''};
+          }
+
+          if (platform === 'windows') {
+            const dlg = await findWindowsDialog(
+              optsObj,
+              /save|export/i,
+              matchConfirm,
+              'No Save/Export dialog detected on Windows; open Save As first or pass {openShortcut: ["ctrl", "s"]}',
+            );
+            const isSeparateDialog = dlg.activeDialogWid !== dlg.ownerWid;
+            let v = await setField(dlg.view, dlg.nameField, full);
+            const afterSet = await resolveViewRows(v);
+            v = afterSet.view;
+            const confirmBtn = afterSet.rows.find(matchConfirm);
+            if (confirmBtn) {
+              v = await v.click(confirmBtn.index);
+            } else {
+              v = await v.press('return');
+            }
+            recordAppActionResult(v);
+            if (allowOverwrite) {
+              const afterConfirm = await resolveViewRows(v);
+              v = afterConfirm.view;
+              let yesBtn = afterConfirm.rows.find(matchOverwrite);
+              if (!yesBtn) {
+                try {
+                  const listedAfter = await c.list_windows({pid});
+                  const winsAfter = Array.isArray(listedAfter?.structuredContent?.windows) ? listedAfter.structuredContent.windows : [];
+                  const freshWins = winsAfter.filter(w => w && w.is_on_screen !== false && Number(w.window_id) > 0 && !dlg.preExistingWids.has(Number(w.window_id)));
+                  const fallbackWins = freshWins.length > 0
+                    ? freshWins
+                    : winsAfter.filter(w => w && w.is_on_screen !== false && Number(w.window_id) > 0 && Number(w.window_id) !== dlg.ownerWid && Number(w.window_id) !== dlg.activeDialogWid);
+                  for (const confirmWin of fallbackWins) {
+                    const candConfirmView = await ui.window(pid, Number(confirmWin.window_id)).observe();
+                    const candResolved = await resolveViewRows(candConfirmView);
+                    const foundYes = candResolved.rows.find(matchOverwrite);
+                    if (foundYes) {
+                      v = candResolved.view;
+                      yesBtn = foundYes;
+                      break;
+                    }
+                  }
+                } catch (confirmErr) {
+                  if (!shouldAttachAutoContext(confirmErr)) throw confirmErr;
+                }
+              }
+              if (yesBtn) {
+                v = await v.click(yesBtn.index);
+                recordAppActionResult(v);
+              }
+            }
+            const post = await resolveViewRows(v);
+            v = post.view;
+            let stillOpen = post.rows.some(matchConfirm) || post.rows.some(matchOverwrite);
+            if (isSeparateDialog) {
+              try {
+                const postList = await c.list_windows({pid});
+                const postWins = Array.isArray(postList?.structuredContent?.windows) ? postList.structuredContent.windows : [];
+                stillOpen = stillOpen || postWins.some(w => w && w.is_on_screen !== false && Number(w.window_id) === dlg.activeDialogWid);
+              } catch {
+                stillOpen = true;
+              }
+            }
+            return {saved: !stillOpen, pending_dialog: stillOpen, path: full, dir, name, window_id: v?.window_id ?? dlg.activeDialogWid, text: v?.text ?? ''};
+          }
+
+          const linuxRes = await runLinuxFileDialog(
+            optsObj,
+            full,
+            matchConfirm,
+            matchOverwrite,
+            allowOverwrite,
+            'No Save/Export dialog detected on Linux; open Save dialog first or pass {openShortcut: ["ctrl", "s"]}',
+          );
+          return {saved: !linuxRes.stillOpen, pending_dialog: linuxRes.stillOpen, path: full, dir, name, window_id: linuxRes.view?.window_id ?? currentWindowId, text: linuxRes.view?.text ?? ''};
+        };
       const handle = Object.freeze({
         get pid() { return pid; },
         get windowId() { return currentWindowId; },
@@ -2022,6 +2729,10 @@ const bridgeBytecode = compiler.compile(`(() => {
         raiseToFront: bringToFront,
         invokeMenu,
         invoke_menu: invokeMenu,
+        saveSheet,
+        save_sheet: saveSheet,
+        openSheet,
+        open_sheet: openSheet,
         click: (...args) => actOnApp('click', args),
         doubleClick: (...args) => actOnApp('doubleClick', args),
         double_click: (...args) => actOnApp('doubleClick', args),

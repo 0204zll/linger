@@ -218,7 +218,7 @@ func toolError(err error, startedTool bool) json.RawMessage {
 	data, _ := json.Marshal(map[string]any{
 		"isError":           true,
 		"content":           []any{map[string]string{"type": "text", "text": err.Error()}},
-		"structuredContent": map[string]string{"outcome": outcome},
+		"structuredContent": map[string]string{"outcome": outcome, "error": err.Error()},
 	})
 	return data
 }

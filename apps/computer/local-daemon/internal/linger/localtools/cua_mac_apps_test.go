@@ -185,11 +185,12 @@ func TestLocalToolCuaModalPanelNoteFiltersNonBlockingOverlays(t *testing.T) {
 	}
 	// Layer-3 floating panel (window 35) still counts as an overlay panel for
 	// bring_to_front / focusApp, while transparent (33) and tiny (34) panels do not.
-	if !isModalPanel(t.Context(), float64(42), float64(35)) {
-		t.Fatal("expected visible floating panel to be recognized by isModalPanel")
+	sess := &cuaSession{}
+	if !sess.isTargetModalPanel(t.Context(), float64(42), float64(35), true) {
+		t.Fatal("expected visible floating panel to be recognized by isTargetModalPanel")
 	}
-	if isModalPanel(t.Context(), float64(42), float64(33)) || isModalPanel(t.Context(), float64(42), float64(34)) {
-		t.Fatal("transparent or tiny panels must not match isModalPanel")
+	if sess.isTargetModalPanel(t.Context(), float64(42), float64(33), true) || sess.isTargetModalPanel(t.Context(), float64(42), float64(34), true) {
+		t.Fatal("transparent or tiny panels must not match isTargetModalPanel")
 	}
 }
 
