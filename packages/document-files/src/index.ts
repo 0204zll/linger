@@ -44,7 +44,7 @@ const MAX_BYTES = 50 * 1024 * 1024;
 const MAX_TEXT_BYTES = 1024 * 1024;
 const processor = unified()
   .use(remarkParse)
-  .use(remarkGfm)
+  .use(remarkGfm, { singleTilde: false })
   .use(remarkStringify);
 const hash = (bytes: Uint8Array) =>
   createHash("sha256").update(bytes).digest("hex");

@@ -561,6 +561,40 @@ describe("Message Markdown", () => {
     expect(screen.getByRole("cell", { name: "2" })).toBeVisible();
   });
 
+  it.each([
+    "Forecast 13~23℃, takes 1~2 hours",
+    "Range 1~2 and 3~4 stay literal",
+    "~approx~",
+  ])(
+    "keeps single-tilde text out of strikethrough for Agent and Human messages: %s",
+    (body) => {
+      for (const authorKind of ["agent", "human"] as const) {
+        const { container, unmount } = render(
+          <MessageMarkdown authorKind={authorKind} body={body} />,
+        );
+        expect(container.querySelector("del")).toBeNull();
+        expect(container.querySelector("p")?.textContent).toBe(body);
+        unmount();
+      }
+    },
+  );
+
+  it("renders double-tilde GFM strikethrough alongside single-tilde ranges in Agent messages", () => {
+    const { container } = render(
+      <MessageMarkdown
+        authorKind="agent"
+        body="Keep 13~23℃ and 1~2 hours, drop ~~deprecated~~."
+      />,
+    );
+
+    const deleted = container.querySelectorAll("del");
+    expect(deleted).toHaveLength(1);
+    expect(deleted[0]).toHaveTextContent("deprecated");
+    expect(container.querySelector("p")?.textContent).toBe(
+      "Keep 13~23℃ and 1~2 hours, drop deprecated.",
+    );
+  });
+
   it("separates adjacent mention references whose whitespace the sender dropped", () => {
     const segments: TeamHubMessageSegment[] = [
       { type: "text", content: "See " },

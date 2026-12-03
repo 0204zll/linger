@@ -4,7 +4,10 @@ import { unified } from "unified";
 
 import { inputIssue, invalidInput } from "../../input-issues.js";
 
-const markdown = unified().use(remarkParse).use(remarkGfm).freeze();
+const markdown = unified()
+  .use(remarkParse)
+  .use(remarkGfm, { singleTilde: false })
+  .freeze();
 
 interface MarkdownNode {
   type: string;

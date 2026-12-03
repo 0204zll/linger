@@ -443,3 +443,24 @@ it.each([
     expect(reads).toEqual([]);
   },
 );
+
+it("preserves single-tilde ranges without turning them into double-tilde strikethrough", () => {
+  const content = Buffer.from(
+    `Forecast 13~23℃, takes 1~2 hours, and ~~deprecated~~.\n\n![chart](${gifDataUri})\n`,
+  );
+  const snapshot = {
+    filePath: "weather.md",
+    content,
+    sizeBytes: content.length,
+    sha256: "",
+  };
+  const prepared = prepareDocumentSource(snapshot);
+  const extracted = extractDocumentImages(snapshot);
+  for (const markdown of [
+    prepared.markdown,
+    Buffer.from(extracted.content).toString(),
+  ]) {
+    expect(markdown).not.toContain("~~23℃");
+    expect(markdown).toContain("~~deprecated~~");
+  }
+});

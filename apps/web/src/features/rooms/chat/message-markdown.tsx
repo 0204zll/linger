@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type ReactNode,
 } from "react";
 import ReactMarkdown, {
@@ -38,6 +39,12 @@ import { followChatExternalLink } from "./chat-external-link";
 
 const mentionUrlPrefix = "linger-actor:";
 const documentUrlPrefix = "linger-document:";
+
+// Require GFM double tildes (~~deleted~~) so single-tilde numeric ranges such
+// as 13~23℃ or 1~2 render as literal text instead of strikethrough.
+const remarkGfmPlugin: NonNullable<
+  ComponentProps<typeof ReactMarkdown>["remarkPlugins"]
+>[number] = [remarkGfm, { singleTilde: false }];
 
 const humanElements = [
   "a",
@@ -174,7 +181,7 @@ const MemoizedMarkdownContent = memo(function MarkdownContent({
             // CommonMark ignores ** next to CJK punctuation, such as a fullwidth colon
             // (U+FF1A) right before the closing ** that CJK text follows directly.
             remarkCjkFriendly,
-            ...(authorKind === "agent" ? [remarkGfm] : []),
+            ...(authorKind === "agent" ? [remarkGfmPlugin] : []),
             ...(authorKind === "agent"
               ? [
                   unavailableCitationPlugin(

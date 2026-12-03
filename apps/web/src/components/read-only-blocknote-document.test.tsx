@@ -201,4 +201,22 @@ describe("ReadOnlyBlockNoteDocument", () => {
     expect(screen.queryByRole("link", { name: "Escape" })).toBeNull();
     expect(screen.getByText("Escape")).toBeVisible();
   });
+
+  it("keeps single-tilde ranges literal while rendering double-tilde strikethrough", () => {
+    const view = render(
+      <ReadOnlyBlockNoteDocument
+        ariaLabel="Range document"
+        markdown={"Forecast 13~23℃, takes 1~2 hours, drop ~~deprecated~~."}
+      />,
+    );
+
+    const strikes = view.container.querySelectorAll("s, del");
+    expect(strikes).toHaveLength(1);
+    expect(strikes[0]).toHaveTextContent("deprecated");
+    expect(
+      screen.getByText("Forecast 13~23℃, takes 1~2 hours, drop", {
+        exact: false,
+      }),
+    ).toBeVisible();
+  });
 });
